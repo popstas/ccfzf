@@ -402,7 +402,9 @@ def test_broken_choices_keep_state():
             "два значения": "print('{}'); print('{}')",
             "не объект": "print('[1]')",
             "упал после вывода": "print('{'); raise SystemExit(1)",
-            "завис": "import time; time.sleep(8)",
+            "упал после объекта": "print('{}', flush=True); raise SystemExit(1)",
+            "завис после объекта": "print('{}', flush=True); import time; time.sleep(60)",
+            "слишком длинный": "print('{\"id\": \"' + 'x' * 200000 + '\"}')",
         }
         paths = {"нет файла": "/nonexistent"}
         for i, (name, body) in enumerate(scripts.items()):
@@ -411,7 +413,9 @@ def test_broken_choices_keep_state():
             paths[name] = str(path)
         for name, path in paths.items():
             assert ask_stop(h)["choices"]
+            t0 = time.time()
             st = ask_stop(h, env={"CHOICES_PY": path})
+            assert time.time() - t0 < 5, "%s: хук ждёт разбор не дольше 2 с" % name
             assert "choices" in st and st["choices"] is None, (name, st)
             assert st["state"] == "review", (name, st)
             assert st["summary"] == "Ответ агента целиком готов", (name, st)

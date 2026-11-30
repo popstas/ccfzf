@@ -19,38 +19,57 @@ MARK_MIN, MARK_LEN, MARK_MAX = 20, 40, 60
 
 # Что бывает перед номером или буквой: отступ, пункт списка, заголовок, жирный.
 PREFIX = r"\s*(?:[-*+]\s+|#+\s+|\*\*|__)*"
-# После `.` и `:` нужен пробел, конец строки или конец жирного: иначе вопросом
-# стала бы дробь «1.5», а вариантом — файл a.py.
+# После знака нужен пробел, конец строки или конец жирного: иначе вопросом
+# стала бы дробь «1.5», а вариантом — файл a.py. Только номер со скобкой
+# пишут и слитно: «1)Как?».
 END = r"(?=[\s*_]|$)"
 NUMBER = re.compile(PREFIX + r"([0-9]+)(?:\*\*)?(?:\)|\." + END + ")")
 OPTION = re.compile(PREFIX + r"\(?([a-z])(?:\*\*)?[).:]" + END)
-# `1a`: после буквы знак или тире через пробел. Просто «1a 2b» — пример
-# ответа, а «**3a** собирается» — метка задачи, а не вариант.
+# `1a`: после буквы знак или тире через пробел, перед ними бывает пометка
+# «(рекомендую)». Просто «1a 2b» — пример ответа, а «**3a** собирается» — метка
+# задачи, а не вариант.
 NUMBERED = re.compile(
-    PREFIX + r"([0-9]+)([a-z])(?:\*\*)?(?:[).:]" + END + r"|\s+[-–—]\s)")
+    PREFIX + r"([0-9]+)([a-z])(?:\*\*)?(?:\s*\([^()]{1,40}\))?(?:\*\*)?"
+    r"(?:[).:]" + END + r"|\s+[-–—]\s)")
 TITLE = re.compile(r"\s*(?:[-*+]\s+)*(?:#|\*\*|__)")
+# Знак вопроса в конце слова, а не внутри ссылки.
+ASKS = re.compile(r"\?(?=[\s*_)»\"]|$)")
+# Новый раздел без номера: заголовок или черта.
+SECTION = re.compile(r"\s*(?:#+\s|([-*_])(?:\s*\1){2,}\s*$)")
+BOLD_LINE = re.compile(r"\s*\*\*([^*]+)\*\*\s*$")
 # Вариант внутри строки: перед буквой пробел или знак. Точка в «i.e.» и «e.g.»
 # стоит сразу за буквой — это сокращение.
-INLINE = re.compile(r"(?<![^\s(\[{*_.,;:!?—–«\"])(?<!\w\.)([a-z])(?:\*\*)?[).:]" + END)
+INLINE = re.compile(
+    r"(?<![^\s(\[{*_.,;:!?—–«\"])(?<!\w\.)([a-z])(?:\*\*)?([).:])" + END)
+# В абзаце под вопросом варианты читаем, только если это стоит прямо перед `a`.
+LEAD = re.compile(r"(?:\?|варианты:)[\s*_(]*$", re.I)
 CODE_SPAN = re.compile(r"`[^`]*`")
 # Скобки с текстом. «(a)» не трогаем: это вариант.
 PARENS = re.compile(r"\([^()]{2,}\)")
 
-FENCE = re.compile(r"\s*(?:[-*+]\s+)?(`{3,}|~{3,})(.*)")
+# Блок кода может начаться прямо в пункте списка или варианте, а
+# закрывающая ограда стоит на строке одна.
+FENCE = re.compile(
+    r"(\s*(?:(?:[-*+]|\**(?:[0-9]+|[0-9]*[a-z])[).:]\**)\s+)*)(`{3,}|~{3,})(.*)")
+FENCE_END = re.compile(r"\s*(`{3,}|~{3,})\s*$")
 LINK = re.compile(r"\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)")
 NOT_ALNUM = re.compile(r"[\W_]+")
 
 
 def visible_lines(text):
-    """Строки ответа без блоков кода."""
+    """Строки ответа без блоков кода. Номер или буква перед оградой остаются."""
     fence = ""
     for line in text.splitlines():
-        m = FENCE.match(line)
         if fence:
-            if m and m.group(1).startswith(fence) and not m.group(2).strip():
+            m = FENCE_END.match(line)
+            if m and m.group(1).startswith(fence):
                 fence = ""
-        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-            fence = m.group(1)
+            continue
+        m = FENCE.match(line)
+        if m and not (m.group(2)[0] == "`" and "`" in m.group(3)):
+            fence = m.group(2)
+            if m.group(1).strip():
+                yield m.group(1)
         else:
             yield line
 
@@ -60,30 +79,126 @@ def indent_of(line):
     return len(line) - len(line.lstrip())
 
 
+def to_number(digits):
+    return int(digits) if len(digits) <= 2 else 0  # 0 — не номер вопроса
+
+
+def following(letters):
+    return chr(ord("a") + len(letters))
+
+
+def inline_run(text, lead=False):
+    """Буквы подряд с `a` и одним знаком внутри строки или пусто."""
+    text = PARENS.sub(" ", CODE_SPAN.sub(" ", text))
+    found = list(INLINE.finditer(text))
+    for sign in ").:":
+        letters = ""
+        for m in found:
+            if m.group(2) != sign:
+                continue
+            if m.group(1) == following(letters):
+                if not letters and lead and not LEAD.search(text[:m.start()]):
+                    continue
+                letters += m.group(1)
+            elif letters and m.group(1) > following(letters):
+                return ""  # буква пропущена
+        if len(letters) >= 2:
+            return letters
+    return ""
+
+
 class Question:
-    def __init__(self, n, line):
+    def __init__(self, n, line, rest=""):
         self.n = n
         self.indent = indent_of(line)
         self.title = bool(TITLE.match(line))  # заголовок или жирный, а не пункт списка
-        self.adjacent = True  # после номера ещё не было абзаца
-        self.letters = ""
+        self.asks = bool(ASKS.search(LINK.sub(r"\1", CODE_SPAN.sub(" ", rest))))
+        self.adjacent = True  # после номера ещё не было пустой строки
+        self.children = []
         self.valid = 1 <= n <= 99
+        # Варианты на своих строках важнее букв внутри текста: те бывают и
+        # просто упоминанием («на диск c: …», «вариант a) из плана»).
+        self.own = ""
+        self.own_indent = 0
+        self.own_line = ""
+        self.inline = inline_run(rest)
 
     def holds(self, indent):
         """Строка с таким отступом вложена в этот номер."""
         return indent >= self.indent + 2
 
-    def add(self, letter):
-        want = chr(ord("a") + len(self.letters))
-        if letter == want:
-            self.letters += letter
-        elif letter > want and self.letters:
+    def has_steps(self):
+        """Вложенные номера — список шагов, а не вопросы."""
+        return len(self.children) >= 2 and not any(
+            c.asks or c.own or c.inline for c in self.children)
+
+    def add(self, letter, line):
+        if not self.own:
+            self.own_indent = indent_of(line)
+            self.own_line = line
+        if letter == following(self.own):
+            self.own += letter
+        elif letter > following(self.own):
             self.valid = False  # буква пропущена
         # Меньшая буква — ссылка на вариант, который уже был.
 
-    def add_inline(self, text):
-        for m in INLINE.finditer(PARENS.sub(" ", CODE_SPAN.sub(" ", text))):
-            self.add(m.group(1))
+    def letters(self):
+        if not self.valid:
+            return ""
+        if self.own == "a":
+            return inline_run(self.own_line)  # «a) …; b) …» одной строкой
+        return self.own or self.inline
+
+
+def add_option(stack, letter, line):
+    """Отдать вариант на своей строке одному из открытых номеров."""
+    indent = indent_of(line)
+    if letter == "a":
+        while len(stack) > 1 and not stack[-1].holds(indent):
+            inner, outer = stack[-1], stack[-2]
+            # На уровне вложенных номеров варианты внешнего идут только
+            # после списка шагов. Иначе они относятся к ближайшему номеру.
+            if inner.asks or (indent > inner.indent - 2 and not outer.has_steps()):
+                break
+            stack.pop()
+        if stack[-1].own:
+            # Снова `a` без номера — уже другой вопрос, а без номера
+            # вопросы не считаются.
+            stack.clear()
+        else:
+            stack[-1].add(letter, line)
+        return
+    owners = [q for q in stack if q.own]
+    if owners:
+        # Внутри варианта бывает свой список: продолжаем вопрос того же уровня.
+        fit = [q for q in owners if indent > q.own_indent - 2]
+        owner = fit[-1] if fit else owners[0]
+        del stack[stack.index(owner) + 1:]
+        owner.add(letter, line)
+    elif stack[-1].inline and letter == following(stack[-1].inline):
+        stack[-1].inline += letter
+    else:
+        stack[-1].valid = False  # варианты начались не с `a`
+
+
+def add_text(stack, line, after_blank):
+    """Обычная строка: варианты внутри неё или конец вопроса."""
+    indent = indent_of(line)
+    bold = BOLD_LINE.match(line)
+    if SECTION.match(line):
+        stack.clear()
+    elif bold and after_blank and not bold.group(1).rstrip().endswith(":") and (
+            ASKS.search(bold.group(1)) or not stack[-1].asks):
+        stack.clear()  # «**Что дальше?**» — тоже новый раздел
+    elif after_blank:
+        # Абзац без отступа закрывает пункт списка. Вопрос, жирный номер и
+        # заголовок он не закрывает: под ними пишут пояснение.
+        while stack and not (stack[-1].holds(indent) or stack[-1].title
+                             or stack[-1].asks or stack[-1].own or stack[-1].inline):
+            stack.pop()
+    if stack and not stack[-1].inline:
+        # «Варианты: a) …; b) …» сразу под номером или в абзаце ниже.
+        stack[-1].inline = inline_run(line, lead=not stack[-1].adjacent)
 
 
 def parse_questions(text):
@@ -91,70 +206,54 @@ def parse_questions(text):
     # Открытые номера, вложенные друг в друга: у вопроса бывает список шагов,
     # и варианты после него относятся к вопросу, а не к последнему шагу.
     stack = []
-    blank = False
+    after_blank = False
 
-    def open_question(n, line):
-        stack.append(Question(n, line))
-        seen.append(stack[-1])
+    def open_question(question):
+        if stack:
+            stack[-1].children.append(question)
+        stack.append(question)
+        seen.append(question)
 
     for line in visible_lines(text):
         if line.lstrip().startswith(">"):
             continue
         if not line.strip():
-            blank = True
+            after_blank = True
+            if stack:
+                stack[-1].adjacent = False
             continue
-        after_blank, blank = blank, False
-        indent = indent_of(line)
         number = NUMBER.match(line)
-        numbered = None if number else NUMBERED.match(line)
-        option = None if number or numbered else OPTION.match(line)
-
+        numbered = NUMBERED.match(line)
+        option = OPTION.match(line)
         if number:
-            while stack and not stack[-1].holds(indent):
+            while stack and not stack[-1].holds(indent_of(line)):
                 stack.pop()
-            open_question(int(number.group(1)[:3]), line)
-            stack[-1].add_inline(line[number.end():])
-            continue
-
-        if numbered or option:
-            # Вариант на уровне вложенного номера — вариант внешнего.
-            while len(stack) > 1 and not stack[-1].holds(indent):
+            rest = line[number.end():]
+            open_question(Question(to_number(number.group(1)), line, rest))
+            first = OPTION.match(rest)
+            if first and first.group(1) == "a":
+                stack[-1].add("a", line)  # «1. a) …», остальные варианты ниже
+        elif numbered:
+            n, letter = to_number(numbered.group(1)), numbered.group(2)
+            while stack and stack[-1].n != n:
                 stack.pop()
-
-        if numbered:
-            n, letter = int(numbered.group(1)[:3]), numbered.group(2)
-            if not stack or stack[-1].n != n or (letter == "a" and stack[-1].letters):
+            if letter == "a" and (not stack or stack[-1].own):
                 stack.clear()
-                if letter != "a":
-                    continue
-                open_question(n, line)
-            stack[-1].add(letter)
-        elif not stack:
-            continue
-        elif option:
-            if option.group(1) == "a" and stack[-1].letters:
-                # Снова `a` без номера — уже другой вопрос, а без номера
-                # вопросы не считаются.
-                stack.clear()
-                continue
-            stack[-1].add(option.group(1))
-            stack[-1].add_inline(line[option.end():])
-        elif not after_blank:
-            # «Варианты: a) …; b) …» сразу под номером.
-            if not stack[-1].letters and stack[-1].adjacent:
-                stack[-1].add_inline(line)
-        else:
-            stack[-1].adjacent = False
-            # Абзац без отступа закрывает пункт списка. Жирный номер и
-            # заголовок он не закрывает: под ними пишут пояснение.
-            while stack and not (stack[-1].holds(indent) or stack[-1].title or stack[-1].letters):
-                stack.pop()
+                open_question(Question(n, line))
+            if stack and (letter == "a" or stack[-1].own):
+                stack[-1].add(letter, line)
+        elif stack and option:
+            add_option(stack, option.group(1), line)
+        elif stack:
+            add_text(stack, line, after_blank)
+        after_blank = False
 
     found = {}
     for question in seen:
-        if question.valid and len(question.letters) >= 2:
+        letters = question.letters()
+        if letters:
             found.pop(question.n, None)  # повтор встаёт на место последнего
-            found[question.n] = question.letters
+            found[question.n] = letters
     return [{"n": n, "options": list(letters)} for n, letters in found.items()]
 
 

@@ -417,11 +417,13 @@ pr_map_put() {
 # choices.py лежит рядом с настоящим файлом хука: сам хук запускают через
 # симлинк из ~/.claude/hooks.
 choices_from_answer() {
-  local text script
+  local text script out
   text="$(jq -r '.last_assistant_message | strings' <<<"$input" 2>/dev/null || true)"
   [ -n "$text" ] || return 0
   script="${CHOICES_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/choices.py}"
-  printf '%s' "$text" | timeout 2 python3 -I "$script" 2>/dev/null || true
+  # Вывод упавшего или прерванного разбора не берём, даже если он похож на целый.
+  out="$(printf '%s' "$text" | timeout 2 python3 -I "$script" 2>/dev/null)" || return 0
+  printf '%s' "$out"
 }
 
 # Состояние сессии для windows11-manager: по файлу на сессию, запись атомарная
@@ -569,7 +571,8 @@ save_state() {
   # остальные события переносят: простой и сжатие ответа не меняют.
   #
   # --argjson роняет всю запись на кривом значении, поэтому сюда проходит
-  # ровно один объект, а всё остальное — null.
+  # ровно один объект, а всё остальное — null. Слишком длинный — тоже null:
+  # аргумент команды не бывает больше 128 КБ.
   local choices=""
   case "$event" in
     stop) choices="$(choices_from_answer)" ;;
@@ -582,7 +585,7 @@ save_state() {
   esac
   choices="$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' \
     <<<"$choices" 2>/dev/null || true)"
-  [ -n "$choices" ] || choices=null
+  [ -n "$choices" ] && [ "${#choices}" -le 32768 ] || choices=null
 
   # Начало текущего хода. Двух других отметок для этого не хватает: `updated`
   # сдвигается каждым tool-*, и у работающей сессии возраст всегда «now», а
