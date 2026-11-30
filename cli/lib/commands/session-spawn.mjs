@@ -190,7 +190,7 @@ function intro(me, cwd, fork) {
 }
 
 // --session-id / --mcp-config / --dev-channels / --fork / --model / --effort: проверка до всякой записи и запроса.
-function sideArgs(args) {
+function sideArgs(args, positional) {
   let sessionId;
   if (args['session-id'] !== undefined) {
     if (typeof args['session-id'] !== 'string' || !UUID.test(args['session-id'])) {
@@ -220,8 +220,11 @@ function sideArgs(args) {
     if (!MODEL.test(args.model)) fail(`--model: "${args.model}" does not match ${MODEL}`);
     model = args.model;
   }
-  // Разбор не знает --k=v и молча пропустил бы флаг: ребёнок стартовал бы на умолчании.
-  if (Object.keys(args).some((k) => k.startsWith('effort='))) fail('--effort <level> takes the level as a separate word, not --effort=<level>');
+  // --effort=x, -effort x или "--effort x" одним словом (zsh не делит $X без кавычек) разбор молча
+  // пропустил бы, и ребёнок стартовал бы на умолчании. Значения других флагов не смотрим: там это текст.
+  const words = [...Object.keys(args).filter((k) => k !== 'effort').map((k) => `--${k}`), ...positional];
+  const stray = words.find((w) => /(^|\s)--?effort\b/.test(w));
+  if (stray !== undefined) fail(`--effort and its level must be two separate words, got: "${stray}"`);
   let effort;
   if (args.effort !== undefined) {
     const levels = EFFORTS.join(', ');
@@ -277,10 +280,10 @@ function requireEffortSupport(env) {
 }
 
 async function spawnChild(argv, env) {
-  const args = parseLegacyArgs(argv).flags;
+  const { flags: args, positional } = parseLegacyArgs(argv);
   const p = legacyPaths(env);
   const zone = zoneArg(args);
-  const side = sideArgs(args);
+  const side = sideArgs(args, positional);
   if (side.fork) requireForkSupport(env);
   if (side.model) requireModelSupport(env);
   if (side.effort) requireEffortSupport(env);

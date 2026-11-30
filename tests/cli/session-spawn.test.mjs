@@ -502,7 +502,9 @@ test('effort: bad or missing value fails before any write or request', async () 
   try {
     for (const extra of [['--effort'], ['--effort', ''], ['--effort', '--model', 'sonnet'], ['--effort', 'Medium'],
       ['--effort', ' medium'], ['--effort', 'ultra'], ['--effort', 'medium\n'], ['--effort', 'medium; id'],
-      ['--effort=medium']]) {
+      ['--effort=medium'], ['--effort:medium'], ['-effort', 'medium'],
+      // zsh не делит $X без кавычек: флаг и уровень приходят одним словом.
+      ['--effort medium'], [' --effort medium'], ['--model sonnet --effort medium']]) {
       const r = await runAsync(SPAWN, spawnArgs(m.url, ...extra), e.env);
       assert.equal(r.code, 1, `${JSON.stringify(extra)}: ${r.stdout}`);
       assert.match(r.json.error, /--effort/);
@@ -510,6 +512,14 @@ test('effort: bad or missing value fails before any write or request', async () 
     assert.equal(m.bodies.length, 0);
     assert.deepEqual(prompts(), []);
   } finally { m.close(); }
+});
+
+test('effort: the text of another flag may mention --effort', () => {
+  wtNew();
+  const r = run(SPAWN, ['--name', 'add --effort medium', '--prompt-file', promptFile, '--dry-run'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.body.name, 'add --effort medium');
+  assert.ok(!('effort' in r.json));
 });
 
 test('effort: an older or missing claude-wt-new is refused before any write or request', async () => {
