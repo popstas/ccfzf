@@ -29,7 +29,7 @@
 # The check sits here and not only in the caller because a request can reach
 # the window manager without going through the head-session skill at all.
 #
-# Two optional files may lie next to the prompt (in the directory of
+# Optional files may lie next to the prompt (in the directory of
 # promptFile, or ~/.ccfzf/prompts when promptFile is `-`), named after the
 # session id:
 #   <sessionId>.mcp.json  passed on as `--mcp-config <its physical path>`;
@@ -55,15 +55,24 @@
 #                         or a file that cannot be read is not passed on, the
 #                         reason goes to stderr, and the child starts on the
 #                         default model.
-# This is how a child gets a channel server, a fork or a model: the caller writes the
-# files, the window manager that sends the launch over ssh does not have to know
-# about them.
+#   <sessionId>.effort    the effort level, passed on as `--effort <level>`:
+#                         exactly low, medium, high, xhigh or max; trailing
+#                         newlines are dropped, nothing else is corrected.
+#                         Unlike the model, the effort is a condition of the
+#                         launch: without it the child would silently start on
+#                         the default level. So anything else in the file, or a
+#                         file that cannot be read, is a wrong argument. It
+#                         holds for this launch only: a session closed and
+#                         resumed later may be back on the default.
+# This is how a child gets a channel server, a fork, a model or an effort: the
+# caller writes the files, the window manager that sends the launch over ssh does
+# not have to know about them.
 #
 # Variables of a parent Claude Code session (CLAUDE_CODE_* and a few more) are
 # unset first. claude runs as `claude -n <name> --session-id <id>
 # [--resume <headId> --fork-session] [--permission-mode <m>] [--model <name>]
-# [--mcp-config <file>] [--dangerously-load-development-channels <s>...]
-# [-- <prompt>]` in an interactive $SHELL, so the rc file is read and `cd` fires
+# [--effort <level>] [--mcp-config <file>]
+# [--dangerously-load-development-channels <s>...] [-- <prompt>]` in an interactive $SHELL, so the rc file is read and `cd` fires
 # its chpwd hooks — the same way ccfzf starts its commands.
 #
 # Exit code 2 when an argument is wrong (bypassPermissions and a bad
@@ -137,6 +146,7 @@ mcp_config=""
 channels=()
 fork=""
 model=""
+effort=""
 # Physical, because claude starts after `cd` into the child's cwd, where a
 # relative path would point elsewhere. No directory means no files.
 if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
@@ -176,6 +186,15 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
     else
       echo "$me: bad model in $f, starting on the default model: '$line'" >&2
     fi
+  fi
+  f=$side_dir/$sid.effort
+  if [[ -e $f || -L $f ]]; then
+    [[ -f $f && -r $f ]] || die "cannot read effort file: $f"
+    line=$(<"$f") || die "cannot read effort file: $f"
+    case $line in
+      low | medium | high | xhigh | max) effort=$line ;;
+      *) die "bad effort in $f: '$line'" ;;
+    esac
   fi
 fi
 
@@ -303,6 +322,7 @@ args=(-n "$name" --session-id "$sid")
 [[ -z $fork ]] || args+=(--resume "$head_id" --fork-session)
 [[ $mode == - ]] || args+=(--permission-mode "$mode")
 [[ -z $model ]] || args+=(--model "$model")
+[[ -z $effort ]] || args+=(--effort "$effort")
 [[ -z $mcp_config ]] || args+=(--mcp-config "$mcp_config")
 ((${#channels[@]} == 0)) || args+=(--dangerously-load-development-channels "${channels[@]}")
 # `--` keeps a prompt that starts with a dash from being read as an option.

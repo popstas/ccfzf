@@ -102,6 +102,14 @@ have to know about them. The files are looked up in the directory of
   (`claude-wt session spawn --model` writes it). Trailing newlines are dropped,
   and the rest must match `^[a-z0-9][a-z0-9.[\]-]{0,60}$`: `sonnet`,
   `claude-sonnet-5-5`, `opus[1m]`.
+- `<sessionId>.effort` holds the effort level, passed on as `--effort <level>`
+  (`claude-wt session spawn --effort` writes it): exactly `low`, `medium`,
+  `high`, `xhigh` or `max`. Trailing newlines are dropped, nothing else is
+  corrected. The effort is a condition of the launch: without it the child
+  would silently start on the default level, so a bad or unreadable file is
+  exit 2, as below. The flag holds for this launch only: a child that is closed
+  and opened again with `claude --resume` may be back on the default effort,
+  because nothing reads the file then.
 
 A line of another shape, or a side file that is not a readable regular file, is
 a wrong argument: exit 2, and nothing written or started. The model file is the
@@ -123,8 +131,9 @@ In this order:
    directory up, and nothing has to, since only the ids `--state` lists are ever
    looked up.
 2. `claude -n <name> --session-id <id> [--permission-mode <m>] [--model <name>]
-   [--mcp-config <file>] [--dangerously-load-development-channels <server:name>...]
-   [-- <prompt>]` (`--model` and the two after it from
+   [--effort <level>] [--mcp-config <file>]
+   [--dangerously-load-development-channels <server:name>...]
+   [-- <prompt>]` (`--model`, `--effort` and the two after them from
    [files next to the prompt](#files-next-to-the-prompt))
    runs in an interactive `$SHELL` after `cd` into `cwd`, the same way ccfzf
    starts its own commands, so the rc file is read and `chpwd` hooks fire. The
