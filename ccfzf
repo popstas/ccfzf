@@ -4066,6 +4066,20 @@ def dir_gone(path):
         return False
 
 
+# Системный временный каталог. На маке `/tmp` — ссылка на `/private/tmp`, и cwd
+# сессии приходит уже раскрытым.
+TMP_ROOTS = ("/tmp", "/private/tmp")
+
+
+def in_tmp(path):
+    """Путь — системный временный каталог или лежит внутри него.
+
+    Только по строке, без диска. `$TMPDIR` не учитывается: он зависит от того,
+    кто запустил ccfzf, и список проектов у разных читателей разошёлся бы.
+    """
+    return any(path == r or path.startswith(r + "/") for r in TMP_ROOTS)
+
+
 def project_rows(dirs, live, marks, age_of=None, todo_at=None, projects=(),
                  tracked=None, gone=None):
     """One row per project: marks and directories with sessions, newest first.
@@ -4074,11 +4088,13 @@ def project_rows(dirs, live, marks, age_of=None, todo_at=None, projects=(),
     its row (owner_cwd); without one a worktree has no row of its own.
 
     Строка, чьего каталога нет (`gone`), не выводится: открыть её нельзя, `cd`
-    не сработает. Так копились удалённые worktree и каталоги из `/tmp`. Строку
-    сохраняют закладка, живая сессия и запись среди проектов трекера, с
-    хоткеем или без: за каждой стоит человек или работающий агент. Ничего не
-    запоминается: вернулся каталог — вернулась и строка. Сессии остаются в
-    своём списке, меняется только список проектов.
+    не сработает. Так копились удалённые worktree. Не выводится и строка из
+    `/tmp` (`in_tmp`), даже если каталог на месте: там агенты проверяют свою
+    работу, и проектов из этого не выходит. Строку сохраняют закладка, живая
+    сессия и запись среди проектов трекера, с хоткеем или без: за каждой стоит
+    человек или работающий агент. Ничего не запоминается: вернулся каталог —
+    вернулась и строка. Сессии остаются в своём списке, меняется только список
+    проектов.
 
     `tracked` — проекты трекера для этого правила, по умолчанию `projects`.
     Отдельно их передаёт режим `projects`: владельца сессии он считает без
@@ -4111,7 +4127,7 @@ def project_rows(dirs, live, marks, age_of=None, todo_at=None, projects=(),
         a = agg.get(path)
         # Диск спрашивается последним: у большинства строк ответ есть и так.
         if (path not in marks and not a["live"] and path.rstrip("/") not in kept
-                and gone(path)):
+                and (in_tmp(path) or gone(path))):
             continue
         rows.append({
             "path": path,

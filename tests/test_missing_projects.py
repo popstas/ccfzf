@@ -1,9 +1,10 @@
-"""Исчезнувшие каталоги в списке проектов. Запуск: python3 tests/test_missing_projects.py
+"""Исчезнувшие и временные каталоги в списке проектов.
+Запуск: python3 tests/test_missing_projects.py
 
 Строка проекта нужна, чтобы его открыть, а в каталог, которого нет, не зайти.
-Такая строка не выводится, если у проекта нет ни закладки, ни живой сессии, ни
-записи у оконного трекера. Правило одно для `projects`, `--dump` и `--state`,
-сессии при этом не меняются.
+Каталог из `/tmp` открыть можно, но это не проект. Такие строки не выводятся,
+если у проекта нет ни закладки, ни живой сессии, ни записи у оконного трекера.
+Правило одно для `projects`, `--dump` и `--state`, сессии при этом не меняются.
 """
 import json
 import os
@@ -26,6 +27,12 @@ def entry(cwd, sid="a", mtime=1000.0):
     return {"dir": "/d", "cwd": cwd, "files": [("/d/%s.jsonl" % sid, mtime)]}
 
 
+def workdir():
+    """Временный каталог теста вне `/tmp`: строки оттуда не выводятся вовсе."""
+    base = os.path.realpath(tempfile.gettempdir())
+    return tempfile.TemporaryDirectory(dir="/var/tmp" if CC["in_tmp"](base) else base)
+
+
 def paths(dirs, live=(), marks=None, **kw):
     kw.setdefault("gone", lambda p: True)
     rows = CC["project_rows"](dirs, set(live), marks or {}, age_of=lambda p: 0.0,
@@ -43,7 +50,7 @@ def test_an_existing_directory_keeps_its_row():
 
 def test_a_returned_directory_gets_its_row_back():
     # Ничего не запоминается: каждый вызов смотрит на диск заново.
-    with tempfile.TemporaryDirectory() as tmp:
+    with workdir() as tmp:
         d = os.path.join(tmp, "proj")
         assert paths([entry(d)], gone=CC["dir_gone"]) == []
         os.mkdir(d)
@@ -133,14 +140,54 @@ def test_dir_gone_keeps_what_could_not_be_checked():
         assert got is False, repr(err)
 
 
+TMP_DIRS = ("/tmp", "/tmp/", "/tmp/agent/scratchpad/work", "/private/tmp",
+            "/private/tmp/agent/work")
+
+
+def test_a_temporary_directory_has_no_row_even_when_it_exists():
+    for d in TMP_DIRS:
+        assert paths([entry(d)], gone=lambda p: False) == [], d
+
+
+def test_only_the_system_tmp_is_temporary():
+    # Общее начало имени и `tmp` в середине пути — обычные каталоги.
+    for d in ("/tmpfs/one", "/tmp-one", "/home/u/tmp", "/home/u/tmp/one",
+              "/private/tmpfs", "/var/tmp/one", "D:\\tmp\\one"):
+        assert paths([entry(d)], gone=lambda p: False) == [d], d
+
+
+def test_a_temporary_directory_row_is_kept_by_the_same_reasons():
+    here = {"gone": lambda p: False}
+    for d in TMP_DIRS:
+        assert paths([entry(d)], marks={d: "t"}, **here) == [d], d
+        assert paths([entry(d, "s1")], live={"s1"}, **here) == [d], d
+        assert paths([entry(d, "s1")], live={"other"}, **here) == [], d
+        assert paths([entry(d)], projects=[{"cwd": d}], **here) == [d], d
+        assert paths([entry(d)], tracked=[{"cwd": d}], **here) == [d], d
+
+
+def test_a_temporary_subdirectory_still_counts_for_its_mark():
+    rows = CC["project_rows"]([entry("/tmp/one/sub")], set(), {"/tmp/one": "one"},
+                              age_of=lambda p: 0.0, todo_at=lambda p: [],
+                              gone=lambda p: False)
+    assert [(r["path"], r["n"]) for r in rows] == [("/tmp/one", 1)], rows
+
+
+def test_a_temporary_directory_is_not_asked_from_the_disk():
+    seen = []
+    assert paths([entry("/tmp/one")], gone=lambda p: seen.append(p) or False) == []
+    assert seen == [], seen
+
+
 # --- три режима на одном наборе -------------------------------------------
 
-KINDS = ("exists", "gone", "marked", "hotkey", "tracked", "live")
+KINDS = ("exists", "gone", "marked", "hotkey", "tracked", "live", "tmp")
 KEPT = {"exists", "marked", "hotkey", "tracked", "live"}
 
 
 def _fixture(tmp):
     at = {k: os.path.join(tmp, "work", k) for k in KINDS}
+    at["tmp"] = "/tmp"  # каталог на месте, но временный
     os.makedirs(at["exists"])
     for i, k in enumerate(KINDS):
         d = os.path.join(tmp, ".claude", "projects", re.sub(r"[^a-zA-Z0-9]", "-", at[k]))
@@ -180,7 +227,7 @@ def _names(found, at):
 
 
 def test_all_three_modes_show_the_same_projects():
-    with tempfile.TemporaryDirectory() as tmp:
+    with workdir() as tmp:
         tmp = os.path.realpath(tmp)
         at, wdir, env = _fixture(tmp)
 
@@ -201,18 +248,19 @@ def test_all_three_modes_show_the_same_projects():
 
 
 def test_sessions_of_a_hidden_project_stay_as_they_were():
-    with tempfile.TemporaryDirectory() as tmp:
+    with workdir() as tmp:
         tmp = os.path.realpath(tmp)
         at, _, env = _fixture(tmp)
         state = json.loads(_ccfzf("--state", env))
         rows = {s["id"]: s for s in state["sessions"]}
         assert len(rows) == len(KINDS), sorted(rows)
-        s = rows[SID % KINDS.index("gone")]
-        assert s["cwd"] == at["gone"] and "projectCwd" not in s, s
+        for k in ("gone", "tmp"):
+            s = rows[SID % KINDS.index(k)]
+            assert s["cwd"] == at[k] and "projectCwd" not in s, s
         _ccfzf("--dump", env)
         with open(os.path.join(tmp, "sessions.json"), encoding="utf-8") as fh:
             ids = {s["id"] for s in json.load(fh)["sessions"]}
-        assert SID % KINDS.index("gone") in ids, ids
+        assert {SID % KINDS.index(k) for k in ("gone", "tmp")} <= ids, ids
 
 
 if __name__ == "__main__":
