@@ -1,7 +1,8 @@
 """Признак вопросов в последнем ответе (`agent.asks`). Запуск: python3 tests/test_asks.py
 
-Условие то же, что у кнопок ответов на доске (windows11-manager):
-canAnswer и normalizeChoices в progress-helpers.js.
+Состояние и проверка вопросов те же, что у кнопок ответов на доске
+(windows11-manager): canAnswer и normalizeChoices в progress-helpers.js.
+Открытое окно проверяет только доска, живость сессии — только пикер.
 Список отказов взят из тестов normalizeChoices, чтобы две проверки не разошлись.
 """
 import json
