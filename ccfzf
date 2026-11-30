@@ -210,7 +210,7 @@ Nothing here reads a history in full: cwd sits in the first jsonl line, the
 title (custom-title/ai-title) and the latest activity sit in the tail, and the
 first prompt is looked up from the start of the file under a size cap.
 """
-import datetime, glob, hashlib, json, os, re, stat, subprocess, sys, time
+import datetime, glob, hashlib, json, os, re, stat, subprocess, sys, time, unicodedata
 
 # Ответ — UTF-8, какой бы ни была кодовая страница у того, кто нас позвал.
 # На Windows у python при перенаправленном stdout кодировка берётся от системы
@@ -988,6 +988,42 @@ def settle_stale(agent, now):
     return agent
 
 
+# Состояния, в которых вопросы последнего ответа ждут человека. В остальных
+# агент работает, спрашивает сам (`question`) или о нём ничего не известно.
+ASKS_STATES = ("review", "idle")
+
+
+def has_choices(raw):
+    """Есть ли в записи хука вопросы, на которые отвечают кнопки доски.
+
+    Проверка та же, что у normalizeChoices (windows11-manager,
+    progress-helpers.js): любое нарушение отбрасывает запись целиком. Будь
+    здесь условие мягче, метка горела бы и там, где кнопок нет. Менять обе
+    проверки вместе.
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not raw["id"]:
+        return False
+    questions, marks = raw.get("questions"), raw.get("marks")
+    if not isinstance(questions, list) or not questions:
+        return False
+    seen = set()
+    for q in questions:
+        n = q.get("n") if isinstance(q, dict) else None
+        # bool в python — подкласс int, и `true` прошёл бы за первый вопрос.
+        if isinstance(n, bool) or n not in range(1, 100) or n in seen:
+            return False
+        seen.add(n)
+        opts = q.get("options")
+        if (not isinstance(opts, list) or not 2 <= len(opts) <= 26
+                or opts != [chr(ord("a") + i) for i in range(len(opts))]):
+            return False
+    # `[\p{L}\p{N}]{20,40}` менеджера: в `re` таких классов нет.
+    return (isinstance(marks, list) and 1 <= len(marks) <= 60
+            and all(isinstance(m, str) and 20 <= len(m) <= 40
+                    and all(unicodedata.category(c)[0] in "LN" for c in m)
+                    for m in marks))
+
+
 def agent_of(sid, transcript="", turn_at=0, tail=None, mtime=0, now=None):
     """Склеенные <id>.state.json, <id>.status.json и <id>.meta.json, или None.
 
@@ -1105,7 +1141,14 @@ def agent_of(sid, transcript="", turn_at=0, tail=None, mtime=0, now=None):
         # Сжата и не продолжена — см. `compact_of`.
         **compact_of(tail),
     }
-    return settle_stale(out, now)
+    out = settle_stale(out, now)
+    # В последнем ответе есть вопросы с вариантами, и они ждут человека. Сам
+    # текст не отдаётся: читателю нужна только метка. Считается после
+    # settle_stale, как у кнопок доски: залипшая `active` для них уже `idle`.
+    # У записи из хвоста транскрипта признака нет: вопросы разбирает хук.
+    # Ложь state_agent выбрасывает.
+    out["asks"] = out["state"] in ASKS_STATES and has_choices(state.get("choices"))
+    return out
 
 
 def project_type_value(v):
