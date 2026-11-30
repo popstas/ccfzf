@@ -146,6 +146,12 @@ the same fields. Only a path the system reports as missing, or as not a
 directory, counts; one that could not be checked (no permission, a failing
 network drive) keeps its row.
 
+`/tmp` itself and everything inside it has no row either, even when the
+directory exists: agents check their work there, and none of it is a project.
+The same three reasons keep such a row, and its sessions are not touched. The
+rule looks only at the path (`/tmp`, or `/private/tmp`, where it points on
+macOS). `$TMPDIR` and the Windows temp folder do not count.
+
 ## `--if-changed <fp>`
 
 Every full answer carries a `fingerprint`: 16 hex characters of a hash over the
