@@ -9,7 +9,7 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact | `<id>.state.json` — state, summary, prompt, question, branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost and context %. Hooks get neither number; the status line gets both, together with the context window size. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
@@ -18,6 +18,28 @@ context fill. Most of that is written by Claude Code hooks into
 next event, so a reader that only gets one file per session still has them.
 Files of sessions silent for a week are pruned on UserPromptSubmit, all of a
 session's files at once.
+
+## Choices
+
+On `stop`, [`choices.py`](../hooks/choices.py) (next to the real hook file, so
+the symlink in `~/.claude/hooks` is fine; `CHOICES_PY` overrides the path) reads
+the answer from `last_assistant_message` in the hook input and finds numbered
+questions with lettered options. The result goes to `choices` in `state.json`,
+for the answer buttons of windows11-manager:
+
+```
+{"id": "<new on every stop>", "questions": [{"n": 1, "options": ["a", "b"]}],
+ "marks": ["<first 40 letters and digits of an answer line>"]}
+```
+
+`marks` let the reader recognise this answer on the terminal screen. They come
+from lines with at least 20 letters and digits, the last 60 of them, without
+tables and code blocks. `choices` is `null` when the answer has no questions or
+no marks, when the field is missing from the hook input, or when the parser
+fails or takes longer than 2 seconds; the rest of the state is written anyway.
+The transcript is never used instead: on `stop` it may still end with the
+previous answer. `start` and `fail` reset `choices` to `null`; every other
+event, including the idle notice and compaction, keeps it.
 
 ## Declared wait
 

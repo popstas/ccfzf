@@ -318,6 +318,156 @@ def test_dump_hook_without_ccfzf_is_quiet():
         h.close()
 
 
+# ---- choices: вопросы последнего ответа (hooks/choices.py) ----
+
+ASK = "1. Выкатываем сегодня или ждём завтра?\n- a) да\n- b) нет"
+IDLE = "Claude is waiting for your input"
+
+
+def hook(h, event, env=None, script="wt-progress.sh", **stdin):
+    """Событие wt-progress.sh; возвращает записанное состояние."""
+    res = h.run(script, event, stdin=h.stdin(**stdin), env=env)
+    assert res.returncode == 0, res.stderr
+    return h.state()
+
+
+def ask_stop(h, env=None, **extra):
+    """Конец хода с вопросами в ответе."""
+    return hook(h, "stop", env=env, hook_event_name="Stop", last_assistant_message=ASK, **extra)
+
+
+def test_stop_writes_choices():
+    h = Home()
+    try:
+        transcript(h.transcript, "что дальше?", ASK)
+        first = ask_stop(h)["choices"]
+        assert first["questions"] == [{"n": 1, "options": ["a", "b"]}]
+        assert first["id"] and first["marks"] == ["1Выкатываемсегодняилиждёмзавтра"]
+        second = ask_stop(h)["choices"]
+        assert second["questions"] == first["questions"]
+        assert second["id"] != first["id"], "каждый stop — новый ответ"
+    finally:
+        h.close()
+
+
+def test_choices_survive_idle_and_compact():
+    h = Home()
+    try:
+        transcript(h.transcript, "что дальше?", ASK)
+        want = ask_stop(h)["choices"]
+        assert want
+        st = hook(h, "attention", hook_event_name="Notification", message=IDLE)
+        assert st["state"] == "idle" and st["choices"] == want, st
+        st = hook(h, "compact", hook_event_name="PreCompact", trigger="auto")
+        assert st["choices"] == want, st
+        st = hook(h, "compact", hook_event_name="PostCompact", trigger="auto")
+        assert st["state"] == "idle" and st["choices"] == want, st
+    finally:
+        h.close()
+
+
+def test_start_and_fail_clear_choices():
+    h = Home()
+    try:
+        transcript(h.transcript, "что дальше?", ASK)
+        for event, name in (("start", "UserPromptSubmit"), ("fail", "StopFailure")):
+            assert ask_stop(h)["choices"]
+            st = hook(h, event, hook_event_name=name)
+            assert "choices" in st and st["choices"] is None, (event, st)
+    finally:
+        h.close()
+
+
+def test_stop_without_message_drops_old_choices():
+    """Поля нет во входе: вопросы не берутся ни из прошлой записи, ни из транскрипта."""
+    h = Home()
+    try:
+        transcript(h.transcript, "что дальше?", ASK)
+        for message in ({}, {"last_assistant_message": None}, {"last_assistant_message": ""},
+                        {"last_assistant_message": ["1. Как?"]},
+                        {"last_assistant_message": "Готово, вопросов к тебе больше нет"}):
+            assert ask_stop(h)["choices"]
+            st = hook(h, "stop", hook_event_name="Stop", **message)
+            assert "choices" in st and st["choices"] is None, (message, st)
+    finally:
+        h.close()
+
+
+def test_broken_choices_keep_state():
+    h = Home()
+    try:
+        transcript(h.transcript, "что дальше?", "Ответ агента целиком готов")
+        scripts = {
+            "не JSON": "print('не JSON')",
+            "два значения": "print('{}'); print('{}')",
+            "не объект": "print('[1]')",
+            "упал после вывода": "print('{'); raise SystemExit(1)",
+            "завис": "import time; time.sleep(8)",
+        }
+        paths = {"нет файла": "/nonexistent"}
+        for i, (name, body) in enumerate(scripts.items()):
+            path = h.root / ("broken%d.py" % i)
+            path.write_text(body, encoding="utf-8")
+            paths[name] = str(path)
+        for name, path in paths.items():
+            assert ask_stop(h)["choices"]
+            st = ask_stop(h, env={"CHOICES_PY": path})
+            assert "choices" in st and st["choices"] is None, (name, st)
+            assert st["state"] == "review", (name, st)
+            assert st["summary"] == "Ответ агента целиком готов", (name, st)
+    finally:
+        h.close()
+
+
+def test_broken_choices_in_the_old_state_do_not_lose_the_record():
+    h = Home()
+    try:
+        transcript(h.transcript, "что дальше?", ASK)
+        ask_stop(h)
+        path = h.state_dir / (SID + ".state.json")
+        st = h.state()
+        st["choices"] = "не объект"
+        path.write_text(json.dumps(st), encoding="utf-8")
+        st = hook(h, "tool-start", hook_event_name="PreToolUse", tool_name="Bash")
+        assert st["state"] == "active" and st["choices"] is None, st
+    finally:
+        h.close()
+
+
+def test_choices_are_parsed_on_stop_only():
+    h = Home()
+    try:
+        transcript(h.transcript, "что дальше?", ASK)
+        called = h.root / "called"
+        spy = h.root / "spy.py"
+        spy.write_text("open(%r, 'w').close()" % str(called), encoding="utf-8")
+        env = {"CHOICES_PY": str(spy)}
+        want = ask_stop(h)["choices"]
+        for event in ("tool-start", "tool-done", "attention", "compact", "fail", "start"):
+            st = hook(h, event, env=env, message="Claude needs your permission",
+                      last_assistant_message=ASK)
+            assert st["choices"] == (None if event in ("fail", "start") else want), (event, st)
+            assert not called.exists(), event
+        ask_stop(h, env=env)
+        assert called.exists(), "шпион на месте: на stop разбор запускается"
+    finally:
+        h.close()
+
+
+def test_choices_through_symlink():
+    """Живой хук — симлинк в ~/.claude/hooks, а choices.py лежит рядом с настоящим."""
+    h = Home()
+    try:
+        transcript(h.transcript, "что дальше?", ASK)
+        links = h.root / "links"
+        links.mkdir()
+        (links / "wt-progress.sh").symlink_to(HOOKS / "wt-progress.sh")
+        st = ask_stop(h, script=links / "wt-progress.sh")
+        assert st["choices"]["questions"] == [{"n": 1, "options": ["a", "b"]}], st
+    finally:
+        h.close()
+
+
 # --- установщик ------------------------------------------------------------
 
 HOOK_FILES = ["wt-progress.sh", "claude-wt-statusline.sh",

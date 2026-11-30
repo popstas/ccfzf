@@ -408,6 +408,22 @@ pr_map_put() {
   return 0
 }
 
+# Вопросы с вариантами из ответа, которым кончился ход, — JSON или null.
+#
+# Ответ берётся только из stdin (`last_assistant_message`). Транскрипт запасным
+# путём не годится: на stop последнего ответа в нём ещё нет (см. STOP_WAIT_MS),
+# и кнопки доски показали бы вопросы из прошлого. Нет текста — нет и кнопок.
+#
+# choices.py лежит рядом с настоящим файлом хука: сам хук запускают через
+# симлинк из ~/.claude/hooks.
+choices_from_answer() {
+  local text script
+  text="$(jq -r '.last_assistant_message | strings' <<<"$input" 2>/dev/null || true)"
+  [ -n "$text" ] || return 0
+  script="${CHOICES_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/choices.py}"
+  printf '%s' "$text" | timeout 2 python3 -I "$script" 2>/dev/null || true
+}
+
 # Состояние сессии для windows11-manager: по файлу на сессию, запись атомарная
 # (временный файл + mv). Общий файл рвали бы друг у друга хуки параллельных
 # сессий, а на V: это ещё и сетевой доступ с чужой стороны.
@@ -548,6 +564,25 @@ save_state() {
       fi
       ;;
   esac
+
+  # Вопросы последнего ответа для кнопок доски. Новый ход и сбой их стирают, а
+  # остальные события переносят: простой и сжатие ответа не меняют.
+  #
+  # --argjson роняет всю запись на кривом значении, поэтому сюда проходит
+  # ровно один объект, а всё остальное — null.
+  local choices=""
+  case "$event" in
+    stop) choices="$(choices_from_answer)" ;;
+    start | fail) ;;
+    *)
+      if [ -f "$target" ]; then
+        choices="$(jq -c '.choices // empty' "$target" 2>/dev/null || true)"
+      fi
+      ;;
+  esac
+  choices="$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' \
+    <<<"$choices" 2>/dev/null || true)"
+  [ -n "$choices" ] || choices=null
 
   # Начало текущего хода. Двух других отметок для этого не хватает: `updated`
   # сдвигается каждым tool-*, и у работающей сессии возраст всегда «now», а
@@ -704,11 +739,13 @@ save_state() {
       --argjson quiet "$quiet" \
       --argjson loud_at "$loud_at" \
       --argjson turn_asked "$turn_asked" \
+      --argjson choices "$choices" \
       '{sessionId: $id, state: $state, event: $event, message: $message,
         summary: $summary, lastSummary: $last_summary, summaryAt: $summary_at,
         turnAt: $turn_at, turnFrom: $turn_from, quiet: $quiet,
         loudAt: $loud_at, turnAsked: $turn_asked,
-        prompt: $prompt, question: $question, branch: $branch, pr_url: $pr_url,
+        prompt: $prompt, question: $question, choices: $choices,
+        branch: $branch, pr_url: $pr_url,
         costUsd: $cost_usd, contextPct: $context_pct,
         transcript: $transcript, cwd: $cwd, updated: $updated}' \
       >"$tmp" 2>/dev/null; then
