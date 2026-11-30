@@ -42,7 +42,7 @@
 **Interfaces:**
 - Produces: в тексте `claude-wt-new` есть буквальная строка `$sid.effort` (`f=$side_dir/$sid.effort`): по ней Task 2 узнаёт, что обёртка поддерживает флаг. Файл: одно слово уровня и переводы строки в конце.
 
-- [ ] **Step 1: Написать падающие тесты**
+- [x] **Step 1: Написать падающие тесты**
 
 В `side()` добавить параметр `effort=None` и запись в `<sid>.effort` по образцу `model`. В `test_a_side_file_that_is_not_a_file_starts_nothing` добавить `"effort"` в список. В `test_no_side_files_no_flags` передать `effort="medium\n"` в оба вызова `side` для чужой сессии. Новые тесты после тестов модели:
 
@@ -103,25 +103,25 @@ def test_an_effort_file_that_cannot_be_read_starts_nothing():
         e.nothing_happened("no permission")
 ```
 
-- [ ] **Step 2: Убедиться, что тесты падают**
+- [x] **Step 2: Убедиться, что тесты падают**
 
 Run: `python3 tests/test_claude_wt_new.py`
 Expected: FAIL (AssertionError). Файл останавливается на первой ошибке, поэтому новые тесты запустить ещё и по одному: `python3 -c "import sys; sys.path.insert(0,'tests'); import test_claude_wt_new as t; t.<имя теста>()"`. Падают все четыре новых и `test_a_side_file_that_is_not_a_file_starts_nothing`; `test_no_side_files_no_flags` проходит и до правки.
 
-- [ ] **Step 3: Прочитать файл и передать флаг в `claude-wt-new`**
+- [x] **Step 3: Прочитать файл и передать флаг в `claude-wt-new`**
 
 После блока `.model`: если `$side_dir/$sid.effort` существует или это ссылка (`-e || -L`), а обычным читаемым файлом не является, то `die "cannot read effort file: …"`. Содержимое, прочитанное через `$(<"$f")`, сверить в `case` с `low|medium|high|xhigh|max`, иначе `die "bad effort in …: '…'"`. Если чтение не удалось, тоже `die`. В `args` добавить `--effort` сразу после `--model`. В шапке описать файл, причину отличия от `.model` и обновить строку запуска claude.
 
-- [ ] **Step 4: Убедиться, что тесты проходят**
+- [x] **Step 4: Убедиться, что тесты проходят**
 
 Run: `python3 tests/test_claude_wt_new.py && python3 tests/test_fork_child.py`
 Expected: у каждого теста `ok <имя>`, код выхода 0.
 
-- [ ] **Step 5: Обновить `docs/children.md`**
+- [x] **Step 5: Обновить `docs/children.md`**
 
 Добавить пункт про `<sessionId>.effort`: пять уровней, переводы строки в конце отбрасываются, файл пишет `claude-wt session spawn --effort`, неверный или нечитаемый даёт exit 2. Абзац про исключение `.model` остаётся верным: исключение только модель, effort - условие запуска. В команду запуска добавить `[--effort <level>]` после `[--model <name>]`, в пояснении под ней `--effort` тоже отнести к флагам из боковых файлов. Отдельно: флаг действует только на этот запуск, после закрытия и `claude --resume` effort может вернуться к умолчанию.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add claude-wt-new docs/children.md tests/test_claude_wt_new.py
@@ -141,7 +141,7 @@ git commit -m "feat(spawn): claude-wt-new передаёт --effort из фай�
 - Consumes: `$sid.effort` в тексте `claude-wt-new` и формат файла из Task 1.
 - Produces: флаг `--effort <level>`; поля `effort` и `effortFile` (абсолютный путь) в ответе, `--dry-run` и `ok: 'unknown'`. Без флага этих полей нет.
 
-- [ ] **Step 1: Написать падающие тесты**
+- [x] **Step 1: Написать падающие тесты**
 
 `wtNew` в `session-spawn.test.mjs` получает третий параметр `effort = true` и строку `'f=$side_dir/$sid.effort'`. В начале нового раздела: `const spawnArgs = (url, ...extra) => ['--task', 't', '--prompt-file', promptFile, '--url', url, '--session-id', SID, ...extra];`
 
@@ -246,12 +246,12 @@ test('effort with model and fork: all three files', async () => {
 - `session-close.test.mjs`: добавить `'effort'` в список расширений теста «close удаляет копии промпта и файлы канала».
 - `help.test.mjs`: добавить `assert.match(r.stdout, /session spawn .*\[--effort <level>\]/);`. Проверку `--model` не менять.
 
-- [ ] **Step 2: Убедиться, что тесты падают**
+- [x] **Step 2: Убедиться, что тесты падают**
 
 Run: `node --test tests/cli/session-spawn.test.mjs tests/cli/session-close.test.mjs tests/cli/help.test.mjs`
 Expected: FAIL у новых тестов effort и у изменённых тестов `close` и справки, остальные проходят.
 
-- [ ] **Step 3: Реализовать флаг**
+- [x] **Step 3: Реализовать флаг**
 
 В `session-spawn.mjs`:
 - `const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];`. `sideArgs` возвращает ещё и `effort` (строка или `undefined`). Если значение не строка или его нет в `EFFORTS`, то `fail` с `--effort` и списком уровней.
@@ -261,16 +261,16 @@ Expected: FAIL у новых тестов effort и у изменённых те
 
 В `session-close.mjs` добавить `${sessionId}.effort` в список и `.effort` в шапку. В справке после `[--model <name>]` добавить `[--effort <level>]`.
 
-- [ ] **Step 4: Убедиться, что все тесты проходят**
+- [x] **Step 4: Убедиться, что все тесты проходят**
 
 Run: `node --test tests/cli/*.test.mjs && for f in tests/test_*.py; do python3 "$f" >/dev/null || { echo "FAIL $f"; break; }; done; git diff --check`
 Expected: CLI `fail 0`, пропущено 7, как до правки (было 302 прошедших из 309, теперь на 7 больше); строк `FAIL` нет; `git diff --check` ничего не выводит.
 
-- [ ] **Step 5: Обновить `docs/claude-wt.md`**
+- [x] **Step 5: Обновить `docs/claude-wt.md`**
 
 В строке `session spawn` после `--model`: `--effort <low|medium|high|xhigh|max>` уходит в `~/.ccfzf/prompts/<sid>.effort`, дальше как `--effort` в claude; тело запроса прежнее; `claude-wt-new` без поддержки отклоняется до записи; при неверном файле ребёнок не запускается; после закрытия и повторного открытия сессии уровень может вернуться к умолчанию.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add cli/claude-wt.mjs cli/lib/commands/session-spawn.mjs cli/lib/commands/session-close.mjs docs/claude-wt.md tests/cli/session-spawn.test.mjs tests/cli/session-close.test.mjs tests/cli/help.test.mjs
@@ -285,7 +285,7 @@ git commit -m "feat(spawn): session spawn --effort"
 - Consumes: `claude-wt-new` из ветки.
 - Produces: проверенный PR в `main`, без мержа.
 
-- [ ] **Step 1: Запустить двух детей обёрткой из ветки**
+- [x] **Step 1: Запустить двух детей обёрткой из ветки**
 
 Через менеджер нельзя: он запускает обёртку из основного checkout. Поэтому обёртка запускается напрямую, записи о детях идут во временный каталог. Head - сессия с живой меткой, её id исполнитель берёт из своего вступления. В scratchpad создать два каталога, `medium` и `plain`, в каждом `prompt.md` с текстом `Ответь одним словом: ок`. Для каждого взять новый uuid. В `medium` положить `<uuid>.effort` с `medium\n`. Запускать по одному, в псевдотерминале:
 
@@ -296,12 +296,12 @@ CCFZF_CHILDREN_DIR="$TMP/children" timeout 90 script -qfc \
 
 `$WT` - worktree, `$TMP` - каталог в scratchpad. Модель не задаётся, проверяется модель по умолчанию. Пути без пробелов. Код 124 от `timeout` ожидаем: ребёнок интерактивный и сам не закрывается. Если Claude спрашивает о доверии к каталогу или не отвечает, настройки и разрешения не менять: остановиться и сообщить.
 
-- [ ] **Step 2: Сверить уровень по транскриптам**
+- [x] **Step 2: Сверить уровень по транскриптам**
 
 Для обоих uuid вывести `effort` и `message.model` у последней записи `assistant` в `~/.claude/projects/*/<uuid>.jsonl`.
 Expected: `medium` и `claude-opus-5-5` у первого, у второго модель та же, а `effort` равен умолчанию из `~/.claude/settings.json` (сейчас `high`). Другая модель, другое значение или нет поля - проверка не пройдена, PR не открывать, сообщить.
 
-- [ ] **Step 3: Убедиться, что после проверки ничего не осталось**
+- [x] **Step 3: Убедиться, что после проверки ничего не осталось**
 
 Процессов с этими uuid нет (`pgrep -af <uuid>`; если остались, остановить только их, SIGTERM). В `~/.ccfzf/children` и `~/.ccfzf/prompts` нет файлов с этими uuid. Временные каталоги удалить. Транскрипты остаются как доказательство.
 
