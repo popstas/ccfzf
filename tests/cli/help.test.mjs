@@ -11,6 +11,7 @@ test('--help называет команды сессий и head', () => {
   }
   assert.match(r.stdout, /compatible with the skill scripts/);
   assert.match(r.stdout, /session spawn .*\[--model <name>\]/);
+  assert.match(r.stdout, /session spawn .*\[--effort <level>\]/);
 });
 
 test('session find --help — справка с кодом 0, а не поиск', () => {

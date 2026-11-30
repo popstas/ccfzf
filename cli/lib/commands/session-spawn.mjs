@@ -12,6 +12,10 @@
 //                                                 --resume <headId> --fork-session
 //                 [--model <name>]                модель ребёнка: ~/.ccfzf/prompts/<sid>.model, claude-wt-new
 //                                                 передаёт --model <name> (sonnet, opus, claude-sonnet-5-5, opus[1m])
+//                 [--effort <level>]              effort ребёнка (low, medium, high, xhigh, max): ~/.ccfzf/prompts/<sid>.effort,
+//                                                 claude-wt-new передаёт --effort <level>; неверный файл останавливает
+//                                                 запуск. Только на этот запуск: после закрытия и claude --resume
+//                                                 может вернуться умолчание
 // Только изнутри head-сессии (нужны CLAUDE_PID / CLAUDE_CODE_SESSION_ID). Ребёнок стартует с коротким
 // вступлением (кто его head, ответить ему «готов»); задача из --prompt-file лежит в taskFile, и head
 // шлёт её сообщением после «готов»: у первого промпта нет отправителя, и ребёнок с целой задачей
@@ -39,6 +43,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CHANNEL = /^server:[a-z0-9][a-z0-9-]{0,40}$/;
 // Имя модели уходит в argv claude: алиас, полный id, суффикс окна вроде [1m]. Тот же знак у claude-wt-new.
 const MODEL = /^[a-z0-9][a-z0-9.[\]-]{0,60}$/;
+// Тот же список у claude-wt-new: другое слово он остановит (код 2).
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // Префикс имени ребёнка (Стас 13.11, точка с 21.11: ведущее тире читается как опция в
 // claude --resume, ccfzf --session и менеджере). --name берётся как есть.
 const CHILD_MARK = '.';
@@ -183,7 +189,7 @@ function intro(me, cwd, fork) {
   ].join('\n');
 }
 
-// --session-id / --mcp-config / --dev-channels / --fork / --model: проверка до всякой записи и запроса.
+// --session-id / --mcp-config / --dev-channels / --fork / --model / --effort: проверка до всякой записи и запроса.
 function sideArgs(args) {
   let sessionId;
   if (args['session-id'] !== undefined) {
@@ -214,7 +220,16 @@ function sideArgs(args) {
     if (!MODEL.test(args.model)) fail(`--model: "${args.model}" does not match ${MODEL}`);
     model = args.model;
   }
-  return { sessionId, mcpText, channels, fork: args.fork === true, model };
+  // Разбор не знает --k=v и молча пропустил бы флаг: ребёнок стартовал бы на умолчании.
+  if (Object.keys(args).some((k) => k.startsWith('effort='))) fail('--effort <level> takes the level as a separate word, not --effort=<level>');
+  let effort;
+  if (args.effort !== undefined) {
+    const levels = EFFORTS.join(', ');
+    if (typeof args.effort !== 'string') fail(`--effort <level> needs a level: ${levels}`);
+    if (!EFFORTS.includes(args.effort)) fail(`--effort: "${args.effort}" is not one of ${levels}`);
+    effort = args.effort;
+  }
+  return { sessionId, mcpText, channels, fork: args.fork === true, model, effort };
 }
 
 // claude-wt-new работает на этой машине: менеджер запускает его сюда по ssh, и он читает файлы промпта,
@@ -250,6 +265,17 @@ function requireModelSupport(env) {
   }
 }
 
+// Без <sid>.effort ребёнок молча стартовал бы на effort по умолчанию.
+function requireEffortSupport(env) {
+  const w = wrapperText(env, '--effort');
+  if (w.missing) fail('--effort: claude-wt-new is not in PATH, cannot check that it passes the effort on');
+  if (!w.text.includes('$sid.effort')) {
+    fail('--effort: this claude-wt-new does not pass an effort on, the child would start on the default one', {
+      why: `${w.path} does not read <sid>.effort: update claude-wt-new from popstas/ccfzf`,
+    });
+  }
+}
+
 async function spawnChild(argv, env) {
   const args = parseLegacyArgs(argv).flags;
   const p = legacyPaths(env);
@@ -257,6 +283,7 @@ async function spawnChild(argv, env) {
   const side = sideArgs(args);
   if (side.fork) requireForkSupport(env);
   if (side.model) requireModelSupport(env);
+  if (side.effort) requireEffortSupport(env);
   requireHead(p, env);
   const cwd = resolve(typeof args.cwd === 'string' ? args.cwd : process.cwd());
   const promptSrc = args['prompt-file'];
@@ -283,9 +310,10 @@ async function spawnChild(argv, env) {
   const channelsFile = side.channels ? join(p.promptsDir, `${sessionId}.channels`) : undefined;
   const forkFile = side.fork ? join(p.promptsDir, `${sessionId}.fork`) : undefined;
   const modelFile = side.model ? join(p.promptsDir, `${sessionId}.model`) : undefined;
+  const effortFile = side.effort ? join(p.promptsDir, `${sessionId}.effort`) : undefined;
   const sideOut = {
     ...(mcpConfig && { mcpConfig }), ...(side.channels && { devChannels: side.channels }), ...(forkFile && { fork: true, forkFile }),
-    ...(modelFile && { model: side.model, modelFile }),
+    ...(modelFile && { model: side.model, modelFile }), ...(effortFile && { effort: side.effort, effortFile }),
   };
   const introText = intro(me, cwd, side.fork);
   // SPAWN_TEST_HEAD_MODE: только для тестов, подменяет режим head из его транскрипта.
@@ -339,7 +367,8 @@ async function spawnChild(argv, env) {
   // claude-wt-new смотрит только на наличие; id head внутри — для человека, читающего каталог.
   if (forkFile) writeFileSync(forkFile, `${me.headId}\n`, { mode: 0o600 });
   if (modelFile) writeFileSync(modelFile, `${side.model}\n`, { mode: 0o600 });
-  const dropCopies = () => { for (const f of [promptFile, taskFile, mcpConfig, channelsFile, forkFile, modelFile]) if (f) rmSync(f, { force: true }); };
+  if (effortFile) writeFileSync(effortFile, `${side.effort}\n`, { mode: 0o600 });
+  const dropCopies = () => { for (const f of [promptFile, taskFile, mcpConfig, channelsFile, forkFile, modelFile, effortFile]) if (f) rmSync(f, { force: true }); };
   const unknown = (code) => ({
     code: 3,
     out: {

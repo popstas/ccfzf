@@ -274,9 +274,10 @@ test('no new flags: no side files, body unchanged', async () => {
 
 // --- --fork: ребёнок стартует копией разговора head (Стас 2026-11-21) ---
 
-// claude-wt-new в подставном PATH раньше настоящего: с поддержкой форка и модели или без.
-const wtNew = (fork = true, model = true) => {
-  const lines = [fork && 'f=$side_dir/$sid.fork', model && 'f=$side_dir/$sid.model'].filter(Boolean).map((l) => `${l}\n`).join('');
+// claude-wt-new в подставном PATH раньше настоящего: с поддержкой форка, модели и effort или без.
+const wtNew = (fork = true, model = true, effort = true) => {
+  const lines = [fork && 'f=$side_dir/$sid.fork', model && 'f=$side_dir/$sid.model',
+    effort && 'f=$side_dir/$sid.effort'].filter(Boolean).map((l) => `${l}\n`).join('');
   e.write('bin/claude-wt-new', `#!/bin/sh\n${lines}exit 0\n`);
   chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
 };
@@ -458,6 +459,103 @@ test('model and fork together: both files', async () => {
   } finally { m.close(); }
 });
 
+// --- --effort: effort ребёнка; это условие запуска, а не пожелание, как модель ---
+
+const spawnArgs = (url, ...extra) => ['--task', 't', '--prompt-file', promptFile, '--url', url, '--session-id', SID, ...extra];
+
+test('effort: same body, effort file 600, in the output', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    const plain = await runAsync(SPAWN, spawnArgs(m.url), e.env);
+    assert.equal(plain.code, 0, plain.stdout);
+    assert.ok(!('effort' in plain.json) && !('effortFile' in plain.json));
+    rmSync(join(e.home, '.ccfzf/prompts'), { recursive: true, force: true });
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--effort', 'medium'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual(m.bodies[1], m.bodies[0], 'тело session-new от --effort не меняется');
+    assert.deepEqual(prompts(), [`${SID}.effort`, `${SID}.md`, `${SID}.task.md`]);
+    assert.equal(mode(`.ccfzf/prompts/${SID}.effort`), 0o600);
+    assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.effort`), 'utf8'), 'medium\n');
+    assert.equal(r.json.effort, 'medium');
+    assert.equal(r.json.effortFile, join(e.home, `.ccfzf/prompts/${SID}.effort`));
+  } finally { m.close(); }
+});
+
+test('effort: every level passes, dry-run shows it and writes nothing', () => {
+  wtNew();
+  for (const level of ['low', 'medium', 'high', 'xhigh', 'max']) {
+    const r = dry('--session-id', SID, '--effort', level);
+    assert.equal(r.code, 0, `${level}: ${r.stdout}`);
+    assert.equal(r.json.effort, level);
+    assert.equal(r.json.effortFile, join(e.home, `.ccfzf/prompts/${SID}.effort`));
+    assert.ok(!('effort' in r.json.body));
+  }
+  assert.deepEqual(prompts(), []);
+  const plain = dry('--session-id', SID);
+  assert.ok(!('effort' in plain.json) && !('effortFile' in plain.json));
+});
+
+test('effort: bad or missing value fails before any write or request', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    for (const extra of [['--effort'], ['--effort', ''], ['--effort', '--model', 'sonnet'], ['--effort', 'Medium'],
+      ['--effort', ' medium'], ['--effort', 'ultra'], ['--effort', 'medium\n'], ['--effort', 'medium; id'],
+      ['--effort=medium']]) {
+      const r = await runAsync(SPAWN, spawnArgs(m.url, ...extra), e.env);
+      assert.equal(r.code, 1, `${JSON.stringify(extra)}: ${r.stdout}`);
+      assert.match(r.json.error, /--effort/);
+    }
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); }
+});
+
+test('effort: an older or missing claude-wt-new is refused before any write or request', async () => {
+  wtNew(true, true, false);
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--effort', 'medium'), e.env);
+    assert.equal(r.code, 1, r.stdout);
+    assert.match(r.json.error, /--effort.*claude-wt-new/);
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+    assert.equal(dry('--effort', 'medium').code, 1, 'dry-run тоже отказывает');
+    assert.equal(dry('--model', 'sonnet').code, 0, 'модель от проверки effort не зависит');
+    assert.equal(dry().code, 0, 'без --effort проверки нет');
+  } finally { m.close(); }
+  rmSync(join(e.home, 'bin/claude-wt-new'));
+  const r = run(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--dry-run', '--effort', 'medium'],
+    { ...e.env, PATH: join(e.home, 'bin') + ':/usr/bin:/bin' });
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.error, /--effort.*PATH/);
+});
+
+test('effort file removed on refusal and when the manager is unreachable', async () => {
+  wtNew();
+  const m = await mockManager(403);
+  try {
+    assert.equal((await runAsync(SPAWN, spawnArgs(m.url, '--effort', 'medium'), e.env)).code, 1);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); }
+  const gone = await mockManager();
+  gone.close();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await runAsync(SPAWN, spawnArgs(gone.url, '--effort', 'medium'), e.env)).code, 1);
+  assert.deepEqual(prompts(), []);
+});
+
+test('effort with model and fork: all three files', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--fork', '--model', 'sonnet', '--effort', 'medium'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual(prompts(), [`${SID}.effort`, `${SID}.fork`, `${SID}.md`, `${SID}.model`, `${SID}.task.md`]);
+  } finally { m.close(); }
+});
+
 // --- права и исход неизвестен (Review Focus 5) ---
 
 test('таймаут менеджера: код 3, sessionId и запрет повтора, копии остаются', async () => {
@@ -473,6 +571,21 @@ test('таймаут менеджера: код 3, sessionId и запрет п�
     assert.match(r.json.hint, /do NOT resend/);
     assert.equal(r.json.taskFile, join(e.home, `.ccfzf/prompts/${SID}.task.md`));
     assert.deepEqual(prompts(), [`${SID}.md`, `${SID}.task.md`], 'окно ещё может открыться — копии нужны ребёнку');
+  } finally { srv.closeAllConnections(); srv.close(); }
+});
+
+test('effort: таймаут оставляет файл и показывает его в ответе', async () => {
+  wtNew();
+  const srv = http.createServer(() => {}); // запрос принят, ответа нет
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    const r = await runAsync(SPAWN, spawnArgs(url, '--effort', 'medium', '--timeout', '1'), e.env);
+    assert.equal(r.code, 3, r.stdout);
+    assert.equal(r.json.ok, 'unknown');
+    assert.equal(r.json.effort, 'medium');
+    assert.equal(r.json.effortFile, join(e.home, `.ccfzf/prompts/${r.json.sessionId}.effort`));
+    assert.ok(prompts().includes(`${r.json.sessionId}.effort`), 'окно ещё может открыться и прочитать файл');
   } finally { srv.closeAllConnections(); srv.close(); }
 });
 
