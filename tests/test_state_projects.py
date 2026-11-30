@@ -8,6 +8,12 @@ import harness
 CC = harness.load()
 
 
+def here(path):
+    # Каталоги в тестах выдуманные, а строку исчезнувшего project_rows не
+    # выводит (test_missing_projects.py).
+    return False
+
+
 def test_project_rows_shape_is_what_state_promises():
     # Ответ --state собирается проекцией project_rows, и имена полей в нём
     # свои: `sessions` вместо `n`. Тест сторожит саму проекцию — если у
@@ -15,7 +21,7 @@ def test_project_rows_shape_is_what_state_promises():
     # поле у читателя на другой машине.
     dirs = [{"dir": "/d/-p-one", "cwd": "/p/one",
              "files": [("/d/-p-one/a.jsonl", 1000.0)]}]
-    rows = CC["project_rows"](dirs, set(), {})
+    rows = CC["project_rows"](dirs, set(), {}, gone=here)
     got = [{"path": r["path"], "name": r["name"], "mark": r["mark"],
             "sessions": r["n"], "live": r["live"], "mtime": r["mtime"]}
            for r in rows]
@@ -35,7 +41,7 @@ def test_live_sessions_are_counted_per_project():
     sid = "aaaaaaaa-1111-2222-3333-444444444444"
     dirs = [{"dir": "/d/-p-one", "cwd": "/p/one",
              "files": [("/d/-p-one/%s.jsonl" % sid, 1000.0)]}]
-    rows = CC["project_rows"](dirs, {sid}, {})
+    rows = CC["project_rows"](dirs, {sid}, {}, gone=here)
     assert rows[0]["live"] == 1, rows
 
 
@@ -44,7 +50,7 @@ def test_hotkey_sticks_to_the_row_it_belongs_to():
     # читателя завёлся бы ровно затем, чтобы разойтись с первым.
     dirs = [{"dir": "/d/-p-one", "cwd": "/p/one",
              "files": [("/d/-p-one/a.jsonl", 1000.0)]}]
-    rows = CC["project_rows"](dirs, set(), {})
+    rows = CC["project_rows"](dirs, set(), {}, gone=here)
     out = CC["merge_project_hotkeys"](rows, [{"cwd": "/p/one", "name": "one",
                                               "hotkey": "Ctrl+F11"}])
     assert [r["path"] for r in out] == ["/p/one"], out
@@ -100,7 +106,7 @@ def test_project_age_comes_from_content_not_mtime():
     # которое всё ещё верило mtime.
     dirs = [{"dir": "/d/-p-one", "cwd": "/p/one",
              "files": [("/d/-p-one/a.jsonl", 9000.0)]}]
-    rows = CC["project_rows"](dirs, set(), {}, age_of=lambda p: 1000.0)
+    rows = CC["project_rows"](dirs, set(), {}, age_of=lambda p: 1000.0, gone=here)
     assert rows[0]["mtime"] == 1000.0, rows
 
 
@@ -120,7 +126,7 @@ def test_project_age_stops_at_the_first_file_that_cannot_be_beaten():
              "files": [("/d/-p-one/new.jsonl", 9000.0),
                        ("/d/-p-one/old.jsonl", 5000.0),
                        ("/d/-p-one/older.jsonl", 4000.0)]}]
-    rows = CC["project_rows"](dirs, set(), {}, age_of=age_of)
+    rows = CC["project_rows"](dirs, set(), {}, age_of=age_of, gone=here)
     assert rows[0]["mtime"] == 8000.0, rows
     assert seen == ["/d/-p-one/new.jsonl"], seen
 
@@ -133,7 +139,7 @@ def test_a_newer_conversation_in_an_older_file_still_wins():
     dirs = [{"dir": "/d/-p-one", "cwd": "/p/one",
              "files": [("/d/-p-one/new.jsonl", 9000.0),
                        ("/d/-p-one/old.jsonl", 5000.0)]}]
-    rows = CC["project_rows"](dirs, set(), {}, age_of=ages.get)
+    rows = CC["project_rows"](dirs, set(), {}, age_of=ages.get, gone=here)
     assert rows[0]["mtime"] == 4500.0, rows
 
 
@@ -144,7 +150,7 @@ def test_unknown_content_age_falls_back_to_mtime():
     # и рисует.
     dirs = [{"dir": "/d/-p-one", "cwd": "/p/one",
              "files": [("/d/-p-one/a.jsonl", 9000.0)]}]
-    rows = CC["project_rows"](dirs, set(), {}, age_of=lambda p: 0.0)
+    rows = CC["project_rows"](dirs, set(), {}, age_of=lambda p: 0.0, gone=here)
     assert rows[0]["mtime"] == 9000.0, rows
 
 
@@ -152,7 +158,7 @@ def test_icon_sticks_to_the_row_it_belongs_to():
     # Иконка проекта клеится тем же путём, что и хоткей.
     dirs = [{"dir": "/d/-p-one", "cwd": "/p/one",
              "files": [("/d/-p-one/a.jsonl", 1000.0)]}]
-    rows = CC["project_rows"](dirs, set(), {})
+    rows = CC["project_rows"](dirs, set(), {}, gone=here)
     out = CC["merge_project_hotkeys"](rows, [{"cwd": "/p/one", "name": "one",
                                               "icon": "C:\\i\\one.ico"}])
     assert out[0]["icon"] == "C:\\i\\one.ico", out

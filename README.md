@@ -227,6 +227,8 @@ A session belongs to its own `cwd`. It additionally shows up under the nearest a
 
 A session in a **git worktree** counts as the same path inside its main repo: it belongs to the main project, gets its type, and the worktree directory gets no project row of its own — unless the worktree has its own mark or tracker project, which then wins. A worktree is recognized by its `.git` file: `gitdir:` pointing to a directory with a `commondir` (a submodule's gitdir has none, so a submodule is not a worktree). Once seen, a worktree is remembered in `CCFZF_WORKTREES_FILE`, so its sessions stay with the main project after `git worktree remove`. POSIX paths only.
 
+A project whose directory no longer exists is not listed unless it has a mark, a live session or an entry in the window tracker's project list. Its sessions are kept.
+
 For `--state` a session also names one owning project, `projectCwd` (sent only when it is not the session's own `cwd`), and its `projectType` (`work`, `home`, …): the nearest ancestor among the window tracker's projects, else the nearest mark, else its own `cwd`. The type comes from the tracker's project list (`claudeWt.projects` in windows11-manager). → [docs/state.md](docs/state.md).
 
 ## Documentation

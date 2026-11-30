@@ -29,6 +29,23 @@ process). This applies to records from the hook and from the transcript tail
 alike. The dump carries no agent record, but its `shell` flag reads the same
 settled state.
 
+`agent.asks` is `true` when the agent's last answer contains numbered questions
+with lettered options. It is a fact about that answer: whether the session is
+live or has an open window does not matter. The state must be `review` or
+`idle` in the hook's own record, before the 30-minute rule above: a stuck
+`active` sent as `idle` has no key, since its questions belong to an earlier
+answer. The `choices` record must also be valid. Otherwise there is no key. The
+questions themselves are not sent. A pending `AskUserQuestion` or permission
+request is the `question` state and does not count. A record read from the
+transcript (`source: "transcript"`) never has the key, since only the hook
+parses the answer. A background agent has its own record and its own flag. The
+dump does not carry it.
+
+The state and `choices` checks are the same as in windows11-manager, but the
+flag does not mean that its answer buttons are shown: those also need an open
+window, which only windows11-manager checks. ccfzf-picker shows its `?` only
+for a live session, with or without a window.
+
 `shell` is `true` on a live session whose turn is over while a background
 command still runs — the same flag as in [the dump](dumps.md), where its rules
 are. `shellCmd` is the start of that command, whitespace collapsed, cut to 80
@@ -119,6 +136,15 @@ that the `projects` mode itself would never show, so the shortcut does not drop
 out of the answer exactly when nobody has touched the project in a while. A
 marked project nobody has ever opened has no transcripts to date it, so its
 `mtime` is `0` — and those are precisely the rows the reader needs the list for.
+
+A project whose directory no longer exists has no row, in all three modes
+(`projects`, `--dump`, `--state`): it cannot be opened, since `cd` would fail.
+A bookmark, a live session or an entry in the tracker's project list (with or
+without a hotkey) keeps the row. Nothing is remembered, so the row comes back
+with the directory. Its sessions are not touched: they stay in `sessions` with
+the same fields. Only a path the system reports as missing, or as not a
+directory, counts; one that could not be checked (no permission, a failing
+network drive) keeps its row.
 
 ## `--if-changed <fp>`
 
