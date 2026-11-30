@@ -210,7 +210,7 @@ Nothing here reads a history in full: cwd sits in the first jsonl line, the
 title (custom-title/ai-title) and the latest activity sit in the tail, and the
 first prompt is looked up from the start of the file under a size cap.
 """
-import datetime, glob, hashlib, json, os, re, subprocess, sys, time
+import datetime, glob, hashlib, json, os, re, stat, subprocess, sys, time
 
 # Ответ — UTF-8, какой бы ни была кодовая страница у того, кто нас позвал.
 # На Windows у python при перенаправленном stdout кодировка берётся от системы
@@ -4004,12 +4004,43 @@ def project_at(files, age_of=None):
     return best
 
 
-def project_rows(dirs, live, marks, age_of=None, todo_at=None, projects=()):
+def dir_gone(path):
+    """Каталога точно нет: путь не существует или это не каталог.
+
+    Не `not os.path.isdir`: тот отвечает «нет» и на отказ в доступе, и на сбой
+    сетевого диска. На маке так выглядят папки под защитой системы, хотя в
+    терминале проект из них открывается. Не удалось узнать — каталог есть.
+    """
+    try:
+        return not stat.S_ISDIR(os.stat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def project_rows(dirs, live, marks, age_of=None, todo_at=None, projects=(),
+                 tracked=None, gone=None):
     """One row per project: marks and directories with sessions, newest first.
 
     `projects` — the tracker's projects: an own record of a git worktree keeps
     its row (owner_cwd); without one a worktree has no row of its own.
+
+    Строка, чьего каталога нет (`gone`), не выводится: открыть её нельзя, `cd`
+    не сработает. Так копились удалённые worktree и каталоги из `/tmp`. Строку
+    сохраняют закладка, живая сессия и запись среди проектов трекера, с
+    хоткеем или без: за каждой стоит человек или работающий агент. Ничего не
+    запоминается: вернулся каталог — вернулась и строка. Сессии остаются в
+    своём списке, меняется только список проектов.
+
+    `tracked` — проекты трекера для этого правила, по умолчанию `projects`.
+    Отдельно их передаёт режим `projects`: владельца сессии он считает без
+    трекера, как и список сессий за ним (`sessions`). Иначе у worktree со
+    своей записью строка была бы, а сессий за ней — нет.
     """
+    gone = gone or dir_gone
+    kept = {p["cwd"].rstrip("/") for p in (projects if tracked is None else tracked) or []
+            if isinstance(p, dict) and isinstance(p.get("cwd"), str)}
     agg = {}
     for entry in dirs:
         # Возраст считается один раз на каталог, а не на владельца: `owners_of`
@@ -4031,6 +4062,10 @@ def project_rows(dirs, live, marks, age_of=None, todo_at=None, projects=()):
     rows = []
     for path in set(marks) | set(agg):
         a = agg.get(path)
+        # Диск спрашивается последним: у большинства строк ответ есть и так.
+        if (path not in marks and not a["live"] and path.rstrip("/") not in kept
+                and gone(path)):
+            continue
         rows.append({
             "path": path,
             "name": marks.get(path) or os.path.basename(path) or path,
@@ -4725,14 +4760,16 @@ if mode == "projects":
     # Открытое окно — довод о жизни здесь так же, как в `state` и `dump` (там
     # и обоснование): иначе одна сессия была бы живой в пикере и мёртвой в
     # этом списке. Индекс несёт результат дальше — в `sessions` и `newname`.
-    live |= set(read_window_sources(sys.argv[4] if len(sys.argv) > 4 else "",
-                                    sys.argv[5] if len(sys.argv) > 5 else "", now)[0])
+    windows, _, _, _, window_projects, _ = read_window_sources(
+        sys.argv[4] if len(sys.argv) > 4 else "",
+        sys.argv[5] if len(sys.argv) > 5 else "", now)
+    live |= set(windows)
 
     with open(index_path, "w", encoding="utf-8") as fh:
         json.dump({"dirs": [{"cwd": e["cwd"], "files": e["files"]} for e in dirs],
                    "live": sorted(live)}, fh)
 
-    rows = project_rows(dirs, live, marks)
+    rows = project_rows(dirs, live, marks, tracked=window_projects)
 
     w = min(max([len(r["name"]) for r in rows] or [0]), 26)
     for r in rows:

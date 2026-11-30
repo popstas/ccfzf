@@ -120,6 +120,15 @@ out of the answer exactly when nobody has touched the project in a while. A
 marked project nobody has ever opened has no transcripts to date it, so its
 `mtime` is `0` — and those are precisely the rows the reader needs the list for.
 
+A project whose directory no longer exists has no row, in all three modes
+(`projects`, `--dump`, `--state`): it cannot be opened, since `cd` would fail.
+A bookmark, a live session or an entry in the tracker's project list (with or
+without a hotkey) keeps the row. Nothing is remembered, so the row comes back
+with the directory. Its sessions are not touched: they stay in `sessions` with
+the same fields. Only a path the system reports as missing, or as not a
+directory, counts; one that could not be checked (no permission, a failing
+network drive) keeps its row.
+
 ## `--if-changed <fp>`
 
 Every full answer carries a `fingerprint`: 16 hex characters of a hash over the

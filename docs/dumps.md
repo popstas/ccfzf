@@ -89,6 +89,9 @@ The project list, in the order the first picker shows it:
 }
 ```
 
+A project whose directory is gone is left out, by the same rule as in
+[`--state`](state.md).
+
 ## Cost and atomicity
 
 Both files are written through a temporary file and renamed into place, so a
