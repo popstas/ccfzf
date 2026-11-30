@@ -1,7 +1,7 @@
 """Признак вопросов в последнем ответе (`agent.asks`). Запуск: python3 tests/test_asks.py
 
 Условие то же, что у кнопок ответов на доске (windows11-manager):
-ANSWER_STATES в dock/answers.js и normalizeChoices в progress-helpers.js.
+canAnswer и normalizeChoices в progress-helpers.js.
 Список отказов взят из тестов normalizeChoices, чтобы две проверки не разошлись.
 """
 import json
@@ -59,12 +59,25 @@ def test_no_questions_no_key():
         assert got == "no key", (rec, got)
 
 
-def test_the_state_is_the_settled_one():
-    # Залипшая `active` уходит читателю как `idle`, и доска по ней кнопки
-    # показывает. Свежая `active` — работа, метки нет.
+def test_a_stuck_active_does_not_ask():
+    # Залипшая `active` уходит читателю как `idle`, но ход её не закончен:
+    # вопросы в записи остались от прошлого ответа. На доске метки нет, и
+    # пикер обязан совпадать.
     rec = {"state": "active", "updated": NOW, "choices": good()}
-    assert asks(rec, now=NOW + CC["STALE_ACTIVE_AGE"] + 1) is True
-    assert asks(rec, now=NOW + CC["STALE_ACTIVE_AGE"]) == "no key"
+    stuck = NOW + CC["STALE_ACTIVE_AGE"] + 1
+    got = agent(rec, now=stuck)
+    assert got["state"] == "idle", got
+    assert asks(rec, now=stuck) == "no key"
+    assert asks(rec) == "no key"
+
+
+def test_old_review_and_idle_still_ask():
+    # settle_stale меняет только `active`, остальные состояния не стареют.
+    # Вопрос, который ждёт ответа сутки, по-прежнему ждёт.
+    for state in ("review", "idle"):
+        rec = {"state": state, "updated": NOW, "choices": good()}
+        got = agent(rec, now=NOW + 86400)
+        assert got["state"] == state and got["asks"] is True, got
 
 
 def test_boundaries_pass():

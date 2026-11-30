@@ -1141,14 +1141,14 @@ def agent_of(sid, transcript="", turn_at=0, tail=None, mtime=0, now=None):
         # Сжата и не продолжена — см. `compact_of`.
         **compact_of(tail),
     }
-    out = settle_stale(out, now)
-    # В последнем ответе есть вопросы с вариантами, и они ждут человека. Сам
-    # текст не отдаётся: читателю нужна только метка. Считается после
-    # settle_stale, как у кнопок доски: залипшая `active` для них уже `idle`.
+    # В последнем ответе есть вопросы с вариантами, и они ждут человека
+    # (canAnswer в windows11-manager). Сам текст не отдаётся: читателю нужна
+    # только метка. Считается до settle_stale, по состоянию из записи хука:
+    # ход залипшей `active` не закончен, и вопросы в ней от прошлого ответа.
     # У записи из хвоста транскрипта признака нет: вопросы разбирает хук.
     # Ложь state_agent выбрасывает.
     out["asks"] = out["state"] in ASKS_STATES and has_choices(state.get("choices"))
-    return out
+    return settle_stale(out, now)
 
 
 def project_type_value(v):
