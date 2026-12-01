@@ -1,10 +1,7 @@
 // Помощник тестов шины (не тест): шина во временном каталоге и полноценный адаптер fake.
 // procs - таблица «процессов» для procOf, calls - вызовы deliver.
-import { spawn } from 'node:child_process';
-import {
-  mkdtempSync, rmSync, readFileSync, readdirSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { removeTree, spawnChild, tempDir } from './bus-guard.mjs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 // Процесс с полями из procOf; по умолчанию живой интерактивный процесс fake.
@@ -16,7 +13,7 @@ export function fakeProc(pid, over = {}) {
 
 // wake - режим доставки адаптера; overrides заменяют поля адаптера (в том числе deliver).
 // dir - уже созданный каталог: так дочерний процесс работает с шиной проверки.
-export function fakeBus({ wake = 'push', dir = mkdtempSync(join(tmpdir(), 'bus-fake-')), ...overrides } = {}) {
+export function fakeBus({ wake = 'push', dir = tempDir('bus-fake-'), ...overrides } = {}) {
   const procs = new Map();
   const calls = [];
   const adapter = {
@@ -43,7 +40,7 @@ export function fakeBus({ wake = 'push', dir = mkdtempSync(join(tmpdir(), 'bus-f
     now: () => 1_700_000_000_000,
     procOf: (pid) => procs.get(pid) ?? null,
   };
-  return { bus, procs, calls, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  return { bus, procs, calls, cleanup: () => removeTree(dir) };
 }
 
 export const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -95,7 +92,7 @@ export function filesUnder(dir) {
 export async function withKids(fn) {
   const list = [];
   const run = (code) => {
-    const p = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawnChild(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     p.stdout.on('data', (d) => { out += d; });

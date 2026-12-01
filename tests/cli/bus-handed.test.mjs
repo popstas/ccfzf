@@ -1,5 +1,6 @@
 // Записи о передаче и предупреждения после поздней смены id.
 // Проверяем файлы на диске; процессы подставные, дочерние node убиваются по точному pid.
+import './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

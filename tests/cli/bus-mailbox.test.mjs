@@ -1,13 +1,12 @@
 // Ящики и сроки ответа: лимиты, порядок, перенос, ожидания.
 // Тесты работают только во временных каталогах; дочерние процессы убиваются по точному pid.
+import { spawnChild } from './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import net from 'node:net';
 import {
   existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, chmodSync, linkSync, statSync, lstatSync, rmSync, symlinkSync, unlinkSync,
 } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   LIMITS, put, peek, ack, take, moveBox, findLetter,
@@ -75,8 +74,9 @@ const inode = (p) => { const s = lstatSync(p); return `${s.dev}:${s.ino}`; };
 
 // Дочерний node с ожиданием результата. Убивается по точному pid и при зависании,
 // и при сбое проверки (see withKids).
-function child(code, { stdin = false } = {}) {
-  const p = spawn(process.execPath, ['--input-type=module', '-e', code], {
+function child(code, { stdin = false, cwd } = {}) {
+  const p = spawnChild(process.execPath, ['--input-type=module', '-e', code], {
+    cwd,
     stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'inherit'],
   });
   let out = '';
@@ -1199,19 +1199,23 @@ test('moveExpect и removeOwned: прочая ошибка чтения (ENXIO) 
   await expectReply(bus, {
     msgId: lid(3), owner: OLD, recipients: [THIRD], minutes: 10,
   });
+  // Путь сокета не длиннее 108 байт, а TMPDIR бывает длиннее. Поэтому сокет создаёт дочерний процесс
+  // по короткому имени из своего текущего каталога.
   const sock = expectPath(bus, lid(2));
-  const server = net.createServer();
-  await new Promise((resolve) => { server.listen(sock, resolve); });
-  try {
+  await withKids(async (kids) => {
+    const server = kids(`
+      import net from 'node:net';
+      net.createServer()
+        .on('error', (e) => { console.error(e.message); process.exit(1); })
+        .listen(${JSON.stringify(basename(sock))}, () => console.log('listening'));`, { cwd: dirname(sock) });
+    await server.line(1);
     await assert.rejects(moveExpect(bus, OLD, NEW), /ENXIO/);
     assert.equal(readExp(bus, lid(1)).owner, NEW, 'остальные уже обработаны');
     assert.equal(readExp(bus, lid(3)).owner, NEW);
     await assert.rejects(removeOwned(bus, NEW), /ENXIO/);
     assert.equal(existsSync(expectPath(bus, lid(1))), false);
     assert.equal(existsSync(expectPath(bus, lid(3))), false);
-  } finally {
-    await new Promise((resolve) => { server.close(resolve); });
-  }
+  });
 });
 
 test('replied из нескольких процессов одновременно: сняты все получатели, запись удалена', async (t) => {

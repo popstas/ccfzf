@@ -1,5 +1,6 @@
 // Участники шины: регистрация, смена id, адрес, имя, очистка.
 // Тесты работают только во временных каталогах и с подставными процессами.
+import './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {

@@ -1,5 +1,6 @@
 // Отправка, доставка и текст письма. Проверяем файлы на диске, а не только ответы функций.
 // Тесты работают во временных каталогах с подставными процессами; дочерние node убиваются по точному pid.
+import './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {

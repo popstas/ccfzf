@@ -1,12 +1,13 @@
 // Нижний слой шины: процессы, файлы и блокировки.
 // Тесты работают только во временных каталогах; дочерние процессы убиваются по точному pid.
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import {
-  mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, readlinkSync, symlinkSync, statSync, rmSync,
+  GUARD_ARG, removeTempDirs, spawnChild, tempDir,
+} from './bus-guard.mjs';
+import test, { afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  mkdirSync, writeFileSync, readFileSync, readdirSync, readlinkSync, symlinkSync, statSync, rmSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { procOf, ancestors, sameProcess } from '../../cli/lib/bus/proc.mjs';
@@ -15,7 +16,8 @@ import {
 } from '../../cli/lib/bus/store.mjs';
 
 const STORE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'lib', 'bus', 'store.mjs');
-const tmp = () => mkdtempSync(join(tmpdir(), 'bus-store-'));
+const tmp = () => tempDir('bus-store-');
+afterEach(removeTempDirs); // и после упавшей проверки: тесты файла идут по одному
 const bus = (dir) => ({ dir, now: () => 1234567 });
 const mode = (p) => statSync(p).mode & 0o777;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -45,7 +47,7 @@ function holder(dir, name, holdMs = 60000) {
       console.log('locked');
       await new Promise((r) => setTimeout(r, ${holdMs}));
     });`;
-  const p = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const p = spawnChild(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
   const ready = new Promise((resolve, reject) => {
     p.stdout.on('data', (d) => { if (String(d).includes('locked')) resolve(); });
     p.on('exit', () => reject(new Error('holder exited before locking')));
@@ -135,7 +137,7 @@ test('withLock: два процесса не входят одновременн
       });
     }`;
   const run = () => new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'ignore', 'inherit'] });
+    const p = spawnChild(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'ignore', 'inherit'] });
     p.on('exit', (c) => (c === 0 ? resolve() : reject(new Error(`child exited ${c}`))));
   });
   await Promise.all([run(), run()]);
@@ -280,7 +282,7 @@ test('journal: строки параллельных писателей не п�
     import { journal } from ${JSON.stringify(STORE)};
     for (let i = 0; i < 100; i++) journal({ dir: ${JSON.stringify(dir)}, now: Date.now }, { ev: 'w', pad: 'x'.repeat(2000) });`;
   const run = () => new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'ignore', 'inherit'] });
+    const p = spawnChild(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'ignore', 'inherit'] });
     p.on('exit', (c) => (c === 0 ? resolve() : reject(new Error(`child exited ${c}`))));
   });
   await Promise.all([run(), run(), run()]);
@@ -293,7 +295,7 @@ test('journal: строки параллельных писателей не п�
 // возвращает {status, out}. Ребёнок убивается по точному pid и при зависании, и при сбое проверки.
 function limited(ulimit, code, timeoutMs = 15000) {
   return new Promise((resolve) => {
-    const p = spawn('sh', ['-c', `ulimit ${ulimit} && exec "$0" --input-type=module -e "$1"`, process.execPath, code], {
+    const p = spawnChild('sh', ['-c', `ulimit ${ulimit} && exec "$0" "$2" --input-type=module -e "$1"`, process.execPath, code, GUARD_ARG], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -308,10 +310,8 @@ function limited(ulimit, code, timeoutMs = 15000) {
 test('withLock: нехватка дескрипторов (EMFILE) - отказ с причиной, процесс не падает', async () => {
   const code = `
     import { withLock } from ${JSON.stringify(STORE)};
-    import { openSync, closeSync, mkdtempSync } from 'node:fs';
-    import { tmpdir } from 'node:os';
-    import { join } from 'node:path';
-    const dir = mkdtempSync(join(tmpdir(), 'bus-emfile-'));
+    import { openSync, closeSync } from 'node:fs';
+    const dir = ${JSON.stringify(tempDir('bus-emfile-'))};
     const results = [];
     for (const free of [1, 2, 3, 5]) {
       const held = [];
