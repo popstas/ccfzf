@@ -2,7 +2,7 @@
 // Каталоги 0700, файлы 0600 - письма читает только владелец.
 import {
   openSync, closeSync, writeSync, writeFileSync, mkdirSync, chmodSync, fchmodSync, renameSync, unlinkSync,
-  readFileSync, existsSync,
+  readFileSync, existsSync, readdirSync, statSync,
 } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -78,28 +78,96 @@ export function journal(bus, entry) {
   }
 }
 
-// Чтение файла шины, который обязан быть целым: письмо, ожидание. readJson для этого не
-// годится, он прячет ошибки чтения. Здесь три исхода:
-// - файла нет (его подтвердили или перенесли): тихо, это норма;
-// - прочитать не удалось (права, ввод-вывод): строка в журнале, файл не трогаем - он может быть целым;
-// - прочитали, но это не JSON или не та форма: файл переименован в `.bad`, в журнале одна строка
-//   с путём (текста нет). Так битый файл не мешает остальным и не разбирается заново на каждом чтении.
-// Возвращает {ok: true, value} или {ok: false, why: 'gone' | 'error' | 'bad'}.
-export function readChecked(bus, file, valid) {
-  const rel = relative(bus.dir, file);
+// Список каталога. Нет каталога (ENOENT) - это пустой список, а любая другая ошибка - нет: «не смогли
+// посмотреть» не то же самое, что «ничего нет». Читатель без блокировки пишет её в журнал и
+// возвращает пусто, а тот, кто меняет состояние (strict), получает исключение и ничего не меняет.
+export function listDir(bus, dir, { strict }) {
+  try {
+    return readdirSync(dir);
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    if (strict) throw e;
+    journal(bus, { ev: 'read-failed', path: relative(bus.dir, dir), code: e.code ?? 'unknown' });
+    return [];
+  }
+}
+
+// Есть ли путь. Только ENOENT и ENOTDIR значат «нет»: прав на каталог выше может не быть,
+// и тогда ответ неизвестен, а не «нет».
+export function present(path) {
+  try {
+    statSync(path);
+    return true;
+  } catch (e) {
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return false;
+    throw e;
+  }
+}
+
+// Один проход чтения. Исходы:
+// - ok: целый файл нужной формы;
+// - gone: файла нет (его подтвердили или перенесли), тихо, это норма;
+// - error: прочитать не удалось (права, ввод-вывод), строка в журнале, файл не трогаем: он может быть целым;
+// - bad: прочитали, но это не JSON (reason json) или не та форма (reason shape).
+function readOnce(bus, file, rel, valid) {
   let text;
   try {
     text = readFileSync(file, 'utf8');
   } catch (e) {
     if (e.code === 'ENOENT') return { ok: false, why: 'gone' };
     journal(bus, { ev: 'read-failed', path: rel, code: e.code ?? 'unknown' });
-    return { ok: false, why: 'error' };
+    return { ok: false, why: 'error', code: e.code ?? 'unknown' };
   }
   let value;
   try { value = JSON.parse(text); } catch { value = undefined; }
   if (value !== undefined && valid(value)) return { ok: true, value };
-  quarantine(bus, file, rel, value === undefined ? 'json' : 'shape');
-  return { ok: false, why: 'bad' };
+  return { ok: false, why: 'bad', reason: value === undefined ? 'json' : 'shape' };
+}
+
+// Вызывающий уже держит блокировку, под которой лежит этот файл.
+export const HELD = Symbol('held');
+
+// Чтение файла шины, который обязан быть целым: письмо, ожидание. readJson для этого не годится,
+// он прячет ошибки чтения. Битый файл переименовывается в `.bad` с одной строкой журнала (путь, без текста):
+// он не мешает остальным и не разбирается заново на каждом чтении.
+// `lock` обязателен и говорит, под чем это делается:
+// - HELD: блокировка уже взята, файл не изменится, переименовываем сразу;
+// - имя блокировки (читатель без блокировки): файл мог измениться после чтения, например перенос
+//   положил на это место целое письмо. Поэтому берём блокировку без ожидания (порядок захвата не
+//   нарушить), читаем файл ещё раз и переименовываем, только если он по-прежнему битый.
+//   Блокировка занята - файл не трогаем и ничего не пишем: следующее чтение попробует снова.
+// Возвращает {ok: true, value} или {ok: false, why: 'gone' | 'error' | 'bad'}.
+export function readChecked(bus, file, valid, lock) {
+  if (lock !== HELD && typeof lock !== 'string') throw new TypeError('readChecked: lock must be HELD or a lock name');
+  const rel = relative(bus.dir, file);
+  const first = readOnce(bus, file, rel, valid);
+  if (first.why !== 'bad') return first;
+  if (lock === HELD) {
+    quarantine(bus, file, rel, first.reason);
+    return { ok: false, why: 'bad' };
+  }
+  return quarantineLocked(bus, file, rel, valid, lock);
+}
+
+function quarantineLocked(bus, file, rel, valid, lock) {
+  const bad = { ok: false, why: 'bad' };
+  let release;
+  try {
+    release = tryLock(bus, lock);
+  } catch (e) {
+    // Нет flock или не открыть файл блокировки: читатель не должен падать, файл остаётся как есть.
+    journal(bus, { ev: 'lock-failed', path: rel, error: String(e?.message ?? e) });
+    return bad;
+  }
+  if (!release) return bad;
+  try {
+    const again = readOnce(bus, file, rel, valid);
+    if (again.why !== 'bad') return again; // стал целым, пропал или нечитаем: решает обычное правило
+    quarantine(bus, file, rel, again.reason);
+    return bad;
+  } finally {
+    release();
+  }
 }
 
 // Старый `.bad` с тем же именем не затираем: в нём может быть другой испорченный файл.

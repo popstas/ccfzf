@@ -1,10 +1,10 @@
 // Сроки ответа: отправитель ждёт ответа на письмо до срока. Запись - файл expect/<id письма>.json.
 // Все изменения идут под блокировкой `expect` (последней в порядке захвата). Читает dueExpects
 // без блокировки: запись пишется атомарно, поэтому он видит либо старую, либо новую.
-import { readdirSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  checkId, writeJson, withLock, readChecked,
+  checkId, writeJson, withLock, readChecked, listDir, HELD,
 } from './store.mjs';
 
 const dirOf = (bus) => join(bus.dir, 'expect');
@@ -20,24 +20,40 @@ function isExpect(v, msgId) {
     && v.waiting.every((w) => isObject(w) && Array.isArray(w.ids) && w.ids.every((i) => typeof i === 'string'));
 }
 
-function readExpect(bus, msgId) {
-  const r = readChecked(bus, fileOf(bus, msgId), (v) => isExpect(v, msgId));
-  return r.ok ? r.value : null;
+// lock: HELD (блокировка expect уже взята) или 'expect' (читатель без блокировки).
+function readExpect(bus, msgId, lock) {
+  return readChecked(bus, fileOf(bus, msgId), (v) => isExpect(v, msgId), lock);
 }
 
-// Все целые записи. Файлы вида `<id>.json` - остальное (.tmp, .bad, чужое) не запись.
-function listExpects(bus) {
-  let names;
-  try { names = readdirSync(dirOf(bus)); } catch { return []; }
+// Все файлы `<id>.json` каталога с результатом чтения каждого (остальное: .tmp, .bad, чужое - не запись).
+// Нельзя перечислить каталог: меняющий состояние (HELD) получает исключение, читатель - пусто и строку в журнале.
+function scan(bus, lock) {
   const out = [];
-  for (const name of names) {
+  for (const name of listDir(bus, dirOf(bus), { strict: lock === HELD })) {
     if (!name.endsWith('.json')) continue;
     let msgId;
     try { msgId = checkId(name.slice(0, -5)); } catch { continue; }
-    const e = readExpect(bus, msgId);
-    if (e) out.push(e);
+    out.push({ msgId, r: readExpect(bus, msgId, lock) });
   }
   return out;
+}
+
+const listExpects = (bus, lock) => scan(bus, lock).filter(({ r }) => r.ok).map(({ r }) => r.value);
+
+// Ошибки чтения, после которых запись пропускаем: это про сам файл (права, ввод-вывод, не файл, петля),
+// и один такой файл не должен останавливать перенос и удаление остальных. Всё прочее (например,
+// нехватка дескрипторов) может пройти при повторе: остальное доделываем и сообщаем вызывающему.
+const SKIPPABLE = new Set(['EACCES', 'EPERM', 'EIO', 'EISDIR', 'ELOOP']);
+
+// Записи под блокировкой, по одной. Пропускаемые ошибки уже в журнале (readChecked); прочие
+// собираем и бросаем после обработки всех остальных.
+function eachOwned(bus, fn) {
+  let failed = null;
+  for (const { msgId, r } of scan(bus, HELD)) {
+    if (r.ok) fn(r.value);
+    else if (r.why === 'error' && !SKIPPABLE.has(r.code)) failed ??= `${msgId}: ${r.code}`;
+  }
+  if (failed) throw new Error(`expect read failed: ${failed}`);
 }
 
 // Один получатель - одна запись в waiting: снять ответ можно с каждого отдельно.
@@ -68,8 +84,9 @@ export async function replied(bus, letter) {
     author = checkId(letter.from.id);
   } catch { return false; }
   return withLock(bus, 'expect', () => {
-    const e = readExpect(bus, msgId);
-    if (!e) return false;
+    const r = readExpect(bus, msgId, HELD); // нечитаемую запись оставляем: ошибка уже в журнале
+    if (!r.ok) return false;
+    const e = r.value;
     const waiting = e.waiting.filter((w) => !w.ids.includes(author));
     if (waiting.length === e.waiting.length) return false;
     if (waiting.length === 0) rmSync(fileOf(bus, msgId), { force: true });
@@ -81,7 +98,7 @@ export async function replied(bus, letter) {
 // Наступившие сроки владельца, самый ранний первым. Без блокировки.
 export function dueExpects(bus, owner) {
   const now = bus.now();
-  return listExpects(bus)
+  return listExpects(bus, 'expect')
     .filter((e) => e.owner === owner && e.dueAt <= now)
     .sort((a, b) => (a.dueAt - b.dueAt) || (a.msgId < b.msgId ? -1 : 1));
 }
@@ -99,7 +116,7 @@ export async function moveExpect(bus, oldId, newId) {
   checkId(newId);
   if (oldId === newId) return;
   return withLock(bus, 'expect', () => {
-    for (const e of listExpects(bus)) {
+    eachOwned(bus, (e) => {
       const owned = e.owner === oldId;
       let touched = owned;
       const waiting = e.waiting.map((w) => {
@@ -108,7 +125,7 @@ export async function moveExpect(bus, oldId, newId) {
         return { ...w, ids: [...w.ids, newId] };
       });
       if (touched) writeJson(fileOf(bus, e.msgId), { ...e, owner: owned ? newId : e.owner, waiting });
-    }
+    });
   });
 }
 
@@ -117,6 +134,6 @@ export async function moveExpect(bus, oldId, newId) {
 export async function removeOwned(bus, owner) {
   checkId(owner);
   return withLock(bus, 'expect', () => {
-    for (const e of listExpects(bus)) if (e.owner === owner) rmSync(fileOf(bus, e.msgId), { force: true });
+    eachOwned(bus, (e) => { if (e.owner === owner) rmSync(fileOf(bus, e.msgId), { force: true }); });
   });
 }

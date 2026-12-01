@@ -8,7 +8,7 @@ import {
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import {
-  checkId, ensureDir, writeJson, journal, withLock, memberFile, mailDir, readChecked,
+  checkId, ensureDir, writeJson, journal, withLock, memberFile, mailDir, readChecked, listDir, present, HELD,
 } from './store.mjs';
 
 export const LIMITS = {
@@ -28,26 +28,60 @@ function parseName(name) {
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-// Форма письма. id обязан совпасть с именем файла: подмена имени не должна дать два письма с одним id.
+// Форма письма: одна на запись и на чтение, чтобы put не принял то, что читатель отвергнет.
+// id обязан совпасть с именем файла: подмена имени не должна дать два письма с одним id.
+// Обычное письмо: from с тремя строками (id, tool, name), без notice. Уведомление шины:
+// from === null только вместе с notice === true, и replyTo у него нет.
 function isLetter(v, id) {
   if (!isObject(v) || v.id !== id) return false;
   if (typeof v.to !== 'string' || typeof v.body !== 'string' || !Number.isFinite(v.ts)) return false;
-  if (v.from !== null && !(isObject(v.from) && typeof v.from.id === 'string' && typeof v.from.tool === 'string')) return false;
-  return v.replyTo === undefined || typeof v.replyTo === 'string';
+  if (v.replyTo !== undefined && typeof v.replyTo !== 'string') return false;
+  if (v.from === null) return v.notice === true && v.replyTo === undefined;
+  return isObject(v.from) && ['id', 'tool', 'name'].every((k) => typeof v.from[k] === 'string') && v.notice === undefined;
 }
 
-// Целые письма ящика по порядку: сначала число ts, затем id. Битые файлы (R15) уходят в .bad,
-// нечитаемые пропускаются, пропавшие по ходу чтения - тоже: это чьё-то ack или перенос.
-function listBox(bus, id) {
+// Что ляжет на диск: ts ставит ящик, пустой replyTo (null, undefined) опускается. Объект вызывающего не меняется.
+function storable(letter, ts) {
+  const { replyTo, ...rest } = letter;
+  return { ...rest, ts, ...(replyTo == null ? {} : { replyTo }) };
+}
+
+// Верхняя граница размера письма, которое не удалось прочитать: файл JSON не меньше UTF-8 текста.
+// null - файла уже нет, он не считается ни в чём. Не смогли узнать размер - берём предел одного письма.
+function sizeBound(file) {
+  try {
+    return statSync(file).size;
+  } catch (e) {
+    return e.code === 'ENOENT' ? null : LIMITS.body;
+  }
+}
+
+// Письма ящика по порядку: сначала число ts, затем id. Битые файлы (R15) уходят в .bad,
+// пропавшие по ходу чтения пропускаются: это чьё-то ack или перенос.
+// Нечитаемое письмо (права, ввод-вывод) остаётся в списке с letter === null и верхней границей
+// размера: оно занимает место, id и номер ts, а выдавать его нечем. Иначе повтор создал бы дубль,
+// а новые письма получили бы ts меньше него.
+// lock: HELD (под блокировкой ящика; нельзя перечислить - исключение) или имя блокировки читателя
+// без блокировки (нельзя перечислить - строка в журнале и пусто).
+function listBox(bus, id, lock) {
   const dir = mailDir(bus, id);
-  let names;
-  try { names = readdirSync(dir); } catch { return []; }
   const out = [];
-  for (const name of names) {
+  for (const name of listDir(bus, dir, { strict: lock === HELD })) {
     const parsed = parseName(name);
     if (!parsed) continue;
-    const r = readChecked(bus, join(dir, name), (v) => isLetter(v, parsed.id));
-    if (r.ok) out.push({ ts: parsed.ts, id: parsed.id, name, file: join(dir, name), letter: r.value });
+    const file = join(dir, name);
+    const entry = { ts: parsed.ts, id: parsed.id, name, file, letter: null, bound: 0 };
+    const r = readChecked(bus, file, (v) => isLetter(v, parsed.id), lock);
+    if (r.ok) {
+      entry.letter = r.value;
+    } else if (r.why === 'error') {
+      const bound = sizeBound(file);
+      if (bound === null) continue;
+      entry.bound = bound;
+    } else {
+      continue;
+    }
+    out.push(entry);
   }
   return out.sort((a, b) => (a.ts - b.ts) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
@@ -56,32 +90,37 @@ function listBox(bus, id) {
 const clampLimit = (limit) => (Number.isFinite(limit) ? Math.max(0, Math.min(Math.floor(limit), LIMITS.batch)) : LIMITS.batch);
 
 const bytesOf = (letter) => Buffer.byteLength(letter.body, 'utf8');
+const usedBy = (e) => (e.letter ? bytesOf(e.letter) : e.bound);
 
 function putLocked(bus, letter) {
   // Записи получателя нет: ящик без записи никто не вычистит. Каталог не создаём.
-  if (!existsSync(memberFile(bus, letter.to))) return { ok: false, reason: 'not found' };
-  const box = listBox(bus, letter.to);
+  if (!present(memberFile(bus, letter.to))) return { ok: false, reason: 'not found' };
+  const box = listBox(bus, letter.to, HELD);
   // Повтор того же письма (другой ts не важен) второго файла не создаёт и лимитами не отклоняется.
   if (box.some((e) => e.id === letter.id)) return { ok: true };
-  const used = box.reduce((sum, e) => sum + bytesOf(e.letter), 0);
+  const used = box.reduce((sum, e) => sum + usedBy(e), 0);
   if (box.length >= LIMITS.count || used + bytesOf(letter) > LIMITS.bytes) return { ok: false, reason: 'mailbox full' };
   // Время ставит ящик: часы могли уйти назад, а порядок письма не должен.
   const ts = Math.max(bus.now(), (box.at(-1)?.ts ?? -1) + 1);
-  writeJson(join(mailDir(bus, letter.to), `${ts}-${letter.id}.json`), { ...letter, ts });
+  const stored = storable(letter, ts);
+  if (!isLetter(stored, stored.id)) throw new Error('bad letter'); // страховка: проверка до блокировки уже прошла
+  writeJson(join(mailDir(bus, letter.to), `${ts}-${letter.id}.json`), stored);
   return { ok: true };
 }
 
 export async function put(bus, letter) {
   checkId(letter?.id);
   checkId(letter.to);
-  if (typeof letter.body !== 'string') throw new Error('bad letter');
+  // Проверяем ровно то, что будет записано (кроме ts), до блокировки и до любых следов на диске:
+  // письмо, которое читатель отвергнет, отправитель не должен считать сохранённым.
+  if (!isLetter(storable(letter, 0), letter.id)) throw new Error('bad letter');
   return withLock(bus, `box-${letter.to}`, () => putLocked(bus, letter));
 }
 
 // Без блокировки: письмо может исчезнуть во время чтения, тогда его просто нет в ответе.
 export function peek(bus, id, limit = LIMITS.batch) {
   checkId(id);
-  const all = listBox(bus, id);
+  const all = listBox(bus, id, `box-${id}`).filter((e) => e.letter);
   const letters = all.slice(0, clampLimit(limit)).map((e) => e.letter);
   return { letters, remaining: all.length - letters.length };
 }
@@ -91,7 +130,7 @@ export function peek(bus, id, limit = LIMITS.batch) {
 export async function take(bus, id, limit = LIMITS.batch) {
   checkId(id);
   return withLock(bus, `box-${id}`, () => {
-    const all = listBox(bus, id);
+    const all = listBox(bus, id, HELD).filter((e) => e.letter);
     const letters = [];
     for (const e of all.slice(0, clampLimit(limit))) {
       try {
@@ -116,10 +155,8 @@ export async function ack(bus, id, msgIds) {
   const want = new Set(msgIds.map((m) => checkId(m)));
   return withLock(bus, `box-${id}`, () => {
     const dir = mailDir(bus, id);
-    let names;
-    try { names = readdirSync(dir); } catch { return []; }
     const deleted = new Set();
-    for (const name of names) {
+    for (const name of listDir(bus, dir, { strict: true })) {
       const parsed = parseName(name);
       if (!parsed || !want.has(parsed.id)) continue;
       try {
@@ -162,7 +199,7 @@ function moveLetter(bus, src, dst, name, known) {
   if (other !== undefined) {
     // То же письмо уже лежит в новом ящике, возможно с другим ts: оставляем копию нового ящика.
     // Но только целую: битая уйдёт в .bad, и тогда переносим свою, чтобы письмо не пропало.
-    const copy = readChecked(bus, join(dst, other), (v) => isLetter(v, p.id));
+    const copy = readChecked(bus, join(dst, other), (v) => isLetter(v, p.id), HELD);
     if (copy.ok) { unlinkSync(from); return; }
     // Прочитать копию нельзя (права, ввод-вывод): не знаем, целая ли она, источник не трогаем.
     if (copy.why === 'error') throw new Error('mailbox copy unreadable');
@@ -201,8 +238,8 @@ function moveOther(src, dst, name) {
 function moveBoxLocked(bus, oldId, newId) {
   const src = mailDir(bus, oldId);
   const dst = mailDir(bus, newId);
-  if (!existsSync(src)) return;
-  if (!existsSync(dst)) {
+  if (!present(src)) return;
+  if (!present(dst)) {
     ensureDir(dirname(dst));
     renameSync(src, dst);
     return;

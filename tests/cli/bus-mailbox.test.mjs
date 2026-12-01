@@ -3,8 +3,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import net from 'node:net';
 import {
-  existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, chmodSync, linkSync, statSync, lstatSync,
+  existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, chmodSync, linkSync, statSync, lstatSync, rmSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +16,9 @@ import {
   expectReply, replied, dueExpects, dropExpects, moveExpect, removeOwned,
 } from '../../cli/lib/bus/expect.mjs';
 import { register, removeMember, prune } from '../../cli/lib/bus/members.mjs';
-import { writeJson, withLock } from '../../cli/lib/bus/store.mjs';
+import {
+  writeJson, withLock, readChecked, HELD,
+} from '../../cli/lib/bus/store.mjs';
 import { fakeBus, fakeProc } from './bus-fake.mjs';
 
 const LIB = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'lib', 'bus');
@@ -85,25 +88,35 @@ function child(code, { stdin = false } = {}) {
     for (const w of waiters.splice(0)) w();
   });
   const timer = setTimeout(() => p.kill('SIGKILL'), 30000);
+  let closed = false;
   const done = new Promise((resolve) => {
-    p.on('close', (status, signal) => { clearTimeout(timer); resolve({ status, signal, out }); });
+    p.on('close', (status, signal) => {
+      clearTimeout(timer);
+      closed = true;
+      resolve({ status, signal, out });
+      for (const w of waiters.splice(0)) w(); // разбудить тех, кто ждёт строку
+    });
   });
-  // Ждём, пока ребёнок напечатает n строк.
+  // Ждём, пока ребёнок напечатает n строк. Закрылся раньше - сразу ошибка: и выход, и убийство
+  // сигналом считаются (у убитого exitCode остаётся null).
   const line = async (n = 1) => {
     while (lines < n) {
-      await Promise.race([new Promise((r) => { waiters.push(r); }), done.then(() => {})]);
-      if (p.exitCode !== null && lines < n) throw new Error(`ребёнок вышел раньше строки ${n}: ${out}`);
+      if (closed) throw new Error(`ребёнок вышел раньше строки ${n}: ${out}`);
+      await new Promise((r) => { waiters.push(r); });
     }
   };
   return { p, done, line };
 }
 
+// Дети убиваются по точному pid и после проверки, и при её сбое; ждём их закрытия до выхода,
+// иначе каталог проверки удалился бы под живым процессом.
 async function withKids(fn) {
   const list = [];
   try {
-    return await fn((code, o) => { const k = child(code, o); list.push(k.p); return k; });
+    return await fn((code, o) => { const k = child(code, o); list.push(k); return k; });
   } finally {
-    for (const p of list) p.kill('SIGKILL');
+    for (const k of list) k.p.kill('SIGKILL');
+    await Promise.all(list.map((k) => k.done));
   }
 }
 
@@ -923,4 +936,353 @@ test('prune: просроченный участник уходит вместе
   assert.equal(existsSync(boxPath(bus, OLD)), false);
   assert.equal(existsSync(expectPath(bus, lid(2))), false);
   assert.equal(existsSync(expectPath(bus, lid(3))), true);
+});
+
+// ---------- раунд исправлений 1 ----------
+
+const readJournal = (bus) => journalLines(bus);
+const badNames = (bus, id) => files(bus, id).filter((n) => n.endsWith('.bad'));
+
+test('помощник процессов: убитый до вывода ребёнок даёт быструю ошибку, а withKids ждёт его конца', async () => {
+  let pid;
+  const t0 = Date.now();
+  await withKids(async (kids) => {
+    const k = kids('await new Promise((r) => setTimeout(r, 60000));');
+    pid = k.p.pid;
+    const wait = k.line(1);
+    wait.catch(() => {});
+    setTimeout(() => k.p.kill('SIGKILL'), 100);
+    await assert.rejects(wait, /вышел раньше/);
+  });
+  assert.ok(Date.now() - t0 < 5000, 'не должно зависать до таймаута помощника');
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'ребёнок не должен пережить withKids');
+});
+
+// I1: put пишет только то, что читатель примет
+
+test('put: письмо, которое отверг бы читатель, - bad letter, файл и каталог не создаются', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  const cases = [
+    { replyTo: 5 }, { replyTo: {} }, { from: undefined }, { from: 'я' },
+    { from: { id: SENDER.id, name: 'x' } }, // нет tool
+    { from: { id: SENDER.id, tool: 'fake' } }, // нет name
+    { from: { id: SENDER.id, tool: 'fake', name: 5 } },
+    { from: null }, // уведомление без notice
+    { from: null, notice: true, replyTo: lid(9) }, // у уведомления нет replyTo
+    { notice: true }, // обычное письмо с notice
+    { notice: false },
+    { body: 5 }, { to: 5 },
+  ];
+  for (const over of cases) {
+    await assert.rejects(put(bus, letter(lid(1), OLD, over)), /bad letter|bad id/, JSON.stringify(over));
+  }
+  assert.equal(existsSync(join(bus.dir, 'mail')), false, 'ни файла, ни каталога');
+  assert.deepEqual(peek(bus, OLD), { letters: [], remaining: 0 });
+  assert.deepEqual(journalLines(bus), []);
+});
+
+test('put: replyTo null и undefined опускаются, письмо читается и не двоится при повторе', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  const mine = Object.freeze(letter(lid(1), OLD, { replyTo: null }));
+  assert.deepEqual(await put(bus, mine), { ok: true });
+  assert.deepEqual(await put(bus, letter(lid(2), OLD, { replyTo: undefined })), { ok: true });
+  assert.deepEqual(await put(bus, letter(lid(3), OLD, { replyTo: lid(7) })), { ok: true });
+  assert.equal(mine.replyTo, null, 'письмо вызывающего не изменено');
+  const got = peek(bus, OLD).letters;
+  assert.deepEqual(got.map((l) => l.id), [lid(1), lid(2), lid(3)]);
+  assert.equal('replyTo' in got[0], false);
+  assert.equal('replyTo' in got[1], false);
+  assert.equal(got[2].replyTo, lid(7));
+  assert.deepEqual(await put(bus, letter(lid(1), OLD, { replyTo: null })), { ok: true });
+  assert.equal(files(bus, OLD).length, 3);
+  assert.deepEqual(badNames(bus, OLD), []);
+  // уведомление
+  assert.deepEqual(await put(bus, { ...letter(lid(4), OLD), from: null, notice: true }), { ok: true });
+  assert.equal(peek(bus, OLD).letters.at(-1).notice, true);
+  assert.equal(readJournal(bus).length, 0);
+});
+
+// I2: ошибки чтения не считаются отсутствием данных
+
+test('нечитаемое письмо учитывается: тот же id не двоится, байты в пределе, ts не уходит назад', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  bus.now = () => T0;
+  for (let i = 0; i < 16; i += 1) await put(bus, letter(lid(i), OLD, { body: 'x'.repeat(65536) }));
+  const victim = boxPath(bus, OLD, files(bus, OLD)[7]);
+  try {
+    chmodSync(victim, 0o000);
+    assert.deepEqual(await put(bus, letter(lid(7), OLD, { body: 'x' })), { ok: true }, 'тот же id: дубль не создаётся');
+    assert.equal(files(bus, OLD).length, 16);
+    assert.deepEqual(await put(bus, letter(lid(50), OLD, { body: 'x' })), { ok: false, reason: 'mailbox full' }, 'нечитаемое письмо входит в байты');
+  } finally {
+    chmodSync(victim, 0o600);
+  }
+  // порядок: нечитаемое письмо с самым большим ts тоже задаёт нижнюю границу
+  const { bus: b2 } = setup(t);
+  addMember(b2, OLD);
+  b2.now = () => T0;
+  for (let i = 1; i <= 3; i += 1) await put(b2, letter(lid(i), OLD));
+  const last = boxPath(b2, OLD, files(b2, OLD)[2]);
+  try {
+    chmodSync(last, 0o000);
+    b2.now = () => T0 - 100_000;
+    assert.deepEqual(await put(b2, letter(lid(9), OLD)), { ok: true });
+  } finally {
+    chmodSync(last, 0o600);
+  }
+  assert.deepEqual(files(b2, OLD).map((n) => Number(n.split('-')[0])), [T0, T0 + 1, T0 + 2, T0 + 3]);
+  assert.deepEqual(peek(b2, OLD).letters.map((l) => l.id), [lid(1), lid(2), lid(3), lid(9)]);
+});
+
+test('ящик, который нельзя перечислить: peek журналирует, take, ack и put - ошибка, ничего не создано', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  await put(bus, letter(lid(1), OLD));
+  const dir = boxPath(bus, OLD);
+  try {
+    chmodSync(dir, 0o000);
+    assert.deepEqual(peek(bus, OLD), { letters: [], remaining: 0 });
+    const failed = journalLines(bus).filter((l) => l.ev === 'read-failed');
+    assert.equal(failed.length, 1);
+    assert.equal(failed[0].path, join('mail', OLD));
+    await assert.rejects(take(bus, OLD), /EACCES/);
+    await assert.rejects(ack(bus, OLD, [lid(1)]), /EACCES/);
+    await assert.rejects(put(bus, letter(lid(1), OLD)), /EACCES/);
+    await assert.rejects(put(bus, letter(lid(2), OLD)), /EACCES/);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.equal(files(bus, OLD).length, 1, 'дубликата нет');
+  assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1)]);
+});
+
+test('expect/ не перечислить: clear и removeMember не завершаются, повтор после возврата прав доводит до конца', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  await put(bus, letter(lid(1), OLD));
+  await expectReply(bus, {
+    msgId: lid(2), owner: OLD, recipients: [THIRD], minutes: 10,
+  });
+  const dir = join(bus.dir, 'expect');
+  try {
+    chmodSync(dir, 0o000);
+    await assert.rejects(reg(bus, { id: NEW, proc, reason: 'clear' }), /EACCES/);
+    assert.equal('movedTo' in JSON.parse(readFileSync(memberPath(bus, OLD), 'utf8')), false, 'movedTo не записан');
+    assert.deepEqual(dueExpects({ ...bus, now: () => T0 + DAY }, OLD), []);
+    assert.equal(journalLines(bus).filter((l) => l.ev === 'read-failed' && l.path === 'expect').length, 1);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.equal(readExp(bus, lid(2)).owner, OLD);
+  await reg(bus, { id: NEW, proc, reason: 'clear' });
+  assert.equal(readExp(bus, lid(2)).owner, NEW);
+  assert.equal(JSON.parse(readFileSync(memberPath(bus, OLD), 'utf8')).movedTo, NEW);
+  assert.equal(files(bus, NEW).length, 1);
+
+  // удаление
+  try {
+    chmodSync(dir, 0o000);
+    await assert.rejects(removeMember(bus, NEW), /EACCES/);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.equal(existsSync(memberPath(bus, NEW)), true, 'запись осталась для повтора');
+  assert.equal(existsSync(expectPath(bus, lid(2))), true);
+  await removeMember(bus, NEW);
+  assert.equal(existsSync(memberPath(bus, NEW)), false);
+  assert.equal(existsSync(expectPath(bus, lid(2))), false);
+});
+
+test('moveExpect и removeOwned: одну нечитаемую запись (EACCES) пропускают с журналом, replied её не трогает', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  for (const [id, owner, rec2] of [[1, OLD, [THIRD]], [2, OLD, [THIRD]], [3, THIRD, [OLD]]]) {
+    await expectReply(bus, {
+      msgId: lid(id), owner, recipients: rec2, minutes: 10,
+    });
+  }
+  const stuck = expectPath(bus, lid(2));
+  try {
+    chmodSync(stuck, 0o000);
+    await moveExpect(bus, OLD, NEW);
+    assert.equal(readExp(bus, lid(1)).owner, NEW);
+    assert.deepEqual(readExp(bus, lid(3)).waiting, [{ ids: [OLD, NEW] }]);
+    assert.equal(journalLines(bus).filter((l) => l.ev === 'read-failed' && l.path === join('expect', `${lid(2)}.json`)).length, 1);
+    await removeOwned(bus, NEW);
+    assert.equal(existsSync(expectPath(bus, lid(1))), false);
+    assert.equal(existsSync(stuck), true);
+    await replied(bus, letter(lid(20), THIRD, { from: { ...SENDER, id: THIRD }, replyTo: lid(2) }));
+    assert.equal(existsSync(stuck), true, 'нечитаемое ожидание replied оставляет');
+  } finally {
+    chmodSync(stuck, 0o600);
+  }
+  assert.equal(readExp(bus, lid(2)).owner, OLD);
+  assert.equal(readExp(bus, lid(2)).waiting.length, 1);
+});
+
+test('moveExpect и removeOwned: прочая ошибка чтения (ENXIO) - остальные обработаны, затем ошибка для повтора', async (t) => {
+  const { bus } = setup(t);
+  await expectReply(bus, {
+    msgId: lid(1), owner: OLD, recipients: [THIRD], minutes: 10,
+  });
+  await expectReply(bus, {
+    msgId: lid(3), owner: OLD, recipients: [THIRD], minutes: 10,
+  });
+  const sock = expectPath(bus, lid(2));
+  const server = net.createServer();
+  await new Promise((resolve) => { server.listen(sock, resolve); });
+  try {
+    await assert.rejects(moveExpect(bus, OLD, NEW), /ENXIO/);
+    assert.equal(readExp(bus, lid(1)).owner, NEW, 'остальные уже обработаны');
+    assert.equal(readExp(bus, lid(3)).owner, NEW);
+    await assert.rejects(removeOwned(bus, NEW), /ENXIO/);
+    assert.equal(existsSync(expectPath(bus, lid(1))), false);
+    assert.equal(existsSync(expectPath(bus, lid(3))), false);
+  } finally {
+    await new Promise((resolve) => { server.close(resolve); });
+  }
+});
+
+test('replied из нескольких процессов одновременно: сняты все получатели, запись удалена', async (t) => {
+  const { bus } = setup(t);
+  const people = [0, 1, 2, 3, 4, 5].map((i) => `person-${i}-0000`);
+  const msgs = Array.from({ length: 12 }, (_, i) => lid(i + 1));
+  for (const msgId of msgs) {
+    await expectReply(bus, {
+      msgId, owner: OLD, recipients: people, minutes: 10,
+    });
+  }
+  const results = await withKids(async (kids) => {
+    const ks = people.map((id) => kids(`
+      import { replied } from ${JSON.stringify(join(LIB, 'expect.mjs'))};
+      const bus = { dir: ${JSON.stringify(bus.dir)}, now: Date.now };
+      process.stdin.once('data', async () => {
+        for (const m of ${JSON.stringify(msgs)}) {
+          await replied(bus, { id: 'r-' + m, from: { id: ${JSON.stringify(id)}, tool: 'fake', name: 'x' }, to: ${JSON.stringify(OLD)}, ts: 1, replyTo: m, body: 'x' });
+        }
+        console.log('done');
+        process.stdin.destroy();
+      });
+      console.log('ready');`, { stdin: true }));
+    for (const k of ks) await k.line(1);
+    for (const k of ks) k.p.stdin.write('go\n');
+    return Promise.all(ks.map((k) => k.done));
+  });
+  for (const r of results) assert.equal(r.status, 0);
+  const left = msgs.filter((m) => existsSync(expectPath(bus, m)));
+  assert.deepEqual(left, [], 'потерянное обновление оставило получателя в waiting');
+});
+
+// I3: карантин только под блокировкой файла и после повторного чтения
+
+test('peek не переименовывает битый файл, пока ящик занят; свободен - карантин и одна строка журнала', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 1, lid(1));
+  writeRaw(bus, OLD, `2-${lid(2)}.json`, '{обрыв');
+  await withKids(async (kids) => {
+    const holder = await holdLock(kids, bus.dir, `box-${OLD}`);
+    for (let i = 0; i < 3; i += 1) assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1)]);
+    assert.deepEqual(badNames(bus, OLD), []);
+    assert.equal(existsSync(boxPath(bus, OLD, `2-${lid(2)}.json`)), true);
+    assert.deepEqual(journalLines(bus), [], 'занята блокировка: ни переименования, ни журнала');
+    holder.p.kill('SIGKILL');
+    await holder.done;
+  });
+  peek(bus, OLD);
+  peek(bus, OLD);
+  assert.deepEqual(badNames(bus, OLD), [`2-${lid(2)}.json.bad`]);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'bad-file').length, 1);
+});
+
+test('dueExpects не переименовывает битую запись, пока занята блокировка expect', async (t) => {
+  const { bus } = setup(t);
+  mkdirSync(join(bus.dir, 'expect'), { recursive: true });
+  writeFileSync(expectPath(bus, lid(1)), '{обрыв');
+  await withKids(async (kids) => {
+    const holder = await holdLock(kids, bus.dir, 'expect');
+    assert.deepEqual(dueExpects(bus, OLD), []);
+    assert.equal(existsSync(expectPath(bus, lid(1))), true);
+    assert.deepEqual(journalLines(bus), []);
+    holder.p.kill('SIGKILL');
+    await holder.done;
+  });
+  dueExpects(bus, OLD);
+  assert.equal(existsSync(expectPath(bus, lid(1))), false);
+  assert.equal(readdirSync(join(bus.dir, 'expect')).filter((n) => n.endsWith('.bad')).length, 1);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'bad-file').length, 1);
+});
+
+test('readChecked: файл, подменённый целым до взятия блокировки, не переименовывается; исчезнувший - тихо', (t) => {
+  const { bus } = setup(t);
+  const file = boxPath(bus, OLD, `5-${lid(1)}.json`);
+  mkdirSync(boxPath(bus, OLD), { recursive: true });
+  const good = { ...letter(lid(1), OLD), ts: 5 };
+  const shape = (v) => v.id === lid(1) && v.body === 'текст';
+  // 1. между первым чтением и блокировкой файл заменили целым письмом
+  writeFileSync(file, JSON.stringify({ id: 'не то' }));
+  let calls = 0;
+  const r = readChecked(bus, file, (v) => {
+    calls += 1;
+    if (calls === 1) { writeJson(file, good); return false; }
+    return shape(v);
+  }, `box-${OLD}`);
+  assert.equal(r.ok, true);
+  assert.equal(r.value.id, lid(1));
+  assert.equal(existsSync(file), true);
+  assert.deepEqual(badNames(bus, OLD), []);
+  assert.deepEqual(journalLines(bus), []);
+  // 2. файл исчез
+  writeFileSync(file, JSON.stringify({ id: 'не то' }));
+  const gone = readChecked(bus, file, () => { rmSync(file); return false; }, `box-${OLD}`);
+  assert.deepEqual(gone, { ok: false, why: 'gone' });
+  assert.deepEqual(journalLines(bus), []);
+  // 3. всё ещё битый - переименован, одна строка
+  writeFileSync(file, JSON.stringify({ id: 'не то' }));
+  assert.equal(readChecked(bus, file, shape, `box-${OLD}`).ok, false);
+  assert.deepEqual(badNames(bus, OLD), [`5-${lid(1)}.json.bad`]);
+  assert.equal(journalLines(bus).length, 1);
+  // 4. вызывающий уже держит блокировку: переименует сразу
+  writeFileSync(file, '{');
+  assert.equal(readChecked(bus, file, shape, HELD).ok, false);
+  assert.equal(badNames(bus, OLD).length, 2);
+  // 5. способ блокировки обязателен
+  assert.throws(() => readChecked(bus, file, shape), /lock/);
+});
+
+test('сбой tryLock (нет flock): peek и dueExpects не падают, одна строка журнала, файл на месте', (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 1, lid(1));
+  writeRaw(bus, OLD, `2-${lid(2)}.json`, '{обрыв');
+  mkdirSync(join(bus.dir, 'expect'), { recursive: true });
+  writeFileSync(expectPath(bus, lid(3)), '{обрыв');
+  const saved = process.env.PATH;
+  try {
+    process.env.PATH = '/nonexistent-dir';
+    assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1)]);
+    assert.equal(journalLines(bus).filter((l) => l.ev === 'lock-failed').length, 1);
+    assert.deepEqual(dueExpects(bus, OLD), []);
+    assert.equal(journalLines(bus).filter((l) => l.ev === 'lock-failed').length, 2);
+  } finally {
+    process.env.PATH = saved;
+  }
+  assert.equal(existsSync(boxPath(bus, OLD, `2-${lid(2)}.json`)), true);
+  assert.equal(existsSync(expectPath(bus, lid(3))), true);
+  assert.equal(journalLines(bus).some((l) => l.ev === 'bad-file'), false);
+});
+
+test('moveBox: битый файл в старом ящике переезжает вместе с остальными, целое письмо после него не остаётся', async (t) => {
+  const { bus } = setup(t);
+  writeRaw(bus, OLD, `5-${lid(1)}.json`, '{обрыв');
+  writeLetter(bus, OLD, 6, lid(2));
+  writeLetter(bus, NEW, 1, lid(3));
+  await moveBox(bus, OLD, NEW);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.deepEqual(peek(bus, NEW).letters.map((l) => l.id), [lid(3), lid(2)]);
+  assert.deepEqual(badNames(bus, NEW), [`5-${lid(1)}.json.bad`]);
 });
