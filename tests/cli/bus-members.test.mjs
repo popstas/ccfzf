@@ -1,0 +1,589 @@
+// Участники шины: регистрация, смена id, адрес, имя, очистка.
+// Тесты работают только во временных каталогах и с подставными процессами.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import {
+  register, servedBy, getMember, listMembers, isAlive, resolveMember, removeMember, prune,
+} from '../../cli/lib/bus/members.mjs';
+import { fakeBus, fakeProc } from './bus-fake.mjs';
+
+const DAY = 24 * 3600 * 1000;
+const T0 = 1_700_000_000_000;
+const OLD = 'aaaaaa01-0000';
+const NEW = 'bbbbbb02-0000';
+const THIRD = 'cccccc03-0000';
+
+// Шина с одним живым процессом pid 10 (его обслуживает «сессия» fake).
+function setup(t, opts) {
+  const f = fakeBus(opts);
+  t.after(f.cleanup);
+  const proc = fakeProc(10);
+  f.procs.set(10, proc);
+  return { ...f, proc };
+}
+
+const reg = (bus, o) => register(bus, { tool: 'fake', cwd: '/w', reason: 'startup', ...o });
+const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
+const readRec = (bus, id) => JSON.parse(readFileSync(memberPath(bus, id), 'utf8'));
+const mailPath = (bus, id, f = '') => join(bus.dir, 'mail', id, f);
+const putMail = (bus, id, name, text = 'x') => {
+  mkdirSync(mailPath(bus, id), { recursive: true });
+  writeFileSync(mailPath(bus, id, name), text);
+};
+const journalLines = (bus) => {
+  try { return readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
+};
+const snapshot = (bus) => Object.fromEntries(readdirSync(join(bus.dir, 'members')).map((f) => [f, readFileSync(join(bus.dir, 'members', f), 'utf8')]));
+// Запись участника напрямую, без register: для состояний, которые register сам не создаёт.
+const put = (bus, rec) => {
+  mkdirSync(join(bus.dir, 'members'), { recursive: true });
+  writeFileSync(memberPath(bus, rec.id), JSON.stringify(rec));
+};
+const rec = (id, over = {}) => ({
+  id, tool: 'fake', name: id, cwd: '/w', pid: null, pidStarted: null, boot: null, joinedAt: T0, updatedAt: T0, registeredAt: T0, ...over,
+});
+
+test('clear и compact с новым неизвестным id: ящик переходит, старый адрес ведёт на новый', async (t) => {
+  for (const reason of ['clear', 'compact']) {
+    const { bus, proc } = setup(t);
+    await reg(bus, { id: OLD, proc, name: 'w' });
+    putMail(bus, OLD, '1-m1.json', 'письмо');
+    const r = await reg(bus, { id: NEW, proc, reason, name: 'w' });
+    assert.equal(r.ignored, false);
+    assert.deepEqual(r.notified, []);
+    assert.equal(r.member.id, NEW);
+    assert.equal(readFileSync(mailPath(bus, NEW, '1-m1.json'), 'utf8'), 'письмо');
+    assert.equal(existsSync(mailPath(bus, OLD)), false);
+    const old = readRec(bus, OLD);
+    assert.equal(old.movedTo, NEW);
+    assert.equal(old.pid, null);
+    assert.equal(readRec(bus, NEW).pid, 10);
+    assert.equal(resolveMember(bus, OLD).member.id, NEW);
+    assert.equal(servedBy(bus, 'fake', proc).id, NEW);
+  }
+});
+
+test('перенос в уже существующий ящик ничего не теряет и не перезаписывает', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  putMail(bus, OLD, '1-a.json', 'старое a');
+  putMail(bus, OLD, '2-b.json', 'старое b');
+  putMail(bus, NEW, '1-a.json', 'новое a');
+  await reg(bus, { id: NEW, proc, reason: 'clear' });
+  assert.equal(readFileSync(mailPath(bus, NEW, '1-a.json'), 'utf8'), 'новое a');
+  assert.equal(readFileSync(mailPath(bus, NEW, '2-b.json'), 'utf8'), 'старое b');
+  // Письмо с занятым именем осталось на месте, а не пропало.
+  assert.equal(readFileSync(mailPath(bus, OLD, '1-a.json'), 'utf8'), 'старое a');
+  assert.equal(existsSync(mailPath(bus, OLD, '2-b.json')), false);
+});
+
+test('resume другого разговора и unknown: ничего не переходит, у старого pid === null', async (t) => {
+  for (const reason of ['resume', 'unknown', 'startup']) {
+    const { bus, proc } = setup(t);
+    await reg(bus, { id: OLD, proc });
+    putMail(bus, OLD, '1-m1.json');
+    await reg(bus, { id: NEW, proc, reason });
+    assert.equal(existsSync(mailPath(bus, OLD, '1-m1.json')), true, reason);
+    assert.equal(existsSync(mailPath(bus, NEW)), false, reason);
+    const old = readRec(bus, OLD);
+    assert.equal(old.pid, null, reason);
+    assert.equal('movedTo' in old, false, reason);
+    assert.equal(readRec(bus, NEW).pid, 10, reason);
+    assert.equal(resolveMember(bus, OLD).member.id, OLD, reason);
+  }
+});
+
+test('registeredAt === at при регистрации, кроме compact с тем же id; prune и правка имени его не меняют', async (t) => {
+  const { bus, proc } = setup(t);
+  const r1 = await reg(bus, { id: OLD, proc, at: 111 });
+  assert.equal(r1.member.registeredAt, 111);
+  assert.equal(r1.member.joinedAt, 111);
+  const r2 = await reg(bus, { id: OLD, proc, reason: 'resume', at: 222 });
+  assert.equal(r2.member.registeredAt, 222);
+  assert.equal(r2.member.joinedAt, 111);
+  // compact с новым id - обычная регистрация этого id.
+  const r3 = await reg(bus, { id: NEW, proc, reason: 'compact', at: 333 });
+  assert.equal(r3.member.registeredAt, 333);
+  // правка имени (compact с тем же id) и prune поле не трогают
+  const r4 = await reg(bus, { id: NEW, proc, reason: 'compact', at: 444, name: 'другое' });
+  assert.equal(r4.member.name, 'другое');
+  assert.equal(r4.member.registeredAt, 333);
+  bus.now = () => T0 + 100;
+  await prune(bus);
+  assert.equal(readRec(bus, NEW).registeredAt, 333);
+  assert.equal(readRec(bus, OLD).registeredAt, 222);
+});
+
+test('compact с тем же id и его повтор: registeredAt прежний; поля не было - его нет и после compact', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc, at: 50 });
+  await reg(bus, { id: OLD, proc, reason: 'compact', at: 60 });
+  await reg(bus, { id: OLD, proc, reason: 'compact', at: 70 });
+  assert.equal(readRec(bus, OLD).registeredAt, 50);
+  // запись без registeredAt (старый формат)
+  const bare = rec(NEW, { pid: 10, pidStarted: proc.started, boot: proc.boot });
+  delete bare.registeredAt;
+  put(bus, bare);
+  const r = await reg(bus, { id: NEW, proc, reason: 'compact', at: 80 });
+  assert.equal('registeredAt' in r.member, false);
+  assert.equal('registeredAt' in readRec(bus, NEW), false);
+});
+
+test('запоздалый compact после clear, и через цепочку из двух movedTo: ignored true, записи участников не изменились, одна строка журнала', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  await reg(bus, { id: NEW, proc, reason: 'clear' });
+  putMail(bus, NEW, '1-m.json');
+  const before = snapshot(bus);
+  const r = await reg(bus, { id: OLD, proc, reason: 'compact', at: T0 + 5 });
+  assert.equal(r.ignored, true);
+  assert.equal(r.member.id, NEW);
+  assert.deepEqual(r.notified, []);
+  assert.deepEqual(snapshot(bus), before);
+  assert.equal(existsSync(mailPath(bus, NEW, '1-m.json')), true);
+  const lines = journalLines(bus).filter((l) => l.ev === 'compact-ignored');
+  assert.equal(lines.length, 1);
+  assert.equal(journalLines(bus).length, 1);
+  assert.equal(lines[0].id, OLD);
+
+  // вторая смена: OLD -> NEW -> THIRD; compact от OLD и от NEW игнорируется
+  await reg(bus, { id: THIRD, proc, reason: 'clear' });
+  const before2 = snapshot(bus);
+  for (const id of [OLD, NEW]) {
+    const r2 = await reg(bus, { id, proc, reason: 'compact' });
+    assert.equal(r2.ignored, true, id);
+    assert.equal(r2.member.id, THIRD, id);
+  }
+  assert.deepEqual(snapshot(bus), before2);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'compact-ignored').length, 3);
+});
+
+test('compact от старого id, если цепочка ведёт к другому или закрытому процессу: ignored false, прежнее правило', async (t) => {
+  // другой процесс: старый id возобновил другой процесс 11
+  {
+    const { bus, proc, procs } = setup(t);
+    await reg(bus, { id: OLD, proc });
+    await reg(bus, { id: NEW, proc, reason: 'clear' });
+    const other = fakeProc(11);
+    procs.set(11, other);
+    const r = await reg(bus, { id: OLD, proc: other, reason: 'compact' });
+    assert.equal(r.ignored, false);
+    assert.equal(r.member.id, OLD);
+    assert.equal('movedTo' in readRec(bus, OLD), false);
+    assert.equal(readRec(bus, OLD).pid, 11);
+    assert.equal(readRec(bus, NEW).pid, 10);
+  }
+  // закрытый процесс: тот, что обслуживал NEW, завершился
+  {
+    const { bus, proc, procs } = setup(t);
+    await reg(bus, { id: OLD, proc });
+    await reg(bus, { id: NEW, proc, reason: 'clear' });
+    procs.delete(10);
+    const fresh = fakeProc(12);
+    procs.set(12, fresh);
+    const r = await reg(bus, { id: OLD, proc: fresh, reason: 'compact' });
+    assert.equal(r.ignored, false);
+    assert.equal(readRec(bus, OLD).pid, 12);
+    assert.equal('movedTo' in readRec(bus, OLD), false);
+    assert.equal(journalLines(bus).some((l) => l.ev === 'compact-ignored'), false);
+  }
+});
+
+test('после запоздалого compact resume старого id снимает movedTo и возвращает ему адрес', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  await reg(bus, { id: NEW, proc, reason: 'clear' });
+  putMail(bus, NEW, '1-m.json');
+  assert.equal((await reg(bus, { id: OLD, proc, reason: 'compact' })).ignored, true);
+  const r = await reg(bus, { id: OLD, proc, reason: 'resume' });
+  assert.equal(r.ignored, false);
+  assert.equal('movedTo' in readRec(bus, OLD), false);
+  assert.equal(readRec(bus, OLD).pid, 10);
+  assert.equal(readRec(bus, NEW).pid, null);
+  assert.equal(resolveMember(bus, OLD).member.id, OLD);
+  // перешедшее остаётся у нового
+  assert.equal(existsSync(mailPath(bus, NEW, '1-m.json')), true);
+});
+
+test('до SessionStart с новым id адрес остаётся старым', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  putMail(bus, OLD, '1-m.json');
+  assert.equal(resolveMember(bus, OLD).member.id, OLD);
+  assert.equal(servedBy(bus, 'fake', proc).id, OLD);
+  assert.equal('movedTo' in readRec(bus, OLD), false);
+  assert.equal(existsSync(mailPath(bus, OLD, '1-m.json')), true);
+});
+
+test('возврат старого id через resume: movedTo снят, перешедшее остаётся у нового', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc, name: 'w' });
+  putMail(bus, OLD, '1-m.json');
+  await reg(bus, { id: NEW, proc, reason: 'clear', name: 'w' });
+  const r = await reg(bus, { id: OLD, proc, reason: 'resume', name: 'w' });
+  assert.equal(r.member.id, OLD);
+  assert.equal('movedTo' in readRec(bus, OLD), false);
+  assert.equal('deadSince' in readRec(bus, OLD), false);
+  assert.equal(readRec(bus, NEW).pid, null);
+  assert.equal(existsSync(mailPath(bus, NEW, '1-m.json')), true);
+  assert.equal(existsSync(mailPath(bus, OLD, '1-m.json')), false);
+  assert.equal(resolveMember(bus, OLD).member.id, OLD);
+  assert.equal(resolveMember(bus, NEW).member.id, NEW);
+});
+
+test('имя: живой важнее закрытого, два живых тёзки - ambiguous', async (t) => {
+  const { bus, proc, procs } = setup(t);
+  // закрытые тёзки: имя занимает только живой, поэтому оба могут носить его
+  put(bus, rec(OLD, { name: 'worker' }));
+  put(bus, rec(NEW, { name: 'worker' }));
+  const closed = resolveMember(bus, 'worker');
+  assert.equal(closed.error, 'ambiguous');
+  assert.deepEqual(closed.candidates.map((c) => c.id).sort(), [OLD, NEW]);
+  // живой побеждает закрытых
+  await reg(bus, { id: THIRD, proc, name: 'worker' });
+  assert.equal(readRec(bus, THIRD).name, 'worker');
+  assert.equal(resolveMember(bus, 'worker').member.id, THIRD);
+  // два живых с одним именем (запись создана мимо register)
+  const p2 = fakeProc(20);
+  procs.set(20, p2);
+  put(bus, rec('dddddd04-0000', { name: 'worker', pid: 20, pidStarted: p2.started, boot: p2.boot }));
+  const two = resolveMember(bus, 'worker');
+  assert.equal(two.error, 'ambiguous');
+  assert.deepEqual(two.candidates.map((c) => c.id).sort(), [THIRD, 'dddddd04-0000']);
+});
+
+test('имя живого занято: новый получает имя-2, при возврате занятого имени тоже', async (t) => {
+  const { bus, proc, procs } = setup(t);
+  const p2 = fakeProc(20);
+  const p3 = fakeProc(30);
+  procs.set(20, p2);
+  procs.set(30, p3);
+  await reg(bus, { id: OLD, proc, name: 'worker' });
+  const b = await reg(bus, { id: NEW, proc: p2, name: 'worker' });
+  assert.equal(b.member.name, 'worker-2');
+  const c = await reg(bus, { id: THIRD, proc: p3, name: 'worker' });
+  assert.equal(c.member.name, 'worker-3');
+  assert.equal(readRec(bus, THIRD).name, 'worker-3');
+
+  // возврат: закрытый участник возвращается, а его имя уже занято живым
+  const { bus: b2, proc: pa, procs: pr2 } = setup(t);
+  await reg(b2, { id: OLD, proc: pa, name: 'worker' });
+  pr2.delete(10); // OLD закрыт
+  const pb = fakeProc(21);
+  pr2.set(21, pb);
+  await reg(b2, { id: NEW, proc: pb, name: 'worker' }); // занимает освободившееся имя
+  assert.equal(readRec(b2, NEW).name, 'worker');
+  const pc = fakeProc(22);
+  pr2.set(22, pc);
+  const back = await reg(b2, { id: OLD, proc: pc, reason: 'resume' }); // имя не передано, берётся сохранённое
+  assert.equal(back.member.name, 'worker-2');
+});
+
+test('имя: свои записи процесса не занимают его; -N укладывается в 80 символов; без имени берётся сохранённое', async (t) => {
+  const { bus, proc, procs } = setup(t);
+  await reg(bus, { id: OLD, proc, name: 'worker' });
+  // clear: старая запись отдаёт процесс, имя остаётся прежним
+  const r = await reg(bus, { id: NEW, proc, reason: 'clear', name: 'worker' });
+  assert.equal(r.member.name, 'worker');
+  // без имени запись берёт сохранённое
+  const again = await reg(bus, { id: NEW, proc, reason: 'resume' });
+  assert.equal(again.member.name, 'worker');
+  // длинное имя: суффикс не выводит за 80
+  const long = 'x'.repeat(80);
+  const p2 = fakeProc(20);
+  procs.set(20, p2);
+  await reg(bus, { id: THIRD, proc: p2, name: long });
+  const p3 = fakeProc(21);
+  procs.set(21, p3);
+  const second = await reg(bus, { id: 'eeeeee05-0000', proc: p3, name: long });
+  assert.equal(second.member.name, `${'x'.repeat(78)}-2`);
+  assert.equal(second.member.name.length, 80);
+});
+
+test('имя по умолчанию: tool и первые 8 символов id', async (t) => {
+  const { bus, proc } = setup(t);
+  const r = await reg(bus, { id: OLD, proc });
+  assert.equal(r.member.name, 'fake-aaaaaa01');
+  const e = await reg(bus, { id: NEW, proc, name: ' \n\t ' });
+  assert.equal(e.member.name, 'fake-bbbbbb02');
+});
+
+test('liveName адаптера важнее сохранённого имени', async (t) => {
+  const { bus, proc } = setup(t, { liveName: (m) => (m.id === OLD ? 'Живое\nимя' : null) });
+  await reg(bus, { id: OLD, proc, name: 'saved' });
+  assert.equal(resolveMember(bus, 'Живое имя').member.id, OLD);
+  assert.equal(resolveMember(bus, 'saved').error, 'not found');
+  // чужое живое имя занято и для новых участников
+  const p2 = fakeProc(20);
+  bus.procOf = ((orig) => (pid) => (pid === 20 ? p2 : orig(pid)))(bus.procOf);
+  const r = await reg(bus, { id: NEW, proc: p2, name: 'Живое имя' });
+  assert.equal(r.member.name, 'Живое имя-2');
+});
+
+test('адрес: полный id, префикс от 6, префикс из 5 - not found, неоднозначный - candidates', async (t) => {
+  const { bus, proc, procs } = setup(t);
+  const p2 = fakeProc(20);
+  procs.set(20, p2);
+  await reg(bus, { id: 'abc123xx-1111', proc, name: 'one' });
+  await reg(bus, { id: 'abc123yy-2222', proc: p2, name: 'two' });
+  await reg(bus, { id: 'zzzzzz99-3333', proc: fakeProc(21), name: 'three' });
+  assert.equal(resolveMember(bus, 'abc123xx-1111').member.id, 'abc123xx-1111');
+  assert.equal(resolveMember(bus, 'abc123xx').member.id, 'abc123xx-1111');
+  assert.equal(resolveMember(bus, 'zzzzzz').member.id, 'zzzzzz99-3333');
+  assert.deepEqual(resolveMember(bus, 'zzzzz'), { error: 'not found' });
+  const amb = resolveMember(bus, 'abc123');
+  assert.equal(amb.error, 'ambiguous');
+  assert.deepEqual(amb.candidates.map((c) => c.id).sort(), ['abc123xx-1111', 'abc123yy-2222']);
+  assert.deepEqual(resolveMember(bus, 'nope-nope'), { error: 'not found' });
+  // по имени
+  assert.equal(resolveMember(bus, 'two').member.id, 'abc123yy-2222');
+});
+
+test('точный id важнее префикса и имени; пустой и неверный адрес - not found', (t) => {
+  const { bus } = setup(t);
+  put(bus, rec('abcdef1', { name: 'n1' }));
+  put(bus, rec('abcdef12', { name: 'abcdef1' }));
+  assert.equal(resolveMember(bus, 'abcdef1').member.id, 'abcdef1');
+  assert.equal(resolveMember(bus, 'abcdef12').member.id, 'abcdef12');
+  for (const bad of ['', '../x', '../../etc/passwd', 'a/b', 'abc\ndef', undefined, null, 12345, {}]) {
+    assert.deepEqual(resolveMember(bus, bad), { error: 'not found' }, String(bad));
+  }
+});
+
+test('цикл в movedTo не зацикливает', (t) => {
+  const { bus } = setup(t);
+  put(bus, rec(OLD, { movedTo: NEW }));
+  put(bus, rec(NEW, { movedTo: OLD }));
+  put(bus, rec(THIRD, { movedTo: THIRD }));
+  put(bus, rec('dddddd04-0000', { movedTo: 'gone-gone-gone' }));
+  put(bus, rec('eeeeee05-0000', { movedTo: '../escape' }));
+  for (const id of [OLD, NEW, THIRD, 'dddddd04-0000', 'eeeeee05-0000']) {
+    assert.deepEqual(resolveMember(bus, id), { error: 'not found' }, id);
+  }
+});
+
+test('два адреса одной цепочки: дубли по конечному id не дают ambiguous', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: 'abc123xx-1111', proc, name: 'w' });
+  await reg(bus, { id: 'abc123yy-2222', proc, reason: 'clear', name: 'w' });
+  // обе записи подходят под префикс, но ведут к одному участнику
+  assert.equal(resolveMember(bus, 'abc123').member.id, 'abc123yy-2222');
+  assert.equal(resolveMember(bus, 'w').member.id, 'abc123yy-2222');
+});
+
+test('чужой процесс с тем же pid: isAlive === false', async (t) => {
+  const { bus, proc, procs } = setup(t);
+  const { member } = await reg(bus, { id: OLD, proc });
+  assert.equal(isAlive(bus, member), true);
+  procs.set(10, fakeProc(10, { started: proc.started + 1 }));
+  assert.equal(isAlive(bus, member), false);
+  procs.set(10, fakeProc(10, { boot: 'boot-2', started: proc.started }));
+  assert.equal(isAlive(bus, member), false);
+  procs.delete(10);
+  assert.equal(isAlive(bus, member), false);
+  assert.equal(isAlive(bus, { ...member, pid: null }), false);
+});
+
+test('prune: первый проход ставит deadSince, удаление строго позже 7 суток, ожил - deadSince снят', async (t) => {
+  const { bus, proc, procs } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  putMail(bus, OLD, '1-m.json');
+  procs.delete(10);
+  bus.now = () => T0;
+  await prune(bus);
+  assert.equal(readRec(bus, OLD).deadSince, T0);
+  bus.now = () => T0 + 7 * DAY; // ровно 7 суток: ещё не строго позже
+  await prune(bus);
+  assert.equal(existsSync(memberPath(bus, OLD)), true);
+  assert.equal(readRec(bus, OLD).deadSince, T0);
+  // ожил: тот же процесс вернулся
+  procs.set(10, proc);
+  await prune(bus);
+  assert.equal('deadSince' in readRec(bus, OLD), false);
+  // умер снова - отсчёт заново
+  procs.delete(10);
+  bus.now = () => T0 + 8 * DAY;
+  await prune(bus);
+  assert.equal(readRec(bus, OLD).deadSince, T0 + 8 * DAY);
+  bus.now = () => T0 + 15 * DAY + 1;
+  const removed = await prune(bus);
+  assert.deepEqual(removed, [OLD]);
+  assert.equal(existsSync(memberPath(bus, OLD)), false);
+  assert.equal(existsSync(mailPath(bus, OLD)), false);
+});
+
+test('prune: запись с movedTo живёт, пока жив конец цепочки; поздний compact остаётся проигнорированным', async (t) => {
+  const { bus, proc, procs } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  await reg(bus, { id: NEW, proc, reason: 'clear' });
+  bus.now = () => T0 + 1 * DAY;
+  await prune(bus);
+  bus.now = () => T0 + 9 * DAY;
+  assert.deepEqual(await prune(bus), []);
+  assert.equal('deadSince' in readRec(bus, OLD), false);
+  assert.equal(getMember(bus, OLD).movedTo, NEW);
+  const late = await reg(bus, { id: OLD, proc, reason: 'compact' });
+  assert.equal(late.ignored, true);
+  assert.equal(late.member.id, NEW);
+  assert.equal(readRec(bus, OLD).movedTo, NEW);
+  assert.equal(existsSync(mailPath(bus, OLD)), false);
+
+  // конец цепочки закрыт: старая запись получает deadSince вместе с ним
+  procs.delete(10);
+  await prune(bus);
+  assert.equal(readRec(bus, OLD).deadSince, T0 + 9 * DAY);
+  assert.equal(readRec(bus, NEW).deadSince, T0 + 9 * DAY);
+  bus.now = () => T0 + 17 * DAY;
+  assert.deepEqual((await prune(bus)).sort(), [OLD, NEW]);
+});
+
+test('prune: цепочка с пропавшим концом считается закрытой', async (t) => {
+  const { bus } = setup(t);
+  put(bus, rec(OLD, { movedTo: NEW }));
+  bus.now = () => T0;
+  await prune(bus);
+  assert.equal(readRec(bus, OLD).deadSince, T0);
+});
+
+test('перевод строки и управляющие символы в имени заменены пробелом, длина до 80', async (t) => {
+  const { bus, proc, procs } = setup(t);
+  const r = await reg(bus, { id: OLD, proc, name: '  a\nb\r\tc\u0000d\u007fe\u0085f\u2028g\u2029h  ' });
+  assert.equal(r.member.name, 'a b  c d e f g h');
+  assert.equal(readRec(bus, OLD).name, 'a b  c d e f g h');
+  // пара суррогатов на границе 80 не рвётся
+  const p2 = fakeProc(20);
+  procs.set(20, p2);
+  const emoji = `${'x'.repeat(79)}😀tail`;
+  const e = await reg(bus, { id: NEW, proc: p2, name: emoji });
+  assert.equal(e.member.name, 'x'.repeat(79));
+  assert.equal(Array.from(e.member.name).length, 79);
+  const f = await reg(bus, { id: THIRD, proc: fakeProc(21), name: 'y'.repeat(200) });
+  assert.equal(f.member.name.length, 80);
+});
+
+test('removeMember удаляет запись и ящик, чужие не трогает', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  await reg(bus, { id: NEW, proc: fakeProc(20) });
+  putMail(bus, OLD, '1-m.json');
+  putMail(bus, NEW, '1-n.json');
+  await removeMember(bus, OLD);
+  assert.equal(existsSync(memberPath(bus, OLD)), false);
+  assert.equal(existsSync(mailPath(bus, OLD)), false);
+  assert.equal(existsSync(memberPath(bus, NEW)), true);
+  assert.equal(existsSync(mailPath(bus, NEW, '1-n.json')), true);
+  await removeMember(bus, 'unknown-id-0'); // нет такого: не ошибка
+  await assert.rejects(removeMember(bus, '../members/x'), /bad id/);
+});
+
+test('процесс обслуживает несколько записей: на clear и compact каждая переходит, иначе каждая лишь pid null', async (t) => {
+  for (const reason of ['clear', 'compact']) {
+    const { bus, proc } = setup(t);
+    const base = { pid: 10, pidStarted: proc.started, boot: proc.boot };
+    put(bus, rec(OLD, base));
+    put(bus, rec(THIRD, base));
+    putMail(bus, OLD, '1-a.json');
+    putMail(bus, THIRD, '1-c.json');
+    await reg(bus, { id: NEW, proc, reason });
+    for (const id of [OLD, THIRD]) {
+      assert.equal(readRec(bus, id).movedTo, NEW, `${reason} ${id}`);
+      assert.equal(readRec(bus, id).pid, null);
+      assert.equal(resolveMember(bus, id).member.id, NEW);
+    }
+    assert.equal(existsSync(mailPath(bus, NEW, '1-a.json')), true);
+    assert.equal(existsSync(mailPath(bus, NEW, '1-c.json')), true);
+  }
+  for (const reason of ['resume', 'unknown', 'startup']) {
+    const { bus, proc } = setup(t);
+    const base = { pid: 10, pidStarted: proc.started, boot: proc.boot };
+    put(bus, rec(OLD, base));
+    put(bus, rec(THIRD, base));
+    putMail(bus, OLD, '1-a.json');
+    await reg(bus, { id: NEW, proc, reason });
+    for (const id of [OLD, THIRD]) {
+      assert.equal(readRec(bus, id).pid, null, `${reason} ${id}`);
+      assert.equal('movedTo' in readRec(bus, id), false);
+    }
+    assert.equal(existsSync(mailPath(bus, OLD, '1-a.json')), true);
+    assert.equal(existsSync(mailPath(bus, NEW)), false);
+  }
+});
+
+test('половина переноса: обе записи за процессом, ящик не перенесён - повтор SessionStart заканчивает перенос', async (t) => {
+  const { bus, proc } = setup(t);
+  const base = { pid: 10, pidStarted: proc.started, boot: proc.boot };
+  put(bus, rec(OLD, { ...base, updatedAt: T0 }));
+  put(bus, rec(NEW, { ...base, updatedAt: T0 + 5 })); // новая запись успела записаться
+  putMail(bus, OLD, '1-m.json', 'не потеряется');
+  // servedBy выбирает самую свежую запись
+  assert.equal(servedBy(bus, 'fake', proc).id, NEW);
+  const r = await reg(bus, { id: NEW, proc, reason: 'clear' });
+  assert.equal(r.ignored, false);
+  assert.equal(readFileSync(mailPath(bus, NEW, '1-m.json'), 'utf8'), 'не потеряется');
+  assert.equal(existsSync(mailPath(bus, OLD)), false);
+  assert.equal(readRec(bus, OLD).movedTo, NEW);
+  assert.equal(readRec(bus, OLD).pid, null);
+  assert.equal(readRec(bus, NEW).pid, 10);
+  // записи с movedTo servedBy пропускает
+  assert.equal(servedBy(bus, 'fake', proc).id, NEW);
+});
+
+test('servedBy: другой tool, другой процесс и закрытые записи не подходят', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  assert.equal(servedBy(bus, 'other', proc), null);
+  assert.equal(servedBy(bus, 'fake', fakeProc(10, { started: 1 })), null);
+  assert.equal(servedBy(bus, 'fake', fakeProc(11)), null);
+  assert.equal(servedBy(bus, 'fake', null), null);
+});
+
+test('register на существующий id сохраняет joinedAt и обновляет cwd, процесс и updatedAt', async (t) => {
+  const { bus, proc, procs } = setup(t);
+  await reg(bus, { id: OLD, proc, cwd: '/a', at: 5 });
+  bus.now = () => T0 + 777;
+  const p2 = fakeProc(30);
+  procs.set(30, p2);
+  const r = await reg(bus, { id: OLD, proc: p2, cwd: '/b', reason: 'resume', at: 9 });
+  assert.equal(r.member.joinedAt, 5);
+  assert.equal(r.member.cwd, '/b');
+  assert.equal(r.member.pid, 30);
+  assert.equal(r.member.pidStarted, p2.started);
+  assert.equal(r.member.boot, p2.boot);
+  assert.equal(r.member.updatedAt, T0 + 777);
+  assert.deepEqual(readRec(bus, OLD), r.member);
+  // at по умолчанию - bus.now()
+  const d = await reg(bus, { id: NEW, proc: fakeProc(31) });
+  assert.equal(d.member.registeredAt, T0 + 777);
+  // файл закрыт для остальных
+  assert.equal(statSync(memberPath(bus, OLD)).mode & 0o777, 0o600);
+  assert.equal(statSync(join(bus.dir, 'members')).mode & 0o777, 0o700);
+});
+
+test('битый файл участника не ломает остальных', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc, name: 'ok' });
+  writeFileSync(join(bus.dir, 'members', 'broken-broken.json'), '{не json');
+  writeFileSync(join(bus.dir, 'members', 'mismatch-0000.json'), JSON.stringify(rec('otherid-0000')));
+  writeFileSync(join(bus.dir, 'members', 'array-array.json'), '[]');
+  writeFileSync(join(bus.dir, 'members', 'bad id.json'), JSON.stringify(rec('bad id')));
+  assert.deepEqual(listMembers(bus).map((m) => m.id), [OLD]);
+  assert.equal(getMember(bus, 'broken-broken'), null);
+  assert.equal(getMember(bus, '../x'), null);
+  assert.equal(getMember(bus, 5), null);
+  assert.equal(resolveMember(bus, 'ok').member.id, OLD);
+  assert.equal(resolveMember(bus, 'broken-broken').error, 'not found');
+  await reg(bus, { id: NEW, proc: fakeProc(20), name: 'next' });
+  await prune(bus);
+  assert.deepEqual(listMembers(bus).map((m) => m.id), [OLD, NEW]);
+  assert.deepEqual(listMembers(setup(t).bus), []); // пустая шина
+});
+
+test('register отклоняет небезопасный id до записи', async (t) => {
+  const { bus, proc } = setup(t);
+  await assert.rejects(reg(bus, { id: '../evil-evil', proc }), /bad id/);
+  assert.equal(existsSync(join(bus.dir, 'members')), false);
+});
