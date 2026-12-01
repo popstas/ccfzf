@@ -23,12 +23,13 @@ const NOTICE_LETTERS = 500;
 // попасть в посторонний разговор.
 const MOVING = new Set(['clear', 'compact']);
 const NOT_FOUND = { error: 'not found' };
-const UNREADABLE = { error: 'members unreadable' };
+// Причина, по которой шина стоит (правило - у listMembers).
+export const MEMBERS_UNREADABLE = 'members unreadable';
 
 // Запись участника или null, если её нет. «Нет» - это ENOENT, битый JSON, не та форма или чужое имя:
 // такой файл не должен ломать остальных участников. Любая другая ошибка чтения - исключение:
-// «не смогли прочитать» не значит «участника нет». То же у всех, кто читает через неё.
-// В журнал не пишем: запись читают часто, об ошибке сообщает вызывающий.
+// «не смогли прочитать» не значит «участника нет», и шина стоит (правило - у listMembers).
+// Какая запись нечитаема, решается только здесь. В журнал не пишем: запись читают часто.
 function readMember(bus, id) {
   let file;
   try { file = memberFile(bus, id); } catch { return null; }
@@ -50,29 +51,24 @@ export function getMember(bus, id) {
   return readMember(bus, id);
 }
 
-// Все записи и отдельно нечитаемые ({id, error}). Нет каталога - пусто, не перечислить его - исключение.
-function scanMembers(bus) {
+// Все участники, и заодно общая проверка шины. Хоть одну запись не прочитать или каталог members/
+// не перечислить (кроме ENOENT: каталога нет - участников нет) - исключение, и шина стоит.
+// Исключений нет ни по коду ошибки, ни для полного id, ни для посторонних записей: нечитаемая запись
+// могла быть нужным участником, занимать это имя или принадлежать этому процессу.
+// Перед изменением вызывать под той же `members`, что и само изменение: между ними её не отпускают.
+export function listMembers(bus) {
   const members = [];
-  const unreadable = [];
   for (const name of listDir(bus, join(bus.dir, 'members'), { strict: true })) {
     if (!name.endsWith('.json')) continue;
-    const id = name.slice(0, -5);
-    try {
-      const m = readMember(bus, id);
-      if (m) members.push(m);
-    } catch (error) {
-      unreadable.push({ id, error });
-    }
+    const m = readMember(bus, name.slice(0, -5));
+    if (m) members.push(m);
   }
-  members.sort((a, b) => (a.id < b.id ? -1 : 1));
-  return { members, unreadable };
+  return members.sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
-// Все участники. Хоть одну запись не прочитать - исключение: по неполному списку нельзя ничего менять.
-export function listMembers(bus) {
-  const { members, unreadable } = scanMembers(bus);
-  if (unreadable.length > 0) throw unreadable[0].error;
-  return members;
+// Та же проверка для тех, кому нужен ответ, а не исключение.
+export function busStopped(bus) {
+  try { listMembers(bus); return false; } catch { return true; }
 }
 
 // Жив ли сам процесс участника. Цепочку movedTo смотрит prune, не эта функция.
@@ -101,14 +97,15 @@ export function servedBy(bus, tool, proc) {
 }
 
 // Конец цепочки movedTo: участник без movedTo. Цикл и пропавшее звено - null, нечитаемое - исключение.
-function chainEnd(bus, m) {
+// read - откуда брать звенья: по умолчанию с диска, у resolveMember - из уже прочитанного списка.
+function chainEnd(bus, m, read = (id) => readMember(bus, id)) {
   const seen = new Set();
   let cur = m;
   while (cur) {
     if (cur.movedTo == null) return cur;
     if (seen.has(cur.id)) return null;
     seen.add(cur.id);
-    cur = readMember(bus, cur.movedTo);
+    cur = read(cur.movedTo);
   }
   return null;
 }
@@ -128,57 +125,37 @@ export function visibleName(bus, m) {
   return cleanName(live) || cleanName(m.name) || defaultName(m.tool, m.id);
 }
 
-// Конечные участники для набора записей, без дублей по конечному id.
-// unread - чью-то цепочку не прочитать, и список может быть неполным.
-function finals(bus, records) {
-  const out = new Map();
-  let unread = false;
-  for (const m of records) {
-    try {
-      const end = chainEnd(bus, m);
-      if (end && !out.has(end.id)) out.set(end.id, end);
-    } catch {
-      unread = true;
-    }
-  }
-  return { ends: [...out.values()], unread };
-}
-
-// Двое - это уже неоднозначно, сколько бы ни было нечитаемых. Одному или никому при unread верить нельзя.
-const choose = (list, unread) => {
+const choose = (list) => {
   if (list.length > 1) return { error: 'ambiguous', candidates: list };
-  if (unread) return UNREADABLE;
   return list.length === 1 ? { member: list[0] } : null;
 };
 
-// Адрес: полный id, уникальный префикс от 6 знаков или имя. Живые по имени важнее закрытых.
-// Нечитаемая запись:
-// - её id известен по имени файла. Если она подходит под адрес как id или префикс, адрес не определён,
-//   и к следующему правилу не переходим: письмо ушло бы другому участнику;
-// - имя её неизвестно. Если имя однозначно нашлось среди прочитанных, она не мешает;
-// - ничего не нашлось, а такие записи есть - это не «нет такого участника».
+// Адрес: полный id, уникальный префикс от 6 знаков или имя, в этом порядке. Живые по имени важнее закрытых.
+// Шина стоит - members unreadable на любой адрес. Записи и цепочки берём из одного чтения:
+// после проверки ничего не читаем.
 export function resolveMember(bus, arg) {
+  let all;
+  try { all = listMembers(bus); } catch { return { error: MEMBERS_UNREADABLE }; }
   if (typeof arg !== 'string' || arg === '') return NOT_FOUND;
-  const { members: all, unreadable } = scanMembers(bus);
-  const missing = unreadable.length > 0 ? UNREADABLE : NOT_FOUND;
-  if (unreadable.some((u) => u.id === arg)) return UNREADABLE;
-  const exact = all.find((m) => m.id === arg);
-  if (exact) {
-    const { ends, unread } = finals(bus, [exact]);
-    return choose(ends, unread) ?? missing;
-  }
+  const byId = new Map(all.map((m) => [m.id, m]));
+  // Конечные участники для набора записей, без дублей по конечному id.
+  const finals = (records) => {
+    const ends = records.map((m) => chainEnd(bus, m, (id) => byId.get(id))).filter(Boolean);
+    return [...new Map(ends.map((end) => [end.id, end])).values()];
+  };
+  const exact = byId.get(arg);
+  if (exact) return choose(finals([exact])) ?? NOT_FOUND;
   if (arg.length >= MIN_PREFIX) {
-    const { ends, unread } = finals(bus, all.filter((m) => m.id.startsWith(arg)));
-    const r = choose(ends, unread || unreadable.some((u) => u.id.startsWith(arg)));
+    const r = choose(finals(all.filter((m) => m.id.startsWith(arg))));
     if (r) return r;
   }
   // Имя занимает только живой: сначала смотрим живых с таким видимым именем, без movedTo.
   const named = all.filter((m) => visibleName(bus, m) === arg);
-  const live = choose(named.filter((m) => isAlive(bus, m)), false);
+  const live = choose(named.filter((m) => isAlive(bus, m)));
   if (live) return live;
   // Живых нет: закрытые с этим именем ведут к своим нынешним id; среди них живые важнее.
-  const { ends, unread } = finals(bus, named);
-  return choose(ends.filter((m) => isAlive(bus, m)), unread) ?? choose(ends, unread) ?? missing;
+  const ends = finals(named);
+  return choose(ends.filter((m) => isAlive(bus, m))) ?? choose(ends) ?? NOT_FOUND;
 }
 
 // Имя, свободное среди живых участников. Записи из `giving` (их процесс отдаёт адрес
@@ -303,9 +280,9 @@ async function registerLocked(bus, {
   id, tool, name, cwd, proc: procArg, reason, at,
 }) {
   const proc = procArg ?? null;
-  // Читаем всех до первой записи на диск, и одна нечитаемая запись - ошибка. Её мог обслуживать этот же
-  // процесс: тогда её ящик не перешёл бы, а письма шли бы на старый id. Или это более новая запись
-  // процесса, и запоздалый compact не узнать. Имя тоже могло быть занято ею.
+  // Общая проверка до первой записи на диск. Нечитаемую запись мог обслуживать этот же процесс: тогда
+  // её ящик не перешёл бы, а письма шли бы на старый id. Или это более новая запись процесса, и
+  // запоздалый compact не узнать. Имя тоже могло быть занято ею.
   const records = listMembers(bus);
   const existing = records.find((m) => m.id === id) ?? null;
 
@@ -383,10 +360,11 @@ export async function register(bus, args) {
 // остаётся, и следующий проход (или повтор removeMember) найдёт остальное. Наоборот ящик с письмами осиротел бы навсегда.
 // Ящик и запись удаляются под box-<id>: параллельный put проверяет запись под той же блокировкой
 // и не оставит ящик без записи.
-// Запись, которую не прочитать, - ошибка до первого удаления: её могло бы не удаться удалить,
-// и она осталась бы без ящика.
+// Шина стоит, даже из-за чужой записи, - ошибка до первого удаления. Свою запись читаем первой только
+// ради сообщения: если не прочитать её или каталог, ошибка называет этого участника.
 async function dropMember(bus, id) {
   readMember(bus, id);
+  listMembers(bus);
   await removeOwned(bus, id);
   dropHanded(bus, id);
   await withLock(bus, `box-${checkId(id)}`, () => {
@@ -403,8 +381,8 @@ export async function removeMember(bus, id) {
 // Запись жива, пока жив её процесс. Старый id (с movedTo) жив, пока жив конец цепочки:
 // иначе его забыли бы через 7 дней при работающем процессе, и запоздалый compact
 // выглядел бы как compact с неизвестным id и перенёс ящик обратно.
-// Одну запись не прочитать - ошибка до первого изменения. Пока она не читается, register не работает,
-// и вернувшийся участник не может снять свой deadSince: уборка удалила бы его ящик при живой сессии.
+// Шина стоит - ошибка до первого изменения. register тогда тоже не работает, и вернувшийся участник
+// не может снять свой deadSince: уборка удалила бы его ящик при живой сессии.
 async function pruneLocked(bus) {
   const now = bus.now();
   const removed = [];

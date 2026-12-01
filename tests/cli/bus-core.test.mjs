@@ -983,7 +983,9 @@ test('этот вызов отдал только копию другого по
 // Письмо B уходит к NEW, а процесс C переходит на id B и приносит туда копию C. Поэтому копию C
 // эта отправка отдаёт в очередь B, ещё до очереди C. deliver - ответ адаптера по номеру вызова.
 // Возвращает ещё и то, что адаптер получил при каждом вызове. Права на `paths` возвращаем всегда.
-async function sendSwapped(t, { deliver: answer, change = () => {}, paths = () => [] }) {
+async function sendSwapped(t, {
+  deliver: answer, change = () => {}, paths = () => [], reason = 'process gone',
+}) {
   const w = await setup(t);
   const { bus, join: add, adapter } = w;
   await add(B, 20);
@@ -1004,8 +1006,8 @@ async function sendSwapped(t, { deliver: answer, change = () => {}, paths = () =
   } finally {
     for (const path of paths(bus)) if (existsSync(path)) chmodSync(path, 0o700);
   }
-  // Письмо B никто не отдавал: оно у NEW, у которого нет процесса.
-  assert.deepEqual(r.results[0], { to: B, status: 'stored', reason: 'process gone' });
+  // Письмо B никто не отдавал: оно у NEW, у которого нет процесса. reason - что об этом скажет статус.
+  assert.deepEqual(r.results[0], { to: B, status: 'stored', reason });
   assert.deepEqual(peek(bus, NEW).letters.map((l) => [l.id, l.to]), [[r.id, B]]);
   return { ...w, r, got };
 }
@@ -2470,10 +2472,11 @@ test('сбой переноса при доставке: причина в от�
 
 const UNREAD = 'members unreadable';
 const NOT_DELIVERED = { status: 'stored', reason: 'not delivered' };
+const STOPPED = { status: 'stored', reason: UNREAD };
 const UNREADABLE_RECORD = /^member record unreadable: \S+: E(ISDIR|ACCES)$/;
 
 for (const mode of [0o300, 0o000]) {
-  test(`список участников не прочитать (${mode.toString(8)}): send - ошибка, письма нет ни в одном ящике, сбой prune в журнале`, async (t) => {
+  test(`список участников не прочитать (${mode.toString(8)}): всем rejected/members unreadable, письма нет ни в одном ящике, сбой prune в журнале`, async (t) => {
     if (!notRoot(t)) return;
     const { bus, calls, a, join: add } = await setup(t);
     await add(B, 20);
@@ -2482,18 +2485,20 @@ for (const mode of [0o300, 0o000]) {
     const dir = join(bus.dir, 'members');
     chmodSync(dir, mode);
     try {
-      for (const to of [B, 'n-bbbbbb', 'nobody-here']) await assert.rejects(send(bus, { from: a, to: [to], body: 'x' }), /EACCES/, to);
+      for (const to of [B, 'n-bbbbbb', 'nobody-here']) {
+        assert.deepEqual((await send(bus, { from: a, to: [to], body: 'x' })).results, [{ to, status: 'rejected', reason: UNREAD }]);
+      }
     } finally {
       chmodSync(dir, 0o700);
     }
     assert.deepEqual(state(bus), before);
     assert.equal(calls.length, 0);
-    assert.deepEqual(journalLines(bus).map((l) => l.ev), ['prune-failed', 'prune-failed', 'prune-failed']);
+    assert.deepEqual(journalLines(bus).map((l) => l.ev), Array(3).fill(['prune-failed', 'reject']).flat());
   });
 }
 
 for (const how of BREAKS) {
-  test(`запись получателя не прочитать до отправки (${how}): полный id, префикс и имя - rejected/members unreadable, код 1; остальные письмо получили`, async (t) => {
+  test(`запись получателя не прочитать до отправки (${how}): полный id, префикс и имя - rejected/members unreadable, код 1, и остальным тоже`, async (t) => {
     const { bus, calls, a, join: add } = await setup(t);
     await add(B, 20);
     const c = await add(C, 30);
@@ -2501,17 +2506,17 @@ for (const how of BREAKS) {
       const restore = breakFile(memberPath(bus, C), how);
       let r;
       try { r = await send(bus, { from: a, to: [address, B], body: 'x' }); } finally { restore(); }
-      assert.deepEqual(r.results, [{ to: address, status: 'rejected', reason: UNREAD }, { to: B, status: 'handed' }], address);
+      assert.deepEqual(r.results, [address, B].map((to) => ({ to, status: 'rejected', reason: UNREAD })), address);
       assert.equal(sendCode(r.results), 1, address);
       assert.equal(sendCode([r.results[0], { to: 'x', status: 'rejected', reason: 'not found' }]), 1);
       assert.deepEqual(allBoxes(bus), {}, address);
       assert.deepEqual(ev(bus, 'reject').at(-1).reason, UNREAD);
     }
     assert.equal(existsSync(boxPath(bus, C)), false);
-    assert.deepEqual(calls.map((x) => x.member.id), [B, B, B, B]);
+    assert.equal(calls.length, 0);
   });
 
-  test(`чужую запись не прочитать (${how}): найденному адресу она не мешает, в том числе через movedTo и с тем же именем; цепочка через неё - members unreadable`, async (t) => {
+  test(`чужую запись не прочитать (${how}): любому адресу отказ, и тому, что нашёлся бы, и через movedTo, и с тем же именем; цепочка через неё - тоже`, async (t) => {
     const { bus, calls, a, join: add } = await setup(t);
     await add(B, 20);
     await add(NEW, 20, { reason: 'clear', name: 'same' }); // B ведёт к NEW
@@ -2522,27 +2527,26 @@ for (const how of BREAKS) {
     editMember(bus, D, (m) => { m.movedTo = C; });
     const restore = breakFile(memberPath(bus, C), how);
     try {
-      for (const address of [NEW, NEW.slice(0, 8), 'same', B]) {
+      for (const address of [NEW, NEW.slice(0, 8), 'same', B, D]) {
         const r = await send(bus, { from: a, to: [address], body: 'x' });
-        assert.deepEqual(r.results, [{ to: NEW, status: 'handed' }], address);
+        assert.deepEqual(r.results, [{ to: address, status: 'rejected', reason: UNREAD }], address);
       }
-      const r = await send(bus, { from: a, to: [D], body: 'x' });
-      assert.deepEqual(r.results, [{ to: D, status: 'rejected', reason: UNREAD }]);
     } finally {
       restore();
     }
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 0);
     assert.deepEqual(allBoxes(bus), {});
   });
 
-  test(`запись отправителя не прочитать (${how}): send - ошибка чтения, а не «не участник», ничего не сохранено`, async (t) => {
+  test(`запись отправителя не прочитать (${how}): rejected/members unreadable, а не «не участник», ничего не сохранено`, async (t) => {
     const { bus, a, join: add } = await setup(t, { wake: 'none' });
     await add(B, 20);
     await add(NEW, 10, { reason: 'clear' }); // отправитель A ведёт к NEW
     for (const id of [A, NEW]) {
       const restore = breakFile(memberPath(bus, id), how);
       try {
-        await assert.rejects(send(bus, { from: a, to: [B], body: 'x' }), { message: UNREADABLE_RECORD }, id);
+        const r = await send(bus, { from: a, to: [B], body: 'x' });
+        assert.deepEqual(r.results, [{ to: B, status: 'rejected', reason: UNREAD }], id);
       } finally {
         restore();
       }
@@ -2553,7 +2557,7 @@ for (const how of BREAKS) {
   // Письма уже сохранены, очередь B стоит, в это время запись C (или конец его цепочки) перестаёт читаться.
   for (const wake of ['push', 'waiter', 'none']) {
     for (const chain of [false, true]) {
-      test(`запись ${chain ? 'на конце цепочки получателя' : 'получателя'} не прочитать после сохранения (${how}, ${wake}): stored/not delivered, результаты остальных на месте`, async (t) => {
+      test(`запись ${chain ? 'на конце цепочки получателя' : 'получателя'} не прочитать после сохранения (${how}, ${wake}): у всех stored/members unreadable, результаты всех на месте`, async (t) => {
         const w = await rejoinWorld(t);
         const { bus, add } = w;
         bus.adapters.kind = { ...w.adapter, tool: 'kind', wake };
@@ -2571,9 +2575,9 @@ for (const how of BREAKS) {
         } finally {
           restore?.();
         }
-        assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, ...NOT_DELIVERED }, { to: D, status: 'handed' }]);
+        assert.deepEqual(r.results, [B, C, D].map((to) => ({ to, ...STOPPED })));
         assert.equal(sendCode(r.results), 0);
-        assert.deepEqual(allBoxes(bus), { [chain ? NEW : C]: [[r.id, C]] });
+        assert.deepEqual(allBoxes(bus), { [B]: [[r.id, B]], [chain ? NEW : C]: [[r.id, C]], [D]: [[r.id, D]] });
         assert.deepEqual(lateRejects(bus), []);
       });
     }
@@ -2606,11 +2610,9 @@ for (const how of BREAKS) {
         let r;
         try { r = await send(bus, { from: a, to: [B, C], body: 'x' }); } finally { restore?.(); }
         assert.equal(typeof restore, 'function');
-        assert.deepEqual(r.results[1], { to: C, status: 'handed' });
-        assert.deepEqual([r.results[0].to, r.results[0].status], [B, 'stored']);
-        assert.match(r.results[0].reason, wake === 'push' ? UNREADABLE_RECORD : /^not delivered$/);
-        assert.deepEqual(allBoxes(bus), gone ? {} : { [B]: [[r.id, B]] });
-        assert.deepEqual(calls.map((c) => c.member.id), [C]);
+        assert.deepEqual(r.results, [B, C].map((to) => ({ to, ...STOPPED })));
+        assert.deepEqual(allBoxes(bus), { ...(gone ? {} : { [B]: [[r.id, B]] }), [C]: [[r.id, C]] });
+        assert.equal(calls.length, 0);
         assert.deepEqual(lateRejects(bus), []);
       }
     });
@@ -2621,6 +2623,7 @@ for (const how of BREAKS) {
     try {
       const { r, got } = await sendSwapped(t, {
         deliver: (n, { bus }) => { restore = breakFile(memberPath(bus, C), how); return { ok: true }; },
+        reason: UNREAD,
       });
       assert.deepEqual(got, [[B, r.id]]);
       assert.deepEqual(r.results[1], { to: C, status: 'handed' });
@@ -2629,7 +2632,7 @@ for (const how of BREAKS) {
     }
   });
 
-  test(`письмо у другого id, а его запись не прочитать (${how}): not delivered, а не process gone`, async (t) => {
+  test(`письмо у другого id, а его запись не прочитать (${how}): members unreadable, а не process gone`, async (t) => {
     for (const removed of [false, true]) {
       const { bus, calls, a, join: add } = await setup(t);
       await add(B, 20);
@@ -2644,12 +2647,12 @@ for (const how of BREAKS) {
       } finally {
         restore?.();
       }
-      assert.deepEqual(r.results, [{ to: B, ...NOT_DELIVERED }]);
+      assert.deepEqual(r.results, [{ to: B, ...STOPPED }]);
       assert.deepEqual([calls.length, allBoxes(bus)], [0, { [NEW]: [[r.id, B]] }]);
     }
   });
 
-  test(`deliver, когда запись не прочитать (${how}): причина - ошибка чтения, а не not found; письмо на месте и потом уходит`, async (t) => {
+  test(`deliver, когда запись не прочитать (${how}): причина - members unreadable, а не not found; письмо на месте и потом уходит`, async (t) => {
     const { bus, calls, join: add } = await setup(t);
     const b = await add(B, 20);
     await add(NEW, 20, { reason: 'clear' });
@@ -2658,8 +2661,7 @@ for (const how of BREAKS) {
       const restore = breakFile(memberPath(bus, broken), how);
       let r;
       try { r = await deliver(bus, b); } finally { restore(); }
-      assert.deepEqual(r.handed, []);
-      assert.match(r.reason, UNREADABLE_RECORD);
+      assert.deepEqual(r, { handed: [], reason: UNREAD });
       assert.deepEqual([calls.length, idsIn(bus, NEW)], [0, ['letter-1']]);
     }
     assert.deepEqual(await deliver(bus, b), { handed: ['letter-1'] });
@@ -2706,9 +2708,7 @@ test('каталог участников закрылся после сохра
   } finally {
     chmodSync(dir, 0o700);
   }
-  assert.equal(r.results[0].status, 'stored');
-  assert.match(r.results[0].reason, UNREADABLE_RECORD);
-  assert.deepEqual(r.results.slice(1), [C, D, X].map((to) => ({ to, ...NOT_DELIVERED })));
+  assert.deepEqual(r.results, [B, C, D, X].map((to) => ({ to, ...STOPPED })));
   assert.equal(w.calls.length, 0);
   assert.deepEqual(allBoxes(bus), Object.fromEntries([B, C, D, X].map((id) => [id, [[r.id, id]]])));
   assert.deepEqual(lateRejects(bus), []);

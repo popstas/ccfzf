@@ -9,7 +9,7 @@ import {
 } from './store.mjs';
 import { sameProcess } from './proc.mjs';
 import {
-  currentMember, getMember, isAlive, prune, resolveMember, visibleName,
+  busStopped, currentMember, getMember, isAlive, MEMBERS_UNREADABLE, prune, resolveMember, visibleName,
 } from './members.mjs';
 import {
   LIMITS, put, firstGroup, ackCopies, findLetter, moveBox,
@@ -54,8 +54,12 @@ const triedKey = (member, letter) => `${member.id}/${letter.id}`;
 // {letter, to, member, ...} - передать письмо (to - получатели всех его копий в этом ящике);
 // {lock} - сначала взять эту блокировку; {reason?} - конец.
 // `held` - имя блокировки доставки, которую вызывающий уже держит (null - никакой).
+// Проверка шины - перед каждым письмом и раньше всего: до переноса, записи о передаче и вызова.
+// Не прочитать участника уже после неё - то же самое, и здесь тоже ещё ничего не изменилось.
 async function nextStep(bus, run, held) {
-  const member = currentMember(bus, run.id);
+  if (busStopped(bus)) return { reason: MEMBERS_UNREADABLE };
+  let member;
+  try { member = currentMember(bus, run.id); } catch { return { reason: MEMBERS_UNREADABLE }; }
   if (!member) return { reason: 'not found' };
   if (member.id !== run.id) {
     // Id сменился: остаток старого ящика и ожидания идут за ним. Дальше те же правила для нового id.
@@ -117,8 +121,9 @@ async function callAdapter(bus, { adapter, member, letter }) {
 // - Все остальные ящики (нынешнего id и те, что нашёл поиск, например после настоящего resume):
 //   подтверждаем только копии группы. Для остальных получателей этой передачи не было.
 // По всем ящикам ищем, только если копии кого-то из группы нет в первых двух.
-// Нынешний id не прочитать - ящик самого id всё равно подтверждаем, иначе письмо ушло бы ещё раз. Но копия
-// могла остаться у нынешнего id, поэтому это сбой.
+// Проверки шины здесь нет: письмо уже отдано, и без подтверждения оно ушло бы ещё раз. Дальше очередь
+// остановит проверка перед следующим письмом. Нынешний id не прочитать - ящик самого id всё равно
+// подтверждаем. Но копия могла остаться у нынешнего id, поэтому это сбой.
 // Возвращает: handed - получатели копий из ящика id; deleted - удалённые на самом деле копии ({box, to});
 // failures - сбои ack и неполный поиск ({box, error}): копия могла остаться.
 async function ackHandedOver(bus, { id, letter, to }) {
@@ -271,7 +276,7 @@ const rejected = (to, reason, extra = {}) => ({
 });
 
 // Один адрес: {member} или {result} с отказом. Порядок проверок: ошибка поиска (not found, ambiguous,
-// members unreadable), self, nativePeer. Список участников не прочитать - исключение, ещё до записи писем.
+// members unreadable), self, nativePeer.
 function lookUp(bus, sender, arg) {
   const r = resolveMember(bus, arg);
   if (r.error === 'ambiguous') {
@@ -314,14 +319,39 @@ async function putOne(bus, letter) {
   }
 }
 
-// Под одной блокировкой `members` от поиска адресов до снятия срока: между ними id не сменится,
-// и письмо со сроком не останутся у старого.
-async function storeLocked(bus, {
-  from, to, body, replyTo, replyWithin,
-}) {
+// Отправитель и адреса: {sender, entries}, или null, если шина стоит. Сначала проверка. Если что-то не
+// прочитать уже после неё, тоже null: ещё ничего не записано, и письмо не должно уйти части получателей.
+function readParties(bus, from, to) {
+  if (busStopped(bus)) return null;
+  let sender;
   // Вызывающий мог прочитать свою запись до смены id, а подпись и срок нужны нынешнему.
-  const sender = currentMember(bus, from.id);
+  try { sender = currentMember(bus, from.id); } catch { return null; }
   if (!sender) throw new Error('sender is not a member of the bus');
+  const entries = lookUpAll(bus, sender, to);
+  return entries.some(({ result }) => result?.reason === MEMBERS_UNREADABLE) ? null : { sender, entries };
+}
+
+// Шина стоит: отказ каждому адресу так, как его набрали, повтор адреса - один раз. Ничего не сохраняем
+// и не меняем, в журнале обычные строки reject. Кто сейчас отвечает за отправителя, тоже могло быть
+// не узнать, поэтому from в них - id из вызова.
+function rejectAll(bus, { from, to, body, replyTo }) {
+  const letter = {
+    id: randomUUID(), from: { id: from.id }, replyTo, body,
+  };
+  const entries = [...new Set(to)].map((arg) => ({ result: rejected(arg, MEMBERS_UNREADABLE) }));
+  for (const { result } of entries) journalReject(bus, letter, result);
+  return { letter, entries, warnings: [] };
+}
+
+// Под одной блокировкой `members` от проверки шины и поиска адресов до снятия срока: между ними id
+// не сменится, и письмо со сроком не останутся у старого.
+async function storeLocked(bus, args) {
+  const {
+    from, to, body, replyTo, replyWithin,
+  } = args;
+  const parties = readParties(bus, from, to);
+  if (!parties) return rejectAll(bus, args);
+  const { sender, entries } = parties;
   const letter = {
     id: randomUUID(),
     from: { id: sender.id, tool: sender.tool, name: visibleName(bus, sender) },
@@ -329,7 +359,6 @@ async function storeLocked(bus, {
     ...(replyTo == null ? {} : { replyTo }),
     body,
   };
-  const entries = lookUpAll(bus, sender, to);
   for (const entry of entries) {
     if (!entry.result) {
       const reason = await putOne(bus, { ...letter, to: entry.member.id });
@@ -388,43 +417,41 @@ function rejoined(bus, { to, joinedAt }) {
   return Number.isFinite(joinedAt) && Number.isFinite(now) && now !== joinedAt;
 }
 
-// Пропало ли письмо при новом вступлении получателя: для статусов, которые не ищут письмо сами.
-// Сначала дешёвое сравнение: обычно на нём всё и кончается. Не смогли взять `members` - не знаем, значит нет.
-// Взяли, но участника не прочитать - исключение: статус по приёмнику тогда не годится, его решает send.
-async function lostOnRejoin(bus, copy) {
+const NOT_FOUND = { status: 'rejected', reason: 'not found' };
+const CANNOT_WAKE = { status: 'stored', reason: 'cannot wake' };
+// Письмо сохранено, эта отправка его не отдала, а что с ним, не узнать: шина стоит.
+const STOPPED = { status: 'stored', reason: MEMBERS_UNREADABLE };
+
+// Решить статус под `members`: один захват и общая проверка на любой вид доставки. Шина стоит или decide
+// не прочитал участника - STOPPED. Не смогли взять `members` - otherwise. Никогда не бросает.
+async function underMembers(bus, decide, otherwise) {
   let taken = false;
   try {
     return await withLock(bus, 'members', () => {
       taken = true;
-      return rejoined(bus, copy) && searchForStatus(bus, copy).nowhere;
+      return busStopped(bus) ? STOPPED : decide();
     });
-  } catch (e) {
-    if (taken) throw e;
-    return false;
+  } catch {
+    return taken ? STOPPED : otherwise;
   }
 }
-
-const NOT_FOUND = { status: 'rejected', reason: 'not found' };
-const NOT_DELIVERED = { status: 'stored', reason: 'not delivered' };
 
 // Где письмо copy ({id, to, joinedAt}), если этот вызов его не передал. handed и rejected - только когда
 // поиск удался и письма нет нигде: иначе отправитель поверил бы в передачу или отказ, а письмо ещё лежит.
 // Если найти письмо не удалось, считаем, что оно у самого получателя.
 // deliver мог не найти получателя, а письмо лежит у другого id: рядом со stored «нет такого
 // участника» сбило бы с толку, поэтому причина тогда - просто «не доставлено».
+// Доставку остановила нечитаемая запись, а сейчас всё читается: правила те же, но у stored остаётся
+// причина доставки, а не process gone.
 async function leftover(bus, copy, why) {
   const reason = why === 'not found' ? 'not delivered' : why;
-  try {
-    return await withLock(bus, 'members', () => {
-      const { member, boxes, nowhere } = searchForStatus(bus, copy);
-      if (nowhere) return member && !rejoined(bus, copy) ? { status: 'handed' } : NOT_FOUND;
-      const holders = boxes.length > 0 ? boxes : [copy.to];
-      const served = holders.some((box) => isAlive(bus, currentMember(bus, box)));
-      return { status: 'stored', reason: served ? reason : 'process gone' };
-    });
-  } catch {
-    return { status: 'stored', reason };
-  }
+  return underMembers(bus, () => {
+    const { member, boxes, nowhere } = searchForStatus(bus, copy);
+    if (nowhere) return member && !rejoined(bus, copy) ? { status: 'handed' } : NOT_FOUND;
+    const holders = boxes.length > 0 ? boxes : [copy.to];
+    const served = holders.some((box) => isAlive(bus, currentMember(bus, box)));
+    return { status: 'stored', reason: served || reason === MEMBERS_UNREADABLE ? reason : 'process gone' };
+  }, { status: 'stored', reason });
 }
 
 // Отдано ли именно это письмо. Сверяем и to: у копий всех получателей одной отправки один id.
@@ -433,7 +460,10 @@ const wasHanded = (delivered, { id, to }) => delivered.some((letter) => letter.i
 // Что стало с сохранённым письмом copy: id письма, to и joinedAt получателя, каким он был при записи.
 // joinedAt живёт только в памяти этой отправки. Получателя читаем заново: он мог сменить id или уйти из шины.
 // Всё, что отдали в эту очередь, добавляем в delivered: там может быть и копия другого получателя.
-// Получателя не прочитать - исключение, send превращает его в NOT_DELIVERED.
+// Первое чтение идёт без `members`. Не удалось - исключение, send превращает его в STOPPED без захвата:
+// неизвестно, какой у получателя вид доставки, а правила leftover годятся только для push.
+// У waiter - ещё и проверка, не пропало ли письмо при новом вступлении. Сначала дешёвое сравнение:
+// обычно на нём всё и кончается.
 async function statusOf(bus, copy, delivered, waitMs) {
   const member = currentMember(bus, copy.to);
   if (!member) return leftover(bus, copy, 'not delivered');
@@ -444,9 +474,9 @@ async function statusOf(bus, copy, delivered, waitMs) {
     if (wasHanded(delivered, copy)) return { status: 'handed' };
     return leftover(bus, copy, r.reason ?? 'not delivered');
   }
-  if (wake !== 'waiter') return { status: 'stored', reason: 'cannot wake' };
+  if (wake !== 'waiter') return underMembers(bus, () => CANNOT_WAKE, CANNOT_WAKE);
   const status = waiterStatus(bus, member);
-  return await lostOnRejoin(bus, copy) ? NOT_FOUND : status;
+  return underMembers(bus, () => (rejoined(bus, copy) && searchForStatus(bus, copy).nowhere ? NOT_FOUND : status), status);
 }
 
 function waiterStatus(bus, member) {
@@ -468,9 +498,9 @@ export async function send(bus, args, { waitMs = DELIVER_WAIT_MS } = {}) {
   for (const { member, result } of entries) {
     // Запись получателя прочитана под той же `members`, под которой сохранили письмо.
     const copy = { id: letter.id, to: member?.id, joinedAt: member?.joinedAt };
-    // Письма уже сохранены. Сбой чтения у одного получателя - это неполный поиск, а не отказ и не
-    // исключение: иначе пропали бы результаты остальных, и отправитель повторил бы письмо.
-    statuses.push(result ?? await statusOf(bus, copy, delivered, waitMs).catch(() => NOT_DELIVERED));
+    // Письма уже сохранены. Сбой чтения у одного получателя - это STOPPED, а не отказ и не исключение:
+    // иначе пропали бы результаты остальных, и отправитель повторил бы письмо.
+    statuses.push(result ?? await statusOf(bus, copy, delivered, waitMs).catch(() => STOPPED));
   }
   const results = entries.map(({ member, result }, i) => {
     if (result) return result; // письмо не сохранено, строка об отказе уже в журнале

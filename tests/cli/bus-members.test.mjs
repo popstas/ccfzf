@@ -4,7 +4,7 @@ import './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, chmodSync, renameSync, unlinkSync,
+  existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, chmodSync, unlinkSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -12,7 +12,7 @@ import {
 } from '../../cli/lib/bus/members.mjs';
 import { withLock } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, breakFile, filesUnder, isRoot, BREAKS,
+  fakeBus, fakeProc, breakFile, filesUnder, isRoot, BREAKS, LIST_BREAKS,
 } from './bus-fake.mjs';
 
 const DAY = 24 * 3600 * 1000;
@@ -856,21 +856,8 @@ const state = (bus) => Object.fromEntries(filesUnder(bus.dir)
 // Выполнить fn, пока что-то сломано, и всегда вернуть как было.
 const during = async (restore, fn) => { try { return await fn(); } finally { restore(); } };
 
-// Чем ломаем список: 0300 - сами записи открываются, нельзя только перечислить каталог.
-const LIST_BREAKS = {
-  'вместо каталога файл': (dir) => {
-    renameSync(dir, `${dir}-saved`);
-    writeFileSync(dir, '');
-    return () => { unlinkSync(dir); renameSync(`${dir}-saved`, dir); };
-  },
-  ...(isRoot() ? {} : Object.fromEntries([0o300, 0o000].map((mode) => [`права ${mode.toString(8)}`, (dir) => {
-    chmodSync(dir, mode);
-    return () => chmodSync(dir, 0o700);
-  }]))),
-};
-
 for (const [what, spoil] of Object.entries(LIST_BREAKS)) {
-  test(`список участников не прочитать (${what}): register, prune и поиск адреса - ошибка, на диске ничего не изменилось`, async (t) => {
+  test(`список участников не прочитать (${what}): register и prune - ошибка, поиск адреса - members unreadable, на диске ничего не изменилось`, async (t) => {
     const { bus, proc } = setup(t);
     await reg(bus, { id: OLD, proc, name: 'worker' });
     putMail(bus, OLD, '1-m.json');
@@ -881,7 +868,7 @@ for (const [what, spoil] of Object.entries(LIST_BREAKS)) {
       const code = /EACCES|ENOTDIR|unreadable/;
       assert.throws(() => listMembers(bus), code);
       assert.throws(() => servedBy(bus, 'fake', proc), code);
-      for (const arg of [OLD, OLD.slice(0, 8), 'worker', 'nobody-here']) assert.throws(() => resolveMember(bus, arg), code, arg);
+      for (const arg of [OLD, OLD.slice(0, 8), 'worker', 'nobody-here']) assert.deepEqual(resolveMember(bus, arg), UNREAD, arg);
       await assert.rejects(prune(bus), code);
       for (const id of [OLD, NEW]) await assert.rejects(reg(bus, { id, proc, reason: 'clear' }), code);
       await assert.rejects(reg(bus, { id: NEW, proc: null }), code);
@@ -917,7 +904,7 @@ for (const how of BREAKS) {
     }
   });
 
-  test(`адрес, когда часть записей не прочитать (${how})`, async (t) => {
+  test(`адрес, когда одну запись не прочитать (${how}): любому members unreadable, а когда читаются все - обычные правила`, async (t) => {
     const { bus, proc } = setup(t);
     const live = { pid: 10, pidStarted: proc.started, boot: proc.boot };
     const U = 'abcdef1';
@@ -938,32 +925,32 @@ for (const how of BREAKS) {
     put(bus, rec('ssssss01-lost', { name: 'lost', movedTo: 'gone-gone-gone' }));
     put(bus, rec('tttttt01-a', { name: 'alive-wins', ...live }));
     put(bus, rec('tttttt02-b', { name: 'alive-wins', movedTo: U }));
+    const found = [
+      ['abcdef12-near', 'abcdef12-near'], ['abcdef12', 'abcdef12-near'], ['near', 'abcdef12-near'], ['hidden2', 'pppppp01-twin'],
+      ['nnnnnn01-to-near', 'abcdef12-near'], ['nnnnnn', 'abcdef12-near'], ['good', 'abcdef12-near'], ['alive-wins', 'tttttt01-a'],
+      ['qqqqqq01', 'qqqqqq01-a'],
+    ];
+    const missing = ['nobody-here', '../x', 'ssssss01-lost', 'ssssss', 'lost', '', null, 5];
     await during(breakFile(memberPath(bus, U), how), () => {
-      // Не нашли или нашли не наверняка: причина - нечитаемые записи.
       for (const arg of [
         U, // полный id нечитаемой записи: ни префикс, ни имя другого участника его не заменяют
         'abcdef', // под префикс подходит и нечитаемая запись
-        'hidden', 'nobody-here', '../x', // имя могло быть у нечитаемой записи
+        'hidden', // имя могло быть у нечитаемой записи
         'mmmmmm01-to-unread', 'mmmmmm02-to-mid', 'mmmmmm01', 'mmmmmm02', 'mmmmmm', 'moved', 'moved-twice', // цепочка через неё
         'rrrrrr', 'mixed', // второй подходящий адрес ведёт к нечитаемой записи
         'three', // третий с этим именем мог оказаться живым, тогда нашёлся бы только он
-        'ssssss01-lost', 'ssssss', 'lost',
-      ]) assert.deepEqual(resolveMember(bus, arg), UNREAD, arg);
-      // Нашли однозначно: чужая нечитаемая запись не мешает, даже если у неё могло быть то же имя.
-      for (const [arg, id] of [
-        ['abcdef12-near', 'abcdef12-near'], ['abcdef12', 'abcdef12-near'], ['near', 'abcdef12-near'], ['hidden2', 'pppppp01-twin'],
-        ['nnnnnn01-to-near', 'abcdef12-near'], ['nnnnnn', 'abcdef12-near'], ['good', 'abcdef12-near'], ['alive-wins', 'tttttt01-a'],
-        ['qqqqqq01', 'qqqqqq01-a'],
-      ]) assert.equal(resolveMember(bus, arg).member?.id, id, arg);
-      // Двое уже прочитаны: неоднозначно при любом ответе третьего.
-      for (const arg of ['qqqqqq', 'twin', 'uuuuuu']) {
-        assert.deepEqual([resolveMember(bus, arg).error, resolveMember(bus, arg).candidates?.length], ['ambiguous', 2], arg);
-      }
-      for (const arg of ['', null, 5]) assert.deepEqual(resolveMember(bus, arg), MISSING, String(arg));
+        ...found.map(([arg]) => arg), // нашлись бы среди прочитанных
+        'qqqqqq', 'twin', 'uuuuuu', // двое уже прочитаны
+        ...missing,
+      ]) assert.deepEqual(resolveMember(bus, arg), UNREAD, String(arg));
     });
     // Контроль: всё читается.
     assert.equal(resolveMember(bus, U).member.id, U);
-    for (const arg of ['nobody-here', 'ssssss01-lost']) assert.deepEqual(resolveMember(bus, arg), MISSING, arg);
+    for (const [arg, id] of found) assert.equal(resolveMember(bus, arg).member?.id, id, arg);
+    for (const [arg, n] of [['qqqqqq', 2], ['twin', 2], ['uuuuuu', 3]]) {
+      assert.deepEqual([resolveMember(bus, arg).error, resolveMember(bus, arg).candidates?.length], ['ambiguous', n], arg);
+    }
+    for (const arg of missing) assert.deepEqual(resolveMember(bus, arg), MISSING, String(arg));
   });
 
   test(`полный id нечитаемой записи (${how}): members unreadable, даже если под него как префикс подходят двое`, async (t) => {

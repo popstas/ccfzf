@@ -2,11 +2,12 @@
 // procs - таблица «процессов» для procOf, calls - вызовы deliver.
 import { removeTree, spawnChild, tempDir } from './bus-guard.mjs';
 import fs, {
-  readFileSync, readdirSync, readlinkSync, realpathSync, openSync, fstatSync, chmodSync, mkdirSync, renameSync, rmdirSync,
+  readFileSync, readdirSync, readlinkSync, realpathSync, openSync, fstatSync, statSync, chmodSync, mkdirSync, renameSync, rmdirSync,
+  writeFileSync, unlinkSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 // Процесс с полями из procOf; по умолчанию живой интерактивный процесс fake.
 export function fakeProc(pid, over = {}) {
@@ -91,6 +92,21 @@ export function filesUnder(dir) {
     .map((e) => join(e.parentPath ?? e.path, e.name));
 }
 
+// Всё под каталогом шины, кроме журнала и файлов блокировок: путь -> содержимое, у каталога null.
+export function treeOf(bus) {
+  return Object.fromEntries(readdirSync(bus.dir, { recursive: true, withFileTypes: true })
+    .map((e) => [relative(bus.dir, join(e.parentPath ?? e.path, e.name)), e])
+    .filter(([path]) => path !== 'journal.jsonl' && path.split('/')[0] !== 'locks')
+    .map(([path, e]) => [path, e.isDirectory() ? null : readFileSync(join(bus.dir, path), 'utf8')]));
+}
+
+// Сколько захватов ждут эту блокировку: строки `->` в /proc/locks с inode её файла.
+export function lockWaiters(bus, name) {
+  let ino;
+  try { ({ ino } = statSync(join(bus.dir, 'locks', `${name}.lock`))); } catch { return 0; }
+  return readFileSync('/proc/locks', 'utf8').split('\n').filter((l) => l.includes('->') && l.includes(`:${ino} `)).length;
+}
+
 // Сделать файл нечитаемым по-настоящему. 'dir' - на его месте каталог (EISDIR, работает и у root),
 // 'mode' - права 000 (EACCES, у root не работает). Возвращает функцию, которая вернёт файл как был;
 // вызывать в finally, второй вызов ничего не делает.
@@ -107,6 +123,40 @@ export function breakFile(file, how = 'dir') {
 export const isRoot = () => process.getuid?.() === 0;
 // Способы, которые работают у этого пользователя.
 export const BREAKS = isRoot() ? ['dir'] : ['dir', 'mode'];
+
+// Сделать нечитаемым весь список участников dir: имя способа -> функция, которая ломает и возвращает починку.
+// 0300 - сами записи открываются, нельзя только перечислить каталог. Права у root не работают.
+export const LIST_BREAKS = {
+  'вместо каталога файл': (dir) => {
+    renameSync(dir, `${dir}-saved`);
+    writeFileSync(dir, '');
+    return () => { unlinkSync(dir); renameSync(`${dir}-saved`, dir); };
+  },
+  ...(isRoot() ? {} : Object.fromEntries([0o300, 0o000].map((mode) => [`права ${mode.toString(8)}`, (dir) => {
+    chmodSync(dir, mode);
+    return () => chmodSync(dir, 0o700);
+  }]))),
+};
+
+// Позвать fn(n) сразу после n-го настоящего чтения path функцией call ('readFileSync' или 'readdirSync').
+// Подмена только ради момента: читает настоящая функция, и её ошибка остаётся ошибкой.
+// Возвращает функцию, которая снимает подмену; вызывать в finally.
+export function afterRead(call, path, fn) {
+  ownDir(join(path, '..'));
+  const orig = fs[call];
+  let n = 0;
+  fs[call] = (target_, ...rest) => {
+    if (target_ !== path) return orig(target_, ...rest);
+    try {
+      return orig(target_, ...rest);
+    } finally {
+      n += 1;
+      fn(n);
+    }
+  };
+  syncBuiltinESMExports();
+  return () => { fs[call] = orig; syncBuiltinESMExports(); };
+}
 
 // Считать чтения каталога dir (list - сколько было) и после первого отнять право его перечислять: 0300,
 // файлы в нём по-прежнему открываются. Второе чтение получает настоящий EACCES (у root - нет).
