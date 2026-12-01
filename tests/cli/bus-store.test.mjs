@@ -288,3 +288,64 @@ test('journal: строки параллельных писателей не п�
   assert.equal(lines.length, 300);
   for (const l of lines) assert.equal(JSON.parse(l).pad.length, 2000);
 });
+
+// Запускает код в дочернем node с урезанным лимитом (ulimit действует только на него),
+// возвращает {status, out}. Ребёнок убивается по точному pid и при зависании, и при сбое проверки.
+function limited(ulimit, code, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    const p = spawn('sh', ['-c', `ulimit ${ulimit} && exec "$0" --input-type=module -e "$1"`, process.execPath, code], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let err = '';
+    p.stdout.on('data', (d) => { out += d; });
+    p.stderr.on('data', (d) => { err += d; });
+    const timer = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+    p.on('close', (status, signal) => { clearTimeout(timer); resolve({ status, signal, out, err }); });
+  });
+}
+
+test('withLock: нехватка дескрипторов (EMFILE) - отказ с причиной, процесс не падает', async () => {
+  const code = `
+    import { withLock } from ${JSON.stringify(STORE)};
+    import { openSync, closeSync, mkdtempSync } from 'node:fs';
+    import { tmpdir } from 'node:os';
+    import { join } from 'node:path';
+    const dir = mkdtempSync(join(tmpdir(), 'bus-emfile-'));
+    const results = [];
+    for (const free of [1, 2, 3, 5]) {
+      const held = [];
+      for (;;) { try { held.push(openSync('/dev/null', 'r')); } catch { break; } }
+      for (let i = 0; i < free; i++) closeSync(held.pop());
+      try {
+        await withLock({ dir, now: Date.now }, 'emfile', () => 'ok');
+        results.push('ok');
+      } catch (e) {
+        results.push(e.message);
+      }
+      for (const fd of held) closeSync(fd);
+    }
+    console.log(JSON.stringify(results));`;
+  const r = await limited('-n 64', code);
+  assert.equal(r.status, 0, `ребёнок упал: ${r.err}`);
+  const results = JSON.parse(r.out.trim().split('\n').pop());
+  assert.equal(results.length, 4);
+  for (const m of results) assert.ok(m === 'ok' || /EMFILE/.test(m), m);
+  assert.ok(results.some((m) => /^flock failed: .*EMFILE/.test(m)), `ни разу не дошли до запуска flock: ${results}`);
+});
+
+test('writeJson: неполная запись бросает ошибку, старый файл цел, .tmp не остаётся', async () => {
+  const dir = tmp();
+  const code = `
+    import { writeJson, readJson } from ${JSON.stringify(STORE)};
+    import { readdirSync } from 'node:fs';
+    process.on('SIGXFSZ', () => {}); // иначе лимит размера убьёт процесс, а не вернёт EFBIG
+    const file = ${JSON.stringify(join(dir, 'm.json'))};
+    writeJson(file, { v: 1 });
+    let threw = false;
+    try { writeJson(file, { text: 'x'.repeat(5000) }); } catch { threw = true; }
+    console.log(JSON.stringify({ threw, old: readJson(file), files: readdirSync(${JSON.stringify(dir)}) }));`;
+  const r = await limited('-f 2', code);
+  assert.equal(r.status, 0, r.err);
+  assert.deepEqual(JSON.parse(r.out.trim()), { threw: true, old: { v: 1 }, files: ['m.json'] });
+});

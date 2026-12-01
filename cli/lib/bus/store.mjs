@@ -1,7 +1,7 @@
 // Файлы шины: каталог, id, атомарная запись JSON, журнал и блокировки.
 // Каталоги 0700, файлы 0600 - письма читает только владелец.
 import {
-  openSync, closeSync, writeSync, mkdirSync, chmodSync, fchmodSync, renameSync, unlinkSync,
+  openSync, closeSync, writeSync, writeFileSync, mkdirSync, chmodSync, fchmodSync, renameSync, unlinkSync,
 } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -44,7 +44,9 @@ export function writeJson(file, obj) {
   try {
     fd = openSync(tmp, 'wx', 0o600);
     fchmodSync(fd, 0o600);
-    writeSync(fd, JSON.stringify(obj));
+    // writeFileSync пишет до конца или бросает: одиночный writeSync мог записать часть
+    // данных молча, и усечённый файл заменил бы целый.
+    writeFileSync(fd, JSON.stringify(obj));
     closeSync(fd);
     fd = null;
     renameSync(tmp, file);
@@ -112,13 +114,15 @@ function lockAsync(fd, waitMs) {
     let err = '';
     let done = false;
     const finish = (fn, v) => { if (!done) { done = true; fn(v); } };
-    child.stderr.on('data', (d) => { if (err.length < 1024) err += d; });
+    // Слушатели - до любых обращений к child: при EMFILE node отдаёт ребёнка без stderr
+    // и шлёт error позже; без слушателя это необработанное событие и падение процесса.
     child.on('error', (e) => finish(reject, flockFailure(e.message)));
     child.on('close', (code, signal) => {
       if (code === 0) finish(resolve);
       else if (code === BUSY) finish(reject, new Error('lock timeout'));
       else finish(reject, flockFailure(signal ? `killed by ${signal}` : `exit code ${code}${err.trim() ? `: ${err.trim()}` : ''}`));
     });
+    child.stderr?.on('data', (d) => { if (err.length < 1024) err += d; });
   });
 }
 
