@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import {
-  existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, chmodSync, linkSync, statSync, lstatSync, rmSync,
+  existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, chmodSync, linkSync, statSync, lstatSync, rmSync, symlinkSync, unlinkSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1285,4 +1285,121 @@ test('moveBox: битый файл в старом ящике переезжае
   assert.equal(existsSync(boxPath(bus, OLD)), false);
   assert.deepEqual(peek(bus, NEW).letters.map((l) => l.id), [lid(3), lid(2)]);
   assert.deepEqual(badNames(bus, NEW), [`5-${lid(1)}.json.bad`]);
+});
+
+// ---------- раунд исправлений 2: учёт нечитаемых и пропавших писем в put ----------
+
+test('нечитаемое письмо входит в счёт: 255 целых и одно нечитаемое - ящик полон', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  for (let i = 0; i < 256; i += 1) await put(bus, letter(lid(i), OLD));
+  const victim = boxPath(bus, OLD, files(bus, OLD)[100]);
+  try {
+    chmodSync(victim, 0o000);
+    assert.deepEqual(await put(bus, letter(lid(900), OLD)), { ok: false, reason: 'mailbox full' });
+  } finally {
+    chmodSync(victim, 0o600);
+  }
+  assert.equal(files(bus, OLD).length, 256);
+});
+
+test('нечитаемое письмо в байтах: берётся размер файла, а не предел письма и не ноль', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  bus.now = () => T0;
+  for (let i = 0; i < 15; i += 1) await put(bus, letter(lid(i), OLD, { body: 'x'.repeat(65536) }));
+  await put(bus, letter(lid(15), OLD, { body: 'x'.repeat(40000) }));
+  const victim = boxPath(bus, OLD, files(bus, OLD)[15]);
+  const real = statSync(victim).size;
+  assert.ok(real > 40000 && real < 41000);
+  const room = 1048576 - 15 * 65536 - real; // сколько осталось, если считать по настоящему размеру
+  try {
+    chmodSync(victim, 0o000);
+    // по настоящему размеру влезает, по пределу письма (65536) - нет
+    assert.deepEqual(await put(bus, letter(lid(20), OLD, { body: 'x'.repeat(room - 400) })), { ok: true });
+    // а сверх остатка уже нет: нечитаемое письмо не считается нулевым
+    assert.deepEqual(await put(bus, letter(lid(21), OLD, { body: 'x'.repeat(600) })), { ok: false, reason: 'mailbox full' });
+  } finally {
+    chmodSync(victim, 0o600);
+  }
+});
+
+test('нечитаемое письмо, у которого не узнать размер (stat тоже отказал): считается как 65536', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  for (let i = 0; i < 16; i += 1) await put(bus, letter(lid(i), OLD, { body: 'x' }));
+  const dir = boxPath(bus, OLD);
+  try {
+    // читать список можно, а читать и stat-ить файлы внутри - нет (нет права x)
+    chmodSync(dir, 0o600);
+    assert.deepEqual(await put(bus, letter(lid(50), OLD, { body: 'x' })), { ok: false, reason: 'mailbox full' });
+    assert.equal(journalLines(bus).filter((l) => l.ev === 'read-failed').length, 16);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.equal(files(bus, OLD).length, 16);
+});
+
+test('пропавшее при чтении письмо (висячая ссылка) не считается: ни дубля id, ни ts, ни места', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  bus.now = () => T0;
+  mkdirSync(boxPath(bus, OLD), { recursive: true });
+  symlinkSync(join(bus.dir, 'нет-такого-файла'), boxPath(bus, OLD, `${T0 + 1000}-${lid(1)}.json`));
+  // тот же id: письмо должно лечь, а не считаться уже лежащим
+  assert.deepEqual(await put(bus, letter(lid(1), OLD)), { ok: true });
+  assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1)]);
+  assert.deepEqual(files(bus, OLD).filter((n) => !n.startsWith(`${T0 + 1000}-`)), [`${T0}-${lid(1)}.json`], 'ts не отсчитан от пропавшего');
+  // и место: 255 целых плюс висячая ссылка не мешают 256-му письму
+  const { bus: b2 } = setup(t);
+  addMember(b2, OLD);
+  for (let i = 0; i < 255; i += 1) await put(b2, letter(lid(i), OLD));
+  symlinkSync(join(b2.dir, 'нет-такого-файла'), boxPath(b2, OLD, `1-${lid(900)}.json`));
+  assert.deepEqual(await put(b2, letter(lid(901), OLD)), { ok: true });
+  assert.equal(peek(b2, OLD, 32).letters.length, 32);
+});
+
+test('письмо, пропавшее между отказом чтения и stat, не считается: ни дубля id, ни ts', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  bus.now = () => T0;
+  for (let i = 1; i <= 3; i += 1) await put(bus, letter(lid(i), OLD));
+  const victim = boxPath(bus, OLD, files(bus, OLD)[2]);
+  chmodSync(victim, 0o000);
+  let deleted = false;
+  // Журнал берёт время сразу после отказа чтения и до stat: в этот момент письмо подтверждает другой процесс.
+  bus.now = () => {
+    if (!deleted) { deleted = true; unlinkSync(victim); }
+    return T0;
+  };
+  try {
+    assert.deepEqual(await put(bus, letter(lid(3), OLD)), { ok: true }, 'тот же id: письмо должно лечь заново');
+  } finally {
+    try { chmodSync(victim, 0o600); } catch { /* уже нет */ }
+  }
+  assert.equal(deleted, true);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'read-failed').length, 1, 'отказ чтения был');
+  assert.deepEqual(files(bus, OLD).map((n) => Number(n.split('-')[0])), [T0, T0 + 1, T0 + 2], 'ts идёт после оставшихся, а не после пропавшего');
+  assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1), lid(2), lid(3)]);
+});
+
+test('файл, только что ушедший в .bad, не считается: тот же id ложится целым, ts не отсчитан от него', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  bus.now = () => T0;
+  writeRaw(bus, OLD, `${T0 + 500}-${lid(1)}.json`, '{обрыв');
+  assert.deepEqual(await put(bus, letter(lid(1), OLD)), { ok: true });
+  assert.deepEqual(files(bus, OLD).sort(), [`${T0 + 500}-${lid(1)}.json.bad`, `${T0}-${lid(1)}.json`].sort());
+  assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1)]);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'bad-file').length, 1);
+  // и в счёт не входит: 255 целых и один битый не мешают
+  const { bus: b2 } = setup(t);
+  addMember(b2, OLD);
+  for (let i = 0; i < 255; i += 1) await put(b2, letter(lid(i), OLD));
+  writeRaw(b2, OLD, `1-${lid(900)}.json`, '{обрыв');
+  assert.deepEqual(await put(b2, letter(lid(901), OLD)), { ok: true });
 });
