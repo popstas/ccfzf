@@ -145,6 +145,9 @@ export function closeFdUnder(dir, suffix) {
   return null;
 }
 
+// Настоящий closeSync, снятый до любой подмены: помощники ниже закрывают только им.
+const rawClose = fs.closeSync;
+
 // Открыть файл name в dir так, чтобы он получил именно номер n (свободный): свободные номера ниже
 // n временно занимаются. Нужен, чтобы второй close по n закрыл этот файл, а не соседний номер.
 // Номер не достался (занят или слишком далеко) - исключение: проверка без этого ничего не показывает.
@@ -159,9 +162,9 @@ export function openAtFd(dir, name, n) {
       fillers.push(fd);
     }
   } finally {
-    for (const x of fillers) fs.closeSync(x);
+    for (const x of fillers) rawClose(x);
   }
-  if (fd !== n) { fs.closeSync(fd); throw new Error(`номер ${n} не достался (получен ${fd})`); }
+  if (fd !== n) { rawClose(fd); throw new Error(`номер ${n} не достался (получен ${fd})`); }
   return { fd, path };
 }
 
@@ -169,20 +172,26 @@ export function openAtFd(dir, name, n) {
 // (после spawnSync, после записи файла). Подмена closeSync для файлов внутри dir с именем на suffix:
 // дескриптор закрывается по-настоящему (как делает Linux даже при EIO), затем бросается EIO, а
 // освободившийся номер сразу занимает другой файл. Второй close по тому же номеру закрыл бы его:
-// reuse показывает, остался ли он открытым. С chmod заодно ломается fchmodSync (EPERM) на этих файлах.
+// assertReuse() проверяет, что каждый сломанный close получил свой файл на том же номере и тот остался открытым.
+// Ошибка занять номер (openAtFd) не прячется внутри подменённого close, где её приняли бы за ошибку кода шины:
+// она сохраняется и assertReuse() бросает её. С chmod заодно ломается fchmodSync (EPERM) на этих файлах.
 // Подмена не заменяет настоящую ошибку закрытия: это внесённый EIO, и в отчёте так и сказано.
 export function failClose(dir, suffix, { chmod = false } = {}) {
   const real = ownDir(dir);
   const orig = { close: fs.closeSync, chmod: fs.fchmodSync };
   const hits = [];
   const reuse = [];
+  const failures = [];
   const mine = (fd) => { const p = target(fd); return p.startsWith(`${real}/`) && p.endsWith(suffix); };
   fs.closeSync = (fd) => {
     if (!mine(fd)) return orig.close(fd);
     hits.push(fd);
     orig.close(fd);
-    const other = openAtFd(real, `reuse-${hits.length}`, fd);
-    reuse.push({ ...other, number: fd });
+    try {
+      reuse.push({ ...openAtFd(real, `reuse-${hits.length}`, fd), number: fd });
+    } catch (e) {
+      failures.push(e);
+    }
     throw Object.assign(new Error('EIO: i/o error, close'), { code: 'EIO', syscall: 'close', errno: -5 });
   };
   if (chmod) {
@@ -193,22 +202,34 @@ export function failClose(dir, suffix, { chmod = false } = {}) {
   }
   syncBuiltinESMExports();
   let frozen = null;
-  const intact = () => reuse.length > 0 && reuse.every((r) => {
+  const stays = (r) => {
     if (r.fd !== r.number) return false;
     try { return fstatSync(r.fd).isFile() && target(r.fd) === r.path; } catch { return false; }
-  });
+  };
+  // Ошибка занять номер, затем число сломанных close и занятых номеров, затем сами файлы.
+  const problem = () => {
+    if (failures.length > 0) return failures[0];
+    if (hits.length === 0) return new Error('close не ломался: проверка ничего не показывает');
+    if (reuse.length !== hits.length) return new Error(`номер получили ${reuse.length} из ${hits.length} сломанных close`);
+    if (!reuse.every(stays)) return new Error('файл на освободившемся номере закрыт не был: второй close по тому же номеру');
+    return null;
+  };
   return {
     hits,
     reuse,
-    // Каждый занявший освободившийся номер файл получил именно его и остался открытым.
+    failures,
+    // Бросает, если какой-то сломанный close не получил свой номер или файл на нём закрыт.
     // После restore ответ - тот, что был перед ним: restore сам закрывает эти файлы.
-    reuseIntact: () => frozen ?? intact(),
+    assertReuse() {
+      const e = frozen === null ? problem() : frozen.problem;
+      if (e) throw e;
+    },
     restore() {
-      frozen = intact();
+      frozen ??= { problem: problem() };
       fs.closeSync = orig.close;
       fs.fchmodSync = orig.chmod;
       syncBuiltinESMExports();
-      for (const r of reuse) if (target(r.fd) === r.path) orig.close(r.fd);
+      for (const r of reuse) if (target(r.fd) === r.path) { try { rawClose(r.fd); } catch { /* уже закрыт */ } }
     },
   };
 }

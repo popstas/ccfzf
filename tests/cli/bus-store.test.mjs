@@ -436,7 +436,7 @@ test('withLock: после неудачного close дескриптор не 
     inject.restore();
   }
   assert.equal(inject.hits.length, 2, 'каждый вызов закрывал дескриптор один раз');
-  assert.equal(inject.reuseIntact(), true, 'файл на освободившемся номере закрыт не был');
+  inject.assertReuse();
   assert.equal(closeLines(b).length, 2);
 });
 
@@ -473,7 +473,7 @@ test('tryLock: блокировка занята и ошибка закрыти�
     inject.restore();
   }
   assert.equal(inject.hits.length, 1);
-  assert.equal(inject.reuseIntact(), true);
+  inject.assertReuse();
   assert.equal(closeLines(b).length, 1);
   held();
 });
@@ -491,7 +491,7 @@ test('tryLock: сбой flock и ошибка закрытия - наружу с
     inject.restore();
   }
   assert.equal(inject.hits.length, 1);
-  assert.equal(inject.reuseIntact(), true);
+  inject.assertReuse();
   assert.equal(closeLines(b).length, 1);
 });
 
@@ -511,7 +511,7 @@ test('tryLock: spawnSync бросил и ошибка закрытия - нар�
     inject.restore();
   }
   assert.equal(inject.hits.length, 1);
-  assert.equal(inject.reuseIntact(), true);
+  inject.assertReuse();
   assert.equal(closeLines(b).length, 1);
 });
 
@@ -526,7 +526,7 @@ test('openLock: сбой fchmod и ошибка закрытия - наружу 
     inject.restore();
   }
   assert.equal(inject.hits.length, 2);
-  assert.equal(inject.reuseIntact(), true);
+  inject.assertReuse();
 });
 
 test('writeJson: ошибка закрытия - это ошибка, цель не заменена, .tmp убран, close один', () => {
@@ -541,7 +541,7 @@ test('writeJson: ошибка закрытия - это ошибка, цель �
     inject.restore();
   }
   assert.equal(inject.hits.length, 2, 'каждый вызов закрывал дескриптор один раз');
-  assert.equal(inject.reuseIntact(), true, 'файл на освободившемся номере закрыт не был');
+  inject.assertReuse();
   assert.deepEqual(readJson(file), { v: 1 });
   assert.deepEqual(readdirSync(dir).filter((f) => !f.startsWith('reuse-')).sort(), ['m.json']);
 });
