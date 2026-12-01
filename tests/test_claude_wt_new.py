@@ -446,13 +446,17 @@ def test_a_refusal_stays_on_screen_in_a_terminal():
 CHANNELS = "--dangerously-load-development-channels"
 
 
-def side(e, sid=SID, mcp=None, channels=None, fork=None, model=None, where=None):
+def side(e, sid=SID, mcp=None, channels=None, fork=None, model=None, effort=None,
+         where=None):
     d = pathlib.Path(where or e.prompt.parent)
     d.mkdir(parents=True, exist_ok=True)
     paths = {}
     if model is not None:
         paths["model"] = d / (sid + ".model")
         paths["model"].write_text(model, encoding="utf-8")
+    if effort is not None:
+        paths["effort"] = d / (sid + ".effort")
+        paths["effort"].write_text(effort, encoding="utf-8")
     if fork is not None:
         paths["fork"] = d / (sid + ".fork")
         paths["fork"].write_text(fork, encoding="utf-8")
@@ -557,7 +561,7 @@ def test_bad_channel_line_starts_nothing():
 
 
 def test_a_side_file_that_is_not_a_file_starts_nothing():
-    for which in ("mcp.json", "channels", "fork"):
+    for which in ("mcp.json", "channels", "fork", "effort"):
         e = Env()
         (e.prompt.parent / (SID + "." + which)).mkdir()
         r = e.run(*e.good())
@@ -571,9 +575,9 @@ def test_no_side_files_no_flags():
     e = Env()
     head_transcript(e)
     side(e, sid=OTHER, mcp="{}", channels="server:telegram-delegate\n", fork="",
-         model="sonnet\n")
+         model="sonnet\n", effort="medium\n")
     side(e, sid=OTHER, mcp="{}", channels="server:telegram-delegate\n", fork="",
-         model="sonnet\n", where=e.root / ".ccfzf" / "prompts")
+         model="sonnet\n", effort="medium\n", where=e.root / ".ccfzf" / "prompts")
     for prompt, tail in ((e.prompt, ["--", "скажи ок"]), ("-", [])):
         r = e.run(*e.good(prompt=prompt, mode="plan"))
         assert r.returncode == 0, r.stderr
@@ -731,6 +735,65 @@ def test_a_model_file_that_is_not_a_file_is_not_passed():
     assert r.returncode == 0, (r.returncode, r.stderr)
     assert "default model" in r.stderr, r.stderr
     assert "--model" not in e.called()["argv"], e.called()
+
+
+# --- effort ребёнка: <sid>.effort -----------------------------------------------
+
+
+def test_an_effort_file_is_passed_as_effort():
+    for text, want in (("low\n", "low"), ("medium\n", "medium"), ("high", "high"),
+                       ("xhigh\n", "xhigh"), ("max\n\n", "max")):
+        e = Env()
+        f = side(e, mcp="{}", model="sonnet\n", effort=text)
+        r = e.run(*e.good(mode="plan"))
+        assert r.returncode == 0, (text, r.stderr)
+        assert e.called()["argv"] == [
+            "-n", "t", "--session-id", SID, "--permission-mode", "plan",
+            "--model", "sonnet", "--effort", want,
+            "--mcp-config", str(f["mcp"].resolve()), "--", "скажи ок"], (text, e.called())
+
+
+def test_effort_with_a_fork_and_without_a_prompt():
+    e = Env()
+    head_transcript(e)
+    side(e, fork="", effort="medium\n")
+    assert e.run(*e.good()).returncode == 0
+    assert e.called()["argv"] == ["-n", "t", "--session-id", SID, *FORK,
+                                  "--effort", "medium", "--", "скажи ок"], e.called()
+    e = Env()
+    side(e, effort="medium\n", where=e.root / ".ccfzf" / "prompts")
+    assert e.run(*e.good(prompt="-")).returncode == 0
+    assert e.called()["argv"] == ["-n", "t", "--session-id", SID,
+                                  "--effort", "medium"], e.called()
+
+
+def test_a_bad_effort_starts_nothing():
+    """В отличие от модели effort - условие запуска: на другом уровне ребёнок не стартует."""
+    bad = {"empty": "", "only newlines": "\n\n", "upper case": "Medium\n",
+           "unknown": "ultra\n", "leading space": " medium\n", "trailing space": "medium \n",
+           "carriage return": "medium\r\n", "two lines": "medium\nhigh\n",
+           "option": "--dangerously-skip-permissions\n", "injection": "medium; id\n"}
+    for label, text in bad.items():
+        e = Env()
+        side(e, effort=text)
+        r = e.run(*e.good())
+        assert r.returncode == 2, (label, r.returncode, r.stderr)
+        assert "claude-wt-new:" in r.stderr and "effort" in r.stderr, (label, r.stderr)
+        e.nothing_happened(label)
+
+
+def test_an_effort_file_that_cannot_be_read_starts_nothing():
+    e = Env()
+    (e.prompt.parent / (SID + ".effort")).symlink_to(e.root / "missing")
+    r = e.run(*e.good())
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    e.nothing_happened("broken symlink")
+    if os.geteuid() != 0:  # root читает и файл без прав
+        e = Env()
+        side(e, effort="medium\n")["effort"].chmod(0)
+        r = e.run(*e.good())
+        assert r.returncode == 2, (r.returncode, r.stderr)
+        e.nothing_happened("no permission")
 
 
 if __name__ == "__main__":
