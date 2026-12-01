@@ -9,7 +9,7 @@ import {
 } from './store.mjs';
 import { sameProcess } from './proc.mjs';
 import {
-  currentMember, isAlive, prune, resolveMember, visibleName,
+  currentMember, getMember, isAlive, prune, resolveMember, visibleName,
 } from './members.mjs';
 import {
   LIMITS, put, firstGroup, ackCopies, findLetter, moveBox,
@@ -367,9 +367,37 @@ async function settleDeadlines(bus, letter, recipients, minutes) {
   return warnings;
 }
 
-// Где письмо copy ({id, to}), если этот вызов его не передал. Ищем под `members`, чтобы перенос не увёл
-// его по ходу поиска. handed и rejected - только когда поиск удался и письма нет нигде: иначе
-// отправитель поверил бы в передачу или отказ, а письмо ещё лежит.
+// Поиск письма для статуса, под `members`: иначе перенос увёл бы его по ходу поиска. nowhere - поиск
+// полный, а письма нет нигде. Испорченный файл с этим id мог быть этим письмом, с ним поиск неполный.
+function searchForStatus(bus, copy) {
+  const member = currentMember(bus, copy.to);
+  const { boxes, unknown } = findLetter(bus, copy, [copy.to, member?.id ?? copy.to], { damaged: true });
+  return { member, boxes, nowhere: boxes.length === 0 && !unknown };
+}
+
+// Получателя удалили после записи письма, и он вступил заново под тем же id: письмо пропало вместе
+// с прежним ящиком. joinedAt меняется только так, а обычная регистрация его сохраняет. Читаем запись
+// самого to: у участника на конце movedTo joinedAt свой. Нет числа с любой стороны - сравнивать нечего.
+// Решает это, только если письма нет нигде и эта отправка его не отдавала. Вызывать под `members`.
+function rejoined(bus, { to, joinedAt }) {
+  const now = getMember(bus, to)?.joinedAt;
+  return Number.isFinite(joinedAt) && Number.isFinite(now) && now !== joinedAt;
+}
+
+// Пропало ли письмо при новом вступлении получателя: для статусов, которые не ищут письмо сами.
+// Сначала дешёвое сравнение: обычно на нём всё и кончается. Не смогли взять `members` - не знаем, значит нет.
+async function lostOnRejoin(bus, copy) {
+  try {
+    return await withLock(bus, 'members', () => rejoined(bus, copy) && searchForStatus(bus, copy).nowhere);
+  } catch {
+    return false;
+  }
+}
+
+const NOT_FOUND = { status: 'rejected', reason: 'not found' };
+
+// Где письмо copy ({id, to, joinedAt}), если этот вызов его не передал. handed и rejected - только когда
+// поиск удался и письма нет нигде: иначе отправитель поверил бы в передачу или отказ, а письмо ещё лежит.
 // Если найти письмо не удалось, считаем, что оно у самого получателя.
 // deliver мог не найти получателя, а письмо лежит у другого id: рядом со stored «нет такого
 // участника» сбило бы с толку, поэтому причина тогда - просто «не доставлено».
@@ -377,12 +405,8 @@ async function leftover(bus, copy, why) {
   const reason = why === 'not found' ? 'not delivered' : why;
   try {
     return await withLock(bus, 'members', () => {
-      const member = currentMember(bus, copy.to);
-      // Испорченный файл с этим id мог быть этим письмом: тогда его никто не отдавал, и ответ - stored.
-      const { boxes, unknown } = findLetter(bus, copy, [copy.to, member?.id ?? copy.to], { damaged: true });
-      if (boxes.length === 0 && !unknown) {
-        return member ? { status: 'handed' } : { status: 'rejected', reason: 'not found' };
-      }
+      const { member, boxes, nowhere } = searchForStatus(bus, copy);
+      if (nowhere) return member && !rejoined(bus, copy) ? { status: 'handed' } : NOT_FOUND;
       const holders = boxes.length > 0 ? boxes : [copy.to];
       const served = holders.some((box) => isAlive(bus, currentMember(bus, box)));
       return { status: 'stored', reason: served ? reason : 'process gone' };
@@ -395,7 +419,8 @@ async function leftover(bus, copy, why) {
 // Отдано ли именно это письмо. Сверяем и to: у копий всех получателей одной отправки один id.
 const wasHanded = (delivered, { id, to }) => delivered.some((letter) => letter.id === id && letter.to === to);
 
-// Что стало с сохранённым письмом copy. Получателя читаем заново: он мог сменить id или уйти из шины.
+// Что стало с сохранённым письмом copy: id письма, to и joinedAt получателя, каким он был при записи.
+// joinedAt живёт только в памяти этой отправки. Получателя читаем заново: он мог сменить id или уйти из шины.
 // Всё, что отдали в эту очередь, добавляем в delivered: там может быть и копия другого получателя.
 async function statusOf(bus, copy, delivered, waitMs) {
   const member = currentMember(bus, copy.to);
@@ -408,6 +433,11 @@ async function statusOf(bus, copy, delivered, waitMs) {
     return leftover(bus, copy, r.reason ?? 'not delivered');
   }
   if (wake !== 'waiter') return { status: 'stored', reason: 'cannot wake' };
+  const status = waiterStatus(bus, member);
+  return await lostOnRejoin(bus, copy) ? NOT_FOUND : status;
+}
+
+function waiterStatus(bus, member) {
   if (waiterAlive(bus, member)) return { status: 'pending' };
   return { status: 'stored', reason: isAlive(bus, member) ? 'no receiver' : 'process gone' };
 }
@@ -424,7 +454,9 @@ export async function send(bus, args, { waitMs = DELIVER_WAIT_MS } = {}) {
   const delivered = [];
   const statuses = [];
   for (const { member, result } of entries) {
-    statuses.push(result ?? await statusOf(bus, { id: letter.id, to: member.id }, delivered, waitMs));
+    // Запись получателя прочитана под той же `members`, под которой сохранили письмо.
+    const copy = { id: letter.id, to: member?.id, joinedAt: member?.joinedAt };
+    statuses.push(result ?? await statusOf(bus, copy, delivered, waitMs));
   }
   const results = entries.map(({ member, result }, i) => {
     if (result) return result; // письмо не сохранено, строка об отказе уже в журнале

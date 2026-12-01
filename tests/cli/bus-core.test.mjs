@@ -1882,6 +1882,289 @@ test('получателя удалили, а письмо лежит в дру�
   }
 });
 
+// --- Получатель ушёл из шины и вступил заново ---
+
+// Часы идут: повторное вступление должно получить другое joinedAt, а у шины проверок время стоит.
+// wait - второй адаптер: приёмник. Участник C по умолчанию с ним.
+async function rejoinWorld(t) {
+  const w = await setup(t);
+  const { bus, join: add } = w;
+  let clock = T0;
+  bus.now = () => { clock += 1; return clock; };
+  bus.adapters.wait = { ...w.adapter, tool: 'wait', wake: 'waiter' };
+  const waiter = (id, pid) => {
+    const proc = fakeProc(pid);
+    w.procs.set(pid, proc);
+    addWaiter(bus, id, proc);
+  };
+  // Настоящее удаление и новая регистрация того же id.
+  const again = async (id, pid, over) => {
+    const before = getMember(bus, id).joinedAt;
+    await removeMember(bus, id);
+    const member = await add(id, pid, over);
+    assert.notEqual(member.joinedAt, before);
+    return member;
+  };
+  await add(B, 20);
+  return { ...w, add, waiter, again };
+}
+const editMember = (bus, id, change) => {
+  const m = JSON.parse(readFileSync(memberPath(bus, id), 'utf8'));
+  change(m);
+  writeFileSync(memberPath(bus, id), JSON.stringify(m));
+};
+const lateRejects = (bus) => ev(bus, 'reject').map((l) => [l.msgId, l.to, l.reason]);
+const notFound = (to) => ({ to, status: 'rejected', reason: 'not found' });
+
+for (const [what, pid, after] of [
+  ['в том же процессе', 20, () => {}],
+  ['в новом процессе', 21, () => {}],
+  ['и затем сменил id через clear', 20, ({ add }) => add(NEW, 20, { reason: 'clear' })],
+]) {
+  test(`получатель с push удалён и вступил заново (${what}), пока send ждал доставку: rejected/not found, вызовов нет`, async (t) => {
+    const w = await rejoinWorld(t);
+    const r = await sendWhile(w.bus, { from: w.a, to: [B], body: 'x' }, async () => {
+      await w.again(B, pid);
+      await after(w);
+    });
+    assert.deepEqual(r.results, [notFound(B)]);
+    assert.equal(sendCode(r.results), 2);
+    assert.equal(w.calls.length, 0);
+    assert.deepEqual(allBoxes(w.bus), {});
+    assert.deepEqual(lateRejects(w.bus), [[r.id, B, 'not found']]);
+    assert.deepEqual([...ev(w.bus, 'hand'), ...ev(w.bus, 'ack')], []);
+  });
+}
+
+// Пока письмо B ждёт доставку, с участником C (у него приёмник) происходит change.
+async function sendToWaiter(t, change) {
+  const w = await rejoinWorld(t);
+  const { bus, add, waiter } = w;
+  await add(C, 30, { tool: 'wait' });
+  waiter(C, 77);
+  const r = await sendWhile(bus, { from: w.a, to: [B, C], body: 'x' }, (id) => change(w, id));
+  assert.deepEqual(r.results[0], { to: B, status: 'handed' });
+  assert.deepEqual(w.calls.map((c) => c.member.id), [B]);
+  return { ...w, r, c: r.results[1] };
+}
+
+test('получатель с приёмником удалён и вступил заново: rejected/not found, а не pending, хотя новый приёмник жив', async (t) => {
+  const w = await sendToWaiter(t, async ({ again, waiter }) => {
+    await again(C, 31, { tool: 'wait' });
+    waiter(C, 78);
+  });
+  assert.equal(waiterAlive(w.bus, getMember(w.bus, C)), true);
+  assert.deepEqual(w.c, notFound(C));
+  assert.equal(sendCode(w.r.results), 2);
+  assert.deepEqual(allBoxes(w.bus), {});
+  assert.deepEqual(lateRejects(w.bus), [[w.r.id, C, 'not found']]);
+
+  // Контроль: никто не уходил, письмо ждёт приёмник.
+  const control = await sendToWaiter(t, () => {});
+  assert.deepEqual(control.c, { to: C, status: 'pending' });
+  assert.equal(sendCode(control.r.results), 0);
+  assert.deepEqual(allBoxes(control.bus), { [C]: [[control.r.id, C]] });
+  assert.deepEqual(lateRejects(control.bus), []);
+});
+
+test('приёмник забрал письмо, а joinedAt прежний (в том числе после resume): статус pending, как раньше', async (t) => {
+  for (const change of [() => {}, ({ add }) => add(C, 31, { tool: 'wait', reason: 'resume' })]) {
+    const w = await sendToWaiter(t, async (x) => {
+      assert.equal((await take(x.bus, C)).letters.length, 1);
+      await change(x);
+    });
+    assert.deepEqual(w.c, { to: C, status: 'pending' });
+    assert.deepEqual(allBoxes(w.bus), {});
+  }
+});
+
+test('приёмник закрыт и письмо на месте: новая регистрация того же id статус не меняет', async (t) => {
+  const w = await sendToWaiter(t, async ({ add, procs }) => {
+    procs.delete(77);
+    await add(C, 31, { tool: 'wait', reason: 'resume' });
+  });
+  assert.deepEqual(w.c, { to: C, status: 'stored', reason: 'no receiver' });
+  assert.deepEqual(allBoxes(w.bus), { [C]: [[w.r.id, C]] });
+});
+
+for (const [what, change] of Object.entries({
+  resume: ({ add }) => add(B, 20, { reason: 'resume' }),
+  'compact с тем же id': ({ add }) => add(B, 20, { reason: 'compact' }),
+  clear: ({ add }) => add(NEW, 20, { reason: 'clear' }),
+  'compact с новым id': ({ add }) => add(NEW, 20, { reason: 'compact' }),
+})) {
+  test(`письмо отдал другой процесс, затем ${what}: joinedAt прежний, статус handed`, async (t) => {
+    const w = await rejoinWorld(t);
+    const { joinedAt } = getMember(w.bus, B);
+    const r = await sendWhile(w.bus, { from: w.a, to: [B], body: 'x' }, async (id) => {
+      assert.deepEqual(await ack(w.bus, B, [id]), [id]); // так подтверждает тот, кто его отдал
+      await change(w);
+    });
+    assert.equal(getMember(w.bus, B).joinedAt, joinedAt);
+    assert.deepEqual(r.results, [{ to: B, status: 'handed' }]);
+    assert.equal(w.calls.length, 0);
+    assert.deepEqual([allBoxes(w.bus), lateRejects(w.bus)], [{}, []]);
+  });
+}
+
+test('тот же id возобновлён в новом процессе, и письмо отдала другая доставка: handed, вызов один', async (t) => {
+  const w = await rejoinWorld(t);
+  const r = await sendWhile(w.bus, { from: w.a, to: [B], body: 'x' }, async (id) => {
+    await w.add(B, 21, { reason: 'resume' });
+    // Блокировка нового процесса свободна: эта доставка отдаёт письмо, пока send ждёт прежнюю.
+    assert.deepEqual(await deliver(w.bus, { id: B }), { handed: [id] });
+  });
+  assert.deepEqual(r.results, [{ to: B, status: 'handed' }]);
+  assert.deepEqual(w.calls.map((c) => [c.member.id, c.proc.pid]), [[B, 21]]);
+  assert.deepEqual([allBoxes(w.bus), lateRejects(w.bus)], [{}, []]);
+});
+
+test('эта отправка отдала письмо, а получатель затем удалён и вступил заново: handed, один вызов, отказа в журнале нет', async (t) => {
+  // Во время самого вызова.
+  const x = await rejoinWorld(t);
+  const { deliver: original } = x.adapter;
+  x.adapter.deliver = async (...args) => { await x.again(B, 20); return original(...args); };
+  const r1 = await send(x.bus, { from: x.a, to: [B], body: 'x' });
+  assert.deepEqual(r1.results, [{ to: B, status: 'handed' }]);
+  assert.equal(x.calls.length, 1);
+  assert.deepEqual([allBoxes(x.bus), lateRejects(x.bus)], [{}, []]);
+
+  // После вызова, пока очередь второго получателя ждёт свою блокировку. Статус B уже посчитан.
+  const y = await rejoinWorld(t);
+  await y.add(D, 40);
+  const free = await hold(y.bus, 'deliver-fake-40-1040');
+  let sending;
+  try {
+    sending = send(y.bus, { from: y.a, to: [B, D], body: 'x' });
+    await until(() => acks(y.bus).length === 1 && waitsForDelivery());
+    await y.again(B, 20);
+  } finally {
+    await free();
+    await Promise.allSettled([sending]);
+  }
+  const r2 = await sending;
+  assert.deepEqual(r2.results, handedAll(B, D));
+  assert.deepEqual(y.calls.map((c) => c.member.id), [B, D]);
+  assert.deepEqual([allBoxes(y.bus), lateRejects(y.bus)], [{}, []]);
+});
+
+test('копию C отдали в очередь B, а C удалён и вступил заново во время вызова: C handed, отказа в журнале нет', async (t) => {
+  let before;
+  const { bus, r, got } = await sendSwapped(t, {
+    deliver: async (n, { bus: b, join: add }) => {
+      before = getMember(b, C).joinedAt;
+      await removeMember(b, C);
+      b.now = () => T0 + 5000;
+      await add(C, 35);
+      return { ok: true };
+    },
+  });
+  assert.notEqual(getMember(bus, C).joinedAt, before);
+  assert.deepEqual(got, [[B, r.id]]);
+  assert.deepEqual(r.results[1], { to: C, status: 'handed' });
+  assert.deepEqual(lateRejects(bus), []);
+});
+
+// Копия нашлась или поиск неполный: joinedAt не сравниваем. Ответ - то, что делает состояние после вступления.
+// Возвращает ящик, права которого надо вернуть, или ничего.
+const NOT_LOST = {
+  'копия лежит у другого id': async ({ bus, add, again }, id, to, pid, over) => {
+    await add(NEW, pid, { ...over, reason: 'clear' });
+    await add(to, pid, { ...over, reason: 'resume' });
+    await again(to, pid, over);
+    assert.deepEqual(allBoxes(bus)[NEW], [[id, to]]);
+  },
+  'посторонний ящик не читается': async ({ bus, again }, id, to, pid, over) => {
+    await again(to, pid, over);
+    mkdirSync(boxPath(bus, Q), { recursive: true });
+    chmodSync(boxPath(bus, Q), 0o000);
+    return boxPath(bus, Q);
+  },
+  'остался .bad с id письма': async ({ bus, again }, id, to, pid, over) => {
+    await again(to, pid, over);
+    addCopy(bus, Q, 5, id);
+    damage(bus, Q, Q);
+    assert.deepEqual(quarantined(bus, Q), [`5-${id}.json.bad`]);
+  },
+};
+for (const [what, change] of Object.entries(NOT_LOST)) {
+  test(`получатель удалён и вступил заново, но ${what}: с push - stored, с приёмником - прежний pending`, async (t) => {
+    if (!notRoot(t)) return;
+    let closed;
+    const opened = async (fn) => {
+      try { return await fn(); } finally { if (closed) chmodSync(closed, 0o700); closed = undefined; }
+    };
+    const w = await rejoinWorld(t);
+    const r = await opened(() => sendWhile(w.bus, { from: w.a, to: [B], body: 'x' }, async (id) => {
+      closed = await change(w, id, B, 20, {});
+    }));
+    assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: what.startsWith('копия') ? 'process gone' : 'not delivered' }]);
+    assert.equal(sendCode(r.results), 0);
+    assert.equal(w.calls.length, 0);
+    assert.deepEqual(lateRejects(w.bus), []);
+
+    const x = await opened(() => sendToWaiter(t, async (y, id) => {
+      closed = await change(y, id, C, 30, { tool: 'wait' });
+      y.waiter(C, 78);
+    }));
+    assert.deepEqual(x.c, { to: C, status: 'pending' });
+    assert.deepEqual(lateRejects(x.bus), []);
+  });
+}
+
+test('несколько получателей, удалён и вступил заново только один: остальные как обычно, код 2, а с другим отказом - 1', async (t) => {
+  const w = await rejoinWorld(t);
+  await w.add(C, 30);
+  await w.add(D, 40);
+  await w.add(X, 50, { tool: 'wait' });
+  w.waiter(X, 77);
+  const r = await sendWhile(w.bus, { from: w.a, to: [B, C, D, X], body: 'x' }, () => w.again(C, 30));
+  assert.deepEqual(r.results, [
+    { to: B, status: 'handed' }, notFound(C), { to: D, status: 'handed' }, { to: X, status: 'pending' },
+  ]);
+  assert.equal(sendCode(r.results), 2);
+  assert.equal(sendCode([...r.results, { to: A, status: 'rejected', reason: 'self' }]), 1);
+  assert.deepEqual(w.calls.map((c) => c.member.id), [B, D]);
+  assert.deepEqual(allBoxes(w.bus), { [X]: [[r.id, X]] });
+  assert.deepEqual(lateRejects(w.bus), [[r.id, C, 'not found']]);
+});
+
+test('joinedAt нет или он не число с любой стороны: сравнивать нечего, статус прежний', async (t) => {
+  for (const value of [undefined, null, '1700000000001', {}, true]) {
+    for (const side of ['до отправки', 'после вступления']) {
+      const set = (bus, id) => editMember(bus, id, (m) => { if (value === undefined) delete m.joinedAt; else m.joinedAt = value; });
+      const rejoin = async ({ bus, add }, id, pid, over) => {
+        await removeMember(bus, id);
+        await add(id, pid, over);
+        if (side === 'после вступления') set(bus, id);
+        else assert.equal(Number.isFinite(getMember(bus, id).joinedAt), true);
+      };
+      const label = `${JSON.stringify(value)} ${side}`;
+      const w = await rejoinWorld(t);
+      await w.add(C, 30, { tool: 'wait' });
+      w.waiter(C, 77);
+      if (side === 'до отправки') { set(w.bus, B); set(w.bus, C); }
+      const r = await sendWhile(w.bus, { from: w.a, to: [B, C], body: 'x' }, async () => {
+        await rejoin(w, B, 20, {});
+        await rejoin(w, C, 30, { tool: 'wait' });
+      });
+      assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, status: 'pending' }], label);
+      assert.deepEqual([w.calls.length, allBoxes(w.bus), lateRejects(w.bus)], [0, {}, []], label);
+    }
+  }
+});
+
+test('получатель удалён и не вступил заново: rejected/not found, как раньше, с push и с приёмником', async (t) => {
+  const w = await rejoinWorld(t);
+  const r = await sendWhile(w.bus, { from: w.a, to: [B], body: 'x' }, () => removeMember(w.bus, B));
+  assert.deepEqual([r.results, sendCode(r.results), w.calls.length], [[notFound(B)], 2, 0]);
+  assert.deepEqual(lateRejects(w.bus), [[r.id, B, 'not found']]);
+
+  const x = await sendToWaiter(t, ({ bus }) => removeMember(bus, C));
+  assert.deepEqual([x.c, sendCode(x.r.results)], [notFound(C), 2]);
+  assert.deepEqual(lateRejects(x.bus), [[x.r.id, C, 'not found']]);
+});
+
 test('доставка занята дольше срока ожидания: stored/delivery busy', async (t) => {
   const { bus, calls, a, join: add } = await setup(t);
   await add(B, 20);
