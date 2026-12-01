@@ -1092,3 +1092,32 @@ test('битая запись (JSON или форма): register пишет но
     assert.equal(readFileSync(mailPath(bus, OLD, '1-m.json'), 'utf8'), 'письмо');
   }
 });
+
+test('вместо каталога участников файл: getMember - ошибка, removeMember - ошибка до первого удаления, все файлы прежние', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  put(bus, rec(THIRD));
+  putMail(bus, OLD, '1-m.json', 'письмо');
+  putMail(bus, THIRD, '1-m.json', 'чужое письмо');
+  const write = (path, value) => {
+    mkdirSync(join(bus.dir, path, '..'), { recursive: true });
+    writeFileSync(join(bus.dir, path), JSON.stringify(value));
+  };
+  write('expect/letter-1.json', {
+    msgId: 'letter-1', owner: OLD, waiting: [{ ids: [THIRD] }], dueAt: T0, minutes: 1,
+  });
+  write(`handed/${OLD}/letter-2.json`, { msgId: 'letter-2', from: THIRD, startedAt: T0 }); // OLD - получатель
+  write(`handed/${THIRD}/letter-3.json`, { msgId: 'letter-3', from: OLD, startedAt: T0 }); // OLD - отправитель
+  const before = state(bus);
+  assert.equal(Object.keys(before).length, 7);
+  await during(LIST_BREAKS['вместо каталога файл'](join(bus.dir, 'members')), async () => {
+    const message = `member record unreadable: ${OLD}: ENOTDIR`;
+    assert.throws(() => getMember(bus, OLD), { message });
+    assert.throws(() => currentMember(bus, OLD), { message });
+    await assert.rejects(removeMember(bus, OLD), { message });
+    assert.equal(statSync(join(bus.dir, 'members')).isFile(), true);
+  });
+  assert.deepEqual(state(bus), before);
+  await removeMember(bus, OLD); // контроль: каталог вернулся, и удаление доходит до конца
+  assert.deepEqual(Object.keys(state(bus)).sort(), [memberPath(bus, THIRD), mailPath(bus, THIRD, '1-m.json')].sort());
+});

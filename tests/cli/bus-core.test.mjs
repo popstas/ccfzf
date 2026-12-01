@@ -4,7 +4,7 @@ import { procStat } from './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  existsSync, readFileSync, writeFileSync, readdirSync, chmodSync, mkdirSync, unlinkSync, rmSync, symlinkSync,
+  existsSync, readFileSync, writeFileSync, readdirSync, chmodSync, mkdirSync, unlinkSync, rmSync, symlinkSync, readlinkSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2840,3 +2840,168 @@ test('получатель с приёмником удалён и вступи�
     assert.equal(lateRejects(x.bus).length, close ? 0 : 1);
   }
 });
+
+// --- Подтверждение: нынешний id не прочитать, и ссылки в mail/ ---
+
+const calledWith = (calls) => calls.map((c) => [c.member.id, msgIdOf(c.text)]);
+const ackFailed = (msgId, error) => ({
+  t: T0, ev: 'ack-failed', msgId, to: B, error,
+});
+
+for (const how of BREAKS) {
+  test(`clear во время вызова, затем запись NEW не прочитать (${how}): письмо найдено и подтверждено у NEW, очередь остановилась, второго вызова с ним нет`, async (t) => {
+    for (const viaSend of [false, true]) {
+      for (const order of [[B, NEW], [NEW, B]]) {
+        const { bus, calls, a, join: add, adapter } = await setup(t);
+        const b = await add(B, 20);
+        if (!viaSend) await put(bus, letter('letter-1', B));
+        const { deliver: original } = adapter;
+        let restore;
+        let moved;
+        adapter.deliver = async (...args) => {
+          if (calls.length === 0) {
+            await put(bus, letter('letter-next', B));
+            await add(NEW, 20, { reason: 'clear' });
+            moved = allBoxes(bus);
+            restore = breakFile(memberPath(bus, NEW), how);
+          }
+          return original(...args);
+        };
+        let r;
+        try {
+          r = await (viaSend ? send(bus, { from: a, to: [B], body: 'x' }) : deliver(bus, b));
+        } finally {
+          restore?.();
+        }
+        const id = viaSend ? r.id : 'letter-1';
+        assert.deepEqual(moved, { [NEW]: [[id, B], ['letter-next', B]].sort() }); // всё уже у NEW
+        assert.deepEqual(viaSend ? r.results : r, viaSend ? handedAll(B) : { handed: [id], reason: 'ack failed' });
+        assert.deepEqual(calledWith(calls), [[B, id]]);
+        assert.deepEqual(acks(bus), [[id, NEW]]);
+        assert.deepEqual(allBoxes(bus), { [NEW]: [['letter-next', B]] });
+        const code = how === 'dir' ? 'EISDIR' : 'EACCES';
+        assert.deepEqual(ev(bus, 'ack-failed'), [ackFailed(id, `member record unreadable: ${NEW}: ${code}`)]);
+        // Запись снова читается: остальное уходит один раз, с какого бы id ни начали.
+        const next = [];
+        for (const to of order) next.push(await deliver(bus, { id: to }));
+        assert.deepEqual(next, [{ handed: ['letter-next'] }, { handed: [] }], order.join());
+        assert.deepEqual(calledWith(calls), [[B, id], [NEW, 'letter-next']]);
+        assert.deepEqual([allBoxes(bus), ev(bus, 'ack-failed').length], [{}, 1]);
+      }
+    }
+  });
+}
+
+// Что лежит в каталоге: имя -> содержимое.
+const contents = (dir) => Object.fromEntries(ls(dir).map((n) => [n, readFileSync(join(dir, n), 'utf8')]));
+const INCOMPLETE = 'mailbox search incomplete';
+const LETTERS = ['letter-1', 'letter-2', 'letter-3'];
+// Каталог вне mail/ с чужим файлом и чужим письмом: шина не должна их трогать.
+function makeOutside(bus) {
+  const dir = join(bus.dir, 'outside');
+  writeJson(join(dir, '9-letter-other.json'), { ...letter('letter-other', NEW), ts: 9 });
+  writeFileSync(join(dir, 'note.txt'), 'не письмо');
+  return dir;
+}
+
+// Решение: ссылка в mail/ делает поиск неполным, поэтому confirm останавливает очередь. Так сейчас.
+for (const [what, make, stops] of [
+  ['ссылка на каталог', (bus) => symlinkSync(makeOutside(bus), boxPath(bus, Q)), true],
+  ['ссылка в никуда', (bus) => symlinkSync(join(bus.dir, 'nowhere'), boxPath(bus, Q)), true],
+  ['ссылка на файл', (bus) => { writeFileSync(join(bus.dir, 'target'), 'файл'); symlinkSync(join(bus.dir, 'target'), boxPath(bus, Q)); }, true],
+  ['обычный файл', (bus) => writeFileSync(boxPath(bus, Q), 'файл'), false],
+]) {
+  for (const always of [false, true]) {
+    test(`confirm ищет письмо, которое во время вызова забрал другой, а в mail/ ${what} (${always ? 'забирают каждое' : 'только в первом deliver'}): ${stops ? 'очередь останавливается' : 'уходят все три'}, повторов нет`, async (t) => {
+      const { bus, calls, join: add, adapter } = await setup(t);
+      const b = await add(B, 20);
+      for (const id of LETTERS) await put(bus, letter(id, B));
+      make(bus);
+      const link = stops ? readlinkSync(boxPath(bus, Q)) : null;
+      const target = stops ? link : boxPath(bus, Q);
+      const look = () => {
+        if (!existsSync(target)) return 'нет';
+        return target.endsWith('/outside') ? contents(target) : readFileSync(target, 'utf8');
+      };
+      const before = look();
+      const outside = what === 'ссылка на каталог' ? { [Q]: [['letter-other', NEW]] } : {};
+      const left = (ids) => ({ ...outside, ...(ids.length ? { [B]: ids.map((id) => [id, B]) } : {}) });
+      const { deliver: original } = adapter;
+      let taking = true;
+      adapter.deliver = async (member, text, ctx) => {
+        if (taking) assert.deepEqual(await ack(bus, B, [msgIdOf(text)]), [msgIdOf(text)]);
+        return original(member, text, ctx);
+      };
+      const first = await deliver(bus, b);
+      const done = stops ? ['letter-1'] : LETTERS;
+      const rest = LETTERS.slice(done.length);
+      assert.deepEqual(first, { handed: done, ...(stops ? { reason: 'ack failed' } : {}) });
+      assert.deepEqual(calledWith(calls), done.map((id) => [B, id]));
+      assert.deepEqual(allBoxes(bus), left(rest));
+      assert.deepEqual(ev(bus, 'ack-failed'), stops ? [ackFailed('letter-1', INCOMPLETE)] : []);
+
+      taking = always;
+      const more = [];
+      // Следующие вызовы: пока забирают каждое, ссылка останавливает очередь после каждого письма.
+      for (let i = 0; i < 3; i += 1) more.push(await deliver(bus, b));
+      const none = { handed: [] };
+      const each = (id) => ({ handed: [id], reason: 'ack failed' });
+      const expected = !stops ? [none, none, none]
+        : always ? [each('letter-2'), each('letter-3'), none] : [{ handed: rest }, none, none];
+      assert.deepEqual(more, expected);
+      assert.deepEqual(calledWith(calls), LETTERS.map((id) => [B, id]));
+      assert.deepEqual(acks(bus), LETTERS.map((id) => [id, B]));
+      assert.deepEqual(allBoxes(bus), left([]));
+      const failed = !stops ? [] : always ? LETTERS : ['letter-1'];
+      assert.deepEqual(ev(bus, 'ack-failed'), failed.map((id) => ackFailed(id, INCOMPLETE)));
+      assert.deepEqual(look(), before);
+      if (link !== null) assert.equal(readlinkSync(boxPath(bus, Q)), link);
+    });
+  }
+}
+
+// Письмо во время вызова ушло к NEW (clear и resume), а B получил ещё два. name - имя ссылки, acked - ящик в строке ack:
+// ящики смотрим по порядку имён, и первый из двух путей к письму его и удаляет.
+for (const [what, name, acked] of [
+  ['сам ящик NEW - ссылка на каталог вне mail/', NEW, NEW],
+  ['ссылка на ящик NEW стоит после него', Q, NEW],
+  ['ссылка на ящик NEW стоит перед ним', 'aaaaaa00-link', 'aaaaaa00-link'],
+]) {
+  test(`ссылка ведёт к ящику с письмом (${what}): письмо подтверждено, очередь остановилась, повторов нет`, async (t) => {
+    const { bus, calls, join: add, adapter } = await setup(t);
+    const b = await add(B, 20);
+    await put(bus, letter('letter-1', B));
+    const real = name === NEW ? makeOutside(bus) : boxPath(bus, NEW);
+    if (name !== NEW) addCopy(bus, NEW, 9, 'letter-other');
+    symlinkSync(real, boxPath(bus, name));
+    const before = contents(real);
+    const { deliver: original } = adapter;
+    let during;
+    adapter.deliver = async (...args) => {
+      if (calls.length === 0) {
+        await clearAndBack(add);
+        for (const id of LETTERS.slice(1)) await put(bus, letter(id, B));
+        during = [idsIn(bus, NEW).sort(), idsIn(bus, B)];
+      }
+      return original(...args);
+    };
+    assert.deepEqual(await deliver(bus, b), { handed: ['letter-1'], reason: 'ack failed' });
+    assert.deepEqual(during, [['letter-1', 'letter-other'], ['letter-2', 'letter-3']]);
+    assert.deepEqual(calledWith(calls), [[B, 'letter-1']]);
+    assert.deepEqual(acks(bus), [['letter-1', acked]]);
+    assert.deepEqual(ev(bus, 'ack-failed'), [ackFailed('letter-1', INCOMPLETE)]);
+    assert.deepEqual(contents(real), before); // ушло только подтверждённое письмо
+    const other = { [NEW]: [['letter-other', NEW]], ...(name === NEW ? {} : { [name]: [['letter-other', NEW]] }) };
+    assert.deepEqual(allBoxes(bus), { ...other, [B]: [['letter-2', B], ['letter-3', B]] });
+
+    assert.deepEqual(await deliver(bus, b), { handed: ['letter-2', 'letter-3'] });
+    assert.deepEqual(await deliver(bus, b), { handed: [] });
+    assert.deepEqual(allBoxes(bus), other);
+    assert.deepEqual([contents(real), readlinkSync(boxPath(bus, name))], [before, real]);
+    // NEW возобновлён: у него уходит только своё письмо.
+    await add(NEW, 40, { reason: 'resume' });
+    assert.deepEqual(await deliver(bus, { id: NEW }), { handed: ['letter-other'] });
+    assert.deepEqual(calledWith(calls), [...LETTERS.map((id) => [B, id]), [NEW, 'letter-other']]);
+    assert.deepEqual([allBoxes(bus), ev(bus, 'ack-failed').length], [{}, 1]);
+  });
+}
