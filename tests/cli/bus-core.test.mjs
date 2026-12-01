@@ -18,7 +18,7 @@ import {
 import { register, removeMember, getMember } from '../../cli/lib/bus/members.mjs';
 import { withLock, tryLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids,
+  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, closeFdUnder,
 } from './bus-fake.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -157,6 +157,29 @@ test('push: handed, письма нет в ящике, в deliver ушёл rende
   assert.equal(calls[0].env, bus.env);
   assert.deepEqual(calls[0].proc, procs.get(20));
   assert.deepEqual(ls(boxPath(bus, B)), []);
+});
+
+// ackHandedOver наружу не выходит, поэтому проверяем через deliver. Ящик B опустел после удаления копии:
+// тут тест закрывает дескриптор блокировки ящика, и closeSync в withLock получает EBADF.
+test('push: ошибка закрытия блокировки ящика после удаления копии - handed, ящик пуст, ack-failed нет', async (t) => {
+  const { bus, calls, a, join: add } = await setup(t);
+  const b = await add(B, 20);
+  let armed = false;
+  let broke = null;
+  bus.adapters.fake.deliver = (member, text, ctx) => { calls.push({ member, text, ...ctx }); armed = true; return { ok: true }; };
+  const now = bus.now;
+  bus.now = () => {
+    if (armed && broke === null && ls(boxPath(bus, B)).length === 0) broke = closeFdUnder(bus.dir, `/locks/box-${B}.lock`);
+    return now();
+  };
+  const r = await send(bus, { from: a, to: [B], body: 'привет' });
+  assert.notEqual(broke, null, 'дескриптор блокировки найден и закрыт');
+  assert.deepEqual(r, { id: r.id, results: [{ to: B, status: 'handed' }] });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(ls(boxPath(bus, B)), []);
+  assert.deepEqual(journalLines(bus).filter((l) => l.ev === 'ack-failed'), []);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'lock-failed').length, 1);
+  assert.deepEqual(await deliver(bus, b), { handed: [] });
 });
 
 test('push, процесс закрыт: stored/process gone, deliver не вызван, письмо на месте', async (t) => {

@@ -53,8 +53,11 @@ export function writeJson(file, obj) {
     // writeFileSync пишет до конца или бросает: одиночный writeSync мог записать часть
     // данных молча, и усечённый файл заменил бы целый.
     writeFileSync(fd, JSON.stringify(obj));
-    closeSync(fd);
+    // fd обнуляем до close: Linux освобождает номер даже при ошибке закрытия, и второй close
+    // закрыл бы чужой файл. Ошибка закрытия остаётся ошибкой: данные могли не записаться.
+    const done = fd;
     fd = null;
+    closeSync(done);
     renameSync(tmp, file);
   } catch (e) {
     if (fd !== null) { try { closeSync(fd); } catch { /* уже закрыт */ } }
@@ -238,6 +241,19 @@ function lockPath(bus, name) {
   return join(bus.dir, 'locks', `${name}.lock`);
 }
 
+// Закрыть файл блокировки. Ошибка закрытия никогда не заменяет итог и не бросается: к этому
+// моменту результат или ошибка вызывающего уже есть. Пишем одну строку журнала (путь и причина,
+// без текста писем). Второй close по тому же номеру нельзя: он мог достаться другому файлу.
+function closeLock(bus, name, fd) {
+  try {
+    closeSync(fd);
+  } catch (e) {
+    journal(bus, {
+      ev: 'lock-failed', path: relative(bus.dir, lockPath(bus, name)), error: String(e?.message ?? e), op: 'close',
+    });
+  }
+}
+
 // Файл блокировки не удаляют никогда: блокировка принадлежит открытому файлу,
 // её снимает closeSync или смерть процесса. Удалить файл значило бы дать двоим
 // держать «одну» блокировку на разных inode.
@@ -245,7 +261,7 @@ function openLock(bus, name) {
   const file = lockPath(bus, name);
   ensureDir(dirname(file));
   const fd = openSync(file, 'a', 0o600);
-  try { fchmodSync(fd, 0o600); } catch (e) { closeSync(fd); throw e; }
+  try { fchmodSync(fd, 0o600); } catch (e) { closeLock(bus, name, fd); throw e; }
   return fd;
 }
 
@@ -288,25 +304,26 @@ export async function withLock(bus, name, fn, { waitMs = 10000 } = {}) {
     await lockAsync(fd, waitMs);
     return await fn();
   } finally {
-    closeSync(fd);
+    closeLock(bus, name, fd);
   }
 }
 
 // Без ожидания: функция снятия или null, если блокировка занята.
+// Ошибка закрытия не заменяет итог (BUSY, сбой flock, снятие), а снятие второй раз ничего не закрывает.
 export function tryLock(bus, name) {
   const fd = openLock(bus, name);
   let r;
   try {
     r = spawnSync('flock', flockArgs(['-n']), { stdio: ['ignore', 'ignore', 'pipe', fd], encoding: 'utf8' });
   } catch (e) {
-    closeSync(fd);
+    closeLock(bus, name, fd);
     throw flockFailure(e.message);
   }
   if (r.status === 0) {
     let open = true;
-    return () => { if (open) { open = false; closeSync(fd); } };
+    return () => { if (open) { open = false; closeLock(bus, name, fd); } };
   }
-  closeSync(fd);
+  closeLock(bus, name, fd);
   if (r.status === BUSY) return null;
   const why = r.error ? r.error.message
     : r.signal ? `killed by ${r.signal}`

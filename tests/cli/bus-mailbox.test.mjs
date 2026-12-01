@@ -18,7 +18,7 @@ import { register, removeMember, prune } from '../../cli/lib/bus/members.mjs';
 import {
   writeJson, withLock, readChecked, journal, HELD,
 } from '../../cli/lib/bus/store.mjs';
-import { fakeBus, fakeProc } from './bus-fake.mjs';
+import { fakeBus, fakeProc, closeFdUnder } from './bus-fake.mjs';
 
 const LIB = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'lib', 'bus');
 const MAILBOX = JSON.stringify(join(LIB, 'mailbox.mjs'));
@@ -2074,4 +2074,43 @@ test('после оборванного переноса clear и compact, то�
       assert.equal(existsSync(join(bus.dir, 'handed', OLD)), false, what);
     }
   }
+});
+
+// --- ошибка закрытия блокировки ящика после удаления не теряет итог (изменение H) ---
+// Тест закрывает дескриптор блокировки сам, как только ящик опустел: настоящий closeSync получает EBADF.
+function breakWhenEmpty(bus, box) {
+  const state = { broke: null };
+  const now = bus.now;
+  bus.now = () => {
+    if (state.broke === null && files(bus, box).length === 0) state.broke = closeFdUnder(bus.dir, `/locks/box-${box}.lock`);
+    return now();
+  };
+  return state;
+}
+
+test('take: ошибка закрытия блокировки после удаления - письмо возвращено, ящик пуст', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  await put(bus, letter(lid(1), OLD));
+  const state = breakWhenEmpty(bus, OLD);
+  const got = await take(bus, OLD);
+  assert.notEqual(state.broke, null, 'дескриптор блокировки найден и закрыт');
+  assert.deepEqual([got.letters.map((l) => l.id), got.remaining], [[lid(1)], 0]);
+  assert.deepEqual(files(bus, OLD), []);
+  const bad = journalLines(bus).filter((l) => l.ev === 'lock-failed');
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].path, `locks/box-${OLD}.lock`);
+  assert.equal(readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').includes('текст'), false);
+});
+
+test('ackCopies: ошибка закрытия блокировки после удаления - deleted называет удалённую копию', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  await put(bus, letter(lid(1), OLD));
+  const [stored] = peek(bus, OLD).letters;
+  const state = breakWhenEmpty(bus, OLD);
+  assert.deepEqual(await ackCopies(bus, OLD, stored, () => true), { to: [OLD], deleted: [OLD], error: null });
+  assert.notEqual(state.broke, null);
+  assert.deepEqual(files(bus, OLD), []);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'lock-failed').length, 1);
 });

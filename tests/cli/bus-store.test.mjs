@@ -6,10 +6,13 @@ import {
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  mkdirSync, writeFileSync, readFileSync, readdirSync, readlinkSync, symlinkSync, statSync, rmSync,
+  mkdirSync, writeFileSync, readFileSync, readdirSync, readlinkSync, symlinkSync, statSync, rmSync, closeSync, fstatSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { closeFdUnder, failClose, openAtFd, journalLines, soon } from './bus-fake.mjs';
 import { procOf, ancestors, sameProcess } from '../../cli/lib/bus/proc.mjs';
 import {
   busDir, checkId, writeJson, readJson, journal, withLock, tryLock,
@@ -348,4 +351,197 @@ test('writeJson: неполная запись бросает ошибку, ст
   const r = await limited('-f 2', code);
   assert.equal(r.status, 0, r.err);
   assert.deepEqual(JSON.parse(r.out.trim()), { threw: true, old: { v: 1 }, files: ['m.json'] });
+});
+
+// --- ошибка закрытия блокировки не заменяет итог (изменение H) ---
+// Дескриптор блокировки закрывает сам тест, поэтому настоящий closeSync в шине получает EBADF.
+// Блокировка при этом уже снята: ошибку закрытия при удержанной блокировке так не вызвать.
+const lockEnd = (name) => `/locks/${name}.lock`;
+const closeLines = (b) => journalLines(b).filter((l) => l.ev === 'lock-failed');
+const oneCloseLine = (b, name) => {
+  const lines = closeLines(b);
+  assert.equal(lines.length, 1, 'строка журнала об ошибке закрытия одна');
+  const [line] = lines;
+  assert.deepEqual(Object.keys(line).sort(), ['error', 'ev', 'op', 'path', 't']);
+  assert.equal(line.op, 'close');
+  assert.equal(line.path, `locks/${name}.lock`);
+  assert.match(line.error, /EBADF/);
+};
+
+test('withLock: ошибка закрытия после fn не заменяет результат, в журнале одна строка без текста', async () => {
+  const dir = tmp();
+  const b = bus(dir);
+  const secret = 'секретный текст письма';
+  let broke = null;
+  const r = await withLock(b, 'x', async () => {
+    broke = closeFdUnder(dir, lockEnd('x'));
+    return { text: secret };
+  });
+  assert.notEqual(broke, null, 'дескриптор блокировки найден и закрыт');
+  assert.deepEqual(r, { text: secret });
+  oneCloseLine(b, 'x');
+  assert.equal(readFileSync(join(dir, 'journal.jsonl'), 'utf8').includes(secret), false);
+  assert.equal(lockFds(dir), 0);
+  assert.equal(await withLock(b, 'x', () => 'again', { waitMs: 1000 }), 'again', 'блокировка свободна');
+});
+
+test('withLock: ошибка закрытия после ошибки fn - наружу та же ошибка fn', async () => {
+  const dir = tmp();
+  const b = bus(dir);
+  const boom = new Error('boom');
+  await assert.rejects(
+    withLock(b, 'x', async () => { closeFdUnder(dir, lockEnd('x')); throw boom; }),
+    (e) => e === boom,
+  );
+  oneCloseLine(b, 'x');
+});
+
+test('withLock: срок ожидания и ошибка закрытия - наружу lock timeout, fn не запускалась', async () => {
+  const dir = tmp();
+  const b = bus(dir);
+  const { p, ready } = holder(dir, 'x');
+  try {
+    await soon(ready);
+    let ran = false;
+    // Дескриптор закрываем сразу: flock-ребёнок уже получил свой, но ждёт блокировку.
+    const pending = withLock(b, 'x', () => { ran = true; }, { waitMs: 300 });
+    assert.notEqual(closeFdUnder(dir, lockEnd('x')), null, 'дескриптор найден');
+    await assert.rejects(soon(pending), /lock timeout/);
+    assert.equal(ran, false);
+    oneCloseLine(b, 'x');
+  } finally {
+    p.kill('SIGKILL');
+  }
+});
+
+test('withLock: журнал не пишется - итог тот же, ничего не бросается', async () => {
+  const dir = tmp();
+  const b = bus(dir);
+  mkdirSync(join(dir, 'journal.jsonl'));
+  assert.equal(await withLock(b, 'x', async () => { closeFdUnder(dir, lockEnd('x')); return 7; }), 7);
+  const boom = new Error('boom');
+  await assert.rejects(withLock(b, 'x', async () => { closeFdUnder(dir, lockEnd('x')); throw boom; }), (e) => e === boom);
+  assert.equal(lockFds(dir), 0);
+});
+
+test('withLock: после неудачного close дескриптор не закрывается второй раз', async () => {
+  const dir = tmp();
+  const b = bus(dir);
+  const inject = failClose(dir, lockEnd('x'));
+  try {
+    assert.equal(await withLock(b, 'x', () => 'ok'), 'ok');
+    const boom = new Error('boom');
+    await assert.rejects(withLock(b, 'x', () => { throw boom; }), (e) => e === boom);
+  } finally {
+    inject.restore();
+  }
+  assert.equal(inject.hits.length, 2, 'каждый вызов закрывал дескриптор один раз');
+  assert.equal(inject.reuseIntact(), true, 'файл на освободившемся номере закрыт не был');
+  assert.equal(closeLines(b).length, 2);
+});
+
+test('tryLock: ошибка закрытия при снятии не бросается, повторное снятие ничего не закрывает', () => {
+  const dir = tmp();
+  const b = bus(dir);
+  const release = tryLock(b, 'y');
+  assert.equal(typeof release, 'function');
+  const n = closeFdUnder(dir, lockEnd('y'));
+  assert.notEqual(n, null);
+  assert.doesNotThrow(() => release());
+  oneCloseLine(b, 'y');
+  // Освободившийся номер получает другой файл: второй close по нему закрыл бы чужой.
+  const other = openAtFd(dir, 'other', n);
+  try {
+    assert.doesNotThrow(() => release());
+    assert.equal(fstatSync(other.fd).isFile(), true, 'чужой файл остался открытым');
+    assert.equal(readlinkSync(`/proc/self/fd/${other.fd}`).endsWith('/other'), true);
+    assert.equal(closeLines(b).length, 1);
+  } finally {
+    closeSync(other.fd);
+  }
+});
+
+test('tryLock: блокировка занята и ошибка закрытия - null, дескриптор закрыт один раз', () => {
+  const dir = tmp();
+  const b = bus(dir);
+  const held = tryLock(b, 'y');
+  assert.equal(typeof held, 'function');
+  const inject = failClose(dir, lockEnd('y'));
+  try {
+    assert.equal(tryLock(b, 'y'), null);
+  } finally {
+    inject.restore();
+  }
+  assert.equal(inject.hits.length, 1);
+  assert.equal(inject.reuseIntact(), true);
+  assert.equal(closeLines(b).length, 1);
+  held();
+});
+
+test('tryLock: сбой flock и ошибка закрытия - наружу сбой flock', () => {
+  const dir = tmp();
+  const b = bus(dir);
+  const inject = failClose(dir, lockEnd('y'));
+  const saved = process.env.PATH;
+  try {
+    process.env.PATH = '/nonexistent-dir';
+    assert.throws(() => tryLock(b, 'y'), (e) => /^flock failed: /.test(e.message) && !/EIO/.test(e.message));
+  } finally {
+    process.env.PATH = saved;
+    inject.restore();
+  }
+  assert.equal(inject.hits.length, 1);
+  assert.equal(inject.reuseIntact(), true);
+  assert.equal(closeLines(b).length, 1);
+});
+
+test('tryLock: spawnSync бросил и ошибка закрытия - наружу сбой flock', () => {
+  const dir = tmp();
+  const b = bus(dir);
+  const inject = failClose(dir, lockEnd('y'));
+  // spawnSync бросает только при неверных аргументах, снаружи это не вызвать: подмена на время вызова.
+  const orig = cp.spawnSync;
+  cp.spawnSync = () => { throw new Error('spawn exploded'); };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => tryLock(b, 'y'), (e) => e.message === 'flock failed: spawn exploded');
+  } finally {
+    cp.spawnSync = orig;
+    syncBuiltinESMExports();
+    inject.restore();
+  }
+  assert.equal(inject.hits.length, 1);
+  assert.equal(inject.reuseIntact(), true);
+  assert.equal(closeLines(b).length, 1);
+});
+
+test('openLock: сбой fchmod и ошибка закрытия - наружу ошибка fchmod', async () => {
+  const dir = tmp();
+  const b = bus(dir);
+  const inject = failClose(dir, lockEnd('y'), { chmod: true });
+  try {
+    assert.throws(() => tryLock(b, 'y'), (e) => e.code === 'EPERM');
+    await assert.rejects(withLock(b, 'y', () => 'never'), (e) => e.code === 'EPERM');
+  } finally {
+    inject.restore();
+  }
+  assert.equal(inject.hits.length, 2);
+  assert.equal(inject.reuseIntact(), true);
+});
+
+test('writeJson: ошибка закрытия - это ошибка, цель не заменена, .tmp убран, close один', () => {
+  const dir = tmp();
+  const file = join(dir, 'm.json');
+  writeJson(file, { v: 1 });
+  const inject = failClose(dir, '.tmp');
+  try {
+    assert.throws(() => writeJson(file, { v: 2 }), (e) => e.code === 'EIO');
+    assert.throws(() => writeJson(join(dir, 'new.json'), { v: 3 }), (e) => e.code === 'EIO');
+  } finally {
+    inject.restore();
+  }
+  assert.equal(inject.hits.length, 2, 'каждый вызов закрывал дескриптор один раз');
+  assert.equal(inject.reuseIntact(), true, 'файл на освободившемся номере закрыт не был');
+  assert.deepEqual(readJson(file), { v: 1 });
+  assert.deepEqual(readdirSync(dir).filter((f) => !f.startsWith('reuse-')).sort(), ['m.json']);
 });
