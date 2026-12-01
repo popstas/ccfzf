@@ -915,6 +915,131 @@ test('этот вызов отдал только копию другого по
   assert.deepEqual(peek(bus, NEW).letters.map((l) => [l.id, l.to]), [[r.id, B]]);
 });
 
+// --- Копию получателя отдали в очередь другого ---
+
+// Письмо B уходит к NEW, а процесс C переходит на id B и приносит туда копию C. Поэтому копию C
+// эта отправка отдаёт в очередь B, ещё до очереди C. deliver - ответ адаптера по номеру вызова.
+// Возвращает ещё и то, что адаптер получил при каждом вызове. Права на `paths` возвращаем всегда.
+async function sendSwapped(t, { deliver: answer, change = () => {}, paths = () => [] }) {
+  const w = await setup(t);
+  const { bus, join: add, adapter } = w;
+  await add(B, 20);
+  await add(C, 30);
+  const got = [];
+  adapter.deliver = async (member, text) => {
+    got.push([member.id, msgIdOf(text)]);
+    return answer(got.length, w);
+  };
+  let r;
+  try {
+    r = await sendWhile(bus, { from: w.a, to: [B, C], body: 'x' }, async () => {
+      await clearAndBack(add);
+      await add(B, 30, { reason: 'clear' });
+      assert.deepEqual(peek(bus, B).letters.map((l) => l.to), [C]);
+      await change(w);
+    });
+  } finally {
+    for (const path of paths(bus)) if (existsSync(path)) chmodSync(path, 0o700);
+  }
+  // Письмо B никто не отдавал: оно у NEW, у которого нет процесса.
+  assert.deepEqual(r.results[0], { to: B, status: 'stored', reason: 'process gone' });
+  assert.deepEqual(peek(bus, NEW).letters.map((l) => [l.id, l.to]), [[r.id, B]]);
+  return { ...w, r, got };
+}
+
+test('копию C отдали в очередь B, а посторонний ящик не читается: C всё равно handed', async (t) => {
+  if (!notRoot(t)) return;
+  const closed = (bus) => boxPath(bus, 'dddddd04-0000');
+  const { r, got } = await sendSwapped(t, {
+    deliver: () => ({ ok: true }),
+    change: ({ bus }) => { mkdirSync(closed(bus), { recursive: true }); chmodSync(closed(bus), 0o000); },
+    paths: (bus) => [closed(bus)],
+  });
+  assert.deepEqual(got, [[B, r.id]]);
+  assert.deepEqual(r.results[1], { to: C, status: 'handed' });
+});
+
+test('копию C отдали в очередь B, а C удалили во время вызова: handed, строки reject нет, код 0', async (t) => {
+  const { bus, r, got } = await sendSwapped(t, {
+    deliver: async (n, w) => { await removeMember(w.bus, C); return { ok: true }; },
+  });
+  assert.equal(getMember(bus, C), null);
+  assert.deepEqual(got, [[B, r.id]]);
+  assert.deepEqual(r.results[1], { to: C, status: 'handed' });
+  assert.deepEqual(ev(bus, 'reject'), []);
+  assert.equal(sendCode(r.results), 0);
+});
+
+test('копию C отдали в очередь B, ack не прошёл, повтор в очередь C принят: ровно два вызова, handed', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus, r, got } = await sendSwapped(t, {
+    // «Как минимум один раз»: предел одного вызова на письмо действует только внутри одного deliver.
+    deliver: (n, w) => { chmodSync(boxPath(w.bus, B), n === 1 ? 0o500 : 0o700); return { ok: true }; },
+    paths: (bus) => [boxPath(bus, B)],
+  });
+  assert.deepEqual(got, [[B, r.id], [B, r.id]]);
+  assert.deepEqual(r.results[1], { to: C, status: 'handed' });
+  assert.equal(ev(bus, 'ack-failed').length, 1);
+  assert.deepEqual(acks(bus), [[r.id, B]]);
+  assert.deepEqual(ls(boxPath(bus, B)), []);
+});
+
+test('копию C отдали в очередь B, ack не прошёл, повтор в очередь C отклонён: C всё равно handed', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus, r, got } = await sendSwapped(t, {
+    deliver: (n, w) => {
+      if (n > 1) return { ok: false, reason: 'refused' };
+      chmodSync(boxPath(w.bus, B), 0o500);
+      return { ok: true };
+    },
+    paths: (bus) => [boxPath(bus, B)],
+  });
+  assert.deepEqual(got, [[B, r.id], [B, r.id]]);
+  assert.deepEqual(ev(bus, 'hand').map((l) => l.result), ['ok', 'failed']);
+  assert.deepEqual(r.results[1], { to: C, status: 'handed' });
+  // ack не прошёл, поэтому копия C осталась, хотя её уже отдали.
+  assert.deepEqual(peek(bus, B).letters.map((l) => [l.id, l.to]), [[r.id, C]]);
+});
+
+test('письмо B отдали в очередь C, когда статус B уже посчитан: B тоже handed', async (t) => {
+  const { bus, calls, a, join: add, procs } = await setup(t);
+  await add(B, 20);
+  await add(C, 30);
+  procs.delete(20);
+  const free = await hold(bus, 'deliver-fake-30-1030');
+  let sending;
+  try {
+    sending = send(bus, { from: a, to: [B, C], body: 'x' });
+    // Попытка для B уже закончилась, очередь C ждёт блокировку доставки.
+    await until(() => ev(bus, 'hand').some((l) => l.to === B && l.reason === 'process gone'));
+    await add(B, 30, { reason: 'compact' });
+    // id копий совпал, и перенос оставил только письмо B.
+    assert.deepEqual(peek(bus, B).letters.map((l) => l.to), [B]);
+    assert.equal(existsSync(boxPath(bus, C)), false);
+  } finally {
+    await free();
+    await Promise.allSettled([sending]);
+  }
+  const r = await sending;
+  assert.deepEqual(calls.map((c) => [c.member.id, c.proc.pid, msgIdOf(c.text)]), [[B, 30, r.id]]);
+  // Письмо C пропало при переносе, это известное ограничение: нигде не найдено, поэтому handed.
+  assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, status: 'handed' }]);
+  assert.deepEqual(acks(bus), [[r.id, B]]);
+});
+
+test('получателя удалили, а письмо у нового id с живым процессом: причина not delivered, а не not found', async (t) => {
+  const { bus, calls, a, join: add } = await setup(t);
+  await add(B, 20);
+  const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, async () => {
+    await clearAndBack(add);
+    await add(NEW, 40, { reason: 'resume' });
+    await removeMember(bus, B);
+  });
+  assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'not delivered' }]);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(idsIn(bus, NEW), [r.id]);
+});
+
 test('поиск после успешного вызова не удался: найденное подтверждено, handed, строка в журнале, следующее письмо не передаётся', async (t) => {
   if (!notRoot(t)) return;
   const { bus, calls, join: add, adapter } = await setup(t);

@@ -324,7 +324,10 @@ async function settleDeadlines(bus, letter, recipients, minutes) {
 // его по ходу поиска. handed и rejected - только когда поиск удался и письма нет нигде: иначе
 // отправитель поверил бы в передачу или отказ, а письмо ещё лежит.
 // Если найти письмо не удалось, считаем, что оно у самого получателя.
-async function leftover(bus, copy, reason) {
+// deliver мог не найти получателя, а письмо лежит у другого id: рядом со stored «нет такого
+// участника» сбило бы с толку, поэтому причина тогда - просто «не доставлено».
+async function leftover(bus, copy, why) {
+  const reason = why === 'not found' ? 'not delivered' : why;
   try {
     return await withLock(bus, 'members', () => {
       const member = currentMember(bus, copy.to);
@@ -341,15 +344,19 @@ async function leftover(bus, copy, reason) {
   }
 }
 
+// Отдано ли именно это письмо. Сверяем и to: у копий всех получателей одной отправки один id.
+const wasHanded = (delivered, { id, to }) => delivered.some((letter) => letter.id === id && letter.to === to);
+
 // Что стало с сохранённым письмом copy. Получателя читаем заново: он мог сменить id или уйти из шины.
-// Сверяем и to: этот вызов мог отдать копию другого получателя с тем же id.
-async function statusOf(bus, copy, waitMs) {
+// Всё, что отдали в эту очередь, добавляем в delivered: там может быть и копия другого получателя.
+async function statusOf(bus, copy, delivered, waitMs) {
   const member = currentMember(bus, copy.to);
   if (!member) return leftover(bus, copy, 'not delivered');
   const wake = bus.adapters?.[member.tool]?.wake;
   if (wake === 'push') {
     const r = await deliverAll(bus, copy.to, waitMs);
-    if (r.handed.some((letter) => letter.id === copy.id && letter.to === copy.to)) return { status: 'handed' };
+    delivered.push(...r.handed);
+    if (wasHanded(delivered, copy)) return { status: 'handed' };
     return leftover(bus, copy, r.reason ?? 'not delivered');
   }
   if (wake !== 'waiter') return { status: 'stored', reason: 'cannot wake' };
@@ -359,20 +366,25 @@ async function statusOf(bus, copy, waitMs) {
 
 // Отправить письмо. Итог - отдельный для каждого получателя: {id, results, warnings?}.
 // Доставляем по очереди и только после того, как сняли `members`. waitMs меняют только тесты.
+// Письмо одного получателя могла отдать очередь другого, в том числе более поздняя. Поэтому сначала
+// считаем все статусы, потом отмечаем всё, что отдала эта отправка, и только после этого пишем
+// в журнал поздние отказы: у отданного письма отказа быть не должно.
 export async function send(bus, args, { waitMs = DELIVER_WAIT_MS } = {}) {
   checkInput(bus, args);
   try { await prune(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorText(e) }); }
   const { letter, entries, warnings } = await withLock(bus, 'members', () => storeLocked(bus, args));
-  const results = [];
+  const delivered = [];
+  const statuses = [];
   for (const { member, result } of entries) {
-    if (result) {
-      results.push(result);
-      continue;
-    }
-    const done = { to: member.id, ...await statusOf(bus, { id: letter.id, to: member.id }, waitMs) };
-    if (done.status === 'rejected') journalReject(bus, letter, done); // получателя удалили уже после записи
-    results.push(done);
+    statuses.push(result ?? await statusOf(bus, { id: letter.id, to: member.id }, delivered, waitMs));
   }
+  const results = entries.map(({ member, result }, i) => {
+    if (result) return result; // письмо не сохранено, строка об отказе уже в журнале
+    const status = wasHanded(delivered, { id: letter.id, to: member.id }) ? { status: 'handed' } : statuses[i];
+    const done = { to: member.id, ...status };
+    if (done.status === 'rejected') journalReject(bus, letter, done); // получателя удалили уже после записи
+    return done;
+  });
   return { id: letter.id, results, ...(warnings.length ? { warnings } : {}) };
 }
 
