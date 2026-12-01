@@ -449,6 +449,30 @@ test('sendCode: все приняты 0; отказы только not found 2; 
   }
 });
 
+test('send: у получателя в ящике предельное ts - rejected bad timestamp, код 1, остальные получатели письмо получают', async (t) => {
+  const { bus, a, join: add, calls } = await setup(t);
+  await add(B, 20);
+  await add(C, 30);
+  // Письмо с самым большим безопасным ts: следующему номера уже нет.
+  const last = Number.MAX_SAFE_INTEGER;
+  writeJson(join(boxPath(bus, B), `${last}-old-letter-1.json`), { ...letter('old-letter-1', B), ts: last });
+  const before = ls(boxPath(bus, B));
+  const r = await send(bus, { from: a, to: [B, C], body: 'новое письмо' });
+  assert.deepEqual(r.results, [
+    { to: B, status: 'rejected', reason: 'bad timestamp' },
+    { to: C, status: 'handed' },
+  ]);
+  assert.equal(sendCode(r.results), 1);
+  assert.equal(r.results.some((x) => x.to === B && x.status === 'handed'), false);
+  assert.deepEqual(ls(boxPath(bus, B)), before); // нового файла нет
+  assert.deepEqual(idsIn(bus, B), ['old-letter-1']);
+  // Адаптер получил письмо только для C: старое письмо B эта отправка не отдавала.
+  assert.deepEqual(calls.map((c) => c.member.id), [C]);
+  assert.equal(calls.some((c) => c.text.includes('old-letter-1')), false);
+  assert.deepEqual(ev(bus, 'send').map((l) => l.to), [C]);
+  assert.deepEqual(ev(bus, 'reject').map((l) => [l.msgId, l.to, l.reason]), [[r.id, B, 'bad timestamp']]);
+});
+
 test('журнал: виды send/hand/ack/reject есть, body ни в одной строке нет', async (t) => {
   const { bus, a, join: add, adapter } = await setup(t);
   await add(B, 20);

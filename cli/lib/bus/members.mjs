@@ -182,13 +182,15 @@ function bySender(bus, records, member, giving) {
 
 // Одно предупреждение: строка для журнала. Любой сбой - 'failed', переноса он не отменяет.
 // put отвечает ok и тогда, когда это предупреждение уже лежит с прошлой попытки.
+// Неверное время в ящике (bad timestamp) - такой же сбой, как исключение: письма отправитель не получит.
 async function putNotice(bus, id, to, records) {
   try {
     const body = renderUncertain(records.map((rec) => ({ msgId: rec.msgId, at: handedTime(rec) })));
     const r = await put(bus, {
       id, from: null, to, ts: 0, notice: true, body,
     });
-    return r.ok ? 'warned' : r.reason;
+    if (r.ok) return 'warned';
+    return r.reason === 'bad timestamp' ? 'failed' : r.reason;
   } catch {
     return 'failed';
   }
@@ -304,8 +306,12 @@ async function registerLocked(bus, {
       await moveBox(bus, old.id, id);
       await moveExpect(bus, old.id, id);
     }
+    // Процесс у записи забрали: прежняя отметка deadSince к ней больше не относится, иначе уборка
+    // в конце этого же вызова удалила бы участника с ящиком сразу. Семь суток пойдут от новой отметки.
+    const kept = { ...old };
+    delete kept.deadSince;
     writeJson(memberFile(bus, old.id), {
-      ...old, ...(move ? { movedTo: id } : {}), pid: null, updatedAt: bus.now(),
+      ...kept, ...(move ? { movedTo: id } : {}), pid: null, updatedAt: bus.now(),
     });
     if (move && listed) dropMoved(bus, old.id);
   }

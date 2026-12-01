@@ -273,6 +273,55 @@ test('put: у получателя нет записи - not found, катало
   await assert.rejects(put(bus, letter('../y', OLD)), /bad id/);
 });
 
+// Письмо с ts на самой границе: имя файла пишем строкой, число могло бы напечататься иначе.
+const SAFE_MAX = Number.MAX_SAFE_INTEGER;
+const writeAt = (bus, box, tsText, id) => writeRaw(bus, box, `${tsText}-${id}.json`, JSON.stringify({ ...letter(id, box), ts: Number(tsText) }));
+
+test('put: в ящике ts 2^53-2 - новое письмо получает 2^53-1, и peek его видит', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  bus.now = () => T0;
+  writeAt(bus, OLD, String(SAFE_MAX - 1), lid(1));
+  assert.deepEqual(await put(bus, letter(lid(2), OLD)), { ok: true });
+  assert.deepEqual(files(bus, OLD), [`${SAFE_MAX - 1}-${lid(1)}.json`, `${SAFE_MAX}-${lid(2)}.json`]);
+  assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1), lid(2)]);
+});
+
+test('put: в ящике ts 2^53-1 или 9999999999999999 - bad timestamp, нового файла нет, повтор уже лежащего письма ok', async (t) => {
+  for (const tsText of [String(SAFE_MAX), '9999999999999999']) {
+    const { bus } = setup(t);
+    addMember(bus, OLD);
+    bus.now = () => T0;
+    writeAt(bus, OLD, tsText, lid(1));
+    const before = files(bus, OLD);
+    assert.deepEqual(await put(bus, letter(lid(2), OLD)), { ok: false, reason: 'bad timestamp' }, tsText);
+    assert.deepEqual(files(bus, OLD), before, tsText);
+    assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1)], tsText);
+    // Письмо, которое уже лежит, по-прежнему принимается как повтор.
+    assert.deepEqual(await put(bus, letter(lid(1), OLD)), { ok: true }, tsText);
+    assert.deepEqual(files(bus, OLD), before, tsText);
+  }
+});
+
+test('put: часы дали не безопасное неотрицательное целое - bad timestamp, каталога ящика нет', async (t) => {
+  for (const clock of [SAFE_MAX + 1, 1e17, Infinity, NaN, 1.5, 0.5, -1, -0.5, -Infinity]) {
+    const { bus } = setup(t);
+    addMember(bus, OLD);
+    bus.now = () => clock;
+    assert.deepEqual(await put(bus, letter(lid(1), OLD)), { ok: false, reason: 'bad timestamp' }, String(clock));
+    assert.equal(existsSync(boxPath(bus, OLD)), false, String(clock));
+    assert.deepEqual(files(bus, OLD), [], String(clock));
+  }
+  // Граница годится: 0 и 2^53-1.
+  for (const clock of [0, SAFE_MAX]) {
+    const { bus } = setup(t);
+    addMember(bus, OLD);
+    bus.now = () => clock;
+    assert.deepEqual(await put(bus, letter(lid(1), OLD)), { ok: true }, String(clock));
+    assert.deepEqual(files(bus, OLD), [`${clock}-${lid(1)}.json`], String(clock));
+  }
+});
+
 test('peek можно повторять, take забирает 32 и сообщает remaining', async (t) => {
   const { bus } = setup(t);
   addMember(bus, OLD);
@@ -1875,4 +1924,106 @@ test('moveExpect A -> B: один ответ от B снимает ожидан�
   assert.deepEqual(readExp(bus, lid(1)).waiting, [{ ids: [OLD, NEW] }, { ids: [NEW] }]);
   assert.equal(await replied(bus, letter(lid(2), SENDER.id, { from: { id: NEW, tool: 'fake', name: 'b' }, replyTo: lid(1) })), true);
   assert.equal(existsSync(expectPath(bus, lid(1))), false, 'второго ответа никто не ждёт');
+});
+
+// ---------- перенос, оборвавшийся посередине ----------
+
+const MAILS = [1, 2, 3].map(lid);
+const EXPECT_ID = lid(9);
+const handedPath = (bus, to, msgId) => join(bus.dir, 'handed', to, `${msgId}.json`);
+const idOfName = (n) => n.replace(/^\d+-/, '').replace(/\.json$/, '');
+// id писем в ящике, по одному на файл (повтор значит дубль).
+const idsOf = (bus, box) => files(bus, box).filter((n) => /^\d+-.+\.json$/.test(n)).map(idOfName).sort();
+const movedTo = (bus, id) => JSON.parse(readFileSync(memberPath(bus, id), 'utf8')).movedTo;
+
+// Свежее состояние после clear OLD -> NEW, который упал на втором письме: перед ним одно письмо успело
+// перейти, после него одно осталось. Сбой настоящий: в новом ящике лежит копия второго письма
+// под другим ts, но без прав на чтение. Порядок обхода берём у файловой системы, а не угадываем.
+async function failedClear(t) {
+  const f = setup(t);
+  const { bus, proc } = f;
+  await reg(bus, { id: OLD, proc });
+  MAILS.forEach((id, i) => writeLetter(bus, OLD, 10 + i, id));
+  await expectReply(bus, {
+    msgId: EXPECT_ID, owner: OLD, recipients: [THIRD], minutes: 10,
+  });
+  writeJson(handedPath(bus, OLD, MAILS[0]), {
+    msgId: MAILS[0], from: SENDER.id, startedAt: T0, handedAt: T0,
+  });
+  const order = readdirSync(boxPath(bus, OLD));
+  const [first, second, third] = order;
+  const planted = boxPath(bus, NEW, `999-${idOfName(second)}.json`);
+  writeJson(planted, { ...letter(idOfName(second), OLD), ts: 999 });
+  chmodSync(planted, 0o000);
+  const restore = () => { try { chmodSync(planted, 0o600); } catch { /* файла уже нет */ } };
+  t.after(restore);
+  await assert.rejects(reg(bus, { id: NEW, proc, reason: 'clear' }), /mailbox copy unreadable/);
+  const state = {
+    expect: readFileSync(expectPath(bus, EXPECT_ID), 'utf8'),
+    handed: readFileSync(handedPath(bus, OLD, MAILS[0]), 'utf8'),
+    a: files(bus, OLD),
+    b: files(bus, NEW),
+  };
+  return {
+    ...f, restore, state, first, second, third, planted,
+  };
+}
+
+test('clear оборвался на нечитаемой копии: письма целы, у A нет movedTo, ожидания и записи передачи на месте', async (t) => {
+  if (!notRoot(t)) return;
+  const {
+    bus, state, first, second, third, planted,
+  } = await failedClear(t);
+  // Первое письмо перешло, второе и третье остались у A, копия второго лежит у B.
+  assert.deepEqual(state.a, [second, third].sort());
+  assert.deepEqual(state.b, [first, planted.split('/').at(-1)].sort());
+  const all = [...state.a, ...state.b].map(idOfName);
+  assert.deepEqual([...new Set(all)].sort(), MAILS);
+  assert.equal(movedTo(bus, OLD), undefined);
+  assert.equal(JSON.parse(state.expect).owner, OLD); // ожидание не переехало
+  assert.equal(existsSync(handedPath(bus, OLD, MAILS[0])), true); // запись передачи не удалена
+  assert.equal(existsSync(expectPath(bus, EXPECT_ID)), true);
+});
+
+test('после оборванного переноса startup и resume, того же и другого id, ничего не теряют', async (t) => {
+  if (!notRoot(t)) return;
+  for (const [id, reason] of [[NEW, 'startup'], [NEW, 'resume'], [THIRD, 'startup'], [THIRD, 'resume']]) {
+    const f = await failedClear(t);
+    const { bus, proc, state } = f;
+    const what = `${id.slice(0, 6)} ${reason}`;
+    await reg(bus, { id, proc, reason });
+    // Ящики те же, что после сбоя: без переноса их никто не трогает.
+    assert.deepEqual(files(bus, OLD), state.a, what);
+    assert.deepEqual(files(bus, NEW), state.b, what);
+    assert.equal(existsSync(boxPath(bus, THIRD)), false, what);
+    const all = [...files(bus, OLD), ...files(bus, NEW)].map(idOfName);
+    assert.deepEqual([...new Set(all)].sort(), MAILS, what);
+    assert.equal(movedTo(bus, OLD), undefined, what);
+    assert.equal(readFileSync(expectPath(bus, EXPECT_ID), 'utf8'), state.expect, what);
+    assert.equal(readFileSync(handedPath(bus, OLD, MAILS[0]), 'utf8'), state.handed, what);
+    f.restore();
+  }
+});
+
+test('после оборванного переноса clear и compact, того же и другого id, заканчивают его: всё у нынешнего id, без дублей', async (t) => {
+  if (!notRoot(t)) return;
+  for (const reason of ['clear', 'compact']) {
+    for (const id of [NEW, THIRD]) {
+      const f = await failedClear(t);
+      const { bus, proc } = f;
+      const what = `${reason} ${id.slice(0, 6)}`;
+      f.restore(); // ошибку починили
+      const r = await reg(bus, { id, proc, reason });
+      assert.equal(r.ignored, false, what);
+      assert.deepEqual(idsOf(bus, id), MAILS, what); // по одному файлу на письмо
+      // Порядок по ts: копия второго письма осталась со своим ts, поэтому сравниваем как набор.
+      assert.deepEqual(peek(bus, id).letters.map((l) => l.id).sort(), MAILS, what);
+      for (const old of [OLD, NEW].filter((x) => x !== id)) {
+        assert.equal(existsSync(boxPath(bus, old)), false, `${what}: ящик ${old.slice(0, 6)} убран`);
+        assert.equal(movedTo(bus, old), id, `${what}: movedTo ${old.slice(0, 6)}`);
+      }
+      assert.equal(readExp(bus, EXPECT_ID).owner, id, what);
+      assert.equal(existsSync(join(bus.dir, 'handed', OLD)), false, what);
+    }
+  }
 });

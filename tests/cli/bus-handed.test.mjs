@@ -708,6 +708,20 @@ test('ящик отправителя полон: предупреждения �
   assert.deepEqual(handedOf(bus, OLD), []);
 });
 
+test('предупреждение отказано из-за ts: в журнале failed, перенос и удаление записей идут дальше', async (t) => {
+  const { bus, mail, clear } = await world(t);
+  const r = await mail(S1);
+  // В ящике отправителя письмо с последним безопасным ts: следующего номера нет.
+  const last = Number.MAX_SAFE_INTEGER;
+  writeJson(join(boxPath(bus, S1), `${last}-filler-1.json`), letter('filler-1', { to: S1, ts: last }));
+  const got = await clear();
+  assert.deepEqual(got.notified, []);
+  assert.deepEqual(ls(boxPath(bus, S1)), [`${last}-filler-1.json`]); // предупреждения нет
+  assert.deepEqual(ev(bus, 'uncertain').map((l) => [l.msgId, l.result]), [[r.id, 'failed']]);
+  assert.equal(getMember(bus, OLD).movedTo, NEW);
+  assert.deepEqual(handedOf(bus, OLD), []);
+});
+
 test('startup, resume, compact, join и unknown: предупреждений нет', async (t) => {
   for (const reason of ['startup', 'resume', 'compact', 'join', 'unknown', undefined]) {
     const { bus, mail, clear } = await world(t);

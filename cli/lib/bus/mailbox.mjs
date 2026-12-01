@@ -27,6 +27,9 @@ function parseName(name) {
   try { return { ts: Number(m[1]), id: checkId(m[2]) }; } catch { return null; }
 }
 
+// Годится ли число как ts письма: имя файла и поле внутри письма должны записать его точно.
+const safeTs = (n) => Number.isSafeInteger(n) && n >= 0;
+
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // Форма письма: одна на запись и на чтение, чтобы put не принял то, что читатель отвергнет.
@@ -133,7 +136,11 @@ function putLocked(bus, letter) {
   const used = box.reduce((sum, e) => sum + usedBy(e), 0);
   if (box.length >= LIMITS.count || used + bytesOf(letter) > LIMITS.bytes) return { ok: false, reason: 'mailbox full' };
   // Время ставит ящик: часы могли уйти назад, а порядок письма не должен.
-  const ts = Math.max(bus.now(), (box.at(-1)?.ts ?? -1) + 1);
+  // Часы и итог должны быть безопасными целыми: иначе имя файла не разберётся, и письмо пропало бы
+  // из виду, хотя отправитель считал бы его сохранённым. Ничего не пишем, даже каталог.
+  const clock = bus.now();
+  const ts = Math.max(clock, (box.at(-1)?.ts ?? -1) + 1);
+  if (!safeTs(clock) || !safeTs(ts)) return { ok: false, reason: 'bad timestamp' };
   const stored = storable(letter, ts);
   if (!isLetter(stored, stored.id)) throw new Error('bad letter'); // страховка: проверка до блокировки уже прошла
   writeJson(join(mailDir(bus, letter.to), `${ts}-${letter.id}.json`), stored);
@@ -353,7 +360,7 @@ function nextFreeTs(ts, names) {
   let next = ts;
   do {
     next += 1;
-    if (!Number.isSafeInteger(next) || next < 0) throw new Error('no safe ts left for the moved copy');
+    if (!safeTs(next)) throw new Error('no safe ts left for the moved copy');
   } while (taken.has(next));
   return next;
 }

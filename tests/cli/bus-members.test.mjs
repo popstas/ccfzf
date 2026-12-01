@@ -645,6 +645,63 @@ test('просроченный участник вернулся через regi
   assert.equal(readFileSync(mailPath(bus, OLD, '1-m.json'), 'utf8'), 'ждёт resume');
 });
 
+// Живая запись со старой отметкой deadSince: например, /proc не читался в один проход, и с тех пор
+// отметку никто не снимал.
+const staleLive = async (bus, id, proc, over = {}) => {
+  await reg(bus, { id, proc, ...over });
+  put(bus, { ...readRec(bus, id), deadSince: T0 - 8 * DAY });
+};
+
+test('resume другого id: у записи, у которой забрали процесс, старая deadSince снята, ящик живёт 7 суток от новой отметки', async (t) => {
+  for (const reason of ['resume', 'startup']) {
+    const { bus, proc } = setup(t);
+    await staleLive(bus, OLD, proc);
+    putMail(bus, OLD, '1-m1.json', 'первое');
+    putMail(bus, OLD, '2-m2.json', 'второе');
+    putDead(bus, THIRD, T0 - 8 * DAY); // чужой закрытый участник с просроченной отметкой
+    putMail(bus, THIRD, '1-m.json');
+    await reg(bus, { id: NEW, proc, reason });
+    // Старого участника с ящиком нельзя удалять: отсчёт идёт заново.
+    assert.equal(existsSync(memberPath(bus, OLD)), true, reason);
+    assert.equal(readFileSync(mailPath(bus, OLD, '1-m1.json'), 'utf8'), 'первое', reason);
+    assert.equal(readFileSync(mailPath(bus, OLD, '2-m2.json'), 'utf8'), 'второе', reason);
+    const old = readRec(bus, OLD);
+    assert.equal(old.pid, null, reason);
+    assert.equal(old.deadSince, T0, reason); // новая отметка от самой уборки в этом register
+    // Чужая просроченная запись убрана, как раньше: register её отметку не трогает.
+    assert.equal(existsSync(memberPath(bus, THIRD)), false, reason);
+    assert.equal(existsSync(mailPath(bus, THIRD)), false, reason);
+    // Ровно 7 суток от новой отметки ящик ещё лежит, позже - убран.
+    bus.now = () => T0 + 7 * DAY;
+    assert.deepEqual(await prune(bus), [], reason);
+    assert.equal(existsSync(mailPath(bus, OLD, '2-m2.json')), true, reason);
+    bus.now = () => T0 + 7 * DAY + 1;
+    assert.deepEqual(await prune(bus), [OLD], reason);
+    assert.equal(existsSync(memberPath(bus, OLD)), false, reason);
+    assert.equal(existsSync(mailPath(bus, OLD)), false, reason);
+    assert.equal(existsSync(memberPath(bus, NEW)), true, reason);
+  }
+});
+
+test('clear и compact: у записи, отдавшей процесс, старой deadSince нет, письма у нового id, чужая просроченная запись убрана', async (t) => {
+  for (const reason of ['clear', 'compact']) {
+    const { bus, proc } = setup(t);
+    await staleLive(bus, OLD, proc);
+    putMail(bus, OLD, '1-m1.json', 'первое');
+    putDead(bus, THIRD, T0 - 8 * DAY);
+    await reg(bus, { id: NEW, proc, reason });
+    const old = readRec(bus, OLD);
+    assert.equal(old.movedTo, NEW, reason);
+    assert.equal('deadSince' in old, false, reason);
+    assert.equal(readFileSync(mailPath(bus, NEW, '1-m1.json'), 'utf8'), 'первое', reason);
+    assert.equal(existsSync(memberPath(bus, THIRD)), false, reason);
+    // Пока жив новый id, старый адрес не удаляется и через 8 суток.
+    bus.now = () => T0 + 8 * DAY;
+    assert.deepEqual(await prune(bus), [], reason);
+    assert.equal(existsSync(memberPath(bus, OLD)), true, reason);
+  }
+});
+
 test('игнорируемый запоздалый compact просроченных не чистит', async (t) => {
   const { bus, proc } = setup(t);
   await reg(bus, { id: OLD, proc });
