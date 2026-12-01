@@ -289,18 +289,24 @@ function takeGroup(bus, id, { copies }) {
 // Чтение и ack под одной блокировкой: два читателя не заберут одно письмо дважды.
 // Письмо в ответе, если удалили хотя бы одну его копию. Если остальные удалить не удалось, оно придёт
 // ещё раз, но не потеряется. remaining - сколько групп ещё лежит в ящике, вместе с такой.
+// Ошибка раньше первого удаления - исключение: пустой ответ выглядел бы как успех. Если хоть что-то удалено,
+// не бросаем: эти письма есть только в ответе. Группу, файлы которой уже пропали, забрал кто-то другой:
+// в ответ, limit и remaining она не входит.
 export async function take(bus, id, limit = LIMITS.batch) {
   checkId(id);
   return withLock(bus, `box-${id}`, () => {
     const groups = readGroups(bus, id, HELD);
+    const max = clampLimit(limit);
     const letters = [];
     let remaining = groups.length;
-    for (const group of groups.slice(0, clampLimit(limit))) {
+    for (const group of groups) {
+      if (letters.length === max) break;
       const { removed, error } = takeGroup(bus, id, group);
       if (removed > 0) letters.push(group.letter);
       if (error) {
         // Дальше не идём: порядок не должен нарушиться, уже удалённые вернём вызывающему.
         journal(bus, { ev: 'take-failed', box: id, code: error.code ?? 'unknown' });
+        if (letters.length === 0) throw error;
         break;
       }
       remaining -= 1;

@@ -18,7 +18,9 @@ import { register, removeMember, prune } from '../../cli/lib/bus/members.mjs';
 import {
   writeJson, withLock, readChecked, journal, HELD,
 } from '../../cli/lib/bus/store.mjs';
-import { fakeBus, fakeProc, closeFdUnder } from './bus-fake.mjs';
+import {
+  fakeBus, fakeProc, closeFdUnder, soon,
+} from './bus-fake.mjs';
 
 const LIB = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'lib', 'bus');
 const MAILBOX = JSON.stringify(join(LIB, 'mailbox.mjs'));
@@ -1832,6 +1834,144 @@ test('take: удалил часть копий и упал - письмо всё
     const again = (await take(bus, NEW)).letters.map((l) => l.id);
     assert.deepEqual([...new Set([...letters, ...again])], [lid(1), lid(2), lid(3)], 'ничего не потеряно');
   }
+});
+
+// Ящик из писем [ts, номер, to]; свой id - NEW. afterAck(n) вызывается после n-го удалённого файла.
+function takeBox(t, list, afterAck = () => {}) {
+  const { bus } = setup(t);
+  for (const [ts, n, to = NEW] of list) writeLetter(bus, NEW, ts, lid(n), { to });
+  let count = 0;
+  bus.now = () => { count += 1; afterAck(count, boxPath(bus, NEW)); return T0; };
+  return bus;
+}
+const THREE = [[1, 1], [2, 2], [3, 3]];
+const takenBy = (r) => [r.letters.map((l) => l.id), r.remaining];
+const failures = (bus) => journalLines(bus).filter((l) => l.ev === 'take-failed');
+const opened = async (dir, fn) => { try { return await fn(); } finally { chmodSync(dir, 0o700); } };
+
+test('take: первое письмо не удалить - исключение при любом limit, все письма на месте, потом они выдаются', async (t) => {
+  if (!notRoot(t)) return;
+  for (const limit of [undefined, 1, 2, 32]) {
+    for (const list of [THREE, [[1, 1], [2, 1, OLD], [3, 2]], [[1, 1]]]) {
+      const bus = takeBox(t, list);
+      const before = box(bus, NEW);
+      chmodSync(boxPath(bus, NEW), 0o500);
+      await opened(boxPath(bus, NEW), () => assert.rejects(take(bus, NEW, limit), { code: 'EACCES' }));
+      assert.deepEqual(box(bus, NEW), before);
+      assert.deepEqual(failures(bus), [{
+        t: T0, ev: 'take-failed', box: NEW, code: 'EACCES',
+      }]);
+      assert.equal(journalLines(bus).some((l) => l.ev === 'ack'), false);
+      assert.equal(peek(bus, NEW).letters.length, new Set(list.map(([, n]) => n)).size);
+      assert.deepEqual(takenBy(await take(bus, NEW)), [[...new Set(list.map(([, n]) => lid(n)))], 0]);
+    }
+  }
+});
+
+test('take: второе или последнее письмо не удалить - в ответе только удалённые, remaining считает остальные', async (t) => {
+  if (!notRoot(t)) return;
+  for (const [closeAfter, limit, taken, remaining] of [
+    [1, undefined, [1], 2], [2, undefined, [1, 2], 1], [1, 2, [1], 2],
+    [2, 2, [1, 2], 1], // limit выбран раньше ошибки: её и не было
+  ]) {
+    const bus = takeBox(t, THREE, (n, dir) => { if (n === closeAfter) chmodSync(dir, 0o500); });
+    const r = await opened(boxPath(bus, NEW), () => take(bus, NEW, limit));
+    assert.deepEqual(takenBy(r), [taken.map(lid), remaining]);
+    assert.equal(files(bus, NEW).length, remaining);
+    assert.equal(failures(bus).length, limit === taken.length ? 0 : 1);
+    bus.now = () => T0;
+    assert.equal((await take(bus, NEW)).letters.length, remaining);
+  }
+});
+
+test('take: вторая копия первой группы не удалилась - письмо в ответе и в remaining, исключения нет', async (t) => {
+  if (!notRoot(t)) return;
+  for (const limit of [undefined, 1]) {
+    const bus = takeBox(t, [[1, 1], [2, 1, OLD], [3, 2]], (n, dir) => { if (n === 1) chmodSync(dir, 0o500); });
+    const r = await opened(boxPath(bus, NEW), () => take(bus, NEW, limit));
+    assert.deepEqual(takenBy(r), [[lid(1)], 2]);
+    assert.deepEqual(files(bus, NEW), [`2-${lid(1)}.json`, `3-${lid(2)}.json`]);
+    assert.equal(failures(bus).length, 1);
+  }
+});
+
+// Файлы пропадают между чтением ящика и удалением. Пара разных писем с одним id (конфликт) даёт строку
+// журнала, когда ящик уже прочитан целиком, а now зовёт именно журнал.
+function takeAfter(t, list, change) {
+  const bus = takeBox(t, list);
+  writeLetter(bus, NEW, 100, lid(99));
+  writeLetter(bus, NEW, 101, lid(99), { body: 'другое письмо' });
+  let done = false;
+  bus.now = () => {
+    if (!done) {
+      done = true;
+      change((name) => unlinkSync(boxPath(bus, NEW, name)), boxPath(bus, NEW));
+    }
+    return T0;
+  };
+  return { bus, changed: () => done };
+}
+
+test('take: файл уже пропал (ENOENT) - не ошибка: группа с одной копией выдана, пропавшая целиком - нет, следующие берутся', async (t) => {
+  const PAIR = [[1, 1], [2, 1, OLD], [3, 2], [4, 3]];
+  const first = [`1-${lid(1)}.json`];
+  const both = [...first, `2-${lid(1)}.json`];
+  for (const [gone, limit, taken, remaining] of [
+    [first, undefined, [1, 2, 3], 0],
+    [first, 1, [1], 2],
+    [both, undefined, [2, 3], 0],
+    [both, 1, [2], 1], // пропавшее письмо место в limit не занимает
+    [both, 2, [2, 3], 0],
+    [both, 0, [], 3], // ящик не трогали: о пропаже take не узнал
+    [[...both, `3-${lid(2)}.json`, `4-${lid(3)}.json`], undefined, [], 0],
+  ]) {
+    const { bus, changed } = takeAfter(t, PAIR, (drop) => gone.forEach(drop));
+    const r = await take(bus, NEW, limit);
+    const label = `${gone.length} ${limit}`;
+    assert.equal(changed(), true);
+    assert.deepEqual(takenBy(r), [taken.map(lid), remaining], label);
+    assert.deepEqual(failures(bus), [], label);
+    // Строка ack только у файлов, которые удалил сам take.
+    const acked = journalLines(bus).filter((l) => l.ev === 'ack').map((l) => l.msgId);
+    assert.deepEqual(acked, taken.map(lid), label);
+  }
+});
+
+test('take: первая группа пропала, а следующую не удалить - исключение, письма на месте', async (t) => {
+  if (!notRoot(t)) return;
+  for (const limit of [undefined, 1]) {
+    const { bus } = takeAfter(t, THREE, (drop, dir) => { drop(`1-${lid(1)}.json`); chmodSync(dir, 0o500); });
+    await opened(boxPath(bus, NEW), () => assert.rejects(take(bus, NEW, limit), { code: 'EACCES' }));
+    assert.deepEqual(peek(bus, NEW).letters.map((l) => l.id), [lid(2), lid(3)]);
+    assert.deepEqual(takenBy(await take(bus, NEW)), [[lid(2), lid(3)], 0]);
+  }
+});
+
+test('take: пустой ящик, ящика нет и limit 0 - не ошибка, даже если удалить ничего нельзя', async (t) => {
+  const { bus: empty } = setup(t);
+  assert.deepEqual(await take(empty, NEW), { letters: [], remaining: 0 });
+  mkdirSync(boxPath(empty, NEW), { recursive: true });
+  assert.deepEqual(await take(empty, NEW), { letters: [], remaining: 0 });
+  const bus = takeBox(t, THREE);
+  chmodSync(boxPath(bus, NEW), 0o500);
+  await opened(boxPath(bus, NEW), async () => {
+    for (const limit of [0, -1]) assert.deepEqual(await take(bus, NEW, limit), { letters: [], remaining: 3 }, String(limit));
+  });
+  assert.deepEqual([files(bus, NEW).length, failures(bus)], [3, []]);
+});
+
+test('take: два вызова сразу - каждое письмо у одного; если удалить нельзя, оба бросают, и письма на месте', async (t) => {
+  const bus = takeBox(t, [...THREE, [4, 4], [5, 4, OLD], [6, 5]]);
+  const pair = await soon(Promise.all([take(bus, NEW, 3), take(bus, NEW, 3)]));
+  assert.deepEqual(pair.flatMap((r) => r.letters.map((l) => l.id)).sort(), [1, 2, 3, 4, 5].map(lid));
+  assert.deepEqual(pair.map((r) => r.remaining).sort(), [0, 2]);
+  assert.deepEqual(files(bus, NEW), []);
+  if (process.getuid?.() === 0) return;
+  const stuck = takeBox(t, THREE);
+  chmodSync(boxPath(stuck, NEW), 0o500);
+  const both = await opened(boxPath(stuck, NEW), () => soon(Promise.allSettled([take(stuck, NEW), take(stuck, NEW)])));
+  assert.deepEqual(both.map((r) => r.reason?.code), ['EACCES', 'EACCES']);
+  assert.equal(files(stuck, NEW).length, 3);
 });
 
 test('take и peek: нечитаемая копия не мешает читаемой и остаётся в ящике', async (t) => {
