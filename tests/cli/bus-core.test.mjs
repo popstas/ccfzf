@@ -2154,6 +2154,50 @@ test('joinedAt нет или он не число с любой стороны: 
   }
 });
 
+// Так сейчас: для none новое вступление не проверяется. Это поведение поменяет отдельная правка.
+test('получатель без доставки (none) удалён и вступил заново до своей очереди: stored/cannot wake, как раньше', async (t) => {
+  const w = await rejoinWorld(t);
+  const { bus, add, again } = w;
+  bus.adapters.still = { ...w.adapter, tool: 'still', wake: 'none' };
+  await add(D, 40, { tool: 'still' });
+  const r = await sendWhile(bus, { from: w.a, to: [B, D], body: 'x' }, () => again(D, 41, { tool: 'still' }));
+  assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: D, status: 'stored', reason: 'cannot wake' }]);
+  assert.equal(sendCode(r.results), 0);
+  assert.deepEqual(w.calls.map((c) => c.member.id), [B]);
+  assert.deepEqual([allBoxes(bus), lateRejects(bus)], [{}, []]);
+});
+
+test('проверить новое вступление не удалось (файл блокировки не открыть): статус приёмника прежний, письмо на месте', async (t) => {
+  if (!notRoot(t)) return;
+  let lock = null;
+  const seen = [];
+  let w;
+  try {
+    w = await sendToWaiter(t, ({ bus }) => {
+      // statusOf читает wake прямо перед проверкой: файл блокировки закрываем в этот момент.
+      Object.defineProperty(bus.adapters.wait, 'wake', {
+        get() {
+          lock = join(bus.dir, 'locks', 'members.lock');
+          const existed = existsSync(lock);
+          if (existed) chmodSync(lock, 0o000);
+          let code = null;
+          try { tryLock(bus, 'members')?.(); } catch (e) { code = e.code; }
+          seen.push({ existed, code });
+          return 'waiter';
+        },
+      });
+    });
+  } finally {
+    if (lock !== null && existsSync(lock)) chmodSync(lock, 0o600);
+  }
+  // Без этого проверка прошла бы и там, где блокировку удалось взять.
+  assert.deepEqual(seen, [{ existed: true, code: 'EACCES' }]);
+  assert.deepEqual(w.c, { to: C, status: 'pending' });
+  assert.equal(sendCode(w.r.results), 0);
+  assert.deepEqual(allBoxes(w.bus), { [C]: [[w.r.id, C]] });
+  assert.deepEqual(lateRejects(w.bus), []);
+});
+
 test('получатель удалён и не вступил заново: rejected/not found, как раньше, с push и с приёмником', async (t) => {
   const w = await rejoinWorld(t);
   const r = await sendWhile(w.bus, { from: w.a, to: [B], body: 'x' }, () => removeMember(w.bus, B));
