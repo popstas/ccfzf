@@ -16,7 +16,7 @@ import {
 } from '../../cli/lib/bus/expect.mjs';
 import { register, removeMember, prune } from '../../cli/lib/bus/members.mjs';
 import {
-  writeJson, withLock, readChecked, HELD,
+  writeJson, withLock, readChecked, journal, HELD,
 } from '../../cli/lib/bus/store.mjs';
 import { fakeBus, fakeProc } from './bus-fake.mjs';
 
@@ -61,6 +61,7 @@ const letter = (id, to, over = {}) => ({
 const writeLetter = (bus, box, ts, id, over = {}) => {
   writeJson(boxPath(bus, box, `${ts}-${id}.json`), { ...letter(id, box, over), ts });
 };
+const readLetter = (bus, box, name) => JSON.parse(readFileSync(boxPath(bus, box, name), 'utf8'));
 const writeRaw = (bus, box, name, text) => {
   mkdirSync(boxPath(bus, box), { recursive: true });
   writeFileSync(boxPath(bus, box, name), text);
@@ -419,9 +420,10 @@ test('findLetter: сверяет и id, и to; остальные ящики с�
   assert.deepEqual(findLetter(bus, { id: lid(1), to: NEW }, [OLD]), { boxes: [NEW], unknown: false });
   assert.deepEqual(findLetter(bus, { id: lid(1), to: SENDER.id }, [OLD]), { boxes: [], unknown: false });
   assert.deepEqual(findLetter(bus, { id: lid(2), to: OLD }, [OLD]), { boxes: [], unknown: false });
-  // В одном ящике и своя, и чужая копия: ack по id удалил бы обе, поэтому ответ - «неизвестно».
+  // Своя и чужая копия в одном ящике: своя найдена, чужая ей не мешает.
   writeLetter(bus, OLD, 501, lid(1), { to: NEW });
-  assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [THIRD], unknown: true });
+  assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [OLD], unknown: false });
+  assert.deepEqual(findLetter(bus, { id: lid(1), to: NEW }, [OLD]), { boxes: [OLD], unknown: false });
   assert.throws(() => findLetter(bus, { id: '../x', to: OLD }, [OLD]), /bad id/);
   assert.throws(() => findLetter(bus, want, ['../x']), /bad id/);
 });
@@ -620,13 +622,13 @@ test('moveBox: повтор после сбоя между link и unlink - од
 
 test('moveBox: то же письмо с другим ts в обоих ящиках - остаётся копия нового ящика', async (t) => {
   const { bus } = setup(t);
-  writeLetter(bus, OLD, 10, lid(1), { body: 'старая копия' });
+  writeLetter(bus, OLD, 10, lid(1));
   writeLetter(bus, OLD, 30, lid(2));
-  writeLetter(bus, NEW, 20, lid(1), { body: 'новая копия' });
+  writeLetter(bus, NEW, 20, lid(1), { to: OLD });
   await moveBox(bus, OLD, NEW);
   assert.equal(existsSync(boxPath(bus, OLD)), false);
   assert.deepEqual(files(bus, NEW), [`20-${lid(1)}.json`, `30-${lid(2)}.json`]);
-  assert.equal(peek(bus, NEW).letters[0].body, 'новая копия');
+  assert.equal(readLetter(bus, NEW, `20-${lid(1)}.json`).ts, 20);
 });
 
 test('moveBox: совпадение id с повреждённой копией в новом ящике не губит целое письмо', async (t) => {
@@ -682,7 +684,7 @@ test('два moveBox навстречу друг другу из разных п
       writeLetter(bus, NEW, 11 + i * 2, lid(100 + i));
     }
     writeLetter(bus, OLD, 99, lid(50)); // одно и то же письмо с разным ts в обоих ящиках
-    writeLetter(bus, NEW, 98, lid(50));
+    writeLetter(bus, NEW, 98, lid(50), { to: OLD });
     const results = await withKids(async (kids) => {
       const run = (a, b) => kids(`
         import { moveBox } from ${MAILBOX};
@@ -1471,4 +1473,406 @@ test('файл, только что ушедший в .bad, не считает�
   for (let i = 0; i < 255; i += 1) await put(b2, letter(lid(i), OLD));
   writeRaw(b2, OLD, `1-${lid(900)}.json`, '{обрыв');
   assert.deepEqual(await put(b2, letter(lid(901), OLD)), { ok: true });
+});
+
+// ---------- копии одного письма и конфликты id ----------
+
+const acked = (bus) => journalLines(bus).filter((l) => l.ev === 'ack').map((l) => [l.msgId, l.to]);
+const conflicts = (bus) => journalLines(bus).filter((l) => l.ev === 'id-conflict');
+// Содержимое ящика: имя файла -> письмо.
+const box = (bus, id) => Object.fromEntries(files(bus, id).map((n) => [n, readLetter(bus, id, n)]));
+
+test('moveBox: копии с разным to остаются обе, ts и имена прежние; повтор ничего не меняет', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 10, lid(1));
+  writeLetter(bus, OLD, 20, lid(2));
+  writeLetter(bus, NEW, 15, lid(1));
+  await moveBox(bus, OLD, NEW);
+  assert.deepEqual(Object.entries(box(bus, NEW)).map(([n, l]) => [n, l.to, l.ts]), [
+    [`10-${lid(1)}.json`, OLD, 10], [`15-${lid(1)}.json`, NEW, 15], [`20-${lid(2)}.json`, OLD, 20],
+  ]);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  const before = box(bus, NEW);
+  await moveBox(bus, OLD, NEW);
+  mkdirSync(boxPath(bus, OLD));
+  await moveBox(bus, OLD, NEW);
+  assert.deepEqual(box(bus, NEW), before);
+});
+
+test('moveBox: имя занято другой копией - следующий свободный ts в имени и внутри письма, остальные не тронуты', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 5, lid(1));
+  writeLetter(bus, OLD, 9, lid(3));
+  // Несколько занятых ts подряд; у другого письма ts 8 занят, но это не мешает.
+  for (const [ts, to] of [[5, NEW], [6, THIRD], [7, SENDER.id]]) writeLetter(bus, NEW, ts, lid(1), { to });
+  writeLetter(bus, NEW, 8, lid(2));
+  const before = box(bus, NEW);
+  await moveBox(bus, OLD, NEW);
+  const after = box(bus, NEW);
+  assert.deepEqual(after[`8-${lid(1)}.json`], { ...letter(lid(1), OLD), ts: 8 });
+  assert.deepEqual(after[`9-${lid(3)}.json`], { ...letter(lid(3), OLD), ts: 9 });
+  assert.equal(Object.keys(after).length, 6);
+  for (const name of Object.keys(before)) assert.deepEqual(after[name], before[name], name);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.equal(statSync(boxPath(bus, NEW, `8-${lid(1)}.json`)).mode & 0o777, 0o600);
+});
+
+test('moveBox: сбой между записью копии с новым ts и удалением источника - повтор только убирает источник', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 5, lid(1));
+  writeLetter(bus, NEW, 5, lid(1));
+  const src = boxPath(bus, OLD);
+  const dst = boxPath(bus, NEW);
+  // Новый файл не записать: источник цел.
+  chmodSync(dst, 0o500);
+  try { await assert.rejects(moveBox(bus, OLD, NEW), /EACCES/); } finally { chmodSync(dst, 0o700); }
+  assert.deepEqual(box(bus, OLD), { [`5-${lid(1)}.json`]: { ...letter(lid(1), OLD), ts: 5 } });
+  assert.deepEqual(files(bus, NEW), [`5-${lid(1)}.json`]);
+  // Новый файл записан, а источник не удалить.
+  chmodSync(src, 0o500);
+  try { await assert.rejects(moveBox(bus, OLD, NEW), /EACCES/); } finally { chmodSync(src, 0o700); }
+  assert.deepEqual(files(bus, OLD), [`5-${lid(1)}.json`]);
+  assert.deepEqual(files(bus, NEW), [`5-${lid(1)}.json`, `6-${lid(1)}.json`]);
+  const before = box(bus, NEW);
+  await moveBox(bus, OLD, NEW);
+  assert.deepEqual(box(bus, NEW), before);
+  assert.equal(existsSync(src), false);
+});
+
+test('moveBox: нечитаемый файл с тем же id - ошибка, источник цел; но если та же копия читается, источник просто убран', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 5, lid(1));
+  writeLetter(bus, NEW, 5, lid(1));
+  writeLetter(bus, NEW, 6, lid(1), { to: THIRD });
+  const locked = boxPath(bus, NEW, `6-${lid(1)}.json`);
+  const before = [files(bus, OLD), files(bus, NEW)];
+  chmodSync(locked, 0o000);
+  try {
+    await assert.rejects(moveBox(bus, OLD, NEW), /unreadable/);
+    assert.deepEqual([files(bus, OLD), files(bus, NEW)], before);
+    writeLetter(bus, NEW, 7, lid(1), { to: OLD });
+    await moveBox(bus, OLD, NEW);
+    assert.equal(existsSync(boxPath(bus, OLD)), false);
+    assert.deepEqual(files(bus, NEW), [5, 6, 7].map((ts) => `${ts}-${lid(1)}.json`));
+  } finally {
+    chmodSync(locked, 0o600);
+  }
+});
+
+test('moveBox: новый ts копии - безопасное целое: 2^53-1 можно, больше - ошибка, ничего не изменилось', async (t) => {
+  const max = Number.MAX_SAFE_INTEGER;
+  const a = setup(t).bus;
+  writeLetter(a, OLD, max - 1, lid(1));
+  writeLetter(a, NEW, max - 1, lid(1));
+  await moveBox(a, OLD, NEW);
+  assert.deepEqual(files(a, NEW), [`${max - 1}-${lid(1)}.json`, `${max}-${lid(1)}.json`]);
+  assert.equal(readLetter(a, NEW, `${max}-${lid(1)}.json`).ts, max);
+  assert.equal(readLetter(a, NEW, `${max}-${lid(1)}.json`).to, OLD);
+  assert.deepEqual(findLetter(a, { id: lid(1), to: OLD }, [NEW]), { boxes: [NEW], unknown: false });
+  // peek видит обе копии как одно письмо, и take забирает обе.
+  assert.deepEqual(peek(a, NEW).letters.map((l) => [l.id, l.ts]), [[lid(1), max - 1]]);
+  await ack(a, NEW, [lid(1)]);
+  writeLetter(a, NEW, max, lid(1), { to: OLD });
+  assert.deepEqual(peek(a, NEW).letters.map((l) => [l.id, l.ts, l.to]), [[lid(1), max, OLD]]);
+
+  for (const name of [String(max), '9999999999999999']) {
+    const { bus } = setup(t);
+    writeRaw(bus, OLD, `${name}-${lid(1)}.json`, JSON.stringify({ ...letter(lid(1), OLD), ts: Number(name) }));
+    writeRaw(bus, NEW, `${name}-${lid(1)}.json`, JSON.stringify({ ...letter(lid(1), NEW), ts: Number(name) }));
+    const before = [box(bus, OLD), box(bus, NEW)];
+    await assert.rejects(moveBox(bus, OLD, NEW), /ts/, name);
+    assert.deepEqual([box(bus, OLD), box(bus, NEW)], before, name);
+  }
+});
+
+test('moveBox: разные письма с одним id остаются оба, перенос идёт дальше; отличие в любом поле - это конфликт', async (t) => {
+  const changes = {
+    body: { body: 'другой текст' },
+    replyTo: { replyTo: lid(9) },
+    'from.name': { from: { ...SENDER, name: 'другое имя' } },
+    'поле внутри from': { from: { ...SENDER, extra: 1 } },
+    notice: { from: null, notice: true },
+  };
+  for (const [what, over] of Object.entries(changes)) {
+    const { bus } = setup(t);
+    writeLetter(bus, OLD, 5, lid(1), { to: NEW });
+    writeLetter(bus, OLD, 7, lid(2));
+    writeLetter(bus, NEW, 5, lid(1), over);
+    await moveBox(bus, OLD, NEW);
+    assert.equal(existsSync(boxPath(bus, OLD)), false, what);
+    assert.deepEqual(files(bus, NEW), [`5-${lid(1)}.json`, `6-${lid(1)}.json`, `7-${lid(2)}.json`], what);
+    assert.equal(readLetter(bus, NEW, `6-${lid(1)}.json`).body, 'текст', what);
+    assert.deepEqual(peek(bus, NEW).letters.map((l) => l.id), [lid(2)], what);
+  }
+  // Порядок полей в from роли не играет: это копия.
+  const { bus } = setup(t);
+  writeLetter(bus, NEW, 5, lid(1));
+  writeLetter(bus, NEW, 6, lid(1), { to: OLD, from: { name: SENDER.name, tool: SENDER.tool, id: SENDER.id } });
+  assert.deepEqual(peek(bus, NEW), { letters: [readLetter(bus, NEW, `5-${lid(1)}.json`)], remaining: 0 });
+});
+
+test('moveBox: нечитаемый источник не теряется: свободное имя - переехал как есть, занятое - ошибка', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 5, lid(1));
+  writeLetter(bus, NEW, 6, lid(1));
+  chmodSync(boxPath(bus, OLD, `5-${lid(1)}.json`), 0o000);
+  await moveBox(bus, OLD, NEW);
+  chmodSync(boxPath(bus, NEW, `5-${lid(1)}.json`), 0o600);
+  assert.deepEqual(Object.values(box(bus, NEW)).map((l) => [l.ts, l.to]), [[5, OLD], [6, NEW]]);
+
+  writeLetter(bus, OLD, 6, lid(1), { to: THIRD });
+  const src = boxPath(bus, OLD, `6-${lid(1)}.json`);
+  chmodSync(src, 0o000);
+  try { await assert.rejects(moveBox(bus, OLD, NEW), /unreadable/); } finally { chmodSync(src, 0o600); }
+  assert.equal(readLetter(bus, OLD, `6-${lid(1)}.json`).to, THIRD);
+  assert.equal(files(bus, NEW).length, 2);
+});
+
+test('группа копий стоит на месте самой ранней; peek и take считают её за одно письмо', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, NEW, 20, lid(2));
+  writeLetter(bus, NEW, 30, lid(1));
+  writeLetter(bus, NEW, 10, lid(1), { to: OLD });
+  writeLetter(bus, NEW, 40, lid(3));
+  const first = readLetter(bus, NEW, `10-${lid(1)}.json`);
+  const at = (...args) => { const r = peek(bus, NEW, ...args); return [r.letters.map((l) => [l.id, l.ts]), r.remaining]; };
+  assert.deepEqual(at(), [[[lid(1), 10], [lid(2), 20], [lid(3), 40]], 0]);
+  assert.deepEqual(at(1), [[[lid(1), 10]], 2]);
+  assert.deepEqual(await take(bus, NEW, 1), { letters: [first], remaining: 2 });
+  assert.deepEqual(files(bus, NEW), [`20-${lid(2)}.json`, `40-${lid(3)}.json`]);
+  assert.deepEqual(acked(bus), [[lid(1), NEW], [lid(1), NEW]]);
+  assert.deepEqual((await take(bus, NEW)).letters.map((l) => l.id), [lid(2), lid(3)]);
+});
+
+test('граница пачки: группа не делится, даже если её поздняя копия попала бы в следующую пачку', async (t) => {
+  const { bus } = setup(t);
+  for (let i = 1; i <= 34; i += 1) writeLetter(bus, NEW, i * 10, lid(i));
+  writeLetter(bus, NEW, 5000, lid(32), { to: OLD }); // поздняя копия последнего письма пачки
+  writeLetter(bus, NEW, 5001, lid(1), { to: OLD }); // и первого: в счёт пачки копии не идут
+  const p = peek(bus, NEW);
+  assert.deepEqual(p.letters.map((l) => l.id), Array.from({ length: 32 }, (_, i) => lid(i + 1)));
+  assert.equal(p.remaining, 2);
+  const got = await take(bus, NEW);
+  assert.deepEqual([got.letters.map((l) => l.id), got.remaining], [p.letters.map((l) => l.id), 2]);
+  assert.deepEqual(files(bus, NEW), [`330-${lid(33)}.json`, `340-${lid(34)}.json`]);
+  const rest = await take(bus, NEW);
+  assert.deepEqual([rest.letters.map((l) => l.id), rest.remaining], [[lid(33), lid(34)], 0]);
+});
+
+test('в пределах ящика считается каждая копия, и письмо конфликта тоже', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, NEW);
+  for (let i = 1; i <= 253; i += 1) writeLetter(bus, NEW, i, lid(i));
+  writeLetter(bus, NEW, 1000, lid(1), { to: OLD });
+  writeLetter(bus, NEW, 1001, lid(2), { to: NEW, body: 'другое' });
+  assert.deepEqual(await put(bus, letter(lid(900), NEW)), { ok: true });
+  assert.deepEqual(await put(bus, letter(lid(901), NEW)), { ok: false, reason: 'mailbox full' });
+
+  const b = setup(t).bus;
+  addMember(b, NEW);
+  const big = 'x'.repeat(LIMITS.body);
+  for (let i = 0; i < 8; i += 1) {
+    writeLetter(b, NEW, 10 + i, lid(1), { to: `person-${i}`, body: big });
+    writeLetter(b, NEW, 50 + i, lid(2), { body: `${i}${big.slice(1)}` });
+  }
+  assert.deepEqual(await put(b, letter(lid(3), NEW, { body: 'x' })), { ok: false, reason: 'mailbox full' });
+});
+
+test('take: удалил часть копий и упал - письмо всё равно в ответе; не удалил ни одной - нет', async (t) => {
+  if (!notRoot(t)) return;
+  // Время берёт строка журнала об ack, то есть сразу после удаления очередного файла.
+  for (const [closeAfter, letters, left] of [[1, [lid(1)], 4], [2, [lid(1)], 3], [3, [lid(1), lid(2)], 2]]) {
+    const { bus } = setup(t);
+    const dir = boxPath(bus, NEW);
+    for (const [ts, id, to] of [[1, 1, NEW], [2, 1, OLD], [3, 2, NEW], [4, 2, OLD], [5, 3, NEW]]) writeLetter(bus, NEW, ts, lid(id), { to });
+    let count = 0;
+    bus.now = () => { count += 1; if (count === closeAfter) chmodSync(dir, 0o500); return T0; };
+    let r;
+    try { r = await take(bus, NEW); } finally { chmodSync(dir, 0o700); }
+    assert.deepEqual(r.letters.map((l) => l.id), letters, String(closeAfter));
+    assert.equal(files(bus, NEW).length, left, String(closeAfter));
+    // Группа, от которой осталась хоть одна копия, ещё лежит в ящике.
+    assert.equal(r.remaining, new Set(files(bus, NEW).map((n) => n.split('-').slice(1).join('-'))).size, String(closeAfter));
+    assert.equal(journalLines(bus).filter((l) => l.ev === 'take-failed').length, 1);
+    bus.now = () => T0;
+    const again = (await take(bus, NEW)).letters.map((l) => l.id);
+    assert.deepEqual([...new Set([...letters, ...again])], [lid(1), lid(2), lid(3)], 'ничего не потеряно');
+  }
+});
+
+test('take и peek: нечитаемая копия не мешает читаемой и остаётся в ящике', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  writeLetter(bus, NEW, 1, lid(1), { to: OLD });
+  writeLetter(bus, NEW, 2, lid(1));
+  const locked = boxPath(bus, NEW, `1-${lid(1)}.json`);
+  chmodSync(locked, 0o000);
+  try {
+    assert.deepEqual(peek(bus, NEW).letters.map((l) => l.to), [NEW]);
+    assert.deepEqual((await take(bus, NEW)).letters.map((l) => l.to), [NEW]);
+    assert.deepEqual(files(bus, NEW), [`1-${lid(1)}.json`]);
+  } finally {
+    chmodSync(locked, 0o600);
+  }
+});
+
+test('put: то же письмо - это id и to; нечитаемый файл с этим id считается повтором; смотрим все файлы', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, NEW);
+  bus.now = () => T0;
+  writeLetter(bus, NEW, 5, lid(1), { to: OLD });
+  writeLetter(bus, NEW, 6, lid(1), { to: THIRD });
+  assert.deepEqual(await put(bus, letter(lid(1), NEW)), { ok: true });
+  assert.deepEqual(files(bus, NEW), [`${T0}-${lid(1)}.json`, `5-${lid(1)}.json`, `6-${lid(1)}.json`]);
+  assert.equal(readLetter(bus, NEW, `${T0}-${lid(1)}.json`).to, NEW);
+  // Своя копия теперь последняя по порядку, а перед ней чужие.
+  assert.deepEqual(await put(bus, letter(lid(1), NEW)), { ok: true });
+  assert.equal(files(bus, NEW).length, 3);
+  if (!notRoot(t)) return;
+  writeLetter(bus, NEW, 7, lid(2), { to: OLD });
+  writeLetter(bus, NEW, 8, lid(2), { to: THIRD });
+  const locked = boxPath(bus, NEW, `8-${lid(2)}.json`);
+  chmodSync(locked, 0o000);
+  try {
+    assert.deepEqual(await put(bus, letter(lid(2), NEW)), { ok: true });
+    assert.equal(files(bus, NEW).length, 5);
+  } finally {
+    chmodSync(locked, 0o600);
+  }
+});
+
+test('ack по id: удаляет все копии, id в ответе один раз, строка журнала на каждый файл', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, NEW, 1, lid(1));
+  writeLetter(bus, NEW, 2, lid(1), { to: OLD });
+  writeLetter(bus, NEW, 3, lid(2));
+  writeLetter(bus, NEW, 4, lid(3));
+  assert.deepEqual(await ack(bus, NEW, [lid(1), lid(2), lid(1), lid(9)]), [lid(1), lid(2)]);
+  assert.deepEqual(files(bus, NEW), [`4-${lid(3)}.json`]);
+  assert.deepEqual(acked(bus), [[lid(1), NEW], [lid(1), NEW], [lid(2), NEW]]);
+  // Файл с таким id один: читать его незачем, даже если он битый.
+  writeRaw(bus, NEW, `5-${lid(4)}.json`, '{обрыв');
+  assert.deepEqual(await ack(bus, NEW, [lid(4)]), [lid(4)]);
+  assert.deepEqual(files(bus, NEW), [`4-${lid(3)}.json`]);
+});
+
+test('ack по id: конфликт или нечитаемая копия среди нескольких - ошибка, не удалено ничего, и другие id тоже', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, NEW, 1, lid(1));
+  writeLetter(bus, NEW, 2, lid(2));
+  writeLetter(bus, NEW, 3, lid(2), { body: 'другое письмо' });
+  writeLetter(bus, NEW, 4, lid(3));
+  const before = box(bus, NEW);
+  await assert.rejects(ack(bus, NEW, [lid(1), lid(2), lid(3)]), (e) => /conflict/.test(e.message) && e.message.includes(lid(2)));
+  assert.deepEqual(box(bus, NEW), before);
+  assert.deepEqual(acked(bus), []);
+  assert.deepEqual(await ack(bus, NEW, [lid(1), lid(3)]), [lid(1), lid(3)]);
+  if (!notRoot(t)) return;
+  writeLetter(bus, NEW, 5, lid(4));
+  writeLetter(bus, NEW, 6, lid(5));
+  writeLetter(bus, NEW, 7, lid(5), { to: OLD });
+  const locked = boxPath(bus, NEW, `7-${lid(5)}.json`);
+  chmodSync(locked, 0o000);
+  try {
+    const names = files(bus, NEW);
+    await assert.rejects(ack(bus, NEW, [lid(4), lid(5)]), /unreadable/);
+    assert.deepEqual(files(bus, NEW), names);
+    // Один нечитаемый файл с этим id по-прежнему можно подтвердить.
+    unlinkSync(boxPath(bus, NEW, `6-${lid(5)}.json`));
+    assert.deepEqual(await ack(bus, NEW, [lid(5)]), [lid(5)]);
+  } finally {
+    try { chmodSync(locked, 0o600); } catch { /* уже подтверждён */ }
+  }
+});
+
+test('конфликт id: peek и take его не выдают и не считают, файлы на месте, остальные письма идут', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, NEW, 1, lid(1));
+  writeLetter(bus, NEW, 2, lid(2));
+  writeLetter(bus, NEW, 3, lid(2), { body: 'СЕКРЕТ' });
+  writeLetter(bus, NEW, 4, lid(3));
+  assert.deepEqual([peek(bus, NEW, 1).letters.map((l) => l.id), peek(bus, NEW, 1).remaining], [[lid(1)], 1]);
+  const got = await take(bus, NEW);
+  assert.deepEqual([got.letters.map((l) => l.id), got.remaining], [[lid(1), lid(3)], 0]);
+  assert.deepEqual(files(bus, NEW), [`2-${lid(2)}.json`, `3-${lid(2)}.json`]);
+  assert.deepEqual(peek(bus, NEW), { letters: [], remaining: 0 });
+  await take(bus, NEW);
+  assert.deepEqual(conflicts(bus), [{
+    t: T0, ev: 'id-conflict', msgId: lid(2), to: NEW,
+  }]);
+  assert.equal(readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').includes('СЕКРЕТ'), false);
+});
+
+test('строка о конфликте одна и из разных процессов; после чужих строк не повторяется; журнал не прочитать - без ошибок', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, NEW, 2, lid(2));
+  writeLetter(bus, NEW, 3, lid(2), { body: 'другое' });
+  // Одновременно из нескольких процессов: вопрос «есть ли строка» и запись идут под блокировкой ящика.
+  const results = await withKids(async (kids) => {
+    const ks = Array.from({ length: 5 }, () => kids(`
+      import { peek, take } from ${MAILBOX};
+      const bus = { dir: ${JSON.stringify(bus.dir)}, now: Date.now };
+      process.stdin.once('data', async () => {
+        for (let i = 0; i < 5; i += 1) { peek(bus, ${JSON.stringify(NEW)}); await take(bus, ${JSON.stringify(NEW)}); }
+        console.log('done');
+        process.stdin.destroy();
+      });
+      console.log('ready');`, { stdin: true }));
+    for (const k of ks) await k.line(1);
+    for (const k of ks) k.p.stdin.write('go\n');
+    return Promise.all(ks.map((k) => k.done));
+  });
+  for (const r of results) assert.equal(r.status, 0);
+  assert.equal(conflicts(bus).length, 1);
+  // Другой конфликт, в том числе с тем же id в другом ящике, - другая строка.
+  writeLetter(bus, NEW, 5, lid(5));
+  writeLetter(bus, NEW, 6, lid(5), { body: 'другое' });
+  writeLetter(bus, OLD, 2, lid(2));
+  writeLetter(bus, OLD, 3, lid(2), { body: 'другое' });
+  for (let i = 0; i < 3; i += 1) { peek(bus, NEW); peek(bus, OLD); }
+  assert.deepEqual(conflicts(bus).map((l) => [l.msgId, l.to]).sort(), [[lid(2), OLD], [lid(2), NEW], [lid(5), NEW]].sort());
+  // Другие строки в журнале между чтениями: строка о конфликте по-прежнему одна.
+  for (let i = 0; i < 50; i += 1) journal(bus, { ev: 'send', pad: 'x'.repeat(100) });
+  peek(bus, NEW);
+  assert.equal(conflicts(bus).length, 3);
+  if (!notRoot(t)) return;
+  const file = join(bus.dir, 'journal.jsonl');
+  const size = statSync(file).size;
+  chmodSync(file, 0o200); // писать можно, а проверить прежние строки нельзя
+  try {
+    assert.deepEqual(peek(bus, NEW), { letters: [], remaining: 0 });
+    assert.deepEqual(await take(bus, NEW), { letters: [], remaining: 0 });
+  } finally {
+    chmodSync(file, 0o600);
+  }
+  assert.equal(statSync(file).size, size, 'не проверили - не пишем, иначе строка была бы на каждом чтении');
+});
+
+test('строка о конфликте: ящик занят - без строки и без ожидания, следующее чтение её напишет', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, NEW, 2, lid(2));
+  writeLetter(bus, NEW, 3, lid(2), { body: 'другое' });
+  await withKids(async (kids) => {
+    const holder = await holdLock(kids, bus.dir, `box-${NEW}`);
+    assert.deepEqual(peek(bus, NEW), { letters: [], remaining: 0 });
+    assert.deepEqual(conflicts(bus), []);
+    holder.p.kill('SIGKILL');
+    await holder.done;
+  });
+  peek(bus, NEW);
+  assert.equal(conflicts(bus).length, 1);
+});
+
+test('moveExpect A -> B: один ответ от B снимает ожидание и A, и B', async (t) => {
+  const { bus } = setup(t);
+  await expectReply(bus, {
+    msgId: lid(1), owner: SENDER.id, recipients: [OLD, NEW], minutes: 10,
+  });
+  await moveExpect(bus, OLD, NEW);
+  assert.deepEqual(readExp(bus, lid(1)).waiting, [{ ids: [OLD, NEW] }, { ids: [NEW] }]);
+  assert.equal(await replied(bus, letter(lid(2), SENDER.id, { from: { id: NEW, tool: 'fake', name: 'b' }, replyTo: lid(1) })), true);
+  assert.equal(existsSync(expectPath(bus, lid(1))), false, 'второго ответа никто не ждёт');
 });

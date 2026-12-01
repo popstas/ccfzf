@@ -1,7 +1,7 @@
 // Файлы шины: каталог, id, атомарная запись JSON, журнал и блокировки.
 // Каталоги 0700, файлы 0600 - письма читает только владелец.
 import {
-  openSync, closeSync, writeSync, writeFileSync, mkdirSync, chmodSync, fchmodSync, renameSync, unlinkSync,
+  openSync, closeSync, readSync, writeSync, writeFileSync, mkdirSync, chmodSync, fchmodSync, fstatSync, renameSync, unlinkSync,
   readFileSync, existsSync, readdirSync, statSync,
 } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -76,6 +76,48 @@ export function journal(bus, entry) {
   } catch { /* журнал вторичен */ } finally {
     if (fd !== null) { try { closeSync(fd); } catch { /* уже закрыт */ } }
   }
+}
+
+// Сколько конца журнала просматривает journalOnce.
+const JOURNAL_TAIL = 65536;
+
+// Есть ли такая строка в конце журнала. journal пишет время первым полем, поэтому остальные поля -
+// это конец строки. Не смогли прочитать (кроме «журнала ещё нет») - отвечаем «есть»: иначе
+// строка появлялась бы при каждом чтении.
+function inJournalTail(bus, entry) {
+  const end = `,${JSON.stringify(entry).slice(1)}`;
+  let fd = null;
+  try {
+    fd = openSync(join(bus.dir, 'journal.jsonl'), 'r');
+    const { size } = fstatSync(fd);
+    const start = Math.max(0, size - JOURNAL_TAIL);
+    const buf = Buffer.alloc(size - start);
+    const read = readSync(fd, buf, 0, buf.length, start);
+    return buf.toString('utf8', 0, read).split('\n').some((line) => line.endsWith(end));
+  } catch (e) {
+    return e.code !== 'ENOENT';
+  } finally {
+    if (fd !== null) { try { closeSync(fd); } catch { /* уже закрыт */ } }
+  }
+}
+
+// Строка журнала о состоянии, которое видно при каждом чтении: пишем, только если её нет в конце
+// журнала. Проверка и запись идут под блокировкой `lock` (или она уже взята - HELD), иначе два
+// процесса написали бы по строке. Занята - не ждём, строку напишет следующее чтение.
+// Если журнал вырос больше чем на JOURNAL_TAIL, а состояние осталось, строка появится ещё раз.
+// Никогда не бросает: журнал вторичен.
+export function journalOnce(bus, entry, lock) {
+  try {
+    if (inJournalTail(bus, entry)) return;
+    if (lock === HELD) { journal(bus, entry); return; }
+    const release = tryLock(bus, lock);
+    if (!release) return;
+    try {
+      if (!inJournalTail(bus, entry)) journal(bus, entry);
+    } finally {
+      release();
+    }
+  } catch { /* нет flock или файла блокировки: чтение важнее */ }
 }
 
 // Список каталога. Нет каталога (ENOENT) - это пустой список, а любая другая ошибка - нет: «не смогли

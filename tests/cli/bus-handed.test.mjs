@@ -174,6 +174,48 @@ test('повтор: запись живёт 7 суток от последней
   assert.deepEqual(uncertain(bus, OLD, at + DAY), want);
 });
 
+// Общая запись копий ведёт себя как запись одного письма при повторе: окно решает последний успех.
+for (const copies of [true, false]) {
+  for (const [offset, warned] of [[0, true], [1, false]]) {
+    test(`${copies ? 'две копии в одном ящике' : 'повтор одного письма'}: таймаут, успешный вызов, сбой ack, clear; окно ${offset ? 'на 1 мс позже' : 'ровно с'} handedAt - предупреждение ${warned ? 'есть' : 'не нужно'}`, async (t) => {
+      if (!notRoot(t)) return;
+      const {
+        bus, clock, switched, add, adapter, procs,
+      } = await world(t);
+      const box = boxPath(bus, OLD);
+      adapter.deliver = () => ({ ok: false, reason: 'timeout' });
+      clock.t = T0 + 1000;
+      const r = await send(bus, { from: getMember(bus, S1), to: copies ? [OLD, S2] : [OLD], body: 'x' });
+      assert.deepEqual(readRec(bus, OLD, r.id), { msgId: r.id, from: S1, startedAt: T0 + 1000 });
+      procs.delete(10);
+      clock.t = T0 + 60000;
+      await add(OLD, 30, { reason: 'compact' });
+      assert.equal(ls(box).length, copies ? 2 : 1);
+      let calls = 0;
+      adapter.deliver = () => { calls += 1; clock.t += 500; chmodSync(box, 0o500); return { ok: true }; };
+      clock.t = T0 + 100000;
+      let d;
+      try { d = await deliver(bus, getMember(bus, OLD)); } finally { chmodSync(box, 0o700); }
+      assert.deepEqual([d, calls], [{ handed: [r.id], reason: 'ack failed' }, 1]);
+      assert.deepEqual(handedOf(bus, OLD), [`${r.id}.json`]);
+      assert.deepEqual(readRec(bus, OLD, r.id), {
+        msgId: r.id, from: S1, startedAt: T0 + 100000, handedAt: T0 + 100500,
+      });
+      const since = T0 + 100500 + offset;
+      switched.at = since + SLACK_MS;
+      clock.t = switched.at + 1000;
+      const got = await add(NEW, 30, { reason: 'clear' });
+      assert.deepEqual(got.notified, warned ? [S1] : []);
+      assert.deepEqual(letters(bus, S1).map((l) => l.body), warned
+        ? [renderUncertain([{ msgId: r.id, at: T0 + 100500 }])] : []);
+      assert.deepEqual(
+        ev(bus, 'uncertain').map((l) => [l.msgId, l.since, l.basis, l.result]),
+        warned ? [[r.id, since, 'id', 'warned']] : [],
+      );
+    });
+  }
+}
+
 test('первая попытка старше 7 суток, успешный повтор на старый id после его смены: отправитель предупреждён', async (t) => {
   const {
     bus, clock, switched, mail, clear, adapter,

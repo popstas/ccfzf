@@ -7,8 +7,9 @@ import {
   readdirSync, existsSync, renameSync, unlinkSync, linkSync, rmdirSync, statSync,
 } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
-  checkId, ensureDir, writeJson, journal, withLock, memberFile, mailDir, readChecked, readOnce, listDir, present, HELD,
+  checkId, ensureDir, writeJson, journal, journalOnce, withLock, memberFile, mailDir, readChecked, readOnce, listDir, present, HELD,
 } from './store.mjs';
 
 export const LIMITS = {
@@ -86,6 +87,35 @@ function listBox(bus, id, lock) {
   return out.sort((a, b) => (a.ts - b.ts) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
+// Одно ли это письмо, если не смотреть на to и ts. Один send кладёт всем получателям письма с одним id,
+// перенос может собрать их в одном ящике, а текст для агента у них одинаковый: это копии.
+// Любое другое отличие при том же id - конфликт: это разные письма.
+const sameLetter = (a, b) => isDeepStrictEqual(
+  [a.id, a.from, a.body, a.replyTo, a.notice],
+  [b.id, b.from, b.body, b.replyTo, b.notice],
+);
+
+// Читаемые письма ящика группами копий. Группа стоит на месте самой ранней копии (listBox уже упорядочен),
+// и выдаётся эта копия. Конфликты не выдаём и не считаем: какое письмо настоящее, шина не знает.
+// Их файлы остаются в ящике, в журнале одна строка. Нечитаемая копия в группу не входит.
+function readGroups(bus, id, lock) {
+  const byId = new Map();
+  for (const e of listBox(bus, id, lock)) {
+    if (!e.letter) continue;
+    if (!byId.has(e.id)) byId.set(e.id, []);
+    byId.get(e.id).push(e);
+  }
+  const groups = [];
+  for (const [msgId, copies] of byId) {
+    const { letter } = copies[0];
+    if (copies.every((e) => sameLetter(e.letter, letter))) groups.push({ letter, copies });
+    else noteConflict(bus, id, msgId, lock);
+  }
+  return groups;
+}
+
+const noteConflict = (bus, box, msgId, lock) => journalOnce(bus, { ev: 'id-conflict', msgId, to: box }, lock);
+
 // Не больше batch за раз, даже если попросили больше. Не число - полный пакет.
 const clampLimit = (limit) => (Number.isFinite(limit) ? Math.max(0, Math.min(Math.floor(limit), LIMITS.batch)) : LIMITS.batch);
 
@@ -97,7 +127,9 @@ function putLocked(bus, letter) {
   if (!present(memberFile(bus, letter.to))) return { ok: false, reason: 'not found' };
   const box = listBox(bus, letter.to, HELD);
   // Повтор того же письма (другой ts не важен) второго файла не создаёт и лимитами не отклоняется.
-  if (box.some((e) => e.id === letter.id)) return { ok: true };
+  // То же письмо - это id и to: рядом может лежать копия другого получателя. Нечитаемый файл
+  // с этим id считаем повтором: он может оказаться этим письмом.
+  if (box.some((e) => e.id === letter.id && (!e.letter || e.letter.to === letter.to))) return { ok: true };
   const used = box.reduce((sum, e) => sum + usedBy(e), 0);
   if (box.length >= LIMITS.count || used + bytesOf(letter) > LIMITS.bytes) return { ok: false, reason: 'mailbox full' };
   // Время ставит ящик: часы могли уйти назад, а порядок письма не должен.
@@ -118,29 +150,43 @@ export async function put(bus, letter) {
 }
 
 // Без блокировки: письмо может исчезнуть во время чтения, тогда его просто нет в ответе.
+// Группа копий - одно письмо и в ответе, и в limit, и в remaining.
 export function peek(bus, id, limit = LIMITS.batch) {
   checkId(id);
-  const all = listBox(bus, id, `box-${id}`).filter((e) => e.letter);
-  const letters = all.slice(0, clampLimit(limit)).map((e) => e.letter);
-  return { letters, remaining: all.length - letters.length };
+  const groups = readGroups(bus, id, `box-${id}`);
+  const letters = groups.slice(0, clampLimit(limit)).map((g) => g.letter);
+  return { letters, remaining: groups.length - letters.length };
 }
 
-// Есть ли в ящике письмо `id` именно для `to`: 'yes', 'no' или 'unknown'. Один send кладёт всем
-// получателям письма с одним id, а перенос не меняет to, поэтому одного id мало.
-// Смотрим имена всех файлов (peek показывает только первую пачку), читаем только файлы с этим id.
-// Не смогли прочитать - 'unknown', а не «нет». Своя и чужая копия вместе - тоже: ack по id удалит обе.
-function copyIn(bus, box, { id, to }) {
+// Первая группа копий ящика: письмо и to всех её копий. Пусто - null.
+export function firstGroup(bus, id) {
+  checkId(id);
+  const [group] = readGroups(bus, id, `box-${id}`);
+  return group ? { letter: group.letter, to: [...new Set(group.copies.map((e) => e.letter.to))] } : null;
+}
+
+const readLetter = (bus, file, id) => readOnce(bus, file, relative(bus.dir, file), (v) => isLetter(v, id));
+
+// Все файлы ящика с этим id и результат чтения каждого. Смотрим имена всех файлов (peek показывает
+// только первую пачку), читаем только нужные и ничего не меняем. Пропавшие по ходу чтения пропускаем.
+// Нельзя перечислить ящик - исключение.
+function copiesOf(bus, box, id) {
   const dir = mailDir(bus, box);
-  let names;
-  try { names = listDir(bus, dir, { strict: true }); } catch { return 'unknown'; }
-  const copies = names.filter((name) => parseName(name)?.id === id)
-    .map((name) => join(dir, name))
-    .map((file) => readOnce(bus, file, relative(bus.dir, file), (v) => isLetter(v, id)))
-    .filter((r) => r.why !== 'gone');
-  if (copies.some((r) => !r.ok)) return 'unknown';
-  const mine = copies.filter((r) => r.value.to === to).length;
-  if (mine === 0) return 'no';
-  return mine === copies.length ? 'yes' : 'unknown';
+  return listDir(bus, dir, { strict: true })
+    .filter((name) => parseName(name)?.id === id)
+    .map((name) => ({ file: join(dir, name), r: readLetter(bus, join(dir, name), id) }))
+    .filter(({ r }) => r.why !== 'gone');
+}
+
+// Есть ли в ящике письмо `id` именно для `to` (перенос поле to не меняет) и всё ли прочитано.
+// Не смогли прочитать - unknown, а не «нет». Копии других получателей рядом не мешают.
+function copyIn(bus, box, { id, to }) {
+  let copies;
+  try { copies = copiesOf(bus, box, id); } catch { return { here: false, unknown: true }; }
+  return {
+    here: copies.some(({ r }) => r.ok && r.value.to === to),
+    unknown: copies.some(({ r }) => !r.ok),
+  };
 }
 
 // В каких ящиках лежит письмо {id, to}. Сначала ожидаемые, остальные - только если в них письма нет:
@@ -149,12 +195,13 @@ function copyIn(bus, box, { id, to }) {
 // Вызывать под `members`: иначе перенос уведёт письмо в ящик, который уже посмотрели.
 export function findLetter(bus, { id, to }, expected) {
   checkId(id);
+  for (const box of expected) checkId(box);
   const found = { boxes: [], unknown: false };
   const look = (boxes) => {
     for (const box of boxes) {
-      const answer = copyIn(bus, box, { id, to });
-      if (answer === 'yes') found.boxes.push(box);
-      if (answer === 'unknown') found.unknown = true;
+      const { here, unknown } = copyIn(bus, box, { id, to });
+      if (here) found.boxes.push(box);
+      if (unknown) found.unknown = true;
     }
   };
   const first = new Set(expected);
@@ -168,54 +215,114 @@ export function findLetter(bus, { id, to }, expected) {
   return found;
 }
 
-// Строка журнала на каждое удалённое письмо: её должны получить все, кто подтверждает письма,
+// Строка журнала на каждый удалённый файл письма: её должны получить все, кто подтверждает письма,
 // поэтому она здесь, а не у вызывающих.
 const journalAck = (bus, box, msgId) => journal(bus, { ev: 'ack', msgId, to: box });
 
+// Удаляет копии группы по одной. removed - сколько удалили, error - на чём остановились.
+function takeGroup(bus, id, { copies }) {
+  let removed = 0;
+  for (const e of copies) {
+    try {
+      unlinkSync(e.file);
+    } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      return { removed, error: err };
+    }
+    removed += 1;
+    journalAck(bus, id, e.id);
+  }
+  return { removed, error: null };
+}
+
 // Чтение и ack под одной блокировкой: два читателя не заберут одно письмо дважды.
-// Возвращаем только то, что действительно удалили: неудалённое придёт в следующий раз.
+// Письмо в ответе, если удалили хотя бы одну его копию. Если остальные удалить не удалось, оно придёт
+// ещё раз, но не потеряется. remaining - сколько групп ещё лежит в ящике, вместе с такой.
 export async function take(bus, id, limit = LIMITS.batch) {
   checkId(id);
   return withLock(bus, `box-${id}`, () => {
-    const all = listBox(bus, id, HELD).filter((e) => e.letter);
+    const groups = readGroups(bus, id, HELD);
     const letters = [];
-    for (const e of all.slice(0, clampLimit(limit))) {
-      try {
-        unlinkSync(e.file);
-      } catch (err) {
-        if (err.code === 'ENOENT') continue;
+    let remaining = groups.length;
+    for (const group of groups.slice(0, clampLimit(limit))) {
+      const { removed, error } = takeGroup(bus, id, group);
+      if (removed > 0) letters.push(group.letter);
+      if (error) {
         // Дальше не идём: порядок не должен нарушиться, уже удалённые вернём вызывающему.
-        journal(bus, { ev: 'take-failed', box: id, code: err.code ?? 'unknown' });
+        journal(bus, { ev: 'take-failed', box: id, code: error.code ?? 'unknown' });
         break;
       }
-      journalAck(bus, id, e.id);
-      letters.push(e.letter);
+      remaining -= 1;
     }
-    return { letters, remaining: all.length - letters.length };
+    return { letters, remaining };
   });
 }
 
-// Все id проверяются до первого удаления. Ищем по имени файла: подтвердить можно и письмо,
-// которое сейчас не читается. Только ящик `id`: чужое письмо не подтверждается.
+// Можно ли удалить все файлы с этим id. Несколько файлов читаем и сравниваем: удалять вместе можно
+// только копии одного письма. Не прочитали хоть один - копию от конфликта не отличить.
+function checkCopies(bus, box, msgId) {
+  const copies = copiesOf(bus, box, msgId);
+  if (copies.some(({ r }) => !r.ok)) throw new Error(`cannot compare the copies of ${msgId}: one is unreadable`);
+  if (!copies.every(({ r }) => sameLetter(r.value, copies[0].r.value))) {
+    throw new Error(`id conflict: different letters have the id ${msgId}`);
+  }
+}
+
+// Все id проверяются до первого удаления, и на конфликте не удаляется ничего. Ищем по имени файла:
+// если файл с этим id один, его не читаем, и подтвердить можно и нечитаемое письмо. Удаляем все копии.
+// Только ящик `id`: чужое письмо не подтверждается.
 export async function ack(bus, id, msgIds) {
   checkId(id);
   if (!Array.isArray(msgIds)) throw new Error('bad id');
-  const want = new Set(msgIds.map((m) => checkId(m)));
+  const files = new Map(msgIds.map((m) => [checkId(m), []]));
   return withLock(bus, `box-${id}`, () => {
     const dir = mailDir(bus, id);
-    const deleted = new Set();
-    for (const name of listDir(bus, dir, { strict: true })) {
-      const parsed = parseName(name);
-      if (!parsed || !want.has(parsed.id)) continue;
+    for (const name of listDir(bus, dir, { strict: true })) files.get(parseName(name)?.id)?.push(join(dir, name));
+    for (const [msgId, names] of files) if (names.length > 1) checkCopies(bus, id, msgId);
+    const deleted = [];
+    for (const [msgId, names] of files) {
+      let removed = 0;
+      for (const file of names) {
+        try {
+          unlinkSync(file);
+        } catch (e) {
+          if (e.code === 'ENOENT') continue;
+          throw e;
+        }
+        removed += 1;
+        journalAck(bus, id, msgId);
+      }
+      if (removed > 0) deleted.push(msgId);
+    }
+    return deleted;
+  });
+}
+
+// Подтвердить отданное письмо: удалить в ящике его читаемые копии, для которых `match(to)` истинно.
+// Возвращает:
+// - to: получатели найденных копий, даже если файл удалить не удалось: письмо их сессия уже получила;
+// - error: первая ошибка удаления. Остальные копии всё равно удаляем, сбой одной им не мешает.
+// Рядом оказалось другое письмо с этим id (конфликт) - не удаляем ничего и никого не называем.
+export async function ackCopies(bus, box, letter, match) {
+  checkId(box);
+  return withLock(bus, `box-${box}`, () => {
+    const found = { to: [], error: null };
+    const copies = copiesOf(bus, box, letter.id).filter(({ r }) => r.ok);
+    if (!copies.every(({ r }) => sameLetter(r.value, letter))) {
+      noteConflict(bus, box, letter.id, HELD);
+      return found;
+    }
+    for (const { file, r } of copies) {
+      if (!match(r.value.to)) continue;
+      found.to.push(r.value.to);
       try {
-        unlinkSync(join(dir, name));
-        if (!deleted.has(parsed.id)) journalAck(bus, id, parsed.id);
-        deleted.add(parsed.id);
+        unlinkSync(file);
+        journalAck(bus, box, letter.id);
       } catch (e) {
-        if (e.code !== 'ENOENT') throw e;
+        if (e.code !== 'ENOENT') found.error ??= e;
       }
     }
-    return msgIds.filter((m, i) => deleted.has(m) && msgIds.indexOf(m) === i);
+    return found;
   });
 }
 
@@ -227,36 +334,87 @@ const sameFile = (a, b) => {
   } catch { return false; }
 };
 
-// Письма нового ящика по id: перенос не должен порождать второй файл того же письма.
-function idsIn(dir) {
-  const ids = new Map();
+// Имена писем нового ящика по id: перенос не должен порождать второй файл той же копии.
+function namesById(dir) {
+  const names = new Map();
   for (const name of readdirSync(dir)) {
     const p = parseName(name);
-    if (p) ids.set(p.id, name);
+    if (!p) continue;
+    if (!names.has(p.id)) names.set(p.id, new Set());
+    names.get(p.id).add(name);
   }
-  return ids;
+  return names;
 }
 
-// Перенос одного письма: link, потом unlink. Сбой между ними оставляет один и тот же файл в двух
-// ящиках, и повтор просто убирает источник.
+// Первый после ts номер, под которым в ящике нет письма с этим id. Номер идёт и в имя файла, и в число
+// внутри письма: вне безопасных целых имя могло бы не разобраться, и письмо пропало бы из виду.
+function nextFreeTs(ts, names) {
+  const taken = new Set([...names].map((name) => parseName(name).ts));
+  let next = ts;
+  do {
+    next += 1;
+    if (!Number.isSafeInteger(next) || next < 0) throw new Error('no safe ts left for the moved copy');
+  } while (taken.has(next));
+  return next;
+}
+
+// Лежит ли эта копия (то же письмо и to, любой ts) среди писем `names` нового ящика. Битые файлы уходят
+// в .bad и из names. unreadable - какой-то файл прочитать нельзя (права, ввод-вывод).
+function findSame(bus, dst, id, names, source) {
+  let unreadable = false;
+  for (const name of [...names]) {
+    const r = readChecked(bus, join(dst, name), (v) => isLetter(v, id), HELD);
+    if (r.ok) {
+      if (source.ok && r.value.to === source.value.to && sameLetter(r.value, source.value)) return { same: true };
+    } else if (r.why === 'error') {
+      unreadable = true;
+    } else {
+      names.delete(name);
+    }
+  }
+  return { same: false, unreadable };
+}
+
+// Перенос одного письма. Обычно это link и потом unlink: сбой между ними оставляет один и тот же файл
+// в двух ящиках, и повтор просто убирает источник. ts и имя не меняются.
+// Если в новом ящике уже есть файлы с этим id:
+// - та же копия (возможно, с другим ts): оставляем её, источник убираем. Так же повтор после сбоя
+//   находит копию, которой перенос успел дать новый ts;
+// - копия с другим to или другое письмо (конфликт): остаются оба. Если имя занято, переносимое письмо
+//   получает следующий свободный ts. Сначала целиком пишем новый файл, потом убираем источник;
+// - файл, который нельзя прочитать: это может быть та же копия, источник не трогаем.
 function moveLetter(bus, src, dst, name, known) {
   const p = parseName(name);
   const from = join(src, name);
   const same = join(dst, name);
   if (existsSync(same) && sameFile(from, same)) { unlinkSync(from); return; }
-  const other = known.get(p.id);
-  if (other !== undefined) {
-    // То же письмо уже лежит в новом ящике, возможно с другим ts: оставляем копию нового ящика.
-    // Но только целую: битая уйдёт в .bad, и тогда переносим свою, чтобы письмо не пропало.
-    const copy = readChecked(bus, join(dst, other), (v) => isLetter(v, p.id), HELD);
-    if (copy.ok) { unlinkSync(from); return; }
-    // Прочитать копию нельзя (права, ввод-вывод): не знаем, целая ли она, источник не трогаем.
-    if (copy.why === 'error') throw new Error('mailbox copy unreadable');
-    known.delete(p.id);
+  if (!known.has(p.id)) known.set(p.id, new Set());
+  const names = known.get(p.id);
+  if (names.size > 0) {
+    const source = readLetter(bus, from, p.id);
+    const found = findSame(bus, dst, p.id, names, source);
+    if (found.same) { unlinkSync(from); return; }
+    if (found.unreadable) throw new Error('mailbox copy unreadable');
+    if (names.has(name)) {
+      moveUnderNextTs(bus, src, dst, name, source, names);
+      return;
+    }
   }
   linkSync(from, same);
   unlinkSync(from);
-  known.set(p.id, name);
+  names.add(name);
+}
+
+// Имя занято другим письмом с тем же id. Битый источник письмом не станет, его переносим как чужой файл.
+// Нечитаемому ts внутри не поменять, поэтому это ошибка, и он остаётся на месте.
+function moveUnderNextTs(bus, src, dst, name, source, names) {
+  if (source.why === 'bad') { moveOther(src, dst, name); return; }
+  if (!source.ok) throw new Error('mailbox letter unreadable');
+  const ts = nextFreeTs(parseName(name).ts, names);
+  const moved = `${ts}-${source.value.id}.json`;
+  writeJson(join(dst, moved), { ...source.value, ts });
+  unlinkSync(join(src, name));
+  names.add(moved);
 }
 
 // Имя для не-письма: `<имя>.<n>`. У `.bad` номер идёт перед расширением, чтобы оно осталось `.bad`.
@@ -293,7 +451,7 @@ function moveBoxLocked(bus, oldId, newId) {
     renameSync(src, dst);
     return;
   }
-  const known = idsIn(dst);
+  const known = namesById(dst);
   for (const ent of readdirSync(src, { withFileTypes: true })) {
     if (ent.isDirectory()) continue;
     const name = ent.name;

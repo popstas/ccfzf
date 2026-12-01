@@ -12,7 +12,7 @@ import {
   currentMember, isAlive, prune, resolveMember, visibleName,
 } from './members.mjs';
 import {
-  LIMITS, put, peek, ack, findLetter, moveBox,
+  LIMITS, put, firstGroup, ackCopies, findLetter, moveBox,
 } from './mailbox.mjs';
 import { expectReply, moveExpect, replied } from './expect.mjs';
 import { markStarted, markHanded } from './handed.mjs';
@@ -47,7 +47,8 @@ function liveProc(bus, m) {
 const deliverLock = (m) => `deliver-${m.tool}-${m.pid}-${m.pidStarted}`;
 
 // Шаг под `members`: кому и что передать сейчас. Итог - одно из трёх:
-// {letter, member, ...} - передать; {lock} - сначала взять эту блокировку; {reason?} - конец.
+// {letter, to, member, ...} - передать письмо (to - получатели всех его копий в этом ящике);
+// {lock} - сначала взять эту блокировку; {reason?} - конец.
 // `held` - имя блокировки доставки, которую вызывающий уже держит (null - никакой).
 async function nextStep(bus, run, held) {
   const member = currentMember(bus, run.id);
@@ -60,8 +61,11 @@ async function nextStep(bus, run, held) {
   }
   const adapter = bus.adapters?.[member.tool];
   if (adapter?.wake !== 'push') return { reason: 'cannot wake' };
-  const [letter] = peek(bus, member.id, 1).letters;
-  if (!letter) return {};
+  // Копии собираем здесь же, под members: состав группы, запись о передаче и id относятся к одному
+  // моменту. Вызов адаптера на всю группу один, и попытка одна.
+  const group = firstGroup(bus, member.id);
+  if (!group) return {};
+  const { letter, to } = group;
   if (!liveProc(bus, member)) return failed(bus, member, letter, 'process gone');
   // Процесс получателя другой (или это первый шаг): работать можно только под его блокировкой.
   const lock = deliverLock(member);
@@ -72,7 +76,7 @@ async function nextStep(bus, run, held) {
     try { markStarted(bus, member.id, letter); } catch (e) { return failed(bus, member, letter, errorText(e)); }
   }
   return {
-    letter, member, adapter, tracked,
+    letter, to, member, adapter, tracked,
   };
 }
 
@@ -102,35 +106,58 @@ async function callAdapter(bus, { adapter, member, letter }) {
   return { ok: false, reason: cleanName(safe, REASON_MAX) || 'delivery failed' };
 }
 
-// После успеха, под `members`. За время вызова письмо мог увести перенос, поэтому ищем, где оно
-// сейчас, и подтверждаем только его: у другого получателя может лежать копия с тем же id.
-// Поиск не удался - это как сбой ack: письмо могло остаться. Сбой записи о передаче ack не отменяет.
-// Возвращает, удалось ли подтвердить.
-async function confirm(bus, { member, letter, tracked }) {
-  const fail = (kind, to, e) => journal(bus, {
-    ev: kind, msgId: letter.id, to, error: errorText(e),
+// После успеха, под `members`. Сбой записи о передаче ack не отменяет. Возвращает, удалось ли подтвердить.
+// 1. Этот ящик и ящик нынешнего id: подтверждаем копии группы и те, что принёс перенос во время вызова.
+//    Их получатели тоже handed. Перенос поле to не меняет, поэтому копия с to самого нынешнего id лежала
+//    там и раньше: этой сессии письмо ещё не отдавали, её копию не трогаем.
+// 2. Получателя из группы здесь не нашли (после настоящего resume старого id письмо остаётся у другого id):
+//    ищем по всем ящикам и подтверждаем только копию с этим to. Чужие копии в других ящиках не трогаем:
+//    те сессии письма не получали.
+// Поиск не удался - это как сбой ack: письмо могло остаться.
+async function confirm(bus, run, {
+  member, letter, to, tracked,
+}) {
+  const fail = (kind, where, e) => journal(bus, {
+    ev: kind, msgId: letter.id, to: where, error: errorText(e),
   });
   if (tracked) {
     try { markHanded(bus, member.id, letter.id); } catch (e) { fail('mark-failed', member.id, e); }
   }
-  const { boxes, unknown } = findLetter(bus, letter, [member.id, currentMember(bus, member.id)?.id ?? member.id]);
-  if (unknown) fail('ack-failed', member.id, new Error('mailbox search incomplete'));
-  let acked = !unknown;
-  for (const box of boxes) {
+  let acked = true;
+  const ackFailed = (where, e) => { acked = false; fail('ack-failed', where, e); };
+  const ackIn = async (box, match) => {
     try {
-      await ack(bus, box, [letter.id]);
+      const found = await ackCopies(bus, box, letter, match);
+      if (found.error) ackFailed(box, found.error);
+      return found.to;
     } catch (e) {
-      acked = false;
-      fail('ack-failed', box, e);
+      ackFailed(box, e);
+      return [];
     }
+  };
+  const current = currentMember(bus, member.id)?.id ?? member.id;
+  const own = [...new Set([member.id, current])];
+  const moved = (id) => current === member.id || id !== current || to.includes(id);
+  const here = new Set();
+  for (const box of own) for (const id of await ackIn(box, moved)) here.add(id);
+  addDelivered(run, letter.id, here);
+  for (const id of to.filter((x) => !here.has(x))) {
+    const { boxes, unknown } = findLetter(bus, { id: letter.id, to: id }, own);
+    if (unknown) ackFailed(member.id, new Error('mailbox search incomplete'));
+    for (const box of boxes.filter((x) => !own.includes(x))) await ackIn(box, (x) => x === id);
   }
   return acked;
 }
 
+// Письма для send - это пары id и to: у копий всех получателей один id.
+function addDelivered(run, id, to) {
+  for (const recipient of to) run.delivered.push({ id, to: recipient });
+}
+
 // members могли не получить: письмо уже отдано, но осталось в ящике и придёт ещё раз с тем же id.
-async function confirmLocked(bus, done) {
+async function confirmLocked(bus, run, done) {
   try {
-    return await withLock(bus, 'members', () => confirm(bus, done));
+    return await withLock(bus, 'members', () => confirm(bus, run, done));
   } catch (e) {
     journal(bus, {
       ev: 'ack-failed', msgId: done.letter.id, to: done.member.id, error: errorText(e),
@@ -156,21 +183,25 @@ async function drain(bus, run, held) {
     const next = await step(bus, run, held);
     if (!next.letter) return next;
     const { letter, member } = next;
-    run.tried.add(letter.id);
+    run.tried.add(letter.id); // хватает id: конфликт сюда не попадает, а копии уходят одним вызовом
     const r = await callAdapter(bus, next);
     if (!r.ok) return failed(bus, member, letter, r.reason);
-    run.handed.push(letter);
+    run.handed.push(letter.id);
+    addDelivered(run, letter.id, next.to); // ещё до ack: его сбой не отменяет передачу
     journal(bus, {
       ev: 'hand', ...aboutLetter(letter), to: member.id, result: 'ok',
     });
-    if (!await confirmLocked(bus, next)) return { reason: 'ack failed' };
+    if (!await confirmLocked(bus, run, next)) return { reason: 'ack failed' };
   }
 }
 
-// Отдать накопленное участнику id: какие письма отдали и почему остановились. Первый шаг без
-// блокировки доставки узнаёт, какая нужна: саму её под members брать нельзя.
+// Отдать накопленное участнику id. Первый шаг без блокировки доставки узнаёт, какая нужна: саму её
+// под members брать нельзя. Итог: handed - id отданных писем, delivered - пары id и to всех
+// копий, которые считаются отданными, reason - почему остановились.
 async function deliverAll(bus, id, waitMs) {
-  const run = { id, handed: [], tried: new Set() };
+  const run = {
+    id, handed: [], delivered: [], tried: new Set(),
+  };
   let next = await step(bus, run, null);
   for (let taken = 0; next.lock; taken += 1) {
     if (taken === MAX_LOCKS) {
@@ -185,13 +216,13 @@ async function deliverAll(bus, id, waitMs) {
       next = { reason: e?.message === 'lock timeout' ? 'delivery busy' : errorText(e) };
     }
   }
-  return { handed: run.handed, ...(next.reason ? { reason: next.reason } : {}) };
+  return { handed: run.handed, delivered: run.delivered, reason: next.reason };
 }
 
-// То же для вызывающих снаружи: в handed только id писем. waitMs меняют только тесты.
+// То же для вызывающих снаружи, без delivered. waitMs меняют только тесты.
 export async function deliver(bus, member, { waitMs = DELIVER_WAIT_MS } = {}) {
-  const r = await deliverAll(bus, member.id, waitMs);
-  return { ...r, handed: r.handed.map((letter) => letter.id) };
+  const { handed, reason } = await deliverAll(bus, member.id, waitMs);
+  return { handed, ...(reason ? { reason } : {}) };
 }
 
 // Жив ли приёмник участника: процесс из waiters/<id>.json тот же, что при записи.
@@ -355,7 +386,7 @@ async function statusOf(bus, copy, delivered, waitMs) {
   const wake = bus.adapters?.[member.tool]?.wake;
   if (wake === 'push') {
     const r = await deliverAll(bus, copy.to, waitMs);
-    delivered.push(...r.handed);
+    delivered.push(...r.delivered);
     if (wasHanded(delivered, copy)) return { status: 'handed' };
     return leftover(bus, copy, r.reason ?? 'not delivered');
   }

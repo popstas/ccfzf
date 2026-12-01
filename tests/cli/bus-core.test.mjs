@@ -812,6 +812,12 @@ async function sendWhile(bus, args, change) {
   return sending;
 }
 
+// Все письма ящика с диска, вместе с копиями: peek показал бы одно письмо на группу.
+const copiesIn = (bus, id) => ls(boxPath(bus, id)).filter((n) => n.endsWith('.json'))
+  .map((n) => JSON.parse(readFileSync(join(boxPath(bus, id), n), 'utf8')));
+const addCopy = (bus, id, ts, msgId, over = {}) => writeJson(join(boxPath(bus, id), `${ts}-${msgId}.json`), {
+  ...letter(msgId, id, over), ts,
+});
 const acks = (bus) => ev(bus, 'ack').map((l) => [l.msgId, l.to]);
 
 test('clear и resume старого id во время успешного вызова: письмо подтверждено в новом ящике, после resume нового id второго вызова нет', async (t) => {
@@ -880,7 +886,7 @@ test('копия второго получателя с тем же UUID: не �
   assert.deepEqual(y.calls.map((c) => c.member.id), [C]);
 });
 
-test('в ожидаемом ящике лежит копия другого получателя: ack её не удаляет, она уходит своим вызовом', async (t) => {
+test('во время вызова письмо ушло к NEW, а в этот ящик пришла копия другого получателя: один вызов, подтверждены обе, обе handed', async (t) => {
   const { bus, calls, a, join: add, adapter } = await setup(t);
   await add(B, 20);
   await add(C, 30);
@@ -895,8 +901,8 @@ test('в ожидаемом ящике лежит копия другого по
   };
   const r = await send(bus, { from: a, to: [B, C], body: 'x' });
   assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, status: 'handed' }]);
-  assert.deepEqual(calls.map((c) => [c.member.id, c.proc.pid]), [[B, 20], [B, 30]]);
-  assert.deepEqual(acks(bus), [[r.id, NEW], [r.id, B]]);
+  assert.deepEqual(calls.map((c) => [c.member.id, c.proc.pid]), [[B, 20]]);
+  assert.deepEqual(acks(bus), [[r.id, B], [r.id, NEW]]);
   assert.deepEqual(ls(boxPath(bus, NEW)), []);
   assert.deepEqual(ls(boxPath(bus, B)), []);
 });
@@ -1002,30 +1008,331 @@ test('копию C отдали в очередь B, ack не прошёл, по
   assert.deepEqual(peek(bus, B).letters.map((l) => [l.id, l.to]), [[r.id, C]]);
 });
 
-test('письмо B отдали в очередь C, когда статус B уже посчитан: B тоже handed', async (t) => {
-  const { bus, calls, a, join: add, procs } = await setup(t);
+for (const [what, step] of [['одинаковый ts', 0], ['разный ts', 1]]) {
+  test(`обе копии оказались в одном ящике, когда статус B уже посчитан (${what}): один вызов, обе handed, следующее письмо тоже отдано`, async (t) => {
+    const { bus, calls, a, join: add, procs } = await setup(t);
+    let clock = T0;
+    bus.now = () => { clock += step; return clock; };
+    await add(B, 20);
+    await add(C, 30);
+    procs.delete(20);
+    const free = await hold(bus, 'deliver-fake-30-1030');
+    let sending;
+    try {
+      sending = send(bus, { from: a, to: [B, C], body: 'x' });
+      // Попытка для B уже закончилась, очередь C ждёт блокировку доставки.
+      await until(() => ev(bus, 'hand').some((l) => l.to === B && l.reason === 'process gone'));
+      await add(B, 30, { reason: 'compact' });
+      const stored = copiesIn(bus, B);
+      assert.deepEqual(stored.map((l) => l.to).sort(), [B, C]);
+      assert.equal(new Set(stored.map((l) => l.ts)).size, 2);
+      assert.equal(existsSync(boxPath(bus, C)), false);
+      await put(bus, letter('letter-next', B));
+    } finally {
+      await free();
+      await Promise.allSettled([sending]);
+    }
+    const r = await sending;
+    assert.deepEqual(calls.map((c) => [c.member.id, c.proc.pid, msgIdOf(c.text)]), [[B, 30, r.id], [B, 30, 'letter-next']]);
+    assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, status: 'handed' }]);
+    assert.deepEqual(acks(bus), [[r.id, B], [r.id, B], ['letter-next', B]]);
+    assert.deepEqual(ls(boxPath(bus, B)), []);
+    assert.deepEqual(await deliver(bus, getMember(bus, B)), { handed: [] });
+    assert.equal(calls.length, 2);
+  });
+}
+
+// --- Копии одного письма в одном ящике ---
+
+test('renderLetter не зависит от to и ts: текст всех копий одинаковый', () => {
+  const l = { ...letter('letter-1', B), ts: 5, replyTo: 'orig-letter-1' };
+  assert.equal(renderLetter({ ...l, to: C, ts: 77 }), renderLetter(l));
+});
+
+test('две копии лежат в ящике: сколько ни повторять deliver, вызов один, ящик пуст, следующее письмо тоже отдано', async (t) => {
+  for (const [first, second, next] of [[10, 11, 12], [10, 30, 20]]) {
+    const { bus, calls, join: add } = await setup(t, { switchedAt: () => null });
+    const b = await add(B, 20);
+    addCopy(bus, B, first, 'letter-1');
+    addCopy(bus, B, second, 'letter-1', { to: C });
+    addCopy(bus, B, next, 'letter-2');
+    const results = [];
+    for (let i = 0; i < 3; i += 1) results.push(await deliver(bus, b));
+    assert.deepEqual([calls.map((c) => msgIdOf(c.text)), copiesIn(bus, B).length], [['letter-1', 'letter-2'], 0]);
+    assert.deepEqual(results, [{ handed: ['letter-1', 'letter-2'] }, { handed: [] }, { handed: [] }]);
+    assert.deepEqual(ev(bus, 'ack-failed'), []);
+    // Одна попытка - одна строка и одна запись о передаче на письмо.
+    assert.deepEqual(ev(bus, 'hand').map((l) => [l.msgId, l.result]), [['letter-1', 'ok'], ['letter-2', 'ok']]);
+    assert.deepEqual(ls(join(bus.dir, 'handed', B)), ['letter-1.json', 'letter-2.json']);
+  }
+});
+
+// Процесс C перешёл на id B ещё до очереди B: обе копии в ящике B. answer - ответ адаптера по номеру вызова.
+async function sendMerged(t, answer, change = () => {}) {
+  const w = await setup(t);
+  const { bus, join: add, adapter } = w;
   await add(B, 20);
   await add(C, 30);
-  procs.delete(20);
+  const got = [];
+  adapter.deliver = async (member, text) => { got.push(msgIdOf(text)); return answer(got.length, w); };
+  const r = await sendWhile(bus, { from: w.a, to: [B, C], body: 'x' }, async (id) => {
+    await add(B, 30, { reason: 'compact' });
+    assert.deepEqual(copiesIn(bus, B).map((l) => l.to).sort(), [B, C]);
+    await change(w, id);
+  });
+  return { ...w, r, got };
+}
+
+test('общий вызов не прошёл: все копии на месте, у обоих получателей stored; прошёл в очередь второго - обе handed', async (t) => {
+  const bad = await sendMerged(t, () => ({ ok: false, reason: 'refused' }));
+  assert.deepEqual(bad.r.results, [B, C].map((to) => ({ to, status: 'stored', reason: 'refused' })));
+  assert.deepEqual(bad.got, [bad.r.id, bad.r.id]); // по одному вызову на очередь получателя
+  assert.deepEqual(copiesIn(bad.bus, B).map((l) => l.to).sort(), [B, C]);
+  assert.deepEqual(acks(bad.bus), []);
+
+  const late = await sendMerged(t, (n) => (n === 1 ? { ok: false, reason: 'timeout' } : { ok: true }));
+  assert.deepEqual(late.r.results, [B, C].map((to) => ({ to, status: 'handed' })));
+  assert.deepEqual(late.got, [late.r.id, late.r.id]);
+  assert.deepEqual(copiesIn(late.bus, B), []);
+});
+
+test('ack не прошёл после общего вызова: обе handed, копии на месте, повтор несёт тот же msgId', async (t) => {
+  if (!notRoot(t)) return;
+  let dir;
+  let w;
+  try {
+    w = await sendMerged(t, (n, { bus }) => {
+      dir = boxPath(bus, B);
+      chmodSync(dir, 0o500);
+      return n === 1 ? { ok: true } : { ok: false, reason: 'refused' };
+    });
+  } finally {
+    if (dir && existsSync(dir)) chmodSync(dir, 0o700);
+  }
+  assert.deepEqual(w.r.results, [B, C].map((to) => ({ to, status: 'handed' })));
+  assert.deepEqual(copiesIn(w.bus, B).map((l) => l.to).sort(), [B, C]);
+  assert.equal(ev(w.bus, 'ack-failed').length >= 1, true);
+  w.adapter.deliver = (m, text) => { w.got.push(msgIdOf(text)); return { ok: true }; };
+  assert.deepEqual(await deliver(w.bus, getMember(w.bus, B)), { handed: [w.r.id] });
+  assert.deepEqual(w.got, [w.r.id, w.r.id, w.r.id]);
+  assert.deepEqual(copiesIn(w.bus, B), []);
+});
+
+test('после общего вызова ящик не открыть: копии не найти, но обе handed', async (t) => {
+  if (!notRoot(t)) return;
+  let dir;
+  let w;
+  try {
+    w = await sendMerged(t, (n, { bus }) => {
+      dir = boxPath(bus, B);
+      chmodSync(dir, 0o000);
+      return { ok: true };
+    });
+  } finally {
+    if (dir && existsSync(dir)) chmodSync(dir, 0o700);
+  }
+  assert.deepEqual(w.r.results, [B, C].map((to) => ({ to, status: 'handed' })));
+  assert.equal(w.got.length, 1);
+  assert.deepEqual(copiesIn(w.bus, B).map((l) => l.to).sort(), [B, C]);
+  assert.equal(ev(w.bus, 'ack-failed').length >= 1, true);
+});
+
+test('копия пришла во время вызова - в этот ящик или в ящик нынешнего id: подтверждена, её получатель handed, вызов один', async (t) => {
+  for (const viaClear of [false, true]) {
+    const { bus, calls, a, join: add, adapter } = await setup(t);
+    await add(B, 20);
+    await add(C, 30);
+    const { deliver: original } = adapter;
+    adapter.deliver = async (...args) => {
+      if (calls.length === 0) {
+        if (viaClear) await add(NEW, 20, { reason: 'clear' });
+        const now = viaClear ? NEW : B;
+        await add(now, 30, { reason: 'compact' });
+        assert.deepEqual(copiesIn(bus, now).map((l) => l.to).sort(), [B, C]);
+      }
+      return original(...args);
+    };
+    const r = await send(bus, { from: a, to: [B, C], body: 'x' });
+    assert.deepEqual(r.results, [B, C].map((to) => ({ to, status: 'handed' })));
+    assert.equal(calls.length, 1);
+    for (const id of [B, C, NEW]) assert.deepEqual(copiesIn(bus, id), [], id);
+    assert.equal(acks(bus).length, 2);
+  }
+});
+
+test('копия пришла во время вызова, а ack не прошёл: её получатель всё равно handed, копии на месте', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus, a, join: add, adapter } = await setup(t);
+  await add(B, 20);
+  await add(C, 30);
+  const box = boxPath(bus, B);
+  const got = [];
+  adapter.deliver = async (m, text) => {
+    got.push(msgIdOf(text));
+    if (got.length > 1) return { ok: false, reason: 'refused' };
+    await add(B, 30, { reason: 'compact' });
+    chmodSync(box, 0o500);
+    return { ok: true };
+  };
+  let r;
+  try {
+    r = await send(bus, { from: a, to: [B, C], body: 'x' });
+  } finally {
+    chmodSync(box, 0o700);
+  }
+  assert.deepEqual(r.results, [B, C].map((to) => ({ to, status: 'handed' })));
+  assert.deepEqual(got, [r.id, r.id]);
+  assert.deepEqual(copiesIn(bus, B).map((l) => l.to).sort(), [B, C]);
+});
+
+test('во время вызова процесс B перешёл на id C, где уже лежит копия C: её не подтверждаем, сессия C получает её своим вызовом', async (t) => {
+  const { bus, calls, a, join: add, adapter, procs } = await setup(t);
+  await add(B, 20);
+  await add(C, 30);
+  procs.delete(30); // C закрыт, его копия ждёт
+  const { deliver: original } = adapter;
+  adapter.deliver = async (...args) => {
+    if (calls.length === 0) {
+      await add(C, 20, { reason: 'clear' });
+      assert.deepEqual(copiesIn(bus, C).map((l) => l.to).sort(), [B, C]);
+    }
+    return original(...args);
+  };
+  const r = await send(bus, { from: a, to: [B, C], body: 'x' });
+  assert.deepEqual(calls.map((c) => [c.member.id, msgIdOf(c.text)]), [[B, r.id], [C, r.id]]);
+  assert.deepEqual(r.results, [B, C].map((to) => ({ to, status: 'handed' })));
+  assert.deepEqual(copiesIn(bus, C), []);
+});
+
+test('известное ограничение: копия пришла после подтверждения - отдельный вызов с тем же msgId', async (t) => {
+  const { bus, calls, a, join: add } = await setup(t);
+  await add(B, 20);
+  await add(C, 30);
   const free = await hold(bus, 'deliver-fake-30-1030');
   let sending;
   try {
     sending = send(bus, { from: a, to: [B, C], body: 'x' });
-    // Попытка для B уже закончилась, очередь C ждёт блокировку доставки.
-    await until(() => ev(bus, 'hand').some((l) => l.to === B && l.reason === 'process gone'));
+    await until(() => acks(bus).length === 1); // письмо B отдано и подтверждено
     await add(B, 30, { reason: 'compact' });
-    // id копий совпал, и перенос оставил только письмо B.
-    assert.deepEqual(peek(bus, B).letters.map((l) => l.to), [B]);
-    assert.equal(existsSync(boxPath(bus, C)), false);
   } finally {
     await free();
     await Promise.allSettled([sending]);
   }
   const r = await sending;
-  assert.deepEqual(calls.map((c) => [c.member.id, c.proc.pid, msgIdOf(c.text)]), [[B, 30, r.id]]);
-  // Письмо C пропало при переносе, это известное ограничение: нигде не найдено, поэтому handed.
-  assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, status: 'handed' }]);
-  assert.deepEqual(acks(bus), [[r.id, B]]);
+  assert.deepEqual(calls.map((c) => [c.member.id, c.proc.pid, msgIdOf(c.text)]), [[B, 20, r.id], [B, 30, r.id]]);
+  assert.deepEqual(r.results, [B, C].map((to) => ({ to, status: 'handed' })));
+  assert.deepEqual(copiesIn(bus, B), []);
+});
+
+test('копию в ящике другого живого участника не подтверждаем: его сессия письма не получала', async (t) => {
+  const { bus, a, join: add, adapter } = await setup(t);
+  await add(B, 20);
+  await add(C, 30);
+  const got = [];
+  adapter.deliver = async (m) => {
+    got.push(m.id);
+    if (m.id === C) return { ok: false, reason: 'refused' };
+    await clearAndBack(add); // письмо B придётся искать по всем ящикам
+    return { ok: true };
+  };
+  const r = await send(bus, { from: a, to: [B, C], body: 'x' });
+  assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, status: 'stored', reason: 'refused' }]);
+  assert.deepEqual(got, [B, C]);
+  assert.deepEqual(acks(bus), [[r.id, NEW]]);
+  assert.deepEqual(copiesIn(bus, C).map((l) => [l.id, l.to]), [[r.id, C]]);
+});
+
+test('письмо ушло к NEW вместе с чужой копией: при поиске подтверждаем там только своё to', async (t) => {
+  const { bus, a, join: add, adapter } = await setup(t);
+  await add(B, 20);
+  adapter.deliver = async (m, text) => {
+    await clearAndBack(add);
+    // У NEW лежит и копия другого участника: сессия NEW это письмо не получала.
+    addCopy(bus, NEW, 5, msgIdOf(text), { ...copiesIn(bus, NEW)[0], to: C, ts: 5 });
+    return { ok: true };
+  };
+  const r = await send(bus, { from: a, to: [B], body: 'x' });
+  assert.deepEqual(r.results, [{ to: B, status: 'handed' }]);
+  assert.deepEqual(copiesIn(bus, NEW).map((l) => l.to), [C]);
+  assert.deepEqual(acks(bus), [[r.id, NEW]]);
+});
+
+test('нечитаемая копия: остальные отданы и подтверждены, следующее письмо тоже; её получатель не handed', async (t) => {
+  if (!notRoot(t)) return;
+  let locked;
+  let w;
+  try {
+    w = await sendMerged(t, () => ({ ok: true }), async ({ bus }) => {
+      locked = join(boxPath(bus, B), ls(boxPath(bus, B)).find((n, i) => copiesIn(bus, B)[i].to === C));
+      chmodSync(locked, 0o000);
+      await put(bus, letter('letter-next', B));
+    });
+  } finally {
+    if (locked && existsSync(locked)) chmodSync(locked, 0o600);
+  }
+  assert.deepEqual(w.got, [w.r.id, 'letter-next']);
+  assert.deepEqual(w.r.results, [{ to: B, status: 'handed' }, { to: C, status: 'stored', reason: 'not delivered' }]);
+  assert.deepEqual(acks(w.bus), [[w.r.id, B], ['letter-next', B]]);
+  assert.deepEqual(ev(w.bus, 'ack-failed'), []);
+  assert.deepEqual(copiesIn(w.bus, B).map((l) => [l.id, l.to]), [[w.r.id, C]]);
+});
+
+// --- Конфликт: разные письма с одним id ---
+
+test('конфликт: адаптер не вызван, файлы на месте, письма до и после отданы, получатель stored, строка в журнале одна', async (t) => {
+  const { bus, calls, a, join: add } = await setup(t);
+  await add(B, 20);
+  const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, async (id) => {
+    addCopy(bus, B, T0 + 5, id, { body: 'СЕКРЕТ' });
+    addCopy(bus, B, 1, 'letter-before');
+    addCopy(bus, B, T0 + 9, 'letter-after');
+  });
+  assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'not delivered' }]);
+  assert.deepEqual(calls.map((c) => msgIdOf(c.text)), ['letter-before', 'letter-after']);
+  const kept = copiesIn(bus, B);
+  assert.deepEqual(kept.map((l) => l.id), [r.id, r.id]);
+  for (let i = 0; i < 3; i += 1) {
+    assert.deepEqual(await deliver(bus, getMember(bus, B)), { handed: [] });
+    assert.deepEqual(peek(bus, B), { letters: [], remaining: 0 });
+    assert.deepEqual(await take(bus, B), { letters: [], remaining: 0 });
+  }
+  // И из отдельного процесса.
+  const kid = await withKids((run) => run(`
+    import { deliver } from ${JSON.stringify(join(LIB, 'core.mjs'))};
+    import { getMember } from ${JSON.stringify(join(LIB, 'members.mjs'))};
+    import { fakeBus, fakeProc } from ${JSON.stringify(join(HERE, 'bus-fake.mjs'))};
+    const { bus, procs, calls } = fakeBus({ dir: ${JSON.stringify(bus.dir)} });
+    procs.set(20, fakeProc(20));
+    await deliver(bus, getMember(bus, ${JSON.stringify(B)}));
+    console.log(calls.length);
+  `).done);
+  assert.deepEqual([kid.code, kid.out.trim()], [0, '0'], kid.err);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(copiesIn(bus, B), kept);
+  assert.deepEqual(ev(bus, 'id-conflict'), [{
+    t: T0, ev: 'id-conflict', msgId: r.id, to: B,
+  }]);
+  assert.equal(readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').includes('СЕКРЕТ'), false);
+});
+
+test('конфликт появился во время успешного вызова: ничего не удалено, письмо handed и больше не уходит, следующее отдано', async (t) => {
+  const { bus, calls, a, join: add, adapter } = await setup(t);
+  const b = await add(B, 20);
+  const { deliver: original } = adapter;
+  adapter.deliver = async (m, text, ctx) => {
+    if (calls.length === 0) {
+      addCopy(bus, B, T0 + 5, msgIdOf(text), { body: 'другое письмо' });
+      await put(bus, letter('letter-next', B));
+    }
+    return original(m, text, ctx);
+  };
+  const r = await send(bus, { from: a, to: [B], body: 'x' });
+  assert.deepEqual(r.results, [{ to: B, status: 'handed' }]);
+  assert.deepEqual(calls.map((c) => msgIdOf(c.text)), [r.id, 'letter-next']);
+  assert.deepEqual(copiesIn(bus, B).map((l) => [l.id, l.body]), [[r.id, 'x'], [r.id, 'другое письмо']]);
+  assert.deepEqual(await deliver(bus, b), { handed: [] });
+  assert.equal(calls.length, 2);
+  assert.equal(ev(bus, 'id-conflict').length, 1);
 });
 
 test('получателя удалили, а письмо у нового id с живым процессом: причина not delivered, а не not found', async (t) => {
