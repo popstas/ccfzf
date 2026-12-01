@@ -20,7 +20,7 @@ import {
 } from '../../cli/lib/bus/members.mjs';
 import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids,
+  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, breakFile, BREAKS,
 } from './bus-fake.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1148,3 +1148,24 @@ test('журнал uncertain: msgId, from, to, since, basis, result', async (t) 
     t: T0 + 10, ev: 'uncertain', msgId: r.id, from: S1, to: OLD, since: T0, basis: 'registered', result: 'warned',
   }]);
 });
+
+for (const how of BREAKS) {
+  test(`запись одного отправителя не прочитать посреди clear (${how}): у его писем failed, другой предупреждён, перенос прошёл, записи о передаче целы`, async (t) => {
+    const w = await world(t);
+    const { bus } = w;
+    addRec(bus, OLD, 'letter-1', { from: S1 });
+    addRec(bus, OLD, 'letter-2', { from: S2 });
+    let restore;
+    // switchedAt спрашивают уже после записи нового id и до поиска отправителей.
+    w.switched.at = () => { restore ??= breakFile(memberPath(bus, S1), how); return null; };
+    let r;
+    try { r = await w.clear(); } finally { restore?.(); }
+    assert.equal(typeof restore, 'function');
+    assert.deepEqual(r.notified, [S2]);
+    assert.deepEqual(ev(bus, 'uncertain').map((l) => [l.msgId, l.result]).sort(), [['letter-1', 'failed'], ['letter-2', 'warned']]);
+    assert.deepEqual([letters(bus, S1).length, letters(bus, S2).length], [0, 1]);
+    assert.equal(getMember(bus, OLD).movedTo, NEW);
+    assert.deepEqual(handedOf(bus, OLD), ['letter-1.json', 'letter-2.json']);
+    assert.equal(ev(bus, 'prune-failed').length, 1); // регистрация прошла, а уборки не было
+  });
+}

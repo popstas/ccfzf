@@ -1,11 +1,11 @@
 // Участники шины: запись о сессии, процесс, который её обслуживает, и переезд на новый id.
 // Все изменения идут под блокировкой `members`. Блокировка не реентерантная, поэтому
 // публичные функции только берут её, а работают внутренние (без блокировки).
-import { readdirSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { sameProcess } from './proc.mjs';
 import {
-  readJson, checkId, writeJson, journal, withLock, memberFile, mailDir,
+  checkId, writeJson, journal, withLock, memberFile, mailDir, listDir,
 } from './store.mjs';
 import { moveBox, put } from './mailbox.mjs';
 import { moveExpect, removeOwned } from './expect.mjs';
@@ -23,13 +23,24 @@ const NOTICE_LETTERS = 500;
 // попасть в посторонний разговор.
 const MOVING = new Set(['clear', 'compact']);
 const NOT_FOUND = { error: 'not found' };
+const UNREADABLE = { error: 'members unreadable' };
 
-// Запись читаем только если она целая и лежит под своим именем: чужой или битый файл
-// не должен ломать остальных участников.
+// Запись участника или null, если её нет. «Нет» - это ENOENT, битый JSON, не та форма или чужое имя:
+// такой файл не должен ломать остальных участников. Любая другая ошибка чтения - исключение:
+// «не смогли прочитать» не значит «участника нет». То же у всех, кто читает через неё.
+// В журнал не пишем: запись читают часто, об ошибке сообщает вызывающий.
 function readMember(bus, id) {
   let file;
   try { file = memberFile(bus, id); } catch { return null; }
-  const m = readJson(file);
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw new Error(`member record unreadable: ${id}: ${e.code ?? 'unknown'}`);
+  }
+  let m;
+  try { m = JSON.parse(text); } catch { return null; }
   if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
   if (m.id !== id || typeof m.tool !== 'string') return null;
   return m;
@@ -39,14 +50,29 @@ export function getMember(bus, id) {
   return readMember(bus, id);
 }
 
+// Все записи и отдельно нечитаемые ({id, error}). Нет каталога - пусто, не перечислить его - исключение.
+function scanMembers(bus) {
+  const members = [];
+  const unreadable = [];
+  for (const name of listDir(bus, join(bus.dir, 'members'), { strict: true })) {
+    if (!name.endsWith('.json')) continue;
+    const id = name.slice(0, -5);
+    try {
+      const m = readMember(bus, id);
+      if (m) members.push(m);
+    } catch (error) {
+      unreadable.push({ id, error });
+    }
+  }
+  members.sort((a, b) => (a.id < b.id ? -1 : 1));
+  return { members, unreadable };
+}
+
+// Все участники. Хоть одну запись не прочитать - исключение: по неполному списку нельзя ничего менять.
 export function listMembers(bus) {
-  let files;
-  try { files = readdirSync(join(bus.dir, 'members')); } catch { return []; }
-  return files
-    .filter((f) => f.endsWith('.json'))
-    .map((f) => readMember(bus, f.slice(0, -5)))
-    .filter(Boolean)
-    .sort((a, b) => (a.id < b.id ? -1 : 1));
+  const { members, unreadable } = scanMembers(bus);
+  if (unreadable.length > 0) throw unreadable[0].error;
+  return members;
 }
 
 // Жив ли сам процесс участника. Цепочку movedTo смотрит prune, не эта функция.
@@ -68,12 +94,13 @@ const newest = (list) => list.reduce((a, b) => {
 }, null);
 
 // Кого сейчас обслуживает процесс. Записи с movedTo уже отдали адрес, их пропускаем.
+// Нечитаемая запись могла оказаться самой свежей, поэтому с ней - исключение, как у listMembers.
 export function servedBy(bus, tool, proc) {
   if (!proc) return null;
   return newest(listMembers(bus).filter((m) => m.movedTo == null && sameServed(m, tool, proc)));
 }
 
-// Конец цепочки movedTo: участник без movedTo. Цикл и пропавшее звено - null.
+// Конец цепочки movedTo: участник без movedTo. Цикл и пропавшее звено - null, нечитаемое - исключение.
 function chainEnd(bus, m) {
   const seen = new Set();
   let cur = m;
@@ -89,6 +116,7 @@ function chainEnd(bus, m) {
 const defaultName = (tool, id) => cleanName(`${tool}-${id.slice(0, 8)}`);
 
 // Кто сейчас отвечает за id с учётом movedTo. Участника нет, его удалили или цепочка оборвана - null.
+// Запись или звено цепочки не прочитать - исключение.
 export function currentMember(bus, id) {
   return chainEnd(bus, readMember(bus, id));
 }
@@ -101,42 +129,56 @@ export function visibleName(bus, m) {
 }
 
 // Конечные участники для набора записей, без дублей по конечному id.
+// unread - чью-то цепочку не прочитать, и список может быть неполным.
 function finals(bus, records) {
   const out = new Map();
+  let unread = false;
   for (const m of records) {
-    const end = chainEnd(bus, m);
-    if (end && !out.has(end.id)) out.set(end.id, end);
+    try {
+      const end = chainEnd(bus, m);
+      if (end && !out.has(end.id)) out.set(end.id, end);
+    } catch {
+      unread = true;
+    }
   }
-  return [...out.values()];
+  return { ends: [...out.values()], unread };
 }
 
-const choose = (list) => {
-  if (list.length === 1) return { member: list[0] };
+// Двое - это уже неоднозначно, сколько бы ни было нечитаемых. Одному или никому при unread верить нельзя.
+const choose = (list, unread) => {
   if (list.length > 1) return { error: 'ambiguous', candidates: list };
-  return null;
+  if (unread) return UNREADABLE;
+  return list.length === 1 ? { member: list[0] } : null;
 };
 
 // Адрес: полный id, уникальный префикс от 6 знаков или имя. Живые по имени важнее закрытых.
+// Нечитаемая запись:
+// - её id известен по имени файла. Если она подходит под адрес как id или префикс, адрес не определён,
+//   и к следующему правилу не переходим: письмо ушло бы другому участнику;
+// - имя её неизвестно. Если имя однозначно нашлось среди прочитанных, она не мешает;
+// - ничего не нашлось, а такие записи есть - это не «нет такого участника».
 export function resolveMember(bus, arg) {
   if (typeof arg !== 'string' || arg === '') return NOT_FOUND;
-  const all = listMembers(bus);
+  const { members: all, unreadable } = scanMembers(bus);
+  const missing = unreadable.length > 0 ? UNREADABLE : NOT_FOUND;
+  if (unreadable.some((u) => u.id === arg)) return UNREADABLE;
   const exact = all.find((m) => m.id === arg);
   if (exact) {
-    const end = chainEnd(bus, exact);
-    return end ? { member: end } : NOT_FOUND;
+    const { ends, unread } = finals(bus, [exact]);
+    return choose(ends, unread) ?? missing;
   }
   if (arg.length >= MIN_PREFIX) {
-    const r = choose(finals(bus, all.filter((m) => m.id.startsWith(arg))));
+    const { ends, unread } = finals(bus, all.filter((m) => m.id.startsWith(arg)));
+    const r = choose(ends, unread || unreadable.some((u) => u.id.startsWith(arg)));
     if (r) return r;
   }
   // Имя занимает только живой: сначала смотрим живых с таким видимым именем, без movedTo.
   const named = all.filter((m) => visibleName(bus, m) === arg);
-  const live = choose(named.filter((m) => isAlive(bus, m)));
+  const live = choose(named.filter((m) => isAlive(bus, m)), false);
   if (live) return live;
   // Живых нет: закрытые с этим именем ведут к своим нынешним id; среди них живые важнее.
-  const ends = finals(bus, named);
-  const aliveEnds = ends.filter((m) => isAlive(bus, m));
-  return choose(aliveEnds.length ? aliveEnds : ends) ?? NOT_FOUND;
+  const { ends, unread } = finals(bus, named);
+  return choose(ends.filter((m) => isAlive(bus, m)), unread) ?? choose(ends, unread) ?? missing;
 }
 
 // Имя, свободное среди живых участников. Записи из `giving` (их процесс отдаёт адрес
@@ -167,13 +209,18 @@ function lateCompact(bus, tool, id, existing, proc) {
 
 const errorText = (e) => String(e?.message ?? e);
 
-// Письма по участнику, который сейчас отвечает за отправителя; '' - его в шине нет. Сам старый id
-// и другие записи этого процесса сейчас перейдут к новому id, поэтому считаем их новым.
+// Письма по участнику, который сейчас отвечает за отправителя; '' - его в шине нет, null - его запись
+// не прочитать. Сам старый id и другие записи этого процесса сейчас перейдут к новому id, поэтому
+// считаем их новым.
 function bySender(bus, records, member, giving) {
   const groups = new Map();
+  const senderOf = (rec) => {
+    let end;
+    try { end = currentMember(bus, rec.from); } catch { return null; }
+    return giving.some((m) => m.id === end?.id) ? member.id : end?.id ?? '';
+  };
   for (const rec of records) {
-    const end = currentMember(bus, rec.from);
-    const id = giving.some((m) => m.id === end?.id) ? member.id : end?.id ?? '';
+    const id = senderOf(rec);
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(rec);
   }
@@ -202,7 +249,7 @@ const byTime = (a, b) => (handedTime(a) - handedTime(b)) || (a.msgId < b.msgId ?
 // их в ящики: будит отправителей хук по списку notified. Вызывать до переноса: если шина упадёт
 // между ними, записи останутся, и повтор того же clear начнёт заново: для тех же писем - с теми же id
 // предупреждений, для нового списка - с другими.
-// false - записи не удалось перечислить, удалять их нельзя.
+// false - записи не удалось перечислить или чьего-то отправителя не прочитать: удалять их нельзя.
 async function warnSenders(bus, {
   old, member, at, giving, notified,
 }) {
@@ -224,7 +271,7 @@ async function warnSenders(bus, {
     records.sort(byTime);
     for (let n = 0; n * NOTICE_LETTERS < records.length; n += 1) {
       const part = records.slice(n * NOTICE_LETTERS, (n + 1) * NOTICE_LETTERS);
-      const result = sender === '' ? 'not found'
+      const result = sender === null ? 'failed' : sender === '' ? 'not found'
         : await putNotice(bus, noticeId(old.id, member.id, sender, n + 1, part.map((rec) => rec.msgId)), sender, part);
       if (result === 'warned') notified.add(sender);
       for (const rec of part) {
@@ -240,7 +287,7 @@ async function warnSenders(bus, {
       }
     }
   }
-  return true;
+  return !groups.has(null);
 }
 
 // После переноса записи старого id не нужны. Не удалились - доживут до срока, регистрация уже прошла.
@@ -256,7 +303,11 @@ async function registerLocked(bus, {
   id, tool, name, cwd, proc: procArg, reason, at,
 }) {
   const proc = procArg ?? null;
-  const existing = readMember(bus, id);
+  // Читаем всех до первой записи на диск, и одна нечитаемая запись - ошибка. Её мог обслуживать этот же
+  // процесс: тогда её ящик не перешёл бы, а письма шли бы на старый id. Или это более новая запись
+  // процесса, и запоздалый compact не узнать. Имя тоже могло быть занято ею.
+  const records = listMembers(bus);
+  const existing = records.find((m) => m.id === id) ?? null;
 
   const current = reason === 'compact' ? lateCompact(bus, tool, id, existing, proc) : null;
   if (current) {
@@ -265,7 +316,7 @@ async function registerLocked(bus, {
   }
 
   // Остальные записи этого же процесса: он больше их не обслуживает.
-  const giving = proc ? listMembers(bus).filter((m) => m.id !== id && sameServed(m, tool, proc)) : [];
+  const giving = proc ? records.filter((m) => m.id !== id && sameServed(m, tool, proc)) : [];
   const given = name == null ? existing?.name : String(name);
   const base = cleanName(given) || defaultName(tool, id);
   const member = {
@@ -332,7 +383,10 @@ export async function register(bus, args) {
 // остаётся, и следующий проход (или повтор removeMember) найдёт остальное. Наоборот ящик с письмами осиротел бы навсегда.
 // Ящик и запись удаляются под box-<id>: параллельный put проверяет запись под той же блокировкой
 // и не оставит ящик без записи.
+// Запись, которую не прочитать, - ошибка до первого удаления: её могло бы не удаться удалить,
+// и она осталась бы без ящика.
 async function dropMember(bus, id) {
+  readMember(bus, id);
   await removeOwned(bus, id);
   dropHanded(bus, id);
   await withLock(bus, `box-${checkId(id)}`, () => {
@@ -349,6 +403,8 @@ export async function removeMember(bus, id) {
 // Запись жива, пока жив её процесс. Старый id (с movedTo) жив, пока жив конец цепочки:
 // иначе его забыли бы через 7 дней при работающем процессе, и запоздалый compact
 // выглядел бы как compact с неизвестным id и перенёс ящик обратно.
+// Одну запись не прочитать - ошибка до первого изменения. Пока она не читается, register не работает,
+// и вернувшийся участник не может снять свой deadSince: уборка удалила бы его ящик при живой сессии.
 async function pruneLocked(bus) {
   const now = bus.now();
   const removed = [];

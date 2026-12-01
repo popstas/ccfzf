@@ -117,6 +117,8 @@ async function callAdapter(bus, { adapter, member, letter }) {
 // - Все остальные ящики (нынешнего id и те, что нашёл поиск, например после настоящего resume):
 //   подтверждаем только копии группы. Для остальных получателей этой передачи не было.
 // По всем ящикам ищем, только если копии кого-то из группы нет в первых двух.
+// Нынешний id не прочитать - ящик самого id всё равно подтверждаем, иначе письмо ушло бы ещё раз. Но копия
+// могла остаться у нынешнего id, поэтому это сбой.
 // Возвращает: handed - получатели копий из ящика id; deleted - удалённые на самом деле копии ({box, to});
 // failures - сбои ack и неполный поиск ({box, error}): копия могла остаться.
 async function ackHandedOver(bus, { id, letter, to }) {
@@ -136,7 +138,8 @@ async function ackHandedOver(bus, { id, letter, to }) {
     }
   };
   const inGroup = (recipient) => to.includes(recipient);
-  const current = currentMember(bus, id)?.id ?? id;
+  let current = id;
+  try { current = currentMember(bus, id)?.id ?? id; } catch (error) { failures.push({ box: id, error }); }
   const handed = await ackIn(id, () => true);
   if (current !== id) await ackIn(current, inGroup);
   const first = [id, current];
@@ -267,7 +270,8 @@ const rejected = (to, reason, extra = {}) => ({
   to, status: 'rejected', reason, ...extra,
 });
 
-// Один адрес: {member} или {result} с отказом. Порядок проверок: not found, ambiguous, self, nativePeer.
+// Один адрес: {member} или {result} с отказом. Порядок проверок: ошибка поиска (not found, ambiguous,
+// members unreadable), self, nativePeer. Список участников не прочитать - исключение, ещё до записи писем.
 function lookUp(bus, sender, arg) {
   const r = resolveMember(bus, arg);
   if (r.error === 'ambiguous') {
@@ -386,15 +390,22 @@ function rejoined(bus, { to, joinedAt }) {
 
 // Пропало ли письмо при новом вступлении получателя: для статусов, которые не ищут письмо сами.
 // Сначала дешёвое сравнение: обычно на нём всё и кончается. Не смогли взять `members` - не знаем, значит нет.
+// Взяли, но участника не прочитать - исключение: статус по приёмнику тогда не годится, его решает send.
 async function lostOnRejoin(bus, copy) {
+  let taken = false;
   try {
-    return await withLock(bus, 'members', () => rejoined(bus, copy) && searchForStatus(bus, copy).nowhere);
-  } catch {
+    return await withLock(bus, 'members', () => {
+      taken = true;
+      return rejoined(bus, copy) && searchForStatus(bus, copy).nowhere;
+    });
+  } catch (e) {
+    if (taken) throw e;
     return false;
   }
 }
 
 const NOT_FOUND = { status: 'rejected', reason: 'not found' };
+const NOT_DELIVERED = { status: 'stored', reason: 'not delivered' };
 
 // Где письмо copy ({id, to, joinedAt}), если этот вызов его не передал. handed и rejected - только когда
 // поиск удался и письма нет нигде: иначе отправитель поверил бы в передачу или отказ, а письмо ещё лежит.
@@ -422,6 +433,7 @@ const wasHanded = (delivered, { id, to }) => delivered.some((letter) => letter.i
 // Что стало с сохранённым письмом copy: id письма, to и joinedAt получателя, каким он был при записи.
 // joinedAt живёт только в памяти этой отправки. Получателя читаем заново: он мог сменить id или уйти из шины.
 // Всё, что отдали в эту очередь, добавляем в delivered: там может быть и копия другого получателя.
+// Получателя не прочитать - исключение, send превращает его в NOT_DELIVERED.
 async function statusOf(bus, copy, delivered, waitMs) {
   const member = currentMember(bus, copy.to);
   if (!member) return leftover(bus, copy, 'not delivered');
@@ -456,7 +468,9 @@ export async function send(bus, args, { waitMs = DELIVER_WAIT_MS } = {}) {
   for (const { member, result } of entries) {
     // Запись получателя прочитана под той же `members`, под которой сохранили письмо.
     const copy = { id: letter.id, to: member?.id, joinedAt: member?.joinedAt };
-    statuses.push(result ?? await statusOf(bus, copy, delivered, waitMs));
+    // Письма уже сохранены. Сбой чтения у одного получателя - это неполный поиск, а не отказ и не
+    // исключение: иначе пропали бы результаты остальных, и отправитель повторил бы письмо.
+    statuses.push(result ?? await statusOf(bus, copy, delivered, waitMs).catch(() => NOT_DELIVERED));
   }
   const results = entries.map(({ member, result }, i) => {
     if (result) return result; // письмо не сохранено, строка об отказе уже в журнале

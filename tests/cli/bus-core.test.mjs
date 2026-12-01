@@ -18,7 +18,7 @@ import {
 import { register, removeMember, getMember } from '../../cli/lib/bus/members.mjs';
 import { withLock, tryLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, closeFdUnder,
+  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, closeFdUnder, breakFile, isRoot, BREAKS,
 } from './bus-fake.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2464,4 +2464,265 @@ test('сбой переноса при доставке: причина в от�
   assert.deepEqual(idsIn(bus, B), ['letter-1']);
   await moveBox(bus, B, NEW);
   assert.deepEqual(idsIn(bus, NEW), ['letter-1']);
+});
+
+// --- Ошибка чтения участников ---
+
+const UNREAD = 'members unreadable';
+const NOT_DELIVERED = { status: 'stored', reason: 'not delivered' };
+const UNREADABLE_RECORD = /^member record unreadable: \S+: E(ISDIR|ACCES)$/;
+
+for (const mode of [0o300, 0o000]) {
+  test(`список участников не прочитать (${mode.toString(8)}): send - ошибка, письма нет ни в одном ящике, сбой prune в журнале`, async (t) => {
+    if (!notRoot(t)) return;
+    const { bus, calls, a, join: add } = await setup(t);
+    await add(B, 20);
+    await put(bus, letter('letter-1', B));
+    const before = state(bus);
+    const dir = join(bus.dir, 'members');
+    chmodSync(dir, mode);
+    try {
+      for (const to of [B, 'n-bbbbbb', 'nobody-here']) await assert.rejects(send(bus, { from: a, to: [to], body: 'x' }), /EACCES/, to);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    assert.deepEqual(state(bus), before);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(journalLines(bus).map((l) => l.ev), ['prune-failed', 'prune-failed', 'prune-failed']);
+  });
+}
+
+for (const how of BREAKS) {
+  test(`запись получателя не прочитать до отправки (${how}): полный id, префикс и имя - rejected/members unreadable, код 1; остальные письмо получили`, async (t) => {
+    const { bus, calls, a, join: add } = await setup(t);
+    await add(B, 20);
+    const c = await add(C, 30);
+    for (const address of [C, C.slice(0, 8), c.name, 'nobody-here']) {
+      const restore = breakFile(memberPath(bus, C), how);
+      let r;
+      try { r = await send(bus, { from: a, to: [address, B], body: 'x' }); } finally { restore(); }
+      assert.deepEqual(r.results, [{ to: address, status: 'rejected', reason: UNREAD }, { to: B, status: 'handed' }], address);
+      assert.equal(sendCode(r.results), 1, address);
+      assert.equal(sendCode([r.results[0], { to: 'x', status: 'rejected', reason: 'not found' }]), 1);
+      assert.deepEqual(allBoxes(bus), {}, address);
+      assert.deepEqual(ev(bus, 'reject').at(-1).reason, UNREAD);
+    }
+    assert.equal(existsSync(boxPath(bus, C)), false);
+    assert.deepEqual(calls.map((x) => x.member.id), [B, B, B, B]);
+  });
+
+  test(`чужую запись не прочитать (${how}): найденному адресу она не мешает, в том числе через movedTo и с тем же именем; цепочка через неё - members unreadable`, async (t) => {
+    const { bus, calls, a, join: add } = await setup(t);
+    await add(B, 20);
+    await add(NEW, 20, { reason: 'clear', name: 'same' }); // B ведёт к NEW
+    await add(C, 30);
+    editMember(bus, C, (m) => { m.name = 'same'; });
+    await add(D, 40);
+    await add(X, 40, { reason: 'clear' }); // D ведёт к X
+    editMember(bus, D, (m) => { m.movedTo = C; });
+    const restore = breakFile(memberPath(bus, C), how);
+    try {
+      for (const address of [NEW, NEW.slice(0, 8), 'same', B]) {
+        const r = await send(bus, { from: a, to: [address], body: 'x' });
+        assert.deepEqual(r.results, [{ to: NEW, status: 'handed' }], address);
+      }
+      const r = await send(bus, { from: a, to: [D], body: 'x' });
+      assert.deepEqual(r.results, [{ to: D, status: 'rejected', reason: UNREAD }]);
+    } finally {
+      restore();
+    }
+    assert.equal(calls.length, 4);
+    assert.deepEqual(allBoxes(bus), {});
+  });
+
+  test(`запись отправителя не прочитать (${how}): send - ошибка чтения, а не «не участник», ничего не сохранено`, async (t) => {
+    const { bus, a, join: add } = await setup(t, { wake: 'none' });
+    await add(B, 20);
+    await add(NEW, 10, { reason: 'clear' }); // отправитель A ведёт к NEW
+    for (const id of [A, NEW]) {
+      const restore = breakFile(memberPath(bus, id), how);
+      try {
+        await assert.rejects(send(bus, { from: a, to: [B], body: 'x' }), { message: UNREADABLE_RECORD }, id);
+      } finally {
+        restore();
+      }
+    }
+    assert.deepEqual(allBoxes(bus), {});
+  });
+
+  // Письма уже сохранены, очередь B стоит, в это время запись C (или конец его цепочки) перестаёт читаться.
+  for (const wake of ['push', 'waiter', 'none']) {
+    for (const chain of [false, true]) {
+      test(`запись ${chain ? 'на конце цепочки получателя' : 'получателя'} не прочитать после сохранения (${how}, ${wake}): stored/not delivered, результаты остальных на месте`, async (t) => {
+        const w = await rejoinWorld(t);
+        const { bus, add } = w;
+        bus.adapters.kind = { ...w.adapter, tool: 'kind', wake };
+        await add(C, 30, { tool: 'kind' });
+        w.waiter(C, 77);
+        w.waiter(NEW, 77);
+        await add(D, 40);
+        let restore;
+        let r;
+        try {
+          r = await sendWhile(bus, { from: w.a, to: [B, C, D], body: 'x' }, async () => {
+            if (chain) await add(NEW, 30, { tool: 'kind', reason: 'clear' });
+            restore = breakFile(memberPath(bus, chain ? NEW : C), how);
+          });
+        } finally {
+          restore?.();
+        }
+        assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, ...NOT_DELIVERED }, { to: D, status: 'handed' }]);
+        assert.equal(sendCode(r.results), 0);
+        assert.deepEqual(allBoxes(bus), { [chain ? NEW : C]: [[r.id, C]] });
+        assert.deepEqual(lateRejects(bus), []);
+      });
+    }
+  }
+
+  // Первое чтение в очереди получателя прошло. Адаптер спрашивают сразу после него: тогда запись и ломаем.
+  for (const wake of ['push', 'waiter']) {
+    test(`запись получателя не прочитать посреди расчёта статуса (${how}, ${wake}): stored, а не handed, rejected, pending или исключение`, async (t) => {
+      for (const gone of [false, true]) {
+        const { bus, calls, a, join: add, adapter, procs } = await setup(t);
+        await add(B, 20);
+        await add(C, 30);
+        procs.set(77, fakeProc(77));
+        addWaiter(bus, B, fakeProc(77));
+        let restore;
+        let armed = false;
+        bus.adapters.kind = { ...adapter, tool: 'kind' };
+        Object.defineProperty(bus.adapters.kind, 'wake', {
+          get() {
+            if (armed && !restore) {
+              // gone: письма B уже нигде нет, и только нечитаемая запись мешает ответить handed.
+              if (gone) for (const n of ls(boxPath(bus, B))) unlinkSync(join(boxPath(bus, B), n));
+              restore = breakFile(memberPath(bus, B), how);
+            }
+            return wake;
+          },
+        });
+        editMember(bus, B, (m) => { m.tool = 'kind'; });
+        armed = true;
+        let r;
+        try { r = await send(bus, { from: a, to: [B, C], body: 'x' }); } finally { restore?.(); }
+        assert.equal(typeof restore, 'function');
+        assert.deepEqual(r.results[1], { to: C, status: 'handed' });
+        assert.deepEqual([r.results[0].to, r.results[0].status], [B, 'stored']);
+        assert.match(r.results[0].reason, wake === 'push' ? UNREADABLE_RECORD : /^not delivered$/);
+        assert.deepEqual(allBoxes(bus), gone ? {} : { [B]: [[r.id, B]] });
+        assert.deepEqual(calls.map((c) => c.member.id), [C]);
+        assert.deepEqual(lateRejects(bus), []);
+      }
+    });
+  }
+
+  test(`копию C отдали в очередь B, а запись C к её очереди не прочитать (${how}): C handed`, async (t) => {
+    let restore;
+    try {
+      const { r, got } = await sendSwapped(t, {
+        deliver: (n, { bus }) => { restore = breakFile(memberPath(bus, C), how); return { ok: true }; },
+      });
+      assert.deepEqual(got, [[B, r.id]]);
+      assert.deepEqual(r.results[1], { to: C, status: 'handed' });
+    } finally {
+      restore?.();
+    }
+  });
+
+  test(`письмо у другого id, а его запись не прочитать (${how}): not delivered, а не process gone`, async (t) => {
+    for (const removed of [false, true]) {
+      const { bus, calls, a, join: add } = await setup(t);
+      await add(B, 20);
+      let restore;
+      let r;
+      try {
+        r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, async () => {
+          await clearAndBack(add);
+          if (removed) await removeMember(bus, B);
+          restore = breakFile(memberPath(bus, NEW), how);
+        });
+      } finally {
+        restore?.();
+      }
+      assert.deepEqual(r.results, [{ to: B, ...NOT_DELIVERED }]);
+      assert.deepEqual([calls.length, allBoxes(bus)], [0, { [NEW]: [[r.id, B]] }]);
+    }
+  });
+
+  test(`deliver, когда запись не прочитать (${how}): причина - ошибка чтения, а не not found; письмо на месте и потом уходит`, async (t) => {
+    const { bus, calls, join: add } = await setup(t);
+    const b = await add(B, 20);
+    await add(NEW, 20, { reason: 'clear' });
+    await put(bus, letter('letter-1', NEW));
+    for (const broken of [B, NEW]) {
+      const restore = breakFile(memberPath(bus, broken), how);
+      let r;
+      try { r = await deliver(bus, b); } finally { restore(); }
+      assert.deepEqual(r.handed, []);
+      assert.match(r.reason, UNREADABLE_RECORD);
+      assert.deepEqual([calls.length, idsIn(bus, NEW)], [0, ['letter-1']]);
+    }
+    assert.deepEqual(await deliver(bus, b), { handed: ['letter-1'] });
+  });
+
+  test(`запись получателя не прочитать во время успешного вызова (${how}): handed, копии в ящике этого id подтверждены, очередь остановилась`, async (t) => {
+    const { bus, calls, join: add, a, adapter } = await setup(t);
+    const b = await add(B, 20);
+    await add(C, 30);
+    const { deliver: original } = adapter;
+    let restore;
+    adapter.deliver = async (...args) => {
+      if (calls.length === 0) {
+        await add(B, 30, { reason: 'compact' }); // копия C пришла в ящик B во время вызова
+        await put(bus, letter('letter-next', B));
+        restore = breakFile(memberPath(bus, B), how);
+      }
+      return original(...args);
+    };
+    let r;
+    try { r = await send(bus, { from: a, to: [B, C], body: 'x' }); } finally { restore?.(); }
+    assert.deepEqual(r.results, handedAll(B, C));
+    assert.equal(calls.length, 1);
+    assert.deepEqual(acks(bus), [[r.id, B], [r.id, B]]);
+    assert.deepEqual(ev(bus, 'ack-failed').map((l) => [l.msgId, l.to, UNREADABLE_RECORD.test(l.error)]), [[r.id, B, true]]);
+    assert.deepEqual(idsIn(bus, B), ['letter-next']);
+    assert.deepEqual(await deliver(bus, b), { handed: ['letter-next'] });
+  });
+}
+
+test('каталог участников закрылся после сохранения: у каждого получателя есть результат, handed и rejected нет, письма на месте', async (t) => {
+  if (isRoot()) { t.skip('root обходит права файлов'); return; }
+  const w = await rejoinWorld(t);
+  const { bus, add } = w;
+  bus.adapters.still = { ...w.adapter, tool: 'still', wake: 'none' };
+  await add(C, 30, { tool: 'wait' });
+  w.waiter(C, 77);
+  await add(D, 40, { tool: 'still' });
+  await add(X, 50);
+  const dir = join(bus.dir, 'members');
+  let r;
+  try {
+    r = await sendWhile(bus, { from: w.a, to: [B, C, D, X], body: 'x' }, () => chmodSync(dir, 0o000));
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.equal(r.results[0].status, 'stored');
+  assert.match(r.results[0].reason, UNREADABLE_RECORD);
+  assert.deepEqual(r.results.slice(1), [C, D, X].map((to) => ({ to, ...NOT_DELIVERED })));
+  assert.equal(w.calls.length, 0);
+  assert.deepEqual(allBoxes(bus), Object.fromEntries([B, C, D, X].map((id) => [id, [[r.id, id]]])));
+  assert.deepEqual(lateRejects(bus), []);
+});
+
+test('запись получателя стала битой или пропала после сохранения: участника нет, как раньше, письмо найдено', async (t) => {
+  for (const change of [(file) => writeFileSync(file, '{'), (file) => unlinkSync(file)]) {
+    const { bus, calls, a, join: add } = await setup(t);
+    await add(B, 20);
+    const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, () => change(memberPath(bus, B)));
+    assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'process gone' }]);
+    assert.deepEqual([calls.length, allBoxes(bus)], [0, { [B]: [[r.id, B]] }]);
+    assert.deepEqual(await deliver(bus, { id: B }), { handed: [], reason: 'not found' });
+    const again = await send(bus, { from: a, to: [B], body: 'y' });
+    assert.deepEqual([again.results, sendCode(again.results)], [[notFound(B)], 2]);
+  }
 });

@@ -2,7 +2,7 @@
 // procs - таблица «процессов» для procOf, calls - вызовы deliver.
 import { removeTree, spawnChild, tempDir } from './bus-guard.mjs';
 import fs, {
-  readFileSync, readdirSync, readlinkSync, realpathSync, openSync, fstatSync,
+  readFileSync, readdirSync, readlinkSync, realpathSync, openSync, fstatSync, chmodSync, mkdirSync, renameSync, rmdirSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -90,6 +90,23 @@ export function filesUnder(dir) {
     .filter((e) => e.isFile())
     .map((e) => join(e.parentPath ?? e.path, e.name));
 }
+
+// Сделать файл нечитаемым по-настоящему. 'dir' - на его месте каталог (EISDIR, работает и у root),
+// 'mode' - права 000 (EACCES, у root не работает). Возвращает функцию, которая вернёт файл как был;
+// вызывать в finally, второй вызов ничего не делает.
+export function breakFile(file, how = 'dir') {
+  const saved = `${file}.saved`; // с таким окончанием файл для шины не запись и не письмо
+  if (how === 'dir') { renameSync(file, saved); mkdirSync(file); } else chmodSync(file, 0o000);
+  let broken = true;
+  return () => {
+    if (!broken) return;
+    broken = false;
+    if (how === 'dir') { rmdirSync(file); renameSync(saved, file); } else chmodSync(file, 0o600);
+  };
+}
+export const isRoot = () => process.getuid?.() === 0;
+// Способы, которые работают у этого пользователя.
+export const BREAKS = isRoot() ? ['dir'] : ['dir', 'mode'];
 
 // Дочерние node. Каждый со сроком; в конце (и при сбое проверки) они убиваются по точному pid,
 // и мы ждём их закрытия, чтобы каталог не удалился под живым процессом.
