@@ -128,8 +128,8 @@ In this order:
    `{sessionId, name, head, headId, cwd, createdAt}`. `head` is left out when
    neither the argument nor the mark has a name, `cwd` is the physical path,
    `createdAt` is unix seconds. If claude then fails to start, the record stays: nothing cleans the
-   directory up, and nothing has to, since only the ids `--state` lists are ever
-   looked up.
+   directory up, and nothing has to, since only the ids `--state` or `--dump`
+   lists are ever looked up.
 2. `claude -n <name> --session-id <id> [--permission-mode <m>] [--model <name>]
    [--effort <level>] [--mcp-config <file>]
    [--dangerously-load-development-channels <server:name>...]
@@ -163,8 +163,12 @@ Each key is there only when the record has it, like `todo` and `comment`. They
 are not `parent`: that one belongs to background forks, where it is the id of
 the session that forked them.
 
-The directory is listed once per `--state` call, and only the files of sessions
-in the answer are opened. `CCFZF_CHILDREN_DIR=""` turns the reading off.
+The [sessions dump](dumps.md) gets `headId` only, whichever of `--state` and
+`--dump` writes it.
+
+The directory is listed once per `--state` or `--dump` call, and only the files
+of sessions in the answer or the dump are opened. `CCFZF_CHILDREN_DIR=""` turns
+the reading off for both.
 
 ## The name that sticks
 

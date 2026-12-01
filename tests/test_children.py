@@ -181,6 +181,9 @@ def test_every_dump_call_passes_the_children_directory():
     for call in calls:
         args = call.split(">", 1)[0].split()
         assert args[-1] == '"$CHILDREN_DIR"', call
+        # Режим читает каталог как sys.argv[8]. `py` здесь на месте argv[0],
+        # поэтому номера совпадают; пропавший сосед сдвинул бы каталог молча.
+        assert args.index('"$CHILDREN_DIR"') == 8, call
 
 
 if __name__ == "__main__":
