@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { renderUncertain } from '../../cli/lib/bus/render.mjs';
 import { send, deliver } from '../../cli/lib/bus/core.mjs';
 import {
-  SLACK_MS, markStarted, markHanded, dropHanded, pruneHanded, windowStart, uncertain,
+  SLACK_MS, markStarted, markHanded, dropHanded, pruneHanded, windowStart, uncertain, noticeId as makeNoticeId,
 } from '../../cli/lib/bus/handed.mjs';
 import { put, peek, take } from '../../cli/lib/bus/mailbox.mjs';
 import {
@@ -86,8 +86,10 @@ const notRoot = (t) => {
   t.skip('root обходит права файлов');
   return false;
 };
-const noticeId = (oldId, newId, sender, part) => {
-  const h = createHash('sha256').update([oldId, newId, sender, part].join('\n')).digest().subarray(0, 16);
+// Формула R29a, посчитанная отдельно от кода шины: список сортируется по кодам символов.
+const noticeId = (oldId, newId, sender, part, msgIds) => {
+  const list = createHash('sha256').update([...msgIds].sort((a, b) => (a < b ? -1 : 1)).join('\n')).digest('hex');
+  const h = createHash('sha256').update([oldId, newId, sender, part, list].join('\n')).digest().subarray(0, 16);
   h[6] = (h[6] & 0x0f) | 0x50; // eslint-disable-line no-bitwise
   h[8] = (h[8] & 0x3f) | 0x80; // eslint-disable-line no-bitwise
   const x = h.toString('hex');
@@ -96,7 +98,7 @@ const noticeId = (oldId, newId, sender, part) => {
 
 // --- Записи ---
 
-test('запись: startedAt есть уже во время deliver, handedAt - после успеха; повтор сохраняет первый startedAt', async (t) => {
+test('запись: startedAt есть уже во время deliver, handedAt - после успеха; повтор обновляет startedAt', async (t) => {
   const { bus, clock, mail, adapter } = await world(t);
   let during;
   let ok = false;
@@ -112,9 +114,9 @@ test('запись: startedAt есть уже во время deliver, handedAt 
   clock.t = T0 + 200;
   ok = true;
   assert.deepEqual(await deliver(bus, getMember(bus, OLD)), { handed: [r.id] });
-  assert.deepEqual(during, { msgId: r.id, from: S1, startedAt: T0 + 100 });
+  assert.deepEqual(during, { msgId: r.id, from: S1, startedAt: T0 + 200 });
   assert.deepEqual(readRec(bus, OLD, r.id), {
-    msgId: r.id, from: S1, startedAt: T0 + 100, handedAt: T0 + 205,
+    msgId: r.id, from: S1, startedAt: T0 + 200, handedAt: T0 + 205,
   });
   assert.equal(statSync(recPath(bus, OLD, r.id)).mode & 0o777, 0o600); // eslint-disable-line no-bitwise
   assert.equal(statSync(join(bus.dir, 'handed', OLD)).mode & 0o777, 0o700); // eslint-disable-line no-bitwise
@@ -133,8 +135,63 @@ test('повторная попытка убирает прежний handedAt',
   clock.t = T0 + 1000;
   adapter.deliver = () => ({ ok: false, reason: 'refused' });
   await deliver(bus, getMember(bus, OLD));
-  assert.deepEqual(readRec(bus, OLD, r.id), { msgId: r.id, from: S1, startedAt: T0 });
+  assert.deepEqual(readRec(bus, OLD, r.id), { msgId: r.id, from: S1, startedAt: T0 + 1000 });
   assert.deepEqual(uncertain(bus, OLD, T0 + 500).map((h) => h.msgId), [r.id]);
+});
+
+test('повтор: запись живёт 7 суток от последней попытки; окно решает handedAt, без него письмо в окне', async (t) => {
+  const { bus, clock, mail, adapter } = await world(t);
+  adapter.deliver = () => ({ ok: false, reason: 'refused' });
+  const r = await mail(S1); // первая попытка
+  const retry = T0 + 5 * DAY;
+  clock.t = retry;
+  adapter.deliver = () => { clock.t += 10; return { ok: true }; };
+  assert.deepEqual(await deliver(bus, getMember(bus, OLD)), { handed: [r.id] });
+  assert.deepEqual(readRec(bus, OLD, r.id), {
+    msgId: r.id, from: S1, startedAt: retry, handedAt: retry + 10,
+  });
+  // После успеха границу окна решает handedAt повтора.
+  assert.deepEqual(uncertain(bus, OLD, retry + 10).map((h) => h.msgId), [r.id]);
+  assert.deepEqual(uncertain(bus, OLD, retry + 11), []);
+  // Срок считается от повтора, а не от первой попытки.
+  clock.t = retry + 7 * DAY;
+  await prune(bus);
+  assert.deepEqual(handedOf(bus, OLD), [`${r.id}.json`]);
+  clock.t += 1;
+  await prune(bus);
+  assert.deepEqual(handedOf(bus, OLD), []);
+
+  // Прежняя попытка удалась, а повтор ещё идёт или закончился ошибкой: handedAt нет, письмо в окне.
+  const at = clock.t;
+  addRec(bus, OLD, 'letter-retry', { startedAt: at - 1000, handedAt: at - 900 });
+  await put(bus, letter('letter-retry'));
+  const want = [{ msgId: 'letter-retry', from: S1, startedAt: at }];
+  let during;
+  adapter.deliver = () => { during = uncertain(bus, OLD, at + DAY); return { ok: false, reason: 'timeout' }; };
+  await deliver(bus, getMember(bus, OLD));
+  assert.deepEqual(during, want);
+  assert.deepEqual(uncertain(bus, OLD, at + DAY), want);
+});
+
+test('первая попытка старше 7 суток, успешный повтор на старый id после его смены: отправитель предупреждён', async (t) => {
+  const {
+    bus, clock, switched, mail, clear, adapter,
+  } = await world(t);
+  const { deliver: original } = adapter;
+  adapter.deliver = () => ({ ok: false, reason: 'refused' });
+  const r = await mail(S1); // день 0
+  adapter.deliver = original;
+  switched.at = T0 + 5 * DAY; // новый id уже создан, шина о нём ещё не знает
+  clock.t = switched.at + 10000;
+  assert.deepEqual(await deliver(bus, getMember(bus, OLD)), { handed: [r.id] });
+  clock.t = T0 + 7.1 * DAY;
+  await mail(S2, 'о другом', S1); // send чистит просроченное
+  clock.t = T0 + 7.2 * DAY;
+  assert.deepEqual((await clear()).notified, [S1]);
+  assert.deepEqual(letters(bus, S1).map((l) => l.body), [
+    renderUncertain([{ msgId: r.id, at: switched.at + 10000 }]),
+  ]);
+  assert.deepEqual(ev(bus, 'uncertain').map((l) => [l.msgId, l.basis, l.result]), [[r.id, 'id', 'warned']]);
 });
 
 test('markStarted не прошёл: адаптер не вызван, письмо на месте, причина в ответе', async (t) => {
@@ -150,18 +207,12 @@ test('markStarted не прошёл: адаптер не вызван, пись�
   assert.equal(calls.length, 0);
   assert.deepEqual(letters(bus, OLD).map((l) => l.id), [r.id]);
   assert.deepEqual(handedOf(bus, OLD), []);
-  // Нечитаемую запись не перезаписываем: в ней первый startedAt.
+  // Из прежней записи повтор ничего не берёт: нечитаемую просто заменяет, передаче она не мешает.
   addRec(bus, OLD, r.id, { startedAt: 5 });
   chmodSync(recPath(bus, OLD, r.id), 0o000);
-  try {
-    const again = await deliver(bus, getMember(bus, OLD));
-    assert.deepEqual(again.handed, []);
-    assert.equal(typeof again.reason, 'string');
-  } finally {
-    chmodSync(recPath(bus, OLD, r.id), 0o600);
-  }
-  assert.equal(readRec(bus, OLD, r.id).startedAt, 5);
-  assert.equal(calls.length, 0);
+  assert.deepEqual(await deliver(bus, getMember(bus, OLD)), { handed: [r.id] });
+  assert.equal(readRec(bus, OLD, r.id).startedAt, T0);
+  assert.equal(calls.length, 1);
 });
 
 test('markHanded не прошёл: строка в журнале, ack всё равно выполнен', async (t) => {
@@ -189,7 +240,7 @@ test('функции записей: markHanded не создаёт запись
       msgId: 'letter-1', from: S1, startedAt: T0, handedAt: T0 + 7,
     });
     await markStarted(bus, OLD, letter('letter-1'));
-    assert.deepEqual(readRec(bus, OLD, 'letter-1'), { msgId: 'letter-1', from: S1, startedAt: T0 });
+    assert.deepEqual(readRec(bus, OLD, 'letter-1'), { msgId: 'letter-1', from: S1, startedAt: T0 + 7 });
     assert.throws(() => uncertain(bus, '../x', 0), /bad id/);
   });
   const bad = {
@@ -300,6 +351,30 @@ test('registeredAt нет или он позже at: взяты все запи�
   }
 });
 
+test('at или now - не конечное число: значения не приводятся, окно не сужается', () => {
+  // При приведении строк '5' и '300000' прошли бы все сравнения.
+  for (const at of [NaN, undefined, null, 'x', '5', '300000', Infinity, -Infinity, {}, [300000]]) {
+    for (const [registeredAt, switchedAt] of [[1, 2], [1, null], [100000, 200000], [-1, 0]]) {
+      assert.deepEqual(
+        windowStart({
+          registeredAt, switchedAt, at, now: 300000,
+        }),
+        { since: -Infinity, basis: 'all' },
+        `${String(at)} ${registeredAt} ${switchedAt}`,
+      );
+    }
+  }
+  for (const now of [NaN, undefined, 'x', '300000', Infinity]) {
+    assert.deepEqual(
+      windowStart({
+        registeredAt: 1, switchedAt: 2, at: 300000, now,
+      }),
+      { since: 1, basis: 'registered' },
+      String(now),
+    );
+  }
+});
+
 test('handedAt === since - в окне, на 1 мс раньше - нет, без handedAt - в окне', async (t) => {
   const { bus } = await world(t);
   addRec(bus, OLD, 'letter-edge', { handedAt: 500 });
@@ -335,7 +410,7 @@ test('clear: три письма двух отправителей - по одн
   const [n2, ...rest2] = letters(bus, S2);
   assert.deepEqual([rest1, rest2], [[], []]);
   assert.deepEqual(n1, {
-    id: noticeId(OLD, NEW, S1, 1),
+    id: noticeId(OLD, NEW, S1, 1, [m1.id, m3.id]),
     from: null,
     to: S1,
     ts: T0 + 10000,
@@ -361,7 +436,9 @@ test('501 письмо одного отправителя: два предуп�
   const r = await clear({ at: T0 });
   assert.deepEqual(r.notified, [S1]);
   const got = letters(bus, S1);
-  assert.deepEqual(got.map((l) => l.id), [noticeId(OLD, NEW, S1, 1), noticeId(OLD, NEW, S1, 2)]);
+  assert.deepEqual(got.map((l) => l.id), [
+    noticeId(OLD, NEW, S1, 1, ids.slice(0, 500)), noticeId(OLD, NEW, S1, 2, ids.slice(500)),
+  ]);
   for (const l of got) {
     assert.match(l.id, UUID5);
     assert.equal(Buffer.byteLength(l.body) <= 65536, true);
@@ -436,7 +513,7 @@ test('сбой после put и до переноса, повтор SessionStar
   const [first, ...rest] = letters(bus, S1);
   assert.deepEqual(rest, []);
   assert.match(first.id, UUID5);
-  assert.equal(first.id, noticeId(OLD, NEW, S1, 1));
+  assert.equal(first.id, noticeId(OLD, NEW, S1, 1, [r1.id, r2.id]));
   assert.equal('movedTo' in getMember(bus, OLD), false);
   assert.deepEqual(handedOf(bus, OLD), [`${r1.id}.json`, `${r2.id}.json`].sort());
   const again = await clear();
@@ -445,6 +522,82 @@ test('сбой после put и до переноса, повтор SessionStar
   assert.equal(getMember(bus, OLD).movedTo, NEW);
   assert.deepEqual(handedOf(bus, OLD), []);
   assert.deepEqual(letters(bus, NEW).map((l) => l.id), [r2.id]);
+});
+
+// clear, который оборвался после предупреждений: mail/ закрыт, поэтому ящик не переименовать.
+// Ящик отправителя уже есть, и предупреждение в него попадает.
+async function brokenClear(bus, clear) {
+  const dir = join(bus.dir, 'mail');
+  chmodSync(dir, 0o500);
+  try {
+    await assert.rejects(clear(), /EACCES/);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.equal('movedTo' in getMember(bus, OLD), false);
+}
+
+test('между сбоем и повтором отдано ещё одно письмо: второе предупреждение с полным списком, записи удалены только потом', async (t) => {
+  if (!notRoot(t)) return;
+  const {
+    bus, clock, mail, clear,
+  } = await world(t);
+  mkdirSync(boxPath(bus, S1), { recursive: true });
+  // Каждое письмо с warned названо в предупреждении, которое лежит у отправителя.
+  const allListed = () => {
+    const listed = letters(bus, S1).flatMap((l) => l.body.split('\n').map((line) => line.split(' ')[0]));
+    const warned = ev(bus, 'uncertain').filter((l) => l.result === 'warned').map((l) => l.msgId);
+    assert.deepEqual(warned.filter((id) => !listed.includes(id)), []);
+    return new Set(warned);
+  };
+  const r1 = await mail(S1);
+  await brokenClear(bus, clear);
+  assert.deepEqual([...allListed()], [r1.id]);
+  clock.t = T0 + 1000;
+  const r2 = await mail(S1);
+  assert.deepEqual(r2.results, [{ to: OLD, status: 'handed' }]);
+  const both = [`${r1.id}.json`, `${r2.id}.json`].sort();
+  // Повтор тоже оборвался: оба предупреждения уже лежат, а записи ещё на месте.
+  await brokenClear(bus, clear);
+  assert.equal(letters(bus, S1).length, 2);
+  assert.equal(allListed().size, 2);
+  assert.deepEqual(handedOf(bus, OLD), both);
+  assert.deepEqual((await clear()).notified, [S1]);
+  assert.deepEqual(letters(bus, S1).map((l) => [l.id, l.body]), [
+    [noticeId(OLD, NEW, S1, 1, [r1.id]), renderUncertain([{ msgId: r1.id, at: T0 }])],
+    [
+      noticeId(OLD, NEW, S1, 1, [r1.id, r2.id]),
+      renderUncertain([{ msgId: r1.id, at: T0 }, { msgId: r2.id, at: T0 + 1000 }]),
+    ],
+  ]);
+  assert.equal(allListed().size, 2);
+  assert.deepEqual(handedOf(bus, OLD), []);
+});
+
+test('id предупреждения: порядок и время писем его не меняют, другой список меняет', async (t) => {
+  const msgIds = Object.freeze(['letter-b', 'letter-B', 'letter_1', 'letter-a', 'letter-10', 'letter-9']);
+  const id = makeNoticeId(OLD, NEW, S1, 1, msgIds);
+  assert.match(id, UUID5);
+  assert.equal(id, noticeId(OLD, NEW, S1, 1, msgIds)); // сортировка по кодам, а не по локали
+  assert.equal(makeNoticeId(OLD, NEW, S1, 1, [...msgIds].reverse()), id);
+  assert.notEqual(makeNoticeId(OLD, NEW, S1, 1, msgIds.slice(1)), id);
+  assert.notEqual(makeNoticeId(OLD, NEW, S1, 1, [...msgIds, 'letter-c']), id);
+  assert.notEqual(makeNoticeId(OLD, NEW, S1, 2, msgIds), id);
+
+  // То же через регистрацию: между попытками время, а с ним и порядок в тексте, поменялись.
+  if (!notRoot(t)) return;
+  const { bus, clear } = await world(t);
+  mkdirSync(boxPath(bus, S1), { recursive: true });
+  mkdirSync(boxPath(bus, OLD), { recursive: true }); // есть что переносить
+  addRec(bus, OLD, 'letter-a', { handedAt: T0 + 1 });
+  addRec(bus, OLD, 'letter-b', { handedAt: T0 + 2 });
+  await brokenClear(bus, clear);
+  const [first] = letters(bus, S1);
+  assert.equal(first.body, renderUncertain([{ msgId: 'letter-a', at: T0 + 1 }, { msgId: 'letter-b', at: T0 + 2 }]));
+  addRec(bus, OLD, 'letter-a', { handedAt: T0 + 3 });
+  assert.deepEqual((await clear()).notified, [S1]);
+  assert.deepEqual(letters(bus, S1), [first]);
+  assert.equal(first.id, noticeId(OLD, NEW, S1, 1, ['letter-b', 'letter-a']));
 });
 
 test('предупреждение отправителю с push: deliver получает body, записи handed и ожидания нет, clear отправителя новых предупреждений не создаёт', async (t) => {
@@ -478,7 +631,7 @@ test('отправитель сменил id: предупреждение у н
   const got = await clear({ at: T0 });
   assert.deepEqual(got.notified, [S3]);
   assert.deepEqual(letters(bus, S3).map((l) => [l.id, l.body]), [[
-    noticeId(OLD, NEW, S3, 1),
+    noticeId(OLD, NEW, S3, 1, [r.id, 'letter-by-new']),
     renderUncertain([{ msgId: r.id, at: T0 }, { msgId: 'letter-by-new', at: T0 + 1 }]),
   ]]);
   assert.equal(existsSync(boxPath(bus, S1)), false);
@@ -494,7 +647,7 @@ test('отправитель - прежний id самой сессии: пре
   addRec(bus, OLD, 'letter-self', { from: OLD });
   const r = await clear();
   assert.deepEqual(r.notified, [NEW]);
-  assert.deepEqual(letters(bus, NEW).map((l) => l.id), [noticeId(OLD, NEW, NEW, 1)]);
+  assert.deepEqual(letters(bus, NEW).map((l) => l.id), [noticeId(OLD, NEW, NEW, 1, ['letter-self'])]);
   assert.equal(existsSync(boxPath(bus, OLD)), false);
 });
 
@@ -767,7 +920,7 @@ test('register с clear в другом процессе во время выз�
   assert.deepEqual(r.results, [{ to: OLD, status: 'handed' }]);
   assert.equal(calls.length, 1);
   assert.equal(getMember(bus, OLD).movedTo, NEW);
-  assert.deepEqual(letters(bus, S1).map((l) => l.id), [noticeId(OLD, NEW, S1, 1)]);
+  assert.deepEqual(letters(bus, S1).map((l) => l.id), [noticeId(OLD, NEW, S1, 1, [r.id])]);
   assert.deepEqual(ls(boxPath(bus, NEW)), []);
   assert.deepEqual(ls(boxPath(bus, OLD)), []);
   assert.deepEqual(handedOf(bus, OLD), []);
@@ -777,8 +930,8 @@ test('register с clear в другом процессе во время выз�
 
 test('prune: запись живёт ровно 7 суток от startedAt и удаляется позже; removeMember удаляет записи и получателя, и отправителя', async (t) => {
   const { bus, clock } = await world(t);
-  addRec(bus, OLD, 'letter-week', { startedAt: T0 - 7 * DAY, handedAt: T0 });
-  addRec(bus, OLD, 'letter-older', { startedAt: T0 - 7 * DAY - 1, handedAt: T0 });
+  addRec(bus, OLD, 'letter-week', { startedAt: T0 - 7 * DAY, handedAt: T0 - 7 * DAY + 5 });
+  addRec(bus, OLD, 'letter-older', { startedAt: T0 - 7 * DAY - 1, handedAt: T0 - 7 * DAY + 5 });
   addRec(bus, S2, 'letter-alone', { startedAt: T0 - 8 * DAY });
   await prune(bus);
   assert.deepEqual(handedOf(bus, OLD), ['letter-week.json']);

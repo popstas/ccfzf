@@ -198,7 +198,8 @@ const byTime = (a, b) => (handedTime(a) - handedTime(b)) || (a.msgId < b.msgId ?
 
 // Предупреждения отправителям писем, которые могли уйти в невидимый тред старого id. Только кладём
 // их в ящики: будит отправителей хук по списку notified. Вызывать до переноса: если шина упадёт
-// между ними, записи останутся, и повтор регистрации начнёт заново с теми же id предупреждений.
+// между ними, записи останутся, и повтор того же clear начнёт заново: для тех же писем - с теми же id
+// предупреждений, для нового списка - с другими.
 // false - записи не удалось перечислить, удалять их нельзя.
 async function warnSenders(bus, {
   old, member, at, giving, notified,
@@ -222,7 +223,7 @@ async function warnSenders(bus, {
     for (let n = 0; n * NOTICE_LETTERS < records.length; n += 1) {
       const part = records.slice(n * NOTICE_LETTERS, (n + 1) * NOTICE_LETTERS);
       const result = sender === '' ? 'not found'
-        : await putNotice(bus, noticeId(old.id, member.id, sender, n + 1), sender, part);
+        : await putNotice(bus, noticeId(old.id, member.id, sender, n + 1, part.map((rec) => rec.msgId)), sender, part);
       if (result === 'warned') notified.add(sender);
       for (const rec of part) {
         journal(bus, {
@@ -285,6 +286,9 @@ async function registerLocked(bus, {
   // Порядок важен: запись нового id, предупреждения (только clear), ящик и ожидания, movedTo
   // в старой, удаление записей о передаче. Предупреждения, ящик и ожидания повторяемы, так что
   // повтор после сбоя посередине (обе записи за процессом, перенос не закончен) его заканчивает.
+  // Предупреждения после такого сбоя восстанавливает только повтор того же clear. Другой clear или
+  // compact закончит перенос и удалит записи старого id, и о части писем отправители могут не узнать.
+  // Сам незаконченный перенос нигде не записан.
   // Блокировки box-* и expect берём под members, как велит порядок захвата.
   writeJson(memberFile(bus, id), member);
   const notified = new Set();

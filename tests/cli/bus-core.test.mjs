@@ -12,7 +12,7 @@ import {
   send, sendCode, deliver, waiterAlive,
 } from '../../cli/lib/bus/core.mjs';
 import {
-  put, peek, take, ack, hasLetter, moveBox,
+  put, peek, take, ack, findLetter, moveBox,
 } from '../../cli/lib/bus/mailbox.mjs';
 import { register, removeMember, getMember } from '../../cli/lib/bus/members.mjs';
 import { withLock, tryLock, writeJson } from '../../cli/lib/bus/store.mjs';
@@ -461,10 +461,10 @@ test('журнал: виды send/hand/ack/reject есть, body ни в одн�
       t: T0, ev: 'send', msgId: r.id, replyTo: 'orig-letter-1', from: A, to: B, size: Buffer.byteLength(secret),
     },
     {
-      t: T0, ev: 'reject', msgId: r.id, from: A, to: 'nobody-here', reason: 'not found',
+      t: T0, ev: 'reject', msgId: r.id, replyTo: 'orig-letter-1', from: A, to: 'nobody-here', size: Buffer.byteLength(secret), reason: 'not found',
     },
     {
-      t: T0, ev: 'hand', msgId: r.id, to: B, result: 'ok',
+      t: T0, ev: 'hand', msgId: r.id, replyTo: 'orig-letter-1', from: A, to: B, size: Buffer.byteLength(secret), result: 'ok',
     },
     {
       t: T0, ev: 'ack', msgId: r.id, to: B,
@@ -478,6 +478,70 @@ test('журнал: виды send/hand/ack/reject есть, body ни в одн�
   assert.equal(ev(bus, 'hand').at(-1).result, 'failed');
   assert.equal(JSON.stringify(bad.results).includes(secret), false);
   assert.equal(readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').includes(secret), false);
+});
+
+test('журнал: точный набор полей send, hand, reject и ack с replyTo, без него и у уведомления', async (t) => {
+  const { bus, join: add, a, adapter } = await setup(t);
+  const b = await add(B, 20);
+  const keys = (line) => Object.keys(line).sort();
+  const base = ['ev', 'from', 'msgId', 'size', 't', 'to'];
+  const body = 'тело СЕКРЕТ';
+  const size = Buffer.byteLength(body);
+  const { deliver: original } = adapter;
+  for (const replyTo of [undefined, null, 'orig-letter-1']) {
+    const extra = replyTo ? ['replyTo'] : [];
+    const start = journalLines(bus).length;
+    adapter.deliver = original;
+    await send(bus, {
+      from: a, to: [B, 'nobody-here'], body, replyTo,
+    });
+    adapter.deliver = () => ({ ok: false, reason: 'refused' });
+    await send(bus, {
+      from: a, to: [B], body, replyTo,
+    });
+    const lines = journalLines(bus).slice(start);
+    const of = (kind) => lines.filter((l) => l.ev === kind);
+    for (const l of of('send')) assert.deepEqual(keys(l), [...base, ...extra].sort());
+    assert.deepEqual(of('reject').map(keys), [[...base, ...extra, 'reason'].sort()]);
+    assert.deepEqual(of('hand').map(keys), [
+      [...base, ...extra, 'result'].sort(), [...base, ...extra, 'reason', 'result'].sort(),
+    ]);
+    assert.deepEqual(of('ack').map(keys), [['ev', 'msgId', 't', 'to']]);
+    for (const l of [...of('send'), ...of('reject'), ...of('hand')]) {
+      assert.deepEqual([l.from, l.size, l.replyTo], [A, size, replyTo ?? undefined], l.ev);
+    }
+    await take(bus, B);
+  }
+  // Уведомление шины: отправителя нет, поле from остаётся и равно null.
+  const notice = {
+    id: 'notice-1', from: null, to: B, ts: 0, notice: true, body,
+  };
+  await put(bus, notice);
+  await deliver(bus, b);
+  adapter.deliver = original;
+  await deliver(bus, b);
+  const hands = ev(bus, 'hand').filter((l) => l.msgId === 'notice-1');
+  assert.deepEqual(hands, [
+    {
+      t: T0, ev: 'hand', msgId: 'notice-1', from: null, to: B, size, result: 'failed', reason: 'refused',
+    },
+    {
+      t: T0, ev: 'hand', msgId: 'notice-1', from: null, to: B, size, result: 'ok',
+    },
+  ]);
+  // Получателя удалили уже после записи: в строке отказа те же поля.
+  const free = await hold(bus, 'deliver-fake-20-1020');
+  let sending;
+  try {
+    sending = send(bus, { from: a, to: [B], body });
+    await until(() => ls(boxPath(bus, B)).length === 1);
+    await removeMember(bus, B);
+  } finally {
+    await free();
+  }
+  await sending;
+  assert.deepEqual(keys(ev(bus, 'reject').at(-1)), [...base, 'reason'].sort());
+  assert.equal(readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').includes('СЕКРЕТ'), false);
 });
 
 test('ack и take пишут в журнал по строке на удалённое письмо', async (t) => {
@@ -655,21 +719,17 @@ test('waiter: письмо на старый адрес, живого приём
 
 // --- Доставка ---
 
-test('hasLetter видит письма дальше 32-го: такое письмо не считается отданным', async (t) => {
+test('письмо дальше 32-го в ящике не считается отданным', async (t) => {
   const { bus, a, join: add, adapter } = await setup(t);
   await add(B, 20);
   for (let n = 0; n < 40; n += 1) {
     writeJson(join(boxPath(bus, B), `${1000 + n}-letter-${n}.json`), { ...letter(`letter-${n}`, B), ts: 1000 + n });
   }
-  assert.equal(hasLetter(bus, B, 'letter-39'), true);
-  assert.equal(hasLetter(bus, B, 'letter-40'), false);
-  assert.equal(hasLetter(bus, C, 'letter-39'), false);
-  assert.throws(() => hasLetter(bus, '../x', 'letter-39'), /bad id/);
   adapter.deliver = () => ({ ok: false, reason: 'refused' });
   const r = await send(bus, { from: a, to: [B], body: 'x' });
   assert.equal(peek(bus, B).letters.some((l) => l.id === r.id), false, 'письмо за пределами первой пачки');
   assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'refused' }]);
-  assert.equal(hasLetter(bus, B, r.id), true);
+  assert.deepEqual(findLetter(bus, { id: r.id, to: B }, [B]).boxes, [B]);
 });
 
 test('ящик нельзя посмотреть: письмо считается оставшимся', async (t) => {
@@ -726,6 +786,204 @@ test('письмо ждали, а его отдал другой процесс 
   }
   assert.deepEqual((await sending).results, [{ to: B, status: 'handed' }]);
   assert.equal(calls.length, 0);
+});
+
+// --- Письмо после clear и настоящего resume старого id ---
+
+// clear переносит письмо к NEW, а resume возвращает B его адрес. Письмо по правилам остаётся у NEW.
+async function clearAndBack(add) {
+  await add(NEW, 20, { reason: 'clear' });
+  await add(B, 20, { reason: 'resume' });
+}
+
+// Отправка стоит на блокировке доставки процесса 20, пока идёт change; письма уже на диске.
+async function sendWhile(bus, args, change) {
+  const free = await hold(bus, 'deliver-fake-20-1020');
+  let sending;
+  try {
+    sending = send(bus, args);
+    await until(() => args.to.every((id) => ls(boxPath(bus, id)).length === 1));
+    await change(idsIn(bus, B)[0]);
+  } finally {
+    await free();
+    await Promise.allSettled([sending]);
+  }
+  return sending;
+}
+
+const acks = (bus) => ev(bus, 'ack').map((l) => [l.msgId, l.to]);
+
+test('clear и resume старого id во время успешного вызова: письмо подтверждено в новом ящике, после resume нового id второго вызова нет', async (t) => {
+  const { bus, calls, a, join: add, adapter } = await setup(t);
+  await add(B, 20);
+  const { deliver: original } = adapter;
+  adapter.deliver = async (...args) => {
+    await clearAndBack(add);
+    return original(...args);
+  };
+  const r = await send(bus, { from: a, to: [B], body: 'x' });
+  adapter.deliver = original;
+  assert.deepEqual(r.results, [{ to: B, status: 'handed' }]);
+  assert.deepEqual(acks(bus), [[r.id, NEW]]);
+  assert.deepEqual(ls(boxPath(bus, NEW)), []);
+  await add(NEW, 20, { reason: 'resume' });
+  assert.deepEqual(await deliver(bus, getMember(bus, NEW)), { handed: [] });
+  assert.equal(calls.length, 1);
+});
+
+test('clear и resume старого id, пока send ждёт доставку: stored, а не handed; после resume нового id один вызов', async (t) => {
+  const { bus, calls, a, join: add } = await setup(t);
+  await add(B, 20);
+  const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, () => clearAndBack(add));
+  assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'process gone' }]);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(idsIn(bus, NEW), [r.id]);
+  await add(NEW, 20, { reason: 'resume' });
+  assert.deepEqual(await deliver(bus, getMember(bus, NEW)), { handed: [r.id] });
+  assert.deepEqual(calls.map((c) => c.member.id), [NEW]);
+});
+
+test('письмо у нового id, и его обслуживает живой процесс: stored/not delivered', async (t) => {
+  const { bus, calls, a, join: add } = await setup(t);
+  await add(B, 20);
+  const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, async () => {
+    await clearAndBack(add);
+    await add(NEW, 40, { reason: 'resume' });
+  });
+  assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'not delivered' }]);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(idsIn(bus, NEW), [r.id]);
+});
+
+test('копия второго получателя с тем же UUID: не подтверждена и не меняет статус первого', async (t) => {
+  // Первое письмо отдано, но ушло в ящик NEW: копию C при поиске не трогаем.
+  const x = await setup(t);
+  await x.join(B, 20);
+  await x.join(C, 30);
+  const { deliver: original } = x.adapter;
+  x.adapter.deliver = async (m, ...rest) => {
+    if (m.id === B) await clearAndBack(x.join);
+    return original(m, ...rest);
+  };
+  const r1 = await send(x.bus, { from: x.a, to: [B, C], body: 'x' });
+  assert.deepEqual(r1.results, [{ to: B, status: 'handed' }, { to: C, status: 'handed' }]);
+  assert.deepEqual(x.calls.map((c) => c.member.id), [B, C]);
+  assert.deepEqual(acks(x.bus), [[r1.id, NEW], [r1.id, C]]);
+
+  // Письмо B уже подтвердили, копия C ещё лежит: B всё равно handed.
+  const y = await setup(t);
+  await y.join(B, 20);
+  await y.join(C, 30);
+  const r2 = await sendWhile(y.bus, { from: y.a, to: [B, C], body: 'x' }, (id) => ack(y.bus, B, [id]));
+  assert.deepEqual(r2.results, [{ to: B, status: 'handed' }, { to: C, status: 'handed' }]);
+  assert.deepEqual(y.calls.map((c) => c.member.id), [C]);
+});
+
+test('в ожидаемом ящике лежит копия другого получателя: ack её не удаляет, она уходит своим вызовом', async (t) => {
+  const { bus, calls, a, join: add, adapter } = await setup(t);
+  await add(B, 20);
+  await add(C, 30);
+  const { deliver: original } = adapter;
+  adapter.deliver = async (...args) => {
+    if (calls.length === 0) {
+      await clearAndBack(add); // письмо B теперь у NEW
+      await add(B, 30, { reason: 'clear' }); // процесс C перешёл на id B и принёс копию C в его ящик
+      assert.deepEqual(peek(bus, B).letters.map((l) => l.to), [C]);
+    }
+    return original(...args);
+  };
+  const r = await send(bus, { from: a, to: [B, C], body: 'x' });
+  assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, status: 'handed' }]);
+  assert.deepEqual(calls.map((c) => [c.member.id, c.proc.pid]), [[B, 20], [B, 30]]);
+  assert.deepEqual(acks(bus), [[r.id, NEW], [r.id, B]]);
+  assert.deepEqual(ls(boxPath(bus, NEW)), []);
+  assert.deepEqual(ls(boxPath(bus, B)), []);
+});
+
+test('этот вызов отдал только копию другого получателя: первый stored, его письмо на месте', async (t) => {
+  const { bus, calls, a, join: add } = await setup(t);
+  await add(B, 20);
+  await add(C, 30);
+  const r = await sendWhile(bus, { from: a, to: [B, C], body: 'x' }, async () => {
+    await clearAndBack(add);
+    await add(B, 30, { reason: 'clear' });
+  });
+  assert.deepEqual(r.results, [
+    { to: B, status: 'stored', reason: 'process gone' }, { to: C, status: 'handed' },
+  ]);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(peek(bus, NEW).letters.map((l) => [l.id, l.to]), [[r.id, B]]);
+});
+
+test('поиск после успешного вызова не удался: найденное подтверждено, handed, строка в журнале, следующее письмо не передаётся', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus, calls, join: add, adapter } = await setup(t);
+  const b = await add(B, 20);
+  await put(bus, letter('letter-1', B));
+  const closed = boxPath(bus, C);
+  mkdirSync(closed, { recursive: true });
+  const { deliver: original } = adapter;
+  adapter.deliver = async (...args) => {
+    if (calls.length === 0) {
+      await clearAndBack(add);
+      await put(bus, letter('letter-2', B));
+      chmodSync(closed, 0o000);
+    }
+    return original(...args);
+  };
+  let r;
+  try { r = await deliver(bus, b); } finally { chmodSync(closed, 0o700); }
+  assert.deepEqual(r, { handed: ['letter-1'], reason: 'ack failed' });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(ls(boxPath(bus, NEW)), []);
+  assert.deepEqual(acks(bus), [['letter-1', NEW]]);
+  assert.deepEqual(idsIn(bus, B), ['letter-2']);
+  assert.deepEqual(ev(bus, 'ack-failed').map((l) => [l.msgId, l.to]), [['letter-1', B]]);
+});
+
+test('поиск для статуса не удался: stored, а не handed и не rejected', async (t) => {
+  if (!notRoot(t)) return;
+  for (const [change, reason] of [
+    [(bus, id) => ack(bus, B, [id]), 'not delivered'],
+    [(bus) => removeMember(bus, B), 'process gone'],
+  ]) {
+    const { bus, calls, a, join: add } = await setup(t);
+    await add(B, 20);
+    const closed = boxPath(bus, C);
+    mkdirSync(closed, { recursive: true });
+    let r;
+    try {
+      r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, async (id) => {
+        await change(bus, id);
+        chmodSync(closed, 0o000);
+      });
+    } finally {
+      chmodSync(closed, 0o700);
+    }
+    assert.deepEqual(r.results, [{ to: B, status: 'stored', reason }]);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(ev(bus, 'reject'), []);
+  }
+});
+
+test('получателя удалили, а письмо лежит в другом ящике: stored; письма нигде нет: rejected/not found', async (t) => {
+  for (const [moved, expected] of [
+    [true, { status: 'stored', reason: 'process gone' }], [false, { status: 'rejected', reason: 'not found' }],
+  ]) {
+    // C удаляют, пока send ждёт доставку для B: статус C считается, когда C уже нет в шине.
+    const { bus, a, join: add } = await setup(t);
+    await add(B, 20);
+    await add(C, 30);
+    const r = await sendWhile(bus, { from: a, to: [B, C], body: 'x' }, async () => {
+      if (moved) {
+        await add(NEW, 30, { reason: 'clear' });
+        await add(C, 30, { reason: 'resume' });
+      }
+      await removeMember(bus, C);
+    });
+    assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, ...expected }]);
+    assert.deepEqual(idsIn(bus, NEW), moved ? [r.id] : []);
+  }
 });
 
 test('доставка занята дольше срока ожидания: stored/delivery busy', async (t) => {
@@ -921,7 +1179,7 @@ test('адаптер бросил, вернул мусор или длинную
     assert.equal(status, 'stored');
     assert.equal(check(reason), true, reason);
     assert.equal(ev(bus, 'hand').at(-1).reason, reason);
-    assert.equal(hasLetter(bus, B, r.id), true);
+    assert.deepEqual(findLetter(bus, { id: r.id, to: B }, [B]).boxes, [B]);
   }
 });
 

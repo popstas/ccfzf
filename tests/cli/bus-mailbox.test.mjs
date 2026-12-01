@@ -10,7 +10,7 @@ import {
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  LIMITS, put, peek, ack, take, moveBox,
+  LIMITS, put, peek, ack, take, moveBox, findLetter,
 } from '../../cli/lib/bus/mailbox.mjs';
 import {
   expectReply, replied, dueExpects, dropExpects, moveExpect, removeOwned,
@@ -401,6 +401,70 @@ test('временные и чужие файлы в ящике игнориру
   // В журнале только ack двух писем, о чужих файлах ни строки.
   assert.deepEqual(journalLines(bus).map((l) => [l.ev, l.msgId]), [['ack', lid(1)], ['ack', lid(2)]]);
   assert.equal(readFileSync(boxPath(bus, OLD, 'README'), 'utf8'), 'не письмо');
+});
+
+// ---------- поиск письма по ящикам ----------
+
+test('findLetter: сверяет и id, и to; остальные ящики смотрит, только если в ожидаемых письма нет', (t) => {
+  const { bus } = setup(t);
+  const want = { id: lid(1), to: OLD };
+  assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [], unknown: false }, 'каталога mail ещё нет');
+  for (let i = 0; i < 40; i += 1) writeLetter(bus, NEW, i, lid(100 + i));
+  writeLetter(bus, NEW, 500, lid(1)); // копия другого получателя, дальше 32-го письма
+  writeLetter(bus, OLD, 500, lid(1));
+  writeLetter(bus, THIRD, 500, lid(1), { to: OLD }); // moveBox поле to не меняет
+  assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [OLD], unknown: false });
+  assert.deepEqual(findLetter(bus, want, [OLD, OLD, THIRD]), { boxes: [OLD, THIRD], unknown: false });
+  assert.deepEqual(findLetter(bus, want, [NEW]), { boxes: [OLD, THIRD], unknown: false }, 'чужая копия в ожидаемом ящике');
+  assert.deepEqual(findLetter(bus, { id: lid(1), to: NEW }, [OLD]), { boxes: [NEW], unknown: false });
+  assert.deepEqual(findLetter(bus, { id: lid(1), to: SENDER.id }, [OLD]), { boxes: [], unknown: false });
+  assert.deepEqual(findLetter(bus, { id: lid(2), to: OLD }, [OLD]), { boxes: [], unknown: false });
+  // В одном ящике и своя, и чужая копия: ack по id удалил бы обе, поэтому ответ - «неизвестно».
+  writeLetter(bus, OLD, 501, lid(1), { to: NEW });
+  assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [THIRD], unknown: true });
+  assert.throws(() => findLetter(bus, { id: '../x', to: OLD }, [OLD]), /bad id/);
+  assert.throws(() => findLetter(bus, want, ['../x']), /bad id/);
+});
+
+test('findLetter ничего не меняет и читает только файлы с нужным id: битый кандидат - «неизвестно», а не «нет»', (t) => {
+  const { bus } = setup(t);
+  writeRaw(bus, NEW, `1-${lid(1)}.json`, '{битый');
+  writeRaw(bus, NEW, `2-${lid(2)}.json`, '{чужой битый');
+  writeRaw(bus, THIRD, `1-${lid(3)}.json`, JSON.stringify({ id: lid(3), to: OLD })); // не та форма
+  const before = [files(bus, NEW), files(bus, THIRD)];
+  assert.deepEqual(findLetter(bus, { id: lid(1), to: OLD }, [OLD]), { boxes: [], unknown: true });
+  assert.deepEqual(findLetter(bus, { id: lid(3), to: OLD }, [THIRD]), { boxes: [], unknown: true });
+  assert.deepEqual(findLetter(bus, { id: lid(4), to: OLD }, [OLD]), { boxes: [], unknown: false });
+  assert.deepEqual([files(bus, NEW), files(bus, THIRD)], before);
+  assert.deepEqual(journalLines(bus), []);
+});
+
+test('findLetter: файл, ящик или весь mail нельзя прочитать - «неизвестно»; найденное всё равно в ответе', (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 1, lid(1));
+  writeLetter(bus, NEW, 1, lid(2));
+  const want = { id: lid(1), to: OLD };
+  const locked = (path, mode, fn, as = 0o000) => { chmodSync(path, as); try { fn(); } finally { chmodSync(path, mode); } };
+  locked(boxPath(bus, OLD, `1-${lid(1)}.json`), 0o600, () => {
+    assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [], unknown: true });
+  });
+  locked(boxPath(bus, OLD), 0o700, () => {
+    assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [], unknown: true });
+    assert.deepEqual(findLetter(bus, want, [NEW]), { boxes: [], unknown: true });
+  });
+  locked(boxPath(bus, NEW), 0o700, () => {
+    assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [OLD], unknown: false }, 'чужой ящик не понадобился');
+    assert.deepEqual(findLetter(bus, want, [THIRD]), { boxes: [OLD], unknown: true });
+  });
+  locked(join(bus.dir, 'mail'), 0o700, () => {
+    assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [], unknown: true });
+  });
+  // Сами ящики открываются, нельзя только перечислить mail.
+  locked(join(bus.dir, 'mail'), 0o700, () => {
+    assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [OLD], unknown: false });
+    assert.deepEqual(findLetter(bus, want, [THIRD]), { boxes: [], unknown: true });
+  }, 0o300);
 });
 
 // ---------- блокировка ящика и удаление участника ----------

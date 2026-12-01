@@ -6,9 +6,9 @@
 import {
   readdirSync, existsSync, renameSync, unlinkSync, linkSync, rmdirSync, statSync,
 } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, relative } from 'node:path';
 import {
-  checkId, ensureDir, writeJson, journal, withLock, memberFile, mailDir, readChecked, listDir, present, HELD,
+  checkId, ensureDir, writeJson, journal, withLock, memberFile, mailDir, readChecked, readOnce, listDir, present, HELD,
 } from './store.mjs';
 
 export const LIMITS = {
@@ -125,10 +125,47 @@ export function peek(bus, id, limit = LIMITS.batch) {
   return { letters, remaining: all.length - letters.length };
 }
 
-// Лежит ли письмо в ящике. Смотрим имена всех файлов: peek показывает только первую пачку, а нечитаемых
-// писем не показывает вовсе. Нельзя перечислить ящик - исключение: «не знаем» не значит «нет».
-export function hasLetter(bus, id, msgId) {
-  return listDir(bus, mailDir(bus, id), { strict: true }).some((name) => parseName(name)?.id === msgId);
+// Есть ли в ящике письмо `id` именно для `to`: 'yes', 'no' или 'unknown'. Один send кладёт всем
+// получателям письма с одним id, а перенос не меняет to, поэтому одного id мало.
+// Смотрим имена всех файлов (peek показывает только первую пачку), читаем только файлы с этим id.
+// Не смогли прочитать - 'unknown', а не «нет». Своя и чужая копия вместе - тоже: ack по id удалит обе.
+function copyIn(bus, box, { id, to }) {
+  const dir = mailDir(bus, box);
+  let names;
+  try { names = listDir(bus, dir, { strict: true }); } catch { return 'unknown'; }
+  const copies = names.filter((name) => parseName(name)?.id === id)
+    .map((name) => join(dir, name))
+    .map((file) => readOnce(bus, file, relative(bus.dir, file), (v) => isLetter(v, id)))
+    .filter((r) => r.why !== 'gone');
+  if (copies.some((r) => !r.ok)) return 'unknown';
+  const mine = copies.filter((r) => r.value.to === to).length;
+  if (mine === 0) return 'no';
+  return mine === copies.length ? 'yes' : 'unknown';
+}
+
+// В каких ящиках лежит письмо {id, to}. Сначала ожидаемые, остальные - только если в них письма нет:
+// после clear и настоящего resume старого id письмо остаётся у другого id, и movedTo к нему не ведёт.
+// unknown - часть ящиков или копий не прочитать, и «не нашли» не значит «нет». Файлы не меняет.
+// Вызывать под `members`: иначе перенос уведёт письмо в ящик, который уже посмотрели.
+export function findLetter(bus, { id, to }, expected) {
+  checkId(id);
+  const found = { boxes: [], unknown: false };
+  const look = (boxes) => {
+    for (const box of boxes) {
+      const answer = copyIn(bus, box, { id, to });
+      if (answer === 'yes') found.boxes.push(box);
+      if (answer === 'unknown') found.unknown = true;
+    }
+  };
+  const first = new Set(expected);
+  look(first);
+  if (found.boxes.length > 0) return found;
+  let names;
+  try { names = listDir(bus, join(bus.dir, 'mail'), { strict: true }); } catch { return { ...found, unknown: true }; }
+  look(names.filter((name) => {
+    try { return !first.has(checkId(name)); } catch { return false; }
+  }).sort());
+  return found;
 }
 
 // Строка журнала на каждое удалённое письмо: её должны получить все, кто подтверждает письма,

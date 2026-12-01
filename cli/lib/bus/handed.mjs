@@ -42,14 +42,14 @@ function listRecords(bus, to, { strict }) {
   return out;
 }
 
-// Перед вызовом адаптера. Первый startedAt остаётся, а handedAt прежней попытки убираем: новая
-// попытка могла уйти в невидимый тред, и старое время вывело бы письмо из окна.
-// Запись есть, но не читается: первый startedAt неизвестен, поэтому бросаем, и письмо не передают.
+// Перед каждым вызовом адаптера, в том числе повторным. Запись пишем заново, из прежней ничего не берём:
+// - startedAt - время этой попытки. Срок хранения идёт от него, и с временем первой попытки
+//   очистка удалила бы запись о недавней передаче;
+// - handedAt прежней попытки убираем: новая могла уйти в невидимый тред, и старое время
+//   вывело бы письмо из окна.
 export function markStarted(bus, to, letter) {
-  const r = readRecord(bus, to, letter.id);
-  if (r.why === 'error') throw new Error(`handed record unreadable: ${r.code}`);
   writeJson(fileOf(bus, to, letter.id), {
-    msgId: letter.id, from: letter.from.id, startedAt: r.ok ? r.value.startedAt : bus.now(),
+    msgId: letter.id, from: letter.from.id, startedAt: bus.now(),
   });
 }
 
@@ -87,7 +87,7 @@ export function dropHanded(bus, id, { sender = true } = {}) {
   if (sender) sweepAll(bus, (rec) => rec.from === id);
 }
 
-// Запись живёт ровно 7 суток от startedAt и удаляется, когда она старше.
+// Запись живёт ровно 7 суток от startedAt, то есть от последней попытки, и удаляется, когда она старше.
 export function pruneHanded(bus) {
   const now = bus.now();
   sweepAll(bus, (rec) => now - rec.startedAt > WEEK);
@@ -95,11 +95,13 @@ export function pruneHanded(bus) {
 
 // Начало окна. Время нового id годится, только если оно между последней регистрацией старого id
 // и началом хука и не в будущем. Иначе окно шире: лишнее предупреждение лучше пропущенного.
+// Сравниваем только конечные числа: с NaN и undefined сравнения ложны, а строки JavaScript привёл бы к числу.
 export function windowStart({
   switchedAt, registeredAt, at, now,
 }) {
-  if (!Number.isFinite(registeredAt) || registeredAt > at) return { since: -Infinity, basis: 'all' };
-  if (Number.isFinite(switchedAt) && registeredAt <= switchedAt && switchedAt <= at && switchedAt <= now) {
+  const known = Number.isFinite(registeredAt) && Number.isFinite(at) && registeredAt <= at;
+  if (!known) return { since: -Infinity, basis: 'all' };
+  if (Number.isFinite(switchedAt) && Number.isFinite(now) && registeredAt <= switchedAt && switchedAt <= at && switchedAt <= now) {
     return { since: Math.max(registeredAt, switchedAt - SLACK_MS), basis: 'id' };
   }
   return { since: registeredAt, basis: 'registered' };
@@ -115,10 +117,16 @@ export function uncertain(bus, oldId, since) {
 // Время письма в предупреждении: когда его приняли, а если это неизвестно - когда начали передавать.
 export const handedTime = (rec) => rec.handedAt ?? rec.startedAt;
 
-// Id предупреждения: UUID из хеша, чтобы повтор регистрации после сбоя не положил второе.
+const sha256 = (lines) => createHash('sha256').update(lines.join('\n'));
+
+// Id предупреждения: UUID из хеша. Письма те же - id тот же, и повтор регистрации после сбоя второго
+// предупреждения не положит. Письма другие - id другой: иначе put оставил бы прежнее предупреждение,
+// где новых писем нет. Список сортируем по кодам символов, на копии: время писем и порядок в тексте
+// между попытками могут поменяться, а id не должен.
 // Версия 5 и стандартный вариант - как у любого UUID, построенного из хеша.
-export function noticeId(oldId, newId, sender, part) {
-  const h = createHash('sha256').update([oldId, newId, sender, part].join('\n')).digest().subarray(0, 16);
+export function noticeId(oldId, newId, sender, part, msgIds) {
+  const list = sha256([...msgIds].sort()).digest('hex');
+  const h = sha256([oldId, newId, sender, part, list]).digest().subarray(0, 16);
   h[6] = (h[6] & 0x0f) | 0x50;
   h[8] = (h[8] & 0x3f) | 0x80;
   const x = h.toString('hex');

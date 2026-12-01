@@ -109,7 +109,8 @@ export function present(path) {
 // - gone: файла нет (его подтвердили или перенесли), тихо, это норма;
 // - error: прочитать не удалось (права, ввод-вывод), строка в журнале, файл не трогаем: он может быть целым;
 // - bad: прочитали, но это не JSON (reason json) или не та форма (reason shape).
-function readOnce(bus, file, rel, valid) {
+// Файлы не меняет. Напрямую её зовёт тот, кому нельзя ничего переименовывать; остальные - readChecked.
+export function readOnce(bus, file, rel, valid) {
   let text;
   try {
     text = readFileSync(file, 'utf8');
