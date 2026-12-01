@@ -1,10 +1,10 @@
 // Отправка, доставка и текст письма. Проверяем файлы на диске, а не только ответы функций.
 // Тесты работают во временных каталогах с подставными процессами; дочерние node убиваются по точному pid.
-import './bus-guard.mjs';
+import { procStat } from './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  existsSync, readFileSync, writeFileSync, readdirSync, chmodSync, mkdirSync,
+  existsSync, readFileSync, writeFileSync, readdirSync, chmodSync, mkdirSync, unlinkSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -821,13 +821,22 @@ async function clearAndBack(add) {
   await add(B, 20, { reason: 'resume' });
 }
 
+// Ждёт ли отправка из этой проверки блокировку доставки: процесс flock с её сроком (120 с, у прочих 10).
+const waitsForDelivery = () => readdirSync('/proc').some((pid) => {
+  try {
+    return procStat(pid)?.ppid === process.pid && readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes('120.000');
+  } catch { return false; }
+});
+
 // Отправка стоит на блокировке доставки процесса 20, пока идёт change; письма уже на диске.
+// Ждём сам flock: письма на диске мало. Если change испортит письмо до первого шага доставки, ящик
+// окажется пустым, блокировка не понадобится, и статус посчитается раньше, чем закончится change.
 async function sendWhile(bus, args, change) {
   const free = await hold(bus, 'deliver-fake-20-1020');
   let sending;
   try {
     sending = send(bus, args);
-    await until(() => args.to.every((id) => ls(boxPath(bus, id)).length === 1));
+    await until(() => args.to.every((id) => ls(boxPath(bus, id)).length === 1) && waitsForDelivery());
     await change(idsIn(bus, B)[0]);
   } finally {
     await free();
@@ -1393,6 +1402,269 @@ test('B стал N и вернулся через resume: копии групп�
   assert.deepEqual(await deliver(w.bus, { id: N }), { handed: [w.r.id] });
   assert.deepEqual(w.got, [[B, w.r.id], [N, w.r.id]]);
   assert.deepEqual(allBoxes(w.bus), {});
+});
+
+test('B стал N и вернулся через resume, во втором вызове в ящик B пришла копия: deliver остановился, следующий её отдал', async (t) => {
+  const { bus, join: add, a, adapter } = await setup(t);
+  await add(B, 20);
+  await add(D, 40);
+  adapter.deliver = () => ({ ok: false, reason: 'refused' });
+  const sent = await send(bus, { from: a, to: [B, D], body: 'x' });
+  await put(bus, letter('letter-next', B));
+  const got = [];
+  adapter.deliver = async (member, text) => {
+    got.push([member.id, msgIdOf(text)]);
+    if (got.length === 1) {
+      await add(N, 20, { reason: 'clear' });
+      await add(B, 20, { reason: 'resume' });
+      await put(bus, letter('letter-back', B)); // второй вызов снова идёт к B
+    } else if (got.length === 2) {
+      await add(B, 40, { reason: 'compact' }); // процесс D принёс копию D в ящик B
+      assert.deepEqual(allBoxes(bus)[B], [[sent.id, D], ['letter-back', B]].sort());
+    }
+    return { ok: true };
+  };
+  const first = await deliver(bus, { id: B });
+  assert.deepEqual(got, [[B, sent.id], [B, 'letter-back']]);
+  assert.deepEqual(first, { handed: [sent.id, 'letter-back'], reason: 'letter already passed in this call' });
+  assert.deepEqual(allBoxes(bus), { [B]: [[sent.id, D]], [N]: [['letter-next', B]] });
+  assert.deepEqual(await deliver(bus, { id: B }), { handed: [sent.id] });
+  assert.deepEqual(got.slice(2), [[B, sent.id]]);
+  assert.deepEqual(allBoxes(bus), { [N]: [['letter-next', B]] });
+});
+
+test('вызовы шли к B и N, B вернулся через resume, а N снова стал B: третьего вызова к B в этом deliver нет, следующий отдал копию', async (t) => {
+  const { bus, join: add, a, adapter, procs } = await setup(t);
+  await add(B, 20);
+  await add(C, 30);
+  await add(D, 40);
+  adapter.deliver = () => ({ ok: false, reason: 'refused' });
+  const sent = await send(bus, { from: a, to: [B, C, D], body: 'x' });
+  await add(N, 40, { reason: 'clear' }); // копия D ждёт у закрытого N
+  procs.delete(40);
+  const got = [];
+  adapter.deliver = async (member, text) => {
+    got.push([member.id, msgIdOf(text)]);
+    if (got.length === 1) await add(N, 20, { reason: 'clear' });
+    if (got.length === 2) {
+      await add(B, 20, { reason: 'resume' });
+      await add(N, 60, { reason: 'resume' });
+      await add(B, 60, { reason: 'compact' }); // N ведёт к B
+      await add(B, 30, { reason: 'compact' }); // копия C пришла в ящик B
+      assert.deepEqual(allBoxes(bus), { [B]: [[sent.id, C], [sent.id, D]] });
+    }
+    return { ok: true };
+  };
+  assert.deepEqual(await deliver(bus, { id: B }), { handed: [sent.id, sent.id], reason: 'letter already passed in this call' });
+  assert.deepEqual(got, [[B, sent.id], [N, sent.id]]);
+  assert.deepEqual(allBoxes(bus), { [B]: [[sent.id, C]] });
+  assert.deepEqual(await deliver(bus, { id: B }), { handed: [sent.id] });
+  assert.deepEqual(got.slice(2), [[B, sent.id]]);
+  assert.deepEqual(allBoxes(bus), {});
+});
+
+// --- Файл письма испортили извне ---
+
+// Портит файл письма для to, как это сделала бы не шина: переписывает его на месте.
+function damage(bus, box, to, text = '{') {
+  const name = ls(boxPath(bus, box)).find((n) => {
+    try { return JSON.parse(readFileSync(join(boxPath(bus, box), n), 'utf8')).to === to; } catch { return false; }
+  });
+  writeFileSync(join(boxPath(bus, box), name), text);
+  return name;
+}
+const badFiles = (bus) => ev(bus, 'bad-file').length;
+
+test('письмо испортили, пока send ждал доставку: stored, а не handed; вызовов нет, файл в карантине', async (t) => {
+  for (const text of ['', '{']) {
+    const { bus, calls, a, join: add } = await setup(t);
+    await add(B, 20);
+    let name;
+    const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, () => { name = damage(bus, B, B, text); });
+    assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'not delivered' }]);
+    assert.equal(sendCode(r.results), 0);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(ls(boxPath(bus, B)), [`${name}.bad`]);
+    assert.equal(badFiles(bus), 1);
+    assert.deepEqual([...ev(bus, 'hand'), ...ev(bus, 'ack'), ...ev(bus, 'reject')], []);
+  }
+});
+
+for (const early of [false, true]) {
+  test(`копию C испортили ${early ? 'до переноса, её имя занято, и шина дала ей номер без .bad' : 'после переноса в ящик B'}: B handed, C stored`, async (t) => {
+    const { bus, calls, a, join: add } = await setup(t);
+    await add(B, 20);
+    await add(C, 30);
+    let name;
+    const r = await sendWhile(bus, { from: a, to: [B, C], body: 'x' }, async () => {
+      if (early) name = damage(bus, C, C);
+      await add(B, 30, { reason: 'compact' });
+      if (!early) name = damage(bus, B, C);
+    });
+    assert.deepEqual(r.results, [{ to: B, status: 'handed' }, { to: C, status: 'stored', reason: 'not delivered' }]);
+    assert.equal(sendCode(r.results), 0);
+    assert.deepEqual(calls.map((c) => [c.member.id, msgIdOf(c.text)]), [[B, r.id]]);
+    assert.deepEqual(ls(boxPath(bus, B)), [early ? `${name}.1` : `${name}.bad`]);
+    assert.equal(badFiles(bus), early ? 0 : 1);
+    assert.deepEqual(acks(bus), [[r.id, B]]);
+    assert.deepEqual([...ev(bus, 'ack-failed'), ...ev(bus, 'reject')], []);
+  });
+}
+
+// Имена испорченного письма, которые даёт сама шина. Каждый шаг получает ящик, где лежит файл, и его имя,
+// а возвращает новые. Чужой файл под занятым именем только вытесняет наш и потом удаляется.
+const Q = 'f5f5f505-0000';
+const V = 'f6f6f606-0000';
+const quarantined = (bus, box) => { peek(bus, box); return ls(boxPath(bus, box)); };
+const onlyFile = (bus, box) => { const names = ls(boxPath(bus, box)); assert.equal(names.length, 1, names.join()); return names[0]; };
+function addForeign(bus, box, name, text = 'чужой файл') {
+  mkdirSync(boxPath(bus, box), { recursive: true });
+  writeFileSync(join(boxPath(bus, box), name), text);
+  return () => unlinkSync(join(boxPath(bus, box), name));
+}
+async function moveTaken(bus, from, to, name, text) {
+  const drop = addForeign(bus, to, name, text);
+  await moveBox(bus, from, to);
+  drop();
+  return onlyFile(bus, to);
+}
+const H = '[0-9a-f]{6}';
+const FORMS = {
+  '.bad': [/\.json\.bad$/, async (bus) => { quarantined(bus, B); await moveBox(bus, B, Q); }],
+  'шестнадцатеричный номер карантина': [new RegExp(`\\.json\\.${H}\\.bad$`), async (bus, name) => {
+    const drop = addForeign(bus, B, `${name}.bad`);
+    quarantined(bus, B);
+    drop();
+    await moveBox(bus, B, Q);
+  }],
+  'номер переноса': [/\.json\.1\.bad$/, async (bus, name) => {
+    quarantined(bus, B);
+    await moveTaken(bus, B, Q, `${name}.bad`);
+  }],
+  'номер переноса поверх номера карантина': [new RegExp(`\\.json\\.${H}\\.1\\.bad$`), async (bus, name) => {
+    const drop = addForeign(bus, B, `${name}.bad`);
+    quarantined(bus, B);
+    drop();
+    await moveTaken(bus, B, Q, onlyFile(bus, B));
+  }],
+  'номер переноса поверх номера переноса': [/\.json\.1\.1\.bad$/, async (bus, name) => {
+    quarantined(bus, B);
+    await moveTaken(bus, V, Q, await moveTaken(bus, B, V, `${name}.bad`));
+  }],
+  'перенос испорченного письма под занятым именем': [/\.json\.1$/, async (bus, name, id) => {
+    await moveTaken(bus, B, Q, name, JSON.stringify({ ...letter(id, C), ts: T0 }));
+  }],
+  'и ещё один перенос поверх': [/\.json\.1\.1$/, async (bus, name, id) => {
+    const moved = await moveTaken(bus, B, V, name, JSON.stringify({ ...letter(id, C), ts: T0 }));
+    await moveTaken(bus, V, Q, moved);
+  }],
+};
+for (const [form, [expected, make]] of Object.entries(FORMS)) {
+  test(`имя испорченного письма в постороннем ящике (${form}): stored, а не handed`, async (t) => {
+    const { bus, calls, a, join: add } = await setup(t);
+    await add(B, 20);
+    let name;
+    const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, async (id) => {
+      name = damage(bus, B, B);
+      await make(bus, name, id);
+    });
+    const left = onlyFile(bus, Q);
+    assert.equal(left.startsWith(name), true, left);
+    assert.match(left, expected);
+    assert.deepEqual(ls(boxPath(bus, B)), []);
+    assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'not delivered' }]);
+    assert.equal(sendCode(r.results), 0);
+    assert.equal(calls.length, 0);
+  });
+}
+
+test('письмо отдал другой процесс: с чужими и похожими именами handed, с .bad этого письма - stored', async (t) => {
+  for (const withBad of [false, true]) {
+    const { bus, calls, a, join: add } = await setup(t);
+    await add(B, 20);
+    const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, async (id) => {
+      await ack(bus, B, [id]);
+      for (const box of [B, Q]) {
+        for (const name of [`${T0}-${id}x.json.bad`, `${T0}-x${id}.json.bad`, `${T0}-${id}.json.bak`, `${T0}-${id}.json.bad.tmp`, `${T0}-${id}.json.bad.old`]) {
+          addForeign(bus, box, name);
+        }
+      }
+      if (withBad) {
+        addCopy(bus, Q, 5, id);
+        damage(bus, Q, Q);
+        assert.equal(quarantined(bus, Q).includes(`5-${id}.json.bad`), true);
+      }
+    });
+    assert.deepEqual(r.results, [withBad ? { to: B, status: 'stored', reason: 'not delivered' } : { to: B, status: 'handed' }]);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('эта отправка отдала письмо, а .bad с его id лежит: handed', async (t) => {
+  const { bus, calls, a, join: add } = await setup(t);
+  await add(B, 20);
+  const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, (id) => {
+    for (const box of [B, Q]) addForeign(bus, box, `5-${id}.json.bad`);
+  });
+  assert.deepEqual(r.results, [{ to: B, status: 'handed' }]);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(acks(bus), [[r.id, B]]);
+  assert.deepEqual(ls(boxPath(bus, B)), [`5-${r.id}.json.bad`]);
+});
+
+test('эта отправка отдала копию C в очередь B, затем очередь C её не нашла, а .bad с её id лежит: C handed', async (t) => {
+  const { bus, r, got } = await sendSwapped(t, {
+    deliver: () => ({ ok: true }),
+    change: ({ bus: b }) => addForeign(b, Q, `5-${peek(b, B).letters[0].id}.json.bad`),
+  });
+  assert.deepEqual(got, [[B, r.id]]);
+  assert.deepEqual(r.results[1], { to: C, status: 'handed' });
+  assert.deepEqual(ls(boxPath(bus, Q)), [`5-${r.id}.json.bad`]);
+});
+
+test('.bad с id письма не мешает подтверждению: clear и resume во время вызова, группа подтверждена, следующее письмо ушло тем же deliver', async (t) => {
+  const { bus, join: add, adapter } = await setup(t);
+  const b = await add(B, 20);
+  await put(bus, letter('letter-1', B));
+  const name = onlyFile(bus, B);
+  for (const box of [B, Q]) {
+    addCopy(bus, box, 5, 'letter-1', { to: C });
+    damage(bus, box, C);
+    assert.equal(quarantined(bus, box).includes('5-letter-1.json.bad'), true);
+  }
+  addForeign(bus, Q, `${name}.1`);
+  const got = [];
+  adapter.deliver = async (m, text) => {
+    got.push([m.id, msgIdOf(text)]);
+    if (got.length === 1) {
+      await clearAndBack(add);
+      assert.deepEqual(idsIn(bus, NEW), ['letter-1']); // искать придётся по всем ящикам
+      await put(bus, letter('letter-2', B));
+    }
+    return { ok: true };
+  };
+  assert.deepEqual(await deliver(bus, b), { handed: ['letter-1', 'letter-2'] });
+  assert.deepEqual(got, [[B, 'letter-1'], [B, 'letter-2']]);
+  assert.deepEqual(acks(bus), [['letter-1', NEW], ['letter-2', B]]);
+  assert.deepEqual(ev(bus, 'ack-failed'), []);
+  assert.deepEqual([ls(boxPath(bus, NEW)), ls(boxPath(bus, B))], [['5-letter-1.json.bad'], []]);
+});
+
+test('получателя удалили, от письма остался только .bad: stored, а не rejected и не handed', async (t) => {
+  const { bus, calls, a, join: add } = await setup(t);
+  await add(B, 20);
+  let name;
+  const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, async () => {
+    name = damage(bus, B, B);
+    quarantined(bus, B);
+    await clearAndBack(add); // .bad теперь у NEW, и удаление B его не тронет
+    await removeMember(bus, B);
+  });
+  assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'process gone' }]);
+  assert.equal(sendCode(r.results), 0);
+  assert.equal(calls.length, 0);
+  assert.deepEqual([ls(boxPath(bus, B)), ls(boxPath(bus, NEW))], [[], [`${name}.bad`]]);
+  assert.deepEqual(ev(bus, 'reject'), []);
 });
 
 test('известное ограничение: копия пришла после подтверждения - отдельный вызов с тем же msgId', async (t) => {

@@ -1915,6 +1915,39 @@ test('строка о конфликте: ящик занят - без стро�
   assert.equal(conflicts(bus).length, 1);
 });
 
+test('findLetter: испорченный файл с id письма считается, только если попросили, и только при точном имени', (t) => {
+  const { bus } = setup(t);
+  const id = 'letter-0001-abc';
+  const name = `5-${id}.json`;
+  const want = { id, to: OLD };
+  const ask = (file, options) => {
+    writeRaw(bus, THIRD, file, '{');
+    const found = findLetter(bus, want, [OLD, NEW], options);
+    unlinkSync(boxPath(bus, THIRD, file));
+    return found;
+  };
+  const yes = ['.bad', '.a1b2c3.bad', '.123456.bad', '.1.bad', '.1000.bad', '.a1b2c3.7.bad', '.7.12.bad', '.1', '.1000', '.3.4'];
+  const no = ['.bak', '.bad.tmp', '.bad.1', '.bad.bad', '.bad.old', '.bad\n', '.BAD', '.abc.bad', '.a1b2c3d.bad', '.A1B2C3.bad', '.1.a1b2c3.bad',
+    '.a1b2c3.d4e5f6.bad', '.a1b2c3', '.0.bad', '.01.bad', '.1001.bad', '..bad', '.1..bad', '.0', '.01', '.1001', '.x', '.1.x', '.123.abcd.tmp'];
+  for (const tail of yes) {
+    assert.deepEqual(ask(`${name}${tail}`, { damaged: true }), { boxes: [], unknown: true }, tail);
+    assert.deepEqual(ask(`${name}${tail}`), { boxes: [], unknown: false }, `без просьбы: ${tail}`);
+  }
+  for (const tail of no) assert.deepEqual(ask(`${name}${tail}`, { damaged: true }), { boxes: [], unknown: false }, JSON.stringify(tail));
+  for (const other of [
+    `5-x${id}.json`, `5-${id}x.json`, `5-${id.slice(1)}.json`, `5-${id.slice(0, -1)}.json`, `5-${id}-2.json`, `5-a-${id}.json`,
+    `${id}.json`, `x5-${id}.json`, `12345678901234567-${id}.json`, `5-${id}.JSON`, `5-${id}`, `5-${id}.json.json`,
+  ]) {
+    for (const tail of ['.bad', '.1.bad', '.1']) {
+      assert.deepEqual(ask(`${other}${tail}`, { damaged: true }), { boxes: [], unknown: false }, `${other}${tail}`);
+    }
+  }
+  // Письмо нашлось в ожидаемом ящике: другие ящики не смотрим. Файлы поиск не меняет и журнал не пишет.
+  writeLetter(bus, OLD, 7, id);
+  assert.deepEqual(ask(`${name}.bad`, { damaged: true }), { boxes: [OLD], unknown: false });
+  assert.deepEqual(journalLines(bus), []);
+});
+
 test('ackCopies: to - все найденные копии, deleted - только удалённые на самом деле', async (t) => {
   if (!notRoot(t)) return;
   const { bus } = setup(t);

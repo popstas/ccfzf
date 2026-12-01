@@ -27,6 +27,21 @@ function parseName(name) {
   try { return { ts: Number(m[1]), id: checkId(m[2]) }; } catch { return null; }
 }
 
+// Чем шина продолжает имя письма `<ts>-<id>.json`, когда файл испорчен:
+// - карантин (quarantine в store.mjs): `.bad`, а если это имя занято - `.<6 знаков hex>.bad`;
+// - перенос такого файла под занятым именем (variants): номер от 1 до FREE_TRIES перед `.bad`;
+// - перенос ещё не попавшего в карантин письма под занятым именем (moveUnderNextTs): номер без `.bad`.
+// Следующие переносы могут добавлять номера дальше. Других имён шина не даёт.
+const FREE_NUMBER = '(?:\\.(?:[1-9]\\d{0,2}|1000))';
+const DAMAGED_TAIL = new RegExp(`^(?:(?:\\.[0-9a-f]{6})?${FREE_NUMBER}*\\.bad|${FREE_NUMBER}+)$`);
+
+// id письма, от которого остался этот испорченный файл, или null. Решает только имя: to в нём нет,
+// а содержимому верить нельзя. В id нет точек, поэтому имя письма кончается первым `.json`.
+function damagedId(name) {
+  const end = name.indexOf('.json') + '.json'.length;
+  return DAMAGED_TAIL.test(name.slice(end)) ? parseName(name.slice(0, end))?.id ?? null : null;
+}
+
 // Годится ли число как ts письма: имя файла и поле внутри письма должны записать его точно.
 const safeTs = (n) => Number.isSafeInteger(n) && n >= 0;
 
@@ -187,26 +202,36 @@ function copiesOf(bus, box, id) {
 
 // Есть ли в ящике письмо `id` именно для `to` (перенос поле to не меняет) и всё ли прочитано.
 // Не смогли прочитать - unknown, а не «нет». Копии других получателей рядом не мешают.
-function copyIn(bus, box, { id, to }) {
-  let copies;
-  try { copies = copiesOf(bus, box, id); } catch { return { here: false, unknown: true }; }
-  return {
-    here: copies.some(({ r }) => r.ok && r.value.to === to),
-    unknown: copies.some(({ r }) => !r.ok),
-  };
+// damaged - испорченный файл с этим id тоже unknown: чья это была копия, уже не узнать. Список имён
+// для него берём заново и после чтения копий: читатель без members мог переименовать письмо в `.bad`
+// между первым списком и чтением, и тогда его нет ни среди копий, ни в первом списке под новым именем.
+function copyIn(bus, box, { id, to }, damaged) {
+  try {
+    const copies = copiesOf(bus, box, id);
+    return {
+      here: copies.some(({ r }) => r.ok && r.value.to === to),
+      unknown: copies.some(({ r }) => !r.ok)
+        || (damaged && listDir(bus, mailDir(bus, box), { strict: true }).some((name) => damagedId(name) === id)),
+    };
+  } catch {
+    return { here: false, unknown: true };
+  }
 }
 
 // В каких ящиках лежит письмо {id, to}. Сначала ожидаемые, остальные - только если в них письма нет:
 // после clear и настоящего resume старого id письмо остаётся у другого id, и movedTo к нему не ведёт.
 // unknown - часть ящиков или копий не прочитать, и «не нашли» не значит «нет». Файлы не меняет.
+// damaged: true - unknown и тогда, когда лежит испорченный файл с этим id. Это только для статуса, чтобы
+// не принять испорченное письмо за отданное. Для подтверждения не годится: старый испорченный файл
+// после успешной передачи выглядел бы как сбой ack и останавливал бы очередь.
 // Вызывать под `members`: иначе перенос уведёт письмо в ящик, который уже посмотрели.
-export function findLetter(bus, { id, to }, expected) {
+export function findLetter(bus, { id, to }, expected, { damaged = false } = {}) {
   checkId(id);
   for (const box of expected) checkId(box);
   const found = { boxes: [], unknown: false };
   const look = (boxes) => {
     for (const box of boxes) {
-      const { here, unknown } = copyIn(bus, box, { id, to });
+      const { here, unknown } = copyIn(bus, box, { id, to }, damaged);
       if (here) found.boxes.push(box);
       if (unknown) found.unknown = true;
     }

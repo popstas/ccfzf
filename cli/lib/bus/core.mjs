@@ -378,7 +378,8 @@ async function leftover(bus, copy, why) {
   try {
     return await withLock(bus, 'members', () => {
       const member = currentMember(bus, copy.to);
-      const { boxes, unknown } = findLetter(bus, copy, [copy.to, member?.id ?? copy.to]);
+      // Испорченный файл с этим id мог быть этим письмом: тогда его никто не отдавал, и ответ - stored.
+      const { boxes, unknown } = findLetter(bus, copy, [copy.to, member?.id ?? copy.to], { damaged: true });
       if (boxes.length === 0 && !unknown) {
         return member ? { status: 'handed' } : { status: 'rejected', reason: 'not found' };
       }
