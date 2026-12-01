@@ -4,7 +4,7 @@ import { procStat } from './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  existsSync, readFileSync, writeFileSync, readdirSync, chmodSync, mkdirSync, unlinkSync,
+  existsSync, readFileSync, writeFileSync, readdirSync, chmodSync, mkdirSync, unlinkSync, rmSync, symlinkSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2725,4 +2725,47 @@ test('запись получателя стала битой или пропа�
     const again = await send(bus, { from: a, to: [B], body: 'y' });
     assert.deepEqual([again.results, sendCode(again.results)], [[notFound(B)], 2]);
   }
+});
+
+// --- Не ящики в mail/ ---
+
+for (const [what, make, expected] of [
+  ['обычный файл в общем обходе', (bus) => writeFileSync(boxPath(bus, Q), ''), { status: 'handed' }],
+  ['обычный файл вместо ящика получателя', (bus) => writeFileSync(boxPath(bus, B), ''), NOT_DELIVERED],
+  ['обычный файл вместо ящика нынешнего id', (bus) => writeFileSync(boxPath(bus, NEW), ''), NOT_DELIVERED],
+  ['ссылка на файл', (bus) => { writeFileSync(join(bus.dir, 'x'), ''); symlinkSync(join(bus.dir, 'x'), boxPath(bus, Q)); }, NOT_DELIVERED],
+  ['ссылка на каталог', (bus) => { mkdirSync(join(bus.dir, 'x')); symlinkSync(join(bus.dir, 'x'), boxPath(bus, Q)); }, NOT_DELIVERED],
+]) {
+  test(`письмо отдал другой процесс, в mail/ лежит не ящик (${what}): ${expected.status}`, async (t) => {
+    const { bus, calls, a, join: add } = await setup(t);
+    await add(B, 20);
+    const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, async (id) => {
+      await ack(bus, B, [id]);
+      rmSync(boxPath(bus, B), { recursive: true });
+      await add(NEW, 20, { reason: 'clear' }); // B ведёт к NEW, оба ящика пусты
+      make(bus);
+    });
+    assert.deepEqual([r.results[0].status, calls.length], [expected.status, 0]);
+    assert.deepEqual(lateRejects(bus), []);
+  });
+}
+
+test('обычный файл в mail/ не мешает confirm: clear и resume во время вызова, письмо подтверждено у нового id, следующее ушло тем же deliver', async (t) => {
+  const { bus, join: add, adapter } = await setup(t);
+  const b = await add(B, 20);
+  await put(bus, letter('letter-1', B));
+  writeFileSync(boxPath(bus, Q), 'не ящик');
+  const got = [];
+  adapter.deliver = async (m, text) => {
+    got.push([m.id, msgIdOf(text)]);
+    if (got.length === 1) {
+      await clearAndBack(add);
+      await put(bus, letter('letter-2', B));
+    }
+    return { ok: true };
+  };
+  assert.deepEqual(await deliver(bus, b), { handed: ['letter-1', 'letter-2'] });
+  assert.deepEqual(acks(bus), [['letter-1', NEW], ['letter-2', B]]);
+  assert.deepEqual(ev(bus, 'ack-failed'), []);
+  assert.equal(readFileSync(boxPath(bus, Q), 'utf8'), 'не ящик');
 });

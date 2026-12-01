@@ -518,6 +518,88 @@ test('findLetter: файл, ящик или весь mail нельзя проч�
   }, 0o300);
 });
 
+const mailPath = (bus, name) => join(bus.dir, 'mail', name);
+const NOWHERE = { boxes: [], unknown: false };
+const INCOMPLETE = { boxes: [], unknown: true };
+
+test('findLetter: обычный файл в mail/ пропускается только при общем обходе, а на месте ожидаемого ящика поиск неполный', (t) => {
+  const { bus } = setup(t);
+  const want = { id: lid(1), to: OLD };
+  writeLetter(bus, NEW, 1, lid(2));
+  writeFileSync(mailPath(bus, 'zzzzzz-file'), '{"id":"letter-0001"}');
+  for (const options of [undefined, { damaged: true }]) {
+    assert.deepEqual(findLetter(bus, want, [OLD, NEW], options), NOWHERE);
+    assert.deepEqual(findLetter(bus, want, [], options), NOWHERE);
+    for (const expected of [['zzzzzz-file'], [OLD, 'zzzzzz-file'], ['zzzzzz-file', OLD]]) {
+      assert.deepEqual(findLetter(bus, want, expected, options), INCOMPLETE, expected.join());
+    }
+  }
+  // Файл не мешает найти письмо в следующем по порядку ящике и в ожидаемом.
+  writeFileSync(mailPath(bus, 'aaaaaa-file'), '');
+  writeLetter(bus, THIRD, 1, lid(1), { to: OLD });
+  assert.deepEqual(findLetter(bus, want, [OLD]), { boxes: [THIRD], unknown: false });
+  assert.deepEqual(findLetter(bus, want, ['zzzzzz-file', THIRD]).boxes, [THIRD]);
+  assert.equal(readFileSync(mailPath(bus, 'zzzzzz-file'), 'utf8'), '{"id":"letter-0001"}');
+  assert.deepEqual(journalLines(bus), []);
+});
+
+test('findLetter: ссылка в mail/ (на файл, на каталог, в никуда) - поиск неполный, но письмо за ссылкой на каталог находится', (t) => {
+  for (const what of ['файл', 'каталог', 'никуда']) {
+    const { bus } = setup(t);
+    const want = { id: lid(1), to: OLD };
+    writeLetter(bus, NEW, 1, lid(2));
+    const target = join(bus.dir, 'elsewhere');
+    if (what === 'файл') writeFileSync(target, '');
+    if (what === 'каталог') mkdirSync(target);
+    symlinkSync(target, mailPath(bus, 'zzzzzz-link'));
+    assert.deepEqual(findLetter(bus, want, [OLD, NEW]), INCOMPLETE, what);
+    if (what === 'каталог') {
+      writeJson(join(target, `1-${lid(1)}.json`), { ...letter(lid(1), OLD), ts: 1 });
+      assert.deepEqual(findLetter(bus, want, [NEW]), { boxes: ['zzzzzz-link'], unknown: true });
+    }
+  }
+});
+
+test('findLetter: lstat не удался - поиск неполный, даже если это обычный файл', (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  mkdirSync(join(bus.dir, 'mail'));
+  writeFileSync(mailPath(bus, 'zzzzzz-file'), '');
+  // 0400: имена в mail видны, а узнать что-то о самих файлах нельзя. Ожидаемых ящиков нет:
+  // они бы тоже не открылись и скрыли бы ответ общего обхода.
+  chmodSync(join(bus.dir, 'mail'), 0o400);
+  try {
+    assert.deepEqual(readdirSync(join(bus.dir, 'mail')), ['zzzzzz-file']);
+    assert.throws(() => lstatSync(mailPath(bus, 'zzzzzz-file')), { code: 'EACCES' });
+    assert.deepEqual(findLetter(bus, { id: lid(1), to: OLD }, []), INCOMPLETE);
+  } finally {
+    chmodSync(join(bus.dir, 'mail'), 0o700);
+  }
+  assert.deepEqual(findLetter(bus, { id: lid(1), to: OLD }, []), NOWHERE);
+});
+
+test('findLetter: файл или ящик пропал между списком mail и lstat - как пропавший ящик, поиск полный', (t) => {
+  for (const make of [(path) => writeFileSync(path, ''), (path) => mkdirSync(path)]) {
+    const { bus } = setup(t);
+    writeLetter(bus, NEW, 1, lid(2));
+    const path = mailPath(bus, 'zzzzzz-gone');
+    make(path);
+    // Первое обращение к bus.dir - ради списка mail, второе - уже после него: тогда и убираем.
+    const { dir } = bus;
+    let asked = 0;
+    let gone = false;
+    Object.defineProperty(bus, 'dir', {
+      get() {
+        asked += 1;
+        if (asked === 2) { rmSync(path, { recursive: true }); gone = true; }
+        return dir;
+      },
+    });
+    assert.deepEqual(findLetter(bus, { id: lid(1), to: OLD }, []), NOWHERE);
+    assert.equal(gone, true);
+  }
+});
+
 // ---------- блокировка ящика и удаление участника ----------
 
 test('put и removeMember ждут блокировку ящика и не обгоняют друг друга', async (t) => {

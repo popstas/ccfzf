@@ -4,7 +4,7 @@
 // Блокировки не реентерантные: имя, которое уже держим, повторно не берём.
 // Порядок захвата: members -> box-* (по возрастанию id) -> expect.
 import {
-  readdirSync, existsSync, renameSync, unlinkSync, linkSync, rmdirSync, statSync,
+  readdirSync, existsSync, renameSync, unlinkSync, linkSync, rmdirSync, statSync, lstatSync,
 } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -218,9 +218,23 @@ function copyIn(bus, box, { id, to }, damaged) {
   }
 }
 
+// Как общий обход mail/ относится к этому имени. Обычный файл не может хранить письмо: skip.
+// Имя успело исчезнуть - тоже skip: пропавший ящик и раньше читался как пустой.
+// Ссылка или ошибка lstat - doubt: посмотреть можно, но поиск неполный.
+function scanKind(path) {
+  try {
+    const st = lstatSync(path);
+    if (st.isFile()) return 'skip';
+    return st.isSymbolicLink() ? 'doubt' : 'look';
+  } catch (e) {
+    return e.code === 'ENOENT' ? 'skip' : 'doubt';
+  }
+}
+
 // В каких ящиках лежит письмо {id, to}. Сначала ожидаемые, остальные - только если в них письма нет:
 // после clear и настоящего resume старого id письмо остаётся у другого id, и movedTo к нему не ведёт.
 // unknown - часть ящиков или копий не прочитать, и «не нашли» не значит «нет». Файлы не меняет.
+// Обычный файл пропускаем только среди остальных. На месте ожидаемого ящика он делает поиск неполным.
 // damaged: true - unknown и тогда, когда лежит испорченный файл с этим id. Это только для статуса, чтобы
 // не принять испорченное письмо за отданное. Для подтверждения не годится: старый испорченный файл
 // после успешной передачи выглядел бы как сбой ack и останавливал бы очередь.
@@ -241,9 +255,14 @@ export function findLetter(bus, { id, to }, expected, { damaged = false } = {}) 
   if (found.boxes.length > 0) return found;
   let names;
   try { names = listDir(bus, join(bus.dir, 'mail'), { strict: true }); } catch { return { ...found, unknown: true }; }
-  look(names.filter((name) => {
+  const rest = names.filter((name) => {
     try { return !first.has(checkId(name)); } catch { return false; }
-  }).sort());
+  }).sort();
+  for (const name of rest) {
+    const kind = scanKind(mailDir(bus, name));
+    if (kind === 'doubt') found.unknown = true;
+    if (kind !== 'skip') look([name]);
+  }
   return found;
 }
 
