@@ -30,8 +30,13 @@ if sys.argv[1:] == ["agents", "--json"]:
         sys.exit(1)
     sys.stdout.write(open(path, encoding="utf-8").read())
     sys.exit(0)
+# Лежит ли запись о ребёнке уже сейчас, на старте claude.
+args = sys.argv[1:]
+sid = args[args.index("--session-id") + 1] if "--session-id" in args else ""
+record = bool(sid) and os.path.isfile(
+    os.path.join(os.environ.get("CCFZF_CHILDREN_DIR", ""), sid + ".json"))
 with open(os.environ["FAKE_OUT"], "w", encoding="utf-8") as fh:
-    json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(),
+    json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "record": record,
                "env": sorted(k for k in os.environ
                              if "CLAUDE" in k or k == "CCFZF_CHILD_CWD_ROOT")}, fh)
 if os.environ.get("FAKE_SLEEP"):
@@ -130,6 +135,15 @@ def test_full_contract():
     assert isinstance(created, int) and created > 1_700_000_000, created
     assert rec == {"sessionId": SID, "name": "t-child", "head": "head-x",
                    "headId": HEAD_ID, "cwd": str(e.proj.resolve())}, rec
+
+
+def test_the_record_exists_before_claude_starts():
+    """Хук SessionStart нового ребёнка сразу зовёт `ccfzf --dump`: к этому
+    времени запись обязана лежать, иначе `headId` в дамп не попадёт."""
+    e = Env()
+    r = e.run(*e.good())
+    assert r.returncode == 0, r.stderr
+    assert e.called()["record"] is True, e.called()
 
 
 def test_head_name_comes_from_the_mark_when_not_given():

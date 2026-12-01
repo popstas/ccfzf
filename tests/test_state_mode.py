@@ -73,12 +73,13 @@ def run_state(tmp, dump_path, *extra, env_extra=None):
     return json.loads(r.stdout)
 
 
-def run_dump(tmp, dump_path):
+def run_dump(tmp, dump_path, env_extra=None):
     # Тот же общий facts.json (CCFZF_FACTS_FILE), что и у run_state — оба
     # режима пишут одну памятку, и находки второго круга ревью ровно про то,
     # как записи одного писателя читает другой.
     env = dict(os.environ)
     env.update(_facts_env(tmp, dump_path))
+    env.update(env_extra or {})
     r = subprocess.run(["bash", SRC, "--dump"], capture_output=True, text=True, env=env)
     assert r.returncode == 0, (r.returncode, r.stderr)
 

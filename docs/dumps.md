@@ -57,11 +57,17 @@ never did — the reader ranks same-titled candidates by it, and computing it he
 saves it a network `stat` per candidate. `kind` is `interactive` or `background`,
 and `parent` names the session a background agent was forked from.
 
-`projectCwd` and `worktree` are present only when set, exactly as in
+`projectCwd`, `worktree` and `headId` are present only when set, exactly as in
 [`--state`](state.md): `projectCwd` is the owning project when it is not `cwd`
 itself (a subdirectory of a project, or a git worktree — then the main
 project), so the tracker can find the icon, badges and terminal profile by it;
-`worktree` is `{path, branch}` of a session in a git worktree.
+`worktree` is `{path, branch}` of a session in a git worktree. `headId` is the
+id of the session that opened or adopted this one, taken from its record in
+`CCFZF_CHILDREN_DIR` (`~/.ccfzf/children/<id>.json`, see
+[children](children.md)). There is no key for a session without a parent, or
+when the directory is missing or turned off. Both `--state` and `--dump` write
+it. The reader is windows11-manager: it builds the tree of sessions from it, to
+see whose descendants are working. The head's name (`head`) stays in `--state`.
 
 `shell` is `true` while the session's turn is over but a background command it
 started — Bash with `run_in_background` (and, by the agent's code, a Monitor;

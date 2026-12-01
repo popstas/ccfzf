@@ -39,6 +39,16 @@ def test_dump_record_drops_everything_else():
     assert got["id"] == "a1" and got["activityAt"] == 99, got
 
 
+def test_dump_record_keeps_the_head_id_only_when_there_is_one():
+    head_id = "cccccccc-1111-2222-3333-444444444444"
+    got = CC["dump_record"]({**FULL, "head": "head-x", "headId": head_id})
+    assert got.get("headId") == head_id, got
+    # Имя головы читателю дампа не нужно.
+    assert "head" not in got, got
+    assert "headId" not in CC["dump_record"]({**FULL, "headId": ""})
+    assert "headId" not in CC["dump_record"](FULL)
+
+
 def test_dump_record_shouts_when_a_field_is_missing():
     # Проекция — единственное место, где сходятся два писателя одного файла.
     # Молча отдать читателю запись без title значило бы стереть ему индекс.

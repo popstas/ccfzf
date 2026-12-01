@@ -14,8 +14,9 @@
 # Before claude starts, a record is written to
 # $CCFZF_CHILDREN_DIR/<sessionId>.json (default ~/.ccfzf/children):
 #   {sessionId, name, head, headId, cwd, createdAt}
-# createdAt is unix seconds. `ccfzf --state` reads it back and puts
-# `head`/`headId` on that session's row.
+# createdAt is unix seconds. `ccfzf --state` and `ccfzf --dump` read the record
+# back: `--state` puts `head`/`headId` on that session's row, and the sessions
+# dump gets `headId`.
 #
 # Who may open a child. Before anything is written or started:
 #   - $CCFZF_HEADS_DIR/<headId>.json (default ~/.ccfzf/heads) exists and its
