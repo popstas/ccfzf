@@ -125,6 +125,16 @@ export function peek(bus, id, limit = LIMITS.batch) {
   return { letters, remaining: all.length - letters.length };
 }
 
+// Лежит ли письмо в ящике. Смотрим имена всех файлов: peek показывает только первую пачку, а нечитаемых
+// писем не показывает вовсе. Нельзя перечислить ящик - исключение: «не знаем» не значит «нет».
+export function hasLetter(bus, id, msgId) {
+  return listDir(bus, mailDir(bus, id), { strict: true }).some((name) => parseName(name)?.id === msgId);
+}
+
+// Строка журнала на каждое удалённое письмо: её должны получить все, кто подтверждает письма,
+// поэтому она здесь, а не у вызывающих.
+const journalAck = (bus, box, msgId) => journal(bus, { ev: 'ack', msgId, to: box });
+
 // Чтение и ack под одной блокировкой: два читателя не заберут одно письмо дважды.
 // Возвращаем только то, что действительно удалили: неудалённое придёт в следующий раз.
 export async function take(bus, id, limit = LIMITS.batch) {
@@ -141,6 +151,7 @@ export async function take(bus, id, limit = LIMITS.batch) {
         journal(bus, { ev: 'take-failed', box: id, code: err.code ?? 'unknown' });
         break;
       }
+      journalAck(bus, id, e.id);
       letters.push(e.letter);
     }
     return { letters, remaining: all.length - letters.length };
@@ -161,6 +172,7 @@ export async function ack(bus, id, msgIds) {
       if (!parsed || !want.has(parsed.id)) continue;
       try {
         unlinkSync(join(dir, name));
+        if (!deleted.has(parsed.id)) journalAck(bus, id, parsed.id);
         deleted.add(parsed.id);
       } catch (e) {
         if (e.code !== 'ENOENT') throw e;

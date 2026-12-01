@@ -398,7 +398,8 @@ test('временные и чужие файлы в ящике игнориру
   assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1)]);
   assert.deepEqual(await put(bus, letter(lid(2), OLD)), { ok: true });
   assert.deepEqual((await take(bus, OLD)).letters.map((l) => l.id), [lid(1), lid(2)]);
-  assert.deepEqual(journalLines(bus), []);
+  // В журнале только ack двух писем, о чужих файлах ни строки.
+  assert.deepEqual(journalLines(bus).map((l) => [l.ev, l.msgId]), [['ack', lid(1)], ['ack', lid(2)]]);
   assert.equal(readFileSync(boxPath(bus, OLD, 'README'), 'utf8'), 'не письмо');
 });
 

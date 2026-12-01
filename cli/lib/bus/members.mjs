@@ -7,17 +7,21 @@ import { sameProcess } from './proc.mjs';
 import {
   readJson, checkId, writeJson, journal, withLock, memberFile, mailDir,
 } from './store.mjs';
-import { moveBox } from './mailbox.mjs';
+import { moveBox, put } from './mailbox.mjs';
 import { moveExpect, removeOwned } from './expect.mjs';
+import {
+  dropHanded, pruneHanded, uncertain, windowStart, handedTime, noticeId,
+} from './handed.mjs';
+import { cleanName, cutName, renderUncertain } from './render.mjs';
 
 const WEEK = 7 * 24 * 3600 * 1000;
 const NAME_MAX = 80;
 const MIN_PREFIX = 6;
+// Писем в одном предупреждении: так оно заведомо меньше предела письма.
+const NOTICE_LETTERS = 500;
 // Только при этих причинах новый id наследует ящик: при других письмо не должно
 // попасть в посторонний разговор.
 const MOVING = new Set(['clear', 'compact']);
-// Управляющие символы: C0, DEL, C1 и разделители строк/абзацев Unicode.
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 const NOT_FOUND = { error: 'not found' };
 
 // Запись читаем только если она целая и лежит под своим именем: чужой или битый файл
@@ -82,24 +86,15 @@ function chainEnd(bus, m) {
   return null;
 }
 
-// Имя без управляющих символов, до 80 знаков. Пара суррогатов на границе не рвётся.
-function cleanName(s) {
-  if (typeof s !== 'string') return '';
-  return cutName(s.replace(CONTROL, ' ').trim(), NAME_MAX);
-}
-
-function cutName(s, max) {
-  if (s.length <= max) return s;
-  let end = max;
-  const last = s.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1; // верхняя половина пары осталась бы без нижней
-  return s.slice(0, end).trimEnd();
-}
-
 const defaultName = (tool, id) => cleanName(`${tool}-${id.slice(0, 8)}`);
 
+// Кто сейчас отвечает за id с учётом movedTo. Участника нет, его удалили или цепочка оборвана - null.
+export function currentMember(bus, id) {
+  return chainEnd(bus, readMember(bus, id));
+}
+
 // Имя, которое видят люди: живое имя от адаптера (его меняет сама сессия) важнее сохранённого.
-function visibleName(bus, m) {
+export function visibleName(bus, m) {
   let live = null;
   try { live = bus.adapters?.[m.tool]?.liveName?.(m, bus.env); } catch { /* адаптер недоступен */ }
   return cleanName(live) || cleanName(m.name) || defaultName(m.tool, m.id);
@@ -170,6 +165,90 @@ function lateCompact(bus, tool, id, existing, proc) {
   return servedBy(bus, tool, proc);
 }
 
+const errorText = (e) => String(e?.message ?? e);
+
+// Письма по участнику, который сейчас отвечает за отправителя; '' - его в шине нет. Сам старый id
+// и другие записи этого процесса сейчас перейдут к новому id, поэтому считаем их новым.
+function bySender(bus, records, member, giving) {
+  const groups = new Map();
+  for (const rec of records) {
+    const end = currentMember(bus, rec.from);
+    const id = giving.some((m) => m.id === end?.id) ? member.id : end?.id ?? '';
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(rec);
+  }
+  return groups;
+}
+
+// Одно предупреждение: строка для журнала. Любой сбой - 'failed', переноса он не отменяет.
+// put отвечает ok и тогда, когда это предупреждение уже лежит с прошлой попытки.
+async function putNotice(bus, id, to, records) {
+  try {
+    const body = renderUncertain(records.map((rec) => ({ msgId: rec.msgId, at: handedTime(rec) })));
+    const r = await put(bus, {
+      id, from: null, to, ts: 0, notice: true, body,
+    });
+    return r.ok ? 'warned' : r.reason;
+  } catch {
+    return 'failed';
+  }
+}
+
+const byTime = (a, b) => (handedTime(a) - handedTime(b)) || (a.msgId < b.msgId ? -1 : 1);
+
+// Предупреждения отправителям писем, которые могли уйти в невидимый тред старого id. Только кладём
+// их в ящики: будит отправителей хук по списку notified. Вызывать до переноса: если шина упадёт
+// между ними, записи останутся, и повтор регистрации начнёт заново с теми же id предупреждений.
+// false - записи не удалось перечислить, удалять их нельзя.
+async function warnSenders(bus, {
+  old, member, at, giving, notified,
+}) {
+  const adapter = bus.adapters?.[member.tool];
+  if (typeof adapter?.switchedAt !== 'function') return true;
+  let switchedAt = null;
+  try { switchedAt = adapter.switchedAt(member.id); } catch { /* запасное правило окна */ }
+  const { since, basis } = windowStart({
+    switchedAt, registeredAt: old.registeredAt, at, now: bus.now(),
+  });
+  let groups;
+  try {
+    groups = bySender(bus, uncertain(bus, old.id, since), member, giving);
+  } catch (e) {
+    journal(bus, { ev: 'uncertain-failed', id: old.id, error: errorText(e) });
+    return false;
+  }
+  for (const [sender, records] of groups) {
+    records.sort(byTime);
+    for (let n = 0; n * NOTICE_LETTERS < records.length; n += 1) {
+      const part = records.slice(n * NOTICE_LETTERS, (n + 1) * NOTICE_LETTERS);
+      const result = sender === '' ? 'not found'
+        : await putNotice(bus, noticeId(old.id, member.id, sender, n + 1), sender, part);
+      if (result === 'warned') notified.add(sender);
+      for (const rec of part) {
+        journal(bus, {
+          ev: 'uncertain',
+          msgId: rec.msgId,
+          from: rec.from,
+          to: old.id,
+          since: Number.isFinite(since) ? since : null, // бесконечности в JSON нет
+          basis,
+          result,
+        });
+      }
+    }
+  }
+  return true;
+}
+
+// После переноса записи старого id не нужны. Не удалились - доживут до срока, регистрация уже прошла.
+function dropMoved(bus, id) {
+  try {
+    dropHanded(bus, id, { sender: false });
+  } catch (e) {
+    journal(bus, { ev: 'handed-failed', id, error: errorText(e) });
+  }
+}
+
 async function registerLocked(bus, {
   id, tool, name, cwd, proc: procArg, reason, at,
 }) {
@@ -203,25 +282,33 @@ async function registerLocked(bus, {
   delete member.movedTo;
   delete member.deadSince;
 
-  // Порядок важен: запись нового id, затем ящик и ожидания, затем movedTo в старой. И ящик,
-  // и ожидания переносятся повторяемо, так что повтор после сбоя посередине (обе записи за
-  // процессом, перенос не закончен) его заканчивает. Блокировки box-* и expect берём под members,
-  // как велит порядок захвата.
+  // Порядок важен: запись нового id, предупреждения (только clear), ящик и ожидания, movedTo
+  // в старой, удаление записей о передаче. Предупреждения, ящик и ожидания повторяемы, так что
+  // повтор после сбоя посередине (обе записи за процессом, перенос не закончен) его заканчивает.
+  // Блокировки box-* и expect берём под members, как велит порядок захвата.
   writeJson(memberFile(bus, id), member);
+  const notified = new Set();
   for (const old of giving) {
     const move = MOVING.has(reason) && old.movedTo == null;
+    let listed = true;
     if (move) {
+      if (reason === 'clear') {
+        listed = await warnSenders(bus, {
+          old, member, at, giving, notified,
+        });
+      }
       await moveBox(bus, old.id, id);
       await moveExpect(bus, old.id, id);
     }
     writeJson(memberFile(bus, old.id), {
       ...old, ...(move ? { movedTo: id } : {}), pid: null, updatedAt: bus.now(),
     });
+    if (move && listed) dropMoved(bus, old.id);
   }
   // Уборка строго после записи: вернувшийся участник уже без deadSince и не попадёт под неё.
   // Сбой уборки не отменяет регистрацию.
-  try { await pruneLocked(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: String(e?.message ?? e) }); }
-  return { member, notified: [], ignored: false };
+  try { await pruneLocked(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorText(e) }); }
+  return { member, notified: [...notified], ignored: false };
 }
 
 export async function register(bus, args) {
@@ -231,12 +318,13 @@ export async function register(bus, args) {
   return withLock(bus, 'members', () => registerLocked(bus, { ...args, at }));
 }
 
-// Сначала ожидания участника, затем ящик, запись последней: при сбое запись остаётся, и следующий
-// проход (или повтор removeMember) найдёт остальное. Наоборот ящик с письмами осиротел бы навсегда.
+// Сначала ожидания участника и записи о передаче, затем ящик, запись последней: при сбое запись
+// остаётся, и следующий проход (или повтор removeMember) найдёт остальное. Наоборот ящик с письмами осиротел бы навсегда.
 // Ящик и запись удаляются под box-<id>: параллельный put проверяет запись под той же блокировкой
 // и не оставит ящик без записи.
 async function dropMember(bus, id) {
   await removeOwned(bus, id);
+  dropHanded(bus, id);
   await withLock(bus, `box-${checkId(id)}`, () => {
     rmSync(mailDir(bus, id), { recursive: true, force: true });
     rmSync(memberFile(bus, id), { force: true });
@@ -277,9 +365,10 @@ async function pruneLocked(bus) {
         removed.push(m.id);
       }
     } catch (e) {
-      journal(bus, { ev: 'prune-failed', error: String(e?.message ?? e) });
+      journal(bus, { ev: 'prune-failed', error: errorText(e) });
     }
   }
+  try { pruneHanded(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorText(e) }); }
   return removed;
 }
 
