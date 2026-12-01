@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync,
+  existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, chmodSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -586,4 +586,67 @@ test('register отклоняет небезопасный id до записи'
   const { bus, proc } = setup(t);
   await assert.rejects(reg(bus, { id: '../evil-evil', proc }), /bad id/);
   assert.equal(existsSync(join(bus.dir, 'members')), false);
+});
+
+// Просроченного закрытого участника записываем мимо register: так задаём его deadSince.
+const putDead = (bus, id, deadSince, over = {}) => put(bus, rec(id, { deadSince, ...over }));
+
+test('register чистит просроченных: старше 7 суток уходит с ящиком, ровно 7 суток остаётся', async (t) => {
+  const { bus, proc } = setup(t);
+  putDead(bus, OLD, T0 - 7 * DAY - 1);
+  putDead(bus, THIRD, T0 - 7 * DAY);
+  putMail(bus, OLD, '1-m.json');
+  putMail(bus, THIRD, '1-m.json');
+  await reg(bus, { id: NEW, proc });
+  assert.equal(existsSync(memberPath(bus, OLD)), false);
+  assert.equal(existsSync(mailPath(bus, OLD)), false);
+  assert.equal(existsSync(memberPath(bus, THIRD)), true);
+  assert.equal(existsSync(mailPath(bus, THIRD, '1-m.json')), true);
+  assert.equal(existsSync(memberPath(bus, NEW)), true);
+});
+
+test('просроченный участник вернулся через register: запись, ящик и joinedAt целы, deadSince снят', async (t) => {
+  // Уборка после записи: до неё вернувшегося удалили бы вместе с ящиком.
+  const { bus, proc } = setup(t);
+  putDead(bus, OLD, T0 - 8 * DAY, { joinedAt: 5 });
+  putMail(bus, OLD, '1-m.json', 'ждёт resume');
+  const r = await reg(bus, { id: OLD, proc, reason: 'resume' });
+  assert.equal(r.member.joinedAt, 5);
+  const saved = readRec(bus, OLD);
+  assert.equal(saved.joinedAt, 5);
+  assert.equal('deadSince' in saved, false);
+  assert.equal(saved.pid, 10);
+  assert.equal(readFileSync(mailPath(bus, OLD, '1-m.json'), 'utf8'), 'ждёт resume');
+});
+
+test('игнорируемый запоздалый compact просроченных не чистит', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  await reg(bus, { id: NEW, proc, reason: 'clear' });
+  putDead(bus, THIRD, T0 - 8 * DAY);
+  putMail(bus, THIRD, '1-m.json');
+  const r = await reg(bus, { id: OLD, proc, reason: 'compact' });
+  assert.equal(r.ignored, true);
+  assert.equal(existsSync(memberPath(bus, THIRD)), true);
+  assert.equal(existsSync(mailPath(bus, THIRD, '1-m.json')), true);
+});
+
+test('сбой уборки не ломает register: регистрация остаётся, в журнале prune-failed', async (t) => {
+  if (process.getuid?.() === 0) { t.skip('root обходит права файлов'); return; }
+  const { bus, proc } = setup(t);
+  putDead(bus, OLD, T0 - 8 * DAY);
+  putMail(bus, OLD, '1-m.json');
+  const box = mailPath(bus, OLD);
+  chmodSync(box, 0o500); // письма из ящика удалить нельзя
+  try {
+    const r = await reg(bus, { id: NEW, proc });
+    assert.equal(r.ignored, false);
+    assert.equal(readRec(bus, NEW).pid, 10);
+    const failed = journalLines(bus).filter((l) => l.ev === 'prune-failed');
+    assert.equal(failed.length, 1);
+    assert.equal(typeof failed[0].error, 'string');
+    assert.deepEqual(Object.keys(failed[0]).sort(), ['error', 'ev', 't']);
+  } finally {
+    chmodSync(box, 0o700);
+  }
 });

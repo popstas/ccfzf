@@ -230,6 +230,9 @@ function registerLocked(bus, { id, tool, name, cwd, proc: procArg, reason, at: a
       ...old, ...(move ? { movedTo: id } : {}), pid: null, updatedAt: bus.now(),
     });
   }
+  // Уборка строго после записи: вернувшийся участник уже без deadSince и не попадёт под неё.
+  // Сбой уборки не отменяет регистрацию.
+  try { pruneLocked(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: String(e?.message ?? e) }); }
   return { member, notified: [], ignored: false };
 }
 
