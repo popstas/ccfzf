@@ -307,13 +307,14 @@ export async function ack(bus, id, msgIds) {
 
 // Подтвердить отданное письмо: удалить в ящике его читаемые копии, для которых `match(to)` истинно.
 // Возвращает:
-// - to: получатели найденных копий, даже если файл удалить не удалось: письмо их сессия уже получила;
+// - to: получатели найденных копий, даже если файл удалить не удалось;
+// - deleted: получатели копий, которые действительно удалили;
 // - error: первая ошибка удаления. Остальные копии всё равно удаляем, сбой одной им не мешает.
 // Рядом оказалось другое письмо с этим id (конфликт) - не удаляем ничего и никого не называем.
 export async function ackCopies(bus, box, letter, match) {
   checkId(box);
   return withLock(bus, `box-${box}`, () => {
-    const found = { to: [], error: null };
+    const found = { to: [], deleted: [], error: null };
     const copies = copiesOf(bus, box, letter.id).filter(({ r }) => r.ok);
     if (!copies.every(({ r }) => sameLetter(r.value, letter))) {
       noteConflict(bus, box, letter.id, HELD);
@@ -324,6 +325,7 @@ export async function ackCopies(bus, box, letter, match) {
       found.to.push(r.value.to);
       try {
         unlinkSync(file);
+        found.deleted.push(r.value.to);
         journalAck(bus, box, letter.id);
       } catch (e) {
         if (e.code !== 'ENOENT') found.error ??= e;

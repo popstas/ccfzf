@@ -9,7 +9,7 @@ import {
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  LIMITS, put, peek, ack, take, moveBox, findLetter,
+  LIMITS, put, peek, ack, take, moveBox, findLetter, ackCopies,
 } from '../../cli/lib/bus/mailbox.mjs';
 import {
   expectReply, replied, dueExpects, dropExpects, moveExpect, removeOwned,
@@ -1913,6 +1913,21 @@ test('строка о конфликте: ящик занят - без стро�
   });
   peek(bus, NEW);
   assert.equal(conflicts(bus).length, 1);
+});
+
+test('ackCopies: to - все найденные копии, deleted - только удалённые на самом деле', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  const dir = boxPath(bus, NEW);
+  for (const [ts, to] of [[1, NEW], [2, OLD], [3, THIRD]]) writeLetter(bus, NEW, ts, lid(1), { to });
+  const one = letter(lid(1), NEW);
+  assert.deepEqual(await ackCopies(bus, NEW, one, (to) => to === THIRD), { to: [THIRD], deleted: [THIRD], error: null });
+  // Время берёт строка журнала об ack: после первого удаления каталог закрывается.
+  bus.now = () => { chmodSync(dir, 0o500); return T0; };
+  let r;
+  try { r = await ackCopies(bus, NEW, one, () => true); } finally { chmodSync(dir, 0o700); }
+  assert.deepEqual([[...r.to].sort(), r.deleted.length, r.error?.code], [[OLD, NEW].sort(), 1, 'EACCES']);
+  assert.deepEqual(Object.values(box(bus, NEW)).map((l) => l.to), r.to.filter((to) => !r.deleted.includes(to)));
 });
 
 test('moveExpect A -> B: один ответ от B снимает ожидание и A, и B', async (t) => {

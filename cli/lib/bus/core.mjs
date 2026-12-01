@@ -46,6 +46,10 @@ function liveProc(bus, m) {
 // Блокировка одна на процесс получателя, а не на id: у старого и нового id она общая.
 const deliverLock = (m) => `deliver-${m.tool}-${m.pid}-${m.pidStarted}`;
 
+// Что уже передавали в этой доставке: адрес вызова и письмо. Одного id письма мало: после смены id чужая
+// копия уходит на новый адрес отдельным вызовом. На один адрес письмо второй раз не уходит. В id нет `/`.
+const triedKey = (member, letter) => `${member.id}/${letter.id}`;
+
 // Шаг под `members`: кому и что передать сейчас. Итог - одно из трёх:
 // {letter, to, member, ...} - передать письмо (to - получатели всех его копий в этом ящике);
 // {lock} - сначала взять эту блокировку; {reason?} - конец.
@@ -70,7 +74,7 @@ async function nextStep(bus, run, held) {
   // Процесс получателя другой (или это первый шаг): работать можно только под его блокировкой.
   const lock = deliverLock(member);
   if (lock !== held) return { lock };
-  if (run.tried.has(letter.id)) return { reason: 'letter already passed in this call' };
+  if (run.tried.has(triedKey(member, letter))) return { reason: 'letter already passed in this call' };
   const tracked = letter.notice !== true && typeof adapter.switchedAt === 'function';
   if (tracked) {
     try { markStarted(bus, member.id, letter); } catch (e) { return failed(bus, member, letter, errorText(e)); }
@@ -106,14 +110,46 @@ async function callAdapter(bus, { adapter, member, letter }) {
   return { ok: false, reason: cleanName(safe, REASON_MAX) || 'delivery failed' };
 }
 
-// После успеха, под `members`. Сбой записи о передаче ack не отменяет. Возвращает, удалось ли подтвердить.
-// 1. Этот ящик и ящик нынешнего id: подтверждаем копии группы и те, что принёс перенос во время вызова.
-//    Их получатели тоже handed. Перенос поле to не меняет, поэтому копия с to самого нынешнего id лежала
-//    там и раньше: этой сессии письмо ещё не отдавали, её копию не трогаем.
-// 2. Получателя из группы здесь не нашли (после настоящего resume старого id письмо остаётся у другого id):
-//    ищем по всем ящикам и подтверждаем только копию с этим to. Чужие копии в других ящиках не трогаем:
-//    те сессии письма не получали.
-// Поиск не удался - это как сбой ack: письмо могло остаться.
+// Подтвердить письмо, которое отдали на адрес id. Вызывать под `members`. to - получатели копий группы:
+// её собрали до передачи и после не пересчитываем, потому что перенос мог смешать её с чужими копиями.
+// - Ящик самого id: подтверждаем все копии, даже если нынешний id уже другой. Передавали на этот адрес,
+//   поэтому получатели копий, которые пришли сюда во время передачи, тоже handed.
+// - Все остальные ящики (нынешнего id и те, что нашёл поиск, например после настоящего resume):
+//   подтверждаем только копии группы. Для остальных получателей этой передачи не было.
+// По всем ящикам ищем, только если копии кого-то из группы нет в первых двух.
+// Возвращает: handed - получатели копий из ящика id; deleted - удалённые на самом деле копии ({box, to});
+// failures - сбои ack и неполный поиск ({box, error}): копия могла остаться.
+async function ackHandedOver(bus, { id, letter, to }) {
+  const deleted = [];
+  const failures = [];
+  const found = new Set();
+  const ackIn = async (box, match) => {
+    try {
+      const r = await ackCopies(bus, box, letter, match);
+      for (const recipient of r.to) found.add(recipient);
+      for (const recipient of r.deleted) deleted.push({ box, to: recipient });
+      if (r.error) failures.push({ box, error: r.error });
+      return r.to;
+    } catch (error) {
+      failures.push({ box, error });
+      return [];
+    }
+  };
+  const inGroup = (recipient) => to.includes(recipient);
+  const current = currentMember(bus, id)?.id ?? id;
+  const handed = await ackIn(id, () => true);
+  if (current !== id) await ackIn(current, inGroup);
+  const first = [id, current];
+  for (const recipient of to.filter((x) => !found.has(x))) {
+    const { boxes, unknown } = findLetter(bus, { id: letter.id, to: recipient }, first);
+    if (unknown) failures.push({ box: id, error: new Error('mailbox search incomplete') });
+    for (const box of boxes.filter((x) => !first.includes(x))) await ackIn(box, inGroup);
+  }
+  return { handed, deleted, failures };
+}
+
+// После успеха, под `members`. Получатели группы уже считаются handed, и сбой здесь этого не отменяет.
+// Сбой записи о передаче не отменяет ack. Возвращает, удалось ли подтвердить.
 async function confirm(bus, run, {
   member, letter, to, tracked,
 }) {
@@ -123,30 +159,10 @@ async function confirm(bus, run, {
   if (tracked) {
     try { markHanded(bus, member.id, letter.id); } catch (e) { fail('mark-failed', member.id, e); }
   }
-  let acked = true;
-  const ackFailed = (where, e) => { acked = false; fail('ack-failed', where, e); };
-  const ackIn = async (box, match) => {
-    try {
-      const found = await ackCopies(bus, box, letter, match);
-      if (found.error) ackFailed(box, found.error);
-      return found.to;
-    } catch (e) {
-      ackFailed(box, e);
-      return [];
-    }
-  };
-  const current = currentMember(bus, member.id)?.id ?? member.id;
-  const own = [...new Set([member.id, current])];
-  const moved = (id) => current === member.id || id !== current || to.includes(id);
-  const here = new Set();
-  for (const box of own) for (const id of await ackIn(box, moved)) here.add(id);
-  addDelivered(run, letter.id, here);
-  for (const id of to.filter((x) => !here.has(x))) {
-    const { boxes, unknown } = findLetter(bus, { id: letter.id, to: id }, own);
-    if (unknown) ackFailed(member.id, new Error('mailbox search incomplete'));
-    for (const box of boxes.filter((x) => !own.includes(x))) await ackIn(box, (x) => x === id);
-  }
-  return acked;
+  const { handed, failures } = await ackHandedOver(bus, { id: member.id, letter, to });
+  addDelivered(run, letter.id, handed);
+  for (const { box, error } of failures) fail('ack-failed', box, error);
+  return failures.length === 0;
 }
 
 // Письма для send - это пары id и to: у копий всех получателей один id.
@@ -183,7 +199,7 @@ async function drain(bus, run, held) {
     const next = await step(bus, run, held);
     if (!next.letter) return next;
     const { letter, member } = next;
-    run.tried.add(letter.id); // хватает id: конфликт сюда не попадает, а копии уходят одним вызовом
+    run.tried.add(triedKey(member, letter));
     const r = await callAdapter(bus, next);
     if (!r.ok) return failed(bus, member, letter, r.reason);
     run.handed.push(letter.id);
