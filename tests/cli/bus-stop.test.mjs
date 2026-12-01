@@ -15,7 +15,7 @@ import { put as putLetter, ack } from '../../cli/lib/bus/mailbox.mjs';
 import {
   register, servedBy, getMember, listMembers, resolveMember, removeMember, prune,
 } from '../../cli/lib/bus/members.mjs';
-import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
+import { withLock, tryLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
   fakeBus, fakeProc, gate, soon, until, journalLines, breakFile, isRoot, BREAKS, LIST_BREAKS, treeOf, lockWaiters, afterRead,
 } from './bus-fake.mjs';
@@ -423,6 +423,55 @@ for (const [wake, { tool, ok }] of Object.entries(KINDS)) {
   }
 }
 
+// Первому (B) письмо уже отдано и подтверждено. Ломаем в вызове второго (C); после него ещё приёмник D и N - none.
+// Во время этого вызова B и C получают ещё по письму: они ждут починки.
+for (const [what, stop, target] of each({ посторонняя: U, 'первого получателя': B, 'второго получателя': C })) {
+  for (const accepted of [true, false]) {
+    test(`нечитаемо во время вызова следующего получателя, первому уже отдано (${what}, второй ${accepted ? 'принял' : 'отказал'}): первый handed, после починки каждое ждавшее письмо уходит один раз`, async (t) => {
+      const w = await world(t);
+      const { bus, calls, add } = w;
+      await add(B, 20);
+      await add(C, 30);
+      await add(D, 40, { tool: 'wait' });
+      await add(N, 50, { tool: 'still' });
+      w.waiter(D, 77);
+      let acked;
+      const state = breakInCall(w, C, () => stop(bus), async () => {
+        acked = [calledWith(calls).length, ev(bus, 'ack').map((l) => l.to)];
+        await putLetter(bus, letter('letter-b', B));
+        await putLetter(bus, letter('letter-c', C));
+        return accepted ? undefined : { ok: false, reason: 'refused' };
+      });
+      let r;
+      try { r = await send(bus, { from: w.a, to: [B, C, D, N], body: 'x' }); } finally { state.restore(); }
+      assert.equal(state.broke, true);
+      assert.deepEqual(acked, [1, [B]]); // до поломки первое письмо отдано и подтверждено
+      assert.deepEqual(r, {
+        id: r.id,
+        results: [
+          ...handedAll(B), { to: C, ...(accepted ? { status: 'handed' } : STOPPED) }, { to: D, ...STOPPED }, { to: N, ...STOPPED },
+        ],
+      });
+      assert.equal(sendCode(r.results), 0);
+      assert.deepEqual(ev(bus, 'reject'), []);
+      assert.deepEqual(calledWith(calls), [[B, r.id], [C, r.id]]);
+      const rest = accepted ? ['letter-c'] : [r.id, 'letter-c'];
+      assert.deepEqual(boxes(bus), {
+        [B]: [['letter-b', B]], [C]: rest.map((id) => [id, C]).sort(), [D]: [[r.id, D]], [N]: [[r.id, N]],
+      });
+      // Запись C (или весь каталог) не открыть: принятое письмо подтверждено, но это сбой confirm.
+      const own = accepted && (target === C || what.includes('файл') || what.endsWith('права 0'));
+      assert.equal(ev(bus, 'ack-failed').length, own ? 1 : 0);
+      for (const id of [B, C, D, N, B, C, D, N]) await deliver(bus, { id });
+      assert.deepEqual(calledWith(calls).slice(2), [[B, 'letter-b'], ...rest.map((id) => [C, id])]);
+      assert.deepEqual(boxes(bus), { [D]: [[r.id, D]], [N]: [[r.id, N]] });
+      assert.deepEqual(ev(bus, 'ack').map((l) => [l.msgId, l.to]).sort(), [
+        [r.id, B], [r.id, C], ['letter-b', B], ['letter-c', C],
+      ].sort());
+    });
+  }
+}
+
 for (const [what, stop] of STOPS) {
   test(`нечитаемо во время своего вызова (${what}): принято - handed и второй раз не уходит, отказ адаптера - stored/members unreadable`, async (t) => {
     for (const accepted of [true, false]) {
@@ -506,29 +555,48 @@ for (const [what, stop] of STOPS) {
   }
 
   test(`доставка занята, и нечитаемо (${what}): причина members unreadable, а не delivery busy`, async (t) => {
-    const { bus, calls, add, a } = await world(t);
-    await add(B, 20);
     for (const broken of [true, false]) {
+      const {
+        bus, calls, add, a, adapter,
+      } = await world(t);
+      await add(B, 20);
+      // Ломаем внутри первого шага доставки, уже после его проверки: в очереди B сначала спрашивают wake,
+      // а процесс B - только в шаге, когда письмо найдено. Срок ожидания доставки от этого не зависит.
+      const { procOf } = bus;
+      let turn = false;
+      let restore = null;
+      Object.defineProperty(adapter, 'wake', { get() { turn = true; return 'push'; } });
+      bus.procOf = (pid) => {
+        if (turn && pid === 20) restore ??= broken ? stop(bus, U) : () => {};
+        return procOf(pid);
+      };
       const free = await hold(bus, 'deliver-fake-20-1020');
-      let restore = () => {};
       let r;
       try {
-        const sending = send(bus, { from: a, to: [B], body: 'x' }, { waitMs: 400 });
-        await until(() => lockWaiters(bus, 'deliver-fake-20-1020') === 1);
-        if (broken) restore = stop(bus, U);
-        r = await soon(sending);
+        r = await soon(send(bus, { from: a, to: [B], body: 'x' }, { waitMs: 150 }));
       } finally {
-        restore();
+        restore?.();
         await free();
       }
+      assert.equal(typeof restore, 'function');
       assert.deepEqual(r.results, [{ to: B, ...(broken ? STOPPED : { status: 'stored', reason: 'delivery busy' }) }]);
       assert.equal(calls.length, 0);
     }
   });
 }
 
-// Доставка остановилась из-за нечитаемой записи, а к расчёту статуса всё уже читается. Чинит первый же список
-// участников после поломки: проверка в доставке дочитает записи, и до статуса запись вернётся.
+// Починить между двумя проверками: первая уже прочитала список и отказала, вторая ещё не началась. Перед каждым
+// захватом members открывают файл блокировки, а проверка идёт только под ней. Поэтому первое открытие после
+// первого списка - между проверками, как бы ни шло время. lists - сколько раз список читали; undo - в finally.
+function repairBetweenChecks(bus, restore) {
+  const state = { lists: 0 };
+  const undoList = afterRead('readdirSync', join(bus.dir, 'members'), (n) => { state.lists = n; });
+  const undoOpen = afterRead('openSync', join(bus.dir, 'locks', 'members.lock'), () => { if (state.lists === 1) restore(); });
+  state.undo = () => { undoOpen(); undoList(); };
+  return state;
+}
+
+// Доставка остановилась из-за нечитаемой записи, а к расчёту статуса всё уже читается.
 for (const [what, change, expected] of [
   ['письмо на месте, процесс жив', () => {}, STOPPED],
   ['письмо на месте, процесс закрыт: причина прежняя', ({ procs }) => procs.delete(20), STOPPED],
@@ -546,25 +614,90 @@ for (const [what, change, expected] of [
       await add(B, 20);
       const free = await hold(bus, 'deliver-fake-20-1020');
       let restore;
-      let undo;
-      let lists = 0;
+      let repair;
       let r;
       try {
         const sending = send(bus, { from: w.a, to: [B], body: 'x' });
         await until(() => lockWaiters(bus, 'deliver-fake-20-1020') === 1);
         await change(w, boxes(bus)[B][0][0]);
         restore = breakRecord(bus, U, how);
-        undo = afterRead('readdirSync', join(bus.dir, 'members'), (n) => { lists = n; if (n === 1) setImmediate(restore); });
+        repair = repairBetweenChecks(bus, restore);
         await free();
         r = await soon(sending);
       } finally {
-        undo?.();
+        repair?.undo();
         restore?.();
         await free();
       }
       assert.deepEqual([r.results, calls.length], [[{ to: B, ...expected }], 0]);
-      assert.equal(lists, 2); // проверка в доставке и проверка для статуса
+      assert.equal(repair.lists, 2); // проверка в доставке и проверка для статуса
     }
+  });
+}
+
+// B, C - push, D - приёмник, N - none. Остановка B не должна решать за остальных: к их очереди всё снова читается.
+const AFTER_STOP = [{ to: B, ...STOPPED }, ...handedAll(C), { to: D, ...KINDS.waiter.ok }, { to: N, ...KINDS.none.ok }];
+async function mixedWorld(t) {
+  const w = await world(t);
+  await w.add(B, 20);
+  await w.add(C, 30);
+  await w.add(D, 40, { tool: 'wait' });
+  await w.add(N, 50, { tool: 'still' });
+  w.waiter(D, 77);
+  return w;
+}
+async function checkAfterStop({ bus, calls }, r) {
+  assert.deepEqual(r, { id: r.id, results: AFTER_STOP });
+  assert.deepEqual(calledWith(calls), [[C, r.id]]);
+  assert.deepEqual(boxes(bus), { [B]: [[r.id, B]], [D]: [[r.id, D]], [N]: [[r.id, N]] });
+  assert.deepEqual([await deliver(bus, { id: B }), await deliver(bus, { id: B })], [{ handed: [r.id] }, { handed: [] }]);
+  assert.deepEqual(calledWith(calls), [[C, r.id], [B, r.id]]);
+}
+
+for (const how of BREAKS) {
+  test(`доставку B остановила нечитаемая запись, дальше всё читается (${how}): остальных получателей шина обрабатывает как обычно`, async (t) => {
+    const w = await mixedWorld(t);
+    const { bus } = w;
+    const free = await hold(bus, 'deliver-fake-20-1020');
+    let restore;
+    let repair;
+    let r;
+    try {
+      const sending = send(bus, { from: w.a, to: [B, C, D, N], body: 'x' });
+      await until(() => lockWaiters(bus, 'deliver-fake-20-1020') === 1);
+      restore = breakRecord(bus, U, how);
+      repair = repairBetweenChecks(bus, restore);
+      await free();
+      r = await soon(sending);
+    } finally {
+      repair?.undo();
+      restore?.();
+      await free();
+    }
+    await checkAfterStop(w, r);
+  });
+
+  test(`первое чтение B в его очереди не удалось, к очереди C запись читается (${how}): остальных получателей шина обрабатывает как обычно`, async (t) => {
+    const w = await mixedWorld(t);
+    const { bus } = w;
+    addExpect(bus, 'old-letter', B, [A]);
+    let restore;
+    // Ломаем в конце записи писем (replied читает срок). Следующее чтение записи B - первое в его очереди: оно
+    // получает ошибку, и сразу после неё запись возвращается. Прочитайся она, B получил бы вызов раньше C.
+    const undoBreak = afterRead('readFileSync', join(bus.dir, 'expect', 'old-letter.json'), () => { restore ??= breakRecord(bus, B, how); });
+    const undoRead = afterRead('readFileSync', memberPath(bus, B), () => restore?.());
+    let r;
+    try {
+      r = await send(bus, {
+        from: w.a, to: [B, C, D, N], body: 'x', replyTo: 'old-letter',
+      });
+    } finally {
+      undoRead();
+      undoBreak();
+      restore?.();
+    }
+    assert.equal(typeof restore, 'function');
+    await checkAfterStop(w, r);
   });
 }
 
@@ -747,31 +880,27 @@ for (const [name, [start, stopped]] of Object.entries(ACTIONS)) {
   });
 }
 
-// Остановить send под members на блокировке expect и поставить в очередь за ним свой захват members.
-// Когда он её получит, send ждёт следующий захват. at(): в этот момент меняем состояние.
-async function betweenLocks(bus, start, { whileHeld = () => {}, at }) {
-  const freeExpect = await hold(bus, 'expect');
+// Поменять состояние между двумя захватами members внутри send. Встать в очередь за ним нельзя: кому из
+// ждущих flock отдаст блокировку, не определено, и новый запрос send может обогнать наш. Поэтому занимаем
+// members без очереди (tryLock) там, где send её не держит: это место показывает arm(take). take - истина,
+// если заняли; пока members у send, tryLock её не получит. Следующий запрос send ждёт только нас, других
+// ждущих нет. at() идёт, когда он уже ждёт: всё, что send делает перед захватом, сделано.
+async function inGap(bus, start, { arm, at }) {
+  let free = null;
+  arm(() => {
+    if (free) return false;
+    free = tryLock(bus, 'members');
+    return free !== null;
+  });
   let sending;
-  let mine;
   try {
     sending = start();
     sending.catch(() => {});
-    await until(() => lockWaiters(bus, 'expect') === 1);
-    mine = hold(bus, 'members');
-    mine.catch(() => {});
-    await until(() => lockWaiters(bus, 'members') === 1);
-    await whileHeld();
-    await freeExpect();
-    const freeMembers = await mine;
-    try {
-      await until(() => lockWaiters(bus, 'members') === 1);
-      await at();
-    } finally {
-      await freeMembers();
-    }
+    await until(() => free && lockWaiters(bus, 'members') === 1);
+    await at();
   } finally {
-    await freeExpect();
-    await Promise.allSettled([sending, mine]);
+    free?.();
+    await Promise.allSettled([sending]);
   }
   return soon(sending);
 }
@@ -780,20 +909,21 @@ test('send: решает состояние при захвате members пер
   for (const late of [true, false]) {
     const { bus, calls, add, a } = await world(t);
     await add(B, 20);
-    addExpired(bus); // уборка внутри send удаляет его и ждёт expect
-    let restore = () => {};
-    let before;
+    const { now } = bus;
+    const before = treeOf(bus);
+    // Уборка не прошла: send пишет об этом в журнал уже без members и только потом берёт её для записи писем.
+    let restore = breakRecord(bus, U);
     let r;
     try {
-      r = await betweenLocks(bus, () => send(bus, { from: a, to: [B], body: 'x' }), {
-        whileHeld: () => { if (!late) restore = breakRecord(bus, U); },
-        at: () => {
-          if (late) { before = treeOf(bus); restore = breakRecord(bus, U); } else restore();
-        },
+      r = await inGap(bus, () => send(bus, { from: a, to: [B], body: 'x' }), {
+        // Журнал спрашивает время. Внутри уборки время спрашивают тоже, но там members занята, и take не сработает.
+        arm: (take) => { bus.now = () => { if (take() && late) restore(); return now(); }; },
+        at: () => { if (late) restore = breakRecord(bus, U); else restore(); },
       });
     } finally {
       restore();
     }
+    assert.deepEqual(ev(bus, 'prune-failed').length, 1);
     assert.deepEqual(r.results, late ? [{ to: B, status: 'rejected', reason: UNREAD }] : handedAll(B), String(late));
     assert.equal(calls.length, late ? 0 : 1);
     if (late) assert.deepEqual(treeOf(bus), before);
@@ -811,31 +941,19 @@ test('статус после сохранения: решает состоян�
       const args = { from: w.a, to: [C], body: 'x' };
       let r;
       try {
-        if (wake === 'push') {
-          // Отказ адаптера, а members уже занята: следующий её захват - это расчёт статуса.
-          let free;
-          let sending;
-          try {
-            adapter.deliver = async () => {
-              free = await hold(bus, 'members');
-              if (!late) restore = breakRecord(bus, U);
-              return { ok: false, reason: 'refused' };
-            };
-            sending = send(bus, args);
-            await until(() => free && lockWaiters(bus, 'members') === 1);
-            if (late) restore = breakRecord(bus, U); else restore();
-          } finally {
-            await free?.();
-            await Promise.allSettled([sending]);
-          }
-          r = await soon(sending);
-        } else {
-          // replyWithin: сразу после записи писем send ждёт expect, всё ещё под members.
-          r = await betweenLocks(bus, () => send(bus, { ...args, replyWithin: 5 }), {
-            whileHeld: () => { if (!late) restore = breakRecord(bus, U); },
-            at: () => { if (late) restore = breakRecord(bus, U); else restore(); },
-          });
-        }
+        r = await inGap(bus, () => send(bus, args), {
+          // Письмо уже сохранено, а статус ещё не брал members. У push это отказ адаптера: во время вызова members
+          // свободна, и следующим её берёт расчёт статуса. У остальных - вопрос о wake в начале очереди.
+          arm: (take) => {
+            const hook = () => { if (take() && !late) restore = breakRecord(bus, U); };
+            if (wake === 'push') {
+              adapter.deliver = () => { hook(); return { ok: false, reason: 'refused' }; };
+            } else {
+              Object.defineProperty(bus.adapters[tool], 'wake', { get() { hook(); return wake; } });
+            }
+          },
+          at: () => { if (late) restore = breakRecord(bus, U); else restore(); },
+        });
       } finally {
         restore();
       }
