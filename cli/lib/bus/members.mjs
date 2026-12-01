@@ -138,9 +138,14 @@ export function resolveMember(bus, arg) {
     const r = choose(finals(bus, all.filter((m) => m.id.startsWith(arg))));
     if (r) return r;
   }
-  const named = finals(bus, all.filter((m) => visibleName(bus, m) === arg));
-  const live = named.filter((m) => isAlive(bus, m));
-  return choose(live.length ? live : named) ?? NOT_FOUND;
+  // Имя занимает только живой: сначала смотрим живых с таким видимым именем, без movedTo.
+  const named = all.filter((m) => visibleName(bus, m) === arg);
+  const live = choose(named.filter((m) => isAlive(bus, m)));
+  if (live) return live;
+  // Живых нет: закрытые с этим именем ведут к своим нынешним id; среди них живые важнее.
+  const ends = finals(bus, named);
+  const aliveEnds = ends.filter((m) => isAlive(bus, m));
+  return choose(aliveEnds.length ? aliveEnds : ends) ?? NOT_FOUND;
 }
 
 // Имя, свободное среди живых участников. Записи из `giving` (их процесс отдаёт адрес
@@ -180,17 +185,22 @@ function moveMail(bus, from, to) {
   try { rmdirSync(src); } catch { /* остались письма с занятыми именами */ }
 }
 
-// Запоздалый compact: id уже ушёл по movedTo к участнику, которого обслуживает этот же процесс.
+// Запоздалый compact: id уже ушёл по movedTo, а конец цепочки (запись без movedTo)
+// закреплён за процессом, приславшим событие: tool, pid, pidStarted и boot те же.
+// Жив ли процесс сейчас, не проверяем: он мог выйти, пока хук ждал блокировку.
+// Текущим считаем запись из servedBy: перенос мог оборваться после записи следующего id,
+// тогда она новее конца цепочки.
 function lateCompact(bus, tool, id, existing, proc) {
   if (!existing || existing.movedTo == null || !proc) return null;
   const end = chainEnd(bus, existing);
-  const served = servedBy(bus, tool, proc);
-  return end && served && served.id === end.id ? end : null;
+  if (!end || !sameServed(end, tool, proc)) return null;
+  return servedBy(bus, tool, proc);
 }
 
-function registerLocked(bus, { id, tool, name, cwd, proc: procArg, reason, at: atArg }) {
+function registerLocked(bus, {
+  id, tool, name, cwd, proc: procArg, reason, at,
+}) {
   const proc = procArg ?? null;
-  const at = atArg ?? bus.now();
   const existing = readMember(bus, id);
 
   const current = reason === 'compact' ? lateCompact(bus, tool, id, existing, proc) : null;
@@ -238,12 +248,16 @@ function registerLocked(bus, { id, tool, name, cwd, proc: procArg, reason, at: a
 
 export async function register(bus, args) {
   checkId(args.id);
-  return withLock(bus, 'members', () => registerLocked(bus, args));
+  // Время по умолчанию - момент вызова, а не выхода из очереди на блокировку.
+  const at = args.at ?? bus.now();
+  return withLock(bus, 'members', () => registerLocked(bus, { ...args, at }));
 }
 
+// Ящик первым, запись последней: при сбое или обрыве запись остаётся, и следующий проход
+// (или повтор removeMember) найдёт ящик. Наоборот ящик с письмами осиротел бы навсегда.
 function dropMember(bus, id) {
-  rmSync(memberFile(bus, id), { force: true });
   rmSync(mailDir(bus, id), { recursive: true, force: true });
+  rmSync(memberFile(bus, id), { force: true });
 }
 
 export async function removeMember(bus, id) {
@@ -264,17 +278,23 @@ function pruneLocked(bus) {
     return [m, Boolean(end) && isAlive(bus, end)];
   });
   for (const [m, alive] of verdict) {
-    if (alive) {
-      if ('deadSince' in m) {
-        const revived = { ...m, updatedAt: now };
-        delete revived.deadSince;
-        writeJson(memberFile(bus, m.id), revived);
+    // Сбой одного участника не должен останавливать проход: иначе застрявший ящик
+    // блокировал бы уборку остальных при каждом проходе.
+    try {
+      if (alive) {
+        if ('deadSince' in m) {
+          const revived = { ...m, updatedAt: now };
+          delete revived.deadSince;
+          writeJson(memberFile(bus, m.id), revived);
+        }
+      } else if (!Number.isFinite(m.deadSince)) {
+        writeJson(memberFile(bus, m.id), { ...m, deadSince: now, updatedAt: now });
+      } else if (now - m.deadSince > WEEK) {
+        dropMember(bus, m.id);
+        removed.push(m.id);
       }
-    } else if (!Number.isFinite(m.deadSince)) {
-      writeJson(memberFile(bus, m.id), { ...m, deadSince: now, updatedAt: now });
-    } else if (now - m.deadSince > WEEK) {
-      dropMember(bus, m.id);
-      removed.push(m.id);
+    } catch (e) {
+      journal(bus, { ev: 'prune-failed', error: String(e?.message ?? e) });
     }
   }
   return removed;
