@@ -19,7 +19,7 @@ import {
   writeJson, withLock, readChecked, journal, HELD,
 } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, closeFdUnder, soon,
+  fakeBus, fakeProc, closeFdUnder, soon, watchListing,
 } from './bus-fake.mjs';
 
 const LIB = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'lib', 'bus');
@@ -599,6 +599,75 @@ test('findLetter: файл или ящик пропал между списко�
     });
     assert.deepEqual(findLetter(bus, { id: lid(1), to: OLD }, []), NOWHERE);
     assert.equal(gone, true);
+  }
+});
+
+// findLetter, пока каталог ящика THIRD считает свои чтения: [ответ, число чтений]. close - второе не удаётся.
+function findWatched(bus, want, expected, options, close) {
+  const seen = watchListing(join(bus.dir, 'mail', THIRD), { close });
+  try { return [findLetter(bus, want, expected, options), seen.list]; } finally { seen.restore(); }
+}
+const DAMAGED = { damaged: true };
+const FOUND = { boxes: [THIRD], unknown: false };
+// Что лежит в ящике THIRD, если письма {lid(1), OLD} там нет.
+const NOT_HERE = {
+  'ящик пуст': (bus) => mkdirSync(boxPath(bus, THIRD), { recursive: true }),
+  'другое письмо': (bus) => writeLetter(bus, THIRD, 1, lid(2), { to: OLD }),
+  'копия другого получателя': (bus) => writeLetter(bus, THIRD, 1, lid(1), { to: NEW }),
+};
+
+test('findLetter с damaged: письмо нашлось - каталог второй раз не читается, и его ошибка находку не скрывает', (t) => {
+  const want = { id: lid(1), to: OLD };
+  for (const expected of [[THIRD], [OLD, THIRD], [OLD]]) { // ожидаемый ящик и общий обход
+    for (const other of [false, true]) {
+      for (const close of [true, false]) {
+        const { bus } = setup(t);
+        writeLetter(bus, THIRD, 2, lid(1), { to: OLD });
+        if (other) writeLetter(bus, THIRD, 1, lid(1), { to: NEW });
+        assert.deepEqual(findWatched(bus, want, expected, DAMAGED, close), [FOUND, 1], `${expected} ${other} ${close}`);
+        assert.deepEqual(journalLines(bus), []);
+      }
+    }
+  }
+});
+
+for (const [what, make] of Object.entries(NOT_HERE)) {
+  test(`findLetter с damaged: письма нет (${what}), второе чтение каталога не удалось - поиск неполный`, (t) => {
+    for (const expected of [[THIRD], [OLD]]) {
+      const { bus } = setup(t);
+      make(bus);
+      const want = { id: lid(1), to: OLD };
+      assert.deepEqual(findWatched(bus, want, expected, DAMAGED, false), [NOWHERE, 2]);
+      writeRaw(bus, THIRD, `5-${lid(1)}.json.bad`, '{');
+      assert.deepEqual(findWatched(bus, want, expected, DAMAGED, false), [INCOMPLETE, 2], '.bad при ненайденном письме');
+      unlinkSync(boxPath(bus, THIRD, `5-${lid(1)}.json.bad`));
+      if (process.getuid?.() !== 0) assert.deepEqual(findWatched(bus, want, expected, DAMAGED, true), [INCOMPLETE, 2]);
+    }
+  });
+}
+
+test('findLetter: .bad рядом с найденной копией ничего не меняет, нечитаемая копия рядом - по-прежнему unknown', (t) => {
+  const { bus } = setup(t);
+  const want = { id: lid(1), to: OLD };
+  writeLetter(bus, THIRD, 2, lid(1), { to: OLD });
+  writeRaw(bus, THIRD, `5-${lid(1)}.json.bad`, '{');
+  for (const expected of [[THIRD], [OLD]]) {
+    for (const options of [undefined, DAMAGED]) assert.deepEqual(findWatched(bus, want, expected, options, true), [FOUND, 1]);
+  }
+  mkdirSync(boxPath(bus, THIRD, `3-${lid(1)}.json`)); // каталог вместо файла: EISDIR
+  for (const options of [undefined, DAMAGED]) {
+    assert.deepEqual(findWatched(bus, want, [THIRD], options, true), [{ boxes: [THIRD], unknown: true }, 1]);
+  }
+});
+
+test('findLetter без damaged (так ищет confirm): каталог читается один раз, .bad не считается', (t) => {
+  for (const make of [...Object.values(NOT_HERE), null]) {
+    const { bus } = setup(t);
+    if (make) make(bus); else writeLetter(bus, THIRD, 1, lid(1), { to: OLD });
+    writeRaw(bus, THIRD, `5-${lid(1)}.json.bad`, '{');
+    for (const expected of [[THIRD], [OLD]]) {
+      assert.deepEqual(findWatched(bus, { id: lid(1), to: OLD }, expected, undefined, true), [make ? NOWHERE : FOUND, 1]);
+    }
   }
 });
 

@@ -18,7 +18,7 @@ import {
 import { register, removeMember, getMember } from '../../cli/lib/bus/members.mjs';
 import { withLock, tryLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, closeFdUnder, breakFile, isRoot, BREAKS,
+  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, closeFdUnder, breakFile, isRoot, BREAKS, watchListing,
 } from './bus-fake.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2768,4 +2768,75 @@ test('обычный файл в mail/ не мешает confirm: clear и resum
   assert.deepEqual(acks(bus), [['letter-1', NEW], ['letter-2', B]]);
   assert.deepEqual(ev(bus, 'ack-failed'), []);
   assert.equal(readFileSync(boxPath(bus, Q), 'utf8'), 'не ящик');
+});
+
+// --- Второе чтение каталога при расчёте статуса ---
+
+// Отправка B, пока её держит доставка; change готовит ящик box, и затем за его чтениями следит watchListing.
+// Сам ящик читает только поиск для статуса: доставка B смотрит в ящик B.
+async function sendWatched(w, box, close, change, sendTo = (fn) => sendWhile(w.bus, { from: w.a, to: [B], body: 'x' }, fn)) {
+  let seen;
+  try {
+    const r = await sendTo(async (id, world = w) => {
+      await change(world, id);
+      mkdirSync(boxPath(world.bus, box), { recursive: true });
+      seen = watchListing(boxPath(world.bus, box), { close });
+    });
+    return { r, reads: seen.list };
+  } finally {
+    seen?.restore();
+  }
+}
+
+for (const [what, change, reason] of [
+  ['у NEW нет процесса, B жив', () => {}, 'process gone'],
+  ['у NEW живой процесс, B удалён', async ({ bus, join: add }) => {
+    await add(NEW, 40, { reason: 'resume' });
+    await removeMember(bus, B);
+  }, 'not delivered'],
+]) {
+  test(`письмо нашлось в ящике NEW (${what}): причина ${reason}, даже если второе чтение каталога не удалось бы`, async (t) => {
+    if (!notRoot(t)) return;
+    for (const close of [true, false]) {
+      const w = await setup(t);
+      await w.join(B, 20);
+      const { r, reads } = await sendWatched(w, NEW, close, async (x) => { await clearAndBack(x.join); await change(x); });
+      assert.deepEqual(r.results, [{ to: B, status: 'stored', reason }], String(close));
+      assert.equal(reads, 1);
+      assert.deepEqual([w.calls.length, sendCode(r.results), lateRejects(w.bus)], [0, 0, []]);
+      assert.deepEqual(allBoxes(w.bus), { [NEW]: [[r.id, B]] });
+    }
+  });
+}
+
+for (const [what, change, whole, incomplete] of [
+  ['письмо отдал другой процесс', ({ bus }, id) => ack(bus, B, [id]), { status: 'handed' }, NOT_DELIVERED],
+  ['получателя удалили', ({ bus }) => removeMember(bus, B),
+    { status: 'rejected', reason: 'not found' }, { status: 'stored', reason: 'process gone' }],
+  ['получатель удалён и вступил заново', ({ again }) => again(B, 20), { status: 'rejected', reason: 'not found' }, NOT_DELIVERED],
+]) {
+  test(`письма нигде нет (${what}), второе чтение каталога не удалось: stored, а не ${whole.status}`, async (t) => {
+    if (!notRoot(t)) return;
+    for (const close of [false, true]) {
+      const w = await rejoinWorld(t);
+      const { r, reads } = await sendWatched(w, Q, close, change);
+      assert.deepEqual(r.results, [{ to: B, ...(close ? incomplete : whole) }], String(close));
+      assert.equal(reads, 2);
+      assert.deepEqual([w.calls.length, allBoxes(w.bus)], [0, {}]);
+      assert.equal(lateRejects(w.bus).length, !close && whole.status === 'rejected' ? 1 : 0);
+    }
+  });
+}
+
+test('получатель с приёмником удалён и вступил заново, письма нет, второе чтение не удалось: pending, а не rejected; у B свой результат', async (t) => {
+  if (!notRoot(t)) return;
+  for (const close of [false, true]) {
+    const { r: x, reads } = await sendWatched(null, Q, close, async ({ again, waiter }) => {
+      await again(C, 31, { tool: 'wait' });
+      waiter(C, 78);
+    }, (fn) => sendToWaiter(t, (world, id) => fn(id, world))); // sendToWaiter сам проверяет, что B handed
+    assert.deepEqual(x.c, close ? { to: C, status: 'pending' } : notFound(C), String(close));
+    assert.equal(reads, 2);
+    assert.equal(lateRejects(x.bus).length, close ? 0 : 1);
+  }
 });

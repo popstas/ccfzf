@@ -108,6 +108,30 @@ export const isRoot = () => process.getuid?.() === 0;
 // Способы, которые работают у этого пользователя.
 export const BREAKS = isRoot() ? ['dir'] : ['dir', 'mode'];
 
+// Считать чтения каталога dir (list - сколько было) и после первого отнять право его перечислять: 0300,
+// файлы в нём по-прежнему открываются. Второе чтение получает настоящий EACCES (у root - нет).
+// readdirSync подменён только ради момента: сам список читает настоящий. close: false - только считать.
+// restore() возвращает и подмену, и права; вызывать в finally и до своих чтений этого каталога.
+export function watchListing(dir, { close = true } = {}) {
+  ownDir(dir);
+  const orig = fs.readdirSync;
+  const seen = { list: 0 };
+  fs.readdirSync = (path, ...rest) => {
+    if (path !== dir) return orig(path, ...rest);
+    seen.list += 1;
+    const names = orig(path, ...rest);
+    if (close && seen.list === 1) chmodSync(dir, 0o300);
+    return names;
+  };
+  syncBuiltinESMExports();
+  seen.restore = () => {
+    fs.readdirSync = orig;
+    syncBuiltinESMExports();
+    chmodSync(dir, 0o700);
+  };
+  return seen;
+}
+
 // Дочерние node. Каждый со сроком; в конце (и при сбое проверки) они убиваются по точному pid,
 // и мы ждём их закрытия, чтобы каталог не удалился под живым процессом.
 export async function withKids(fn) {

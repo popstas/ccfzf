@@ -205,13 +205,15 @@ function copiesOf(bus, box, id) {
 // damaged - испорченный файл с этим id тоже unknown: чья это была копия, уже не узнать. Список имён
 // для него берём заново и после чтения копий: читатель без members мог переименовать письмо в `.bad`
 // между первым списком и чтением, и тогда его нет ни среди копий, ни в первом списке под новым именем.
+// Копия нашлась - второй список не нужен: его ошибка скрыла бы находку. Не нашлась, а он не читается - unknown.
 function copyIn(bus, box, { id, to }, damaged) {
   try {
     const copies = copiesOf(bus, box, id);
+    const here = copies.some(({ r }) => r.ok && r.value.to === to);
     return {
-      here: copies.some(({ r }) => r.ok && r.value.to === to),
+      here,
       unknown: copies.some(({ r }) => !r.ok)
-        || (damaged && listDir(bus, mailDir(bus, box), { strict: true }).some((name) => damagedId(name) === id)),
+        || (!here && damaged && listDir(bus, mailDir(bus, box), { strict: true }).some((name) => damagedId(name) === id)),
     };
   } catch {
     return { here: false, unknown: true };
