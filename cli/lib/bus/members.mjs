@@ -1,14 +1,14 @@
 // Участники шины: запись о сессии, процесс, который её обслуживает, и переезд на новый id.
 // Все изменения идут под блокировкой `members`. Блокировка не реентерантная, поэтому
 // публичные функции только берут её, а работают внутренние (без блокировки).
-import {
-  readdirSync, renameSync, rmSync, rmdirSync, existsSync, linkSync, unlinkSync,
-} from 'node:fs';
-import { join, dirname } from 'node:path';
+import { readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { sameProcess } from './proc.mjs';
 import {
-  readJson, checkId, ensureDir, writeJson, journal, withLock,
+  readJson, checkId, writeJson, journal, withLock, memberFile, mailDir,
 } from './store.mjs';
+import { moveBox } from './mailbox.mjs';
+import { moveExpect, removeOwned } from './expect.mjs';
 
 const WEEK = 7 * 24 * 3600 * 1000;
 const NAME_MAX = 80;
@@ -19,10 +19,6 @@ const MOVING = new Set(['clear', 'compact']);
 // Управляющие символы: C0, DEL, C1 и разделители строк/абзацев Unicode.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 const NOT_FOUND = { error: 'not found' };
-
-// id попадает в путь, поэтому каждый проходит checkId (в том числе movedTo из записей).
-const memberFile = (bus, id) => join(bus.dir, 'members', `${checkId(id)}.json`);
-const mailDir = (bus, id) => join(bus.dir, 'mail', checkId(id));
 
 // Запись читаем только если она целая и лежит под своим именем: чужой или битый файл
 // не должен ломать остальных участников.
@@ -162,29 +158,6 @@ function freeName(bus, base, id, giving) {
   }
 }
 
-// Ящик старого id переходит к новому. Пока без блокировок ящиков и ожиданий: их добавит moveBox.
-// Нового ящика нет - переименовываем каталог. Есть - письма переносятся по одному
-// и ничего не перезаписывается (письмо с занятым именем остаётся на месте).
-function moveMail(bus, from, to) {
-  const src = mailDir(bus, from);
-  const dst = mailDir(bus, to);
-  if (!existsSync(src)) return;
-  if (!existsSync(dst)) {
-    ensureDir(dirname(dst));
-    renameSync(src, dst);
-    return;
-  }
-  for (const f of readdirSync(src)) {
-    try {
-      linkSync(join(src, f), join(dst, f)); // EEXIST, если имя занято: rename затёр бы чужое письмо
-      unlinkSync(join(src, f));
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-    }
-  }
-  try { rmdirSync(src); } catch { /* остались письма с занятыми именами */ }
-}
-
 // Запоздалый compact: id уже ушёл по movedTo, а конец цепочки (запись без movedTo)
 // закреплён за процессом, приславшим событие: tool, pid, pidStarted и boot те же.
 // Жив ли процесс сейчас, не проверяем: он мог выйти, пока хук ждал блокировку.
@@ -197,7 +170,7 @@ function lateCompact(bus, tool, id, existing, proc) {
   return servedBy(bus, tool, proc);
 }
 
-function registerLocked(bus, {
+async function registerLocked(bus, {
   id, tool, name, cwd, proc: procArg, reason, at,
 }) {
   const proc = procArg ?? null;
@@ -230,19 +203,24 @@ function registerLocked(bus, {
   delete member.movedTo;
   delete member.deadSince;
 
-  // Порядок важен: запись нового id, затем ящик, затем movedTo в старой. Так повтор после
-  // сбоя посередине (обе записи за процессом, ящик не перенесён) заканчивает перенос.
+  // Порядок важен: запись нового id, затем ящик и ожидания, затем movedTo в старой. И ящик,
+  // и ожидания переносятся повторяемо, так что повтор после сбоя посередине (обе записи за
+  // процессом, перенос не закончен) его заканчивает. Блокировки box-* и expect берём под members,
+  // как велит порядок захвата.
   writeJson(memberFile(bus, id), member);
   for (const old of giving) {
     const move = MOVING.has(reason) && old.movedTo == null;
-    if (move) moveMail(bus, old.id, id);
+    if (move) {
+      await moveBox(bus, old.id, id);
+      await moveExpect(bus, old.id, id);
+    }
     writeJson(memberFile(bus, old.id), {
       ...old, ...(move ? { movedTo: id } : {}), pid: null, updatedAt: bus.now(),
     });
   }
   // Уборка строго после записи: вернувшийся участник уже без deadSince и не попадёт под неё.
   // Сбой уборки не отменяет регистрацию.
-  try { pruneLocked(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: String(e?.message ?? e) }); }
+  try { await pruneLocked(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: String(e?.message ?? e) }); }
   return { member, notified: [], ignored: false };
 }
 
@@ -253,11 +231,16 @@ export async function register(bus, args) {
   return withLock(bus, 'members', () => registerLocked(bus, { ...args, at }));
 }
 
-// Ящик первым, запись последней: при сбое или обрыве запись остаётся, и следующий проход
-// (или повтор removeMember) найдёт ящик. Наоборот ящик с письмами осиротел бы навсегда.
-function dropMember(bus, id) {
-  rmSync(mailDir(bus, id), { recursive: true, force: true });
-  rmSync(memberFile(bus, id), { force: true });
+// Сначала ожидания участника, затем ящик, запись последней: при сбое запись остаётся, и следующий
+// проход (или повтор removeMember) найдёт остальное. Наоборот ящик с письмами осиротел бы навсегда.
+// Ящик и запись удаляются под box-<id>: параллельный put проверяет запись под той же блокировкой
+// и не оставит ящик без записи.
+async function dropMember(bus, id) {
+  await removeOwned(bus, id);
+  await withLock(bus, `box-${checkId(id)}`, () => {
+    rmSync(mailDir(bus, id), { recursive: true, force: true });
+    rmSync(memberFile(bus, id), { force: true });
+  });
 }
 
 export async function removeMember(bus, id) {
@@ -268,7 +251,7 @@ export async function removeMember(bus, id) {
 // Запись жива, пока жив её процесс. Старый id (с movedTo) жив, пока жив конец цепочки:
 // иначе его забыли бы через 7 дней при работающем процессе, и запоздалый compact
 // выглядел бы как compact с неизвестным id и перенёс ящик обратно.
-function pruneLocked(bus) {
+async function pruneLocked(bus) {
   const now = bus.now();
   const removed = [];
   const records = listMembers(bus);
@@ -290,7 +273,7 @@ function pruneLocked(bus) {
       } else if (!Number.isFinite(m.deadSince)) {
         writeJson(memberFile(bus, m.id), { ...m, deadSince: now, updatedAt: now });
       } else if (now - m.deadSince > WEEK) {
-        dropMember(bus, m.id);
+        await dropMember(bus, m.id);
         removed.push(m.id);
       }
     } catch (e) {

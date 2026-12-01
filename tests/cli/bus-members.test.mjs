@@ -77,9 +77,9 @@ test('перенос в уже существующий ящик ничего н
   await reg(bus, { id: NEW, proc, reason: 'clear' });
   assert.equal(readFileSync(mailPath(bus, NEW, '1-a.json'), 'utf8'), 'новое a');
   assert.equal(readFileSync(mailPath(bus, NEW, '2-b.json'), 'utf8'), 'старое b');
-  // Письмо с занятым именем осталось на месте, а не пропало.
-  assert.equal(readFileSync(mailPath(bus, OLD, '1-a.json'), 'utf8'), 'старое a');
-  assert.equal(existsSync(mailPath(bus, OLD, '2-b.json')), false);
+  // Файл с занятым именем не пропал и не затёр чужой: он лёг под свободным именем, а старый ящик убран.
+  assert.equal(readFileSync(mailPath(bus, NEW, '1-a.json.1'), 'utf8'), 'старое a');
+  assert.equal(existsSync(mailPath(bus, OLD)), false);
 });
 
 test('resume другого разговора и unknown: ничего не переходит, у старого pid === null', async (t) => {

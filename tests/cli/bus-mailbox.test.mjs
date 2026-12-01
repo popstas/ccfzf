@@ -1,0 +1,926 @@
+// Ящики и сроки ответа: лимиты, порядок, перенос, ожидания.
+// Тесты работают только во временных каталогах; дочерние процессы убиваются по точному pid.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import {
+  existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, chmodSync, linkSync, statSync, lstatSync,
+} from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  LIMITS, put, peek, ack, take, moveBox,
+} from '../../cli/lib/bus/mailbox.mjs';
+import {
+  expectReply, replied, dueExpects, dropExpects, moveExpect, removeOwned,
+} from '../../cli/lib/bus/expect.mjs';
+import { register, removeMember, prune } from '../../cli/lib/bus/members.mjs';
+import { writeJson, withLock } from '../../cli/lib/bus/store.mjs';
+import { fakeBus, fakeProc } from './bus-fake.mjs';
+
+const LIB = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'lib', 'bus');
+const MAILBOX = JSON.stringify(join(LIB, 'mailbox.mjs'));
+const STORE = JSON.stringify(join(LIB, 'store.mjs'));
+const T0 = 1_700_000_000_000;
+const DAY = 24 * 3600 * 1000;
+const OLD = 'aaaaaa01-0000';
+const NEW = 'bbbbbb02-0000';
+const THIRD = 'cccccc03-0000';
+const SENDER = { id: 'dddddd04-0000', tool: 'fake', name: 'sender' };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Шина с одним живым процессом pid 10 (его обслуживает «сессия» fake).
+function setup(t) {
+  const f = fakeBus();
+  t.after(f.cleanup);
+  const proc = fakeProc(10);
+  f.procs.set(10, proc);
+  return { ...f, proc };
+}
+
+const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
+const boxPath = (bus, id, f = '') => join(bus.dir, 'mail', id, f);
+const expectPath = (bus, msgId) => join(bus.dir, 'expect', `${msgId}.json`);
+const readExp = (bus, msgId) => JSON.parse(readFileSync(expectPath(bus, msgId), 'utf8'));
+const files = (bus, id) => { try { return readdirSync(boxPath(bus, id)).sort(); } catch { return []; } };
+const journalLines = (bus) => {
+  try { return readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
+};
+const rec = (id, over = {}) => ({
+  id, tool: 'fake', name: id, cwd: '/w', pid: null, pidStarted: null, boot: null, joinedAt: T0, updatedAt: T0, registeredAt: T0, ...over,
+});
+const addMember = (bus, id, over) => writeJson(memberPath(bus, id), rec(id, over));
+const reg = (bus, o) => register(bus, { tool: 'fake', cwd: '/w', reason: 'startup', ...o });
+const lid = (n) => `letter-${String(n).padStart(4, '0')}`;
+const letter = (id, to, over = {}) => ({
+  id, from: SENDER, to, ts: 0, body: 'текст', ...over,
+});
+// Файл письма прямо на диске: для состояний, которые put сам не создаёт.
+const writeLetter = (bus, box, ts, id, over = {}) => {
+  writeJson(boxPath(bus, box, `${ts}-${id}.json`), { ...letter(id, box, over), ts });
+};
+const writeRaw = (bus, box, name, text) => {
+  mkdirSync(boxPath(bus, box), { recursive: true });
+  writeFileSync(boxPath(bus, box, name), text);
+};
+const notRoot = (t) => {
+  if (process.getuid?.() !== 0) return true;
+  t.skip('root обходит права файлов');
+  return false;
+};
+const inode = (p) => { const s = lstatSync(p); return `${s.dev}:${s.ino}`; };
+
+// Дочерний node с ожиданием результата. Убивается по точному pid и при зависании,
+// и при сбое проверки (see withKids).
+function child(code, { stdin = false } = {}) {
+  const p = spawn(process.execPath, ['--input-type=module', '-e', code], {
+    stdio: [stdin ? 'pipe' : 'ignore', 'pipe', 'inherit'],
+  });
+  let out = '';
+  let lines = 0;
+  const waiters = [];
+  p.stdout.on('data', (d) => {
+    out += d;
+    lines = out.split('\n').length - 1;
+    for (const w of waiters.splice(0)) w();
+  });
+  const timer = setTimeout(() => p.kill('SIGKILL'), 30000);
+  const done = new Promise((resolve) => {
+    p.on('close', (status, signal) => { clearTimeout(timer); resolve({ status, signal, out }); });
+  });
+  // Ждём, пока ребёнок напечатает n строк.
+  const line = async (n = 1) => {
+    while (lines < n) {
+      await Promise.race([new Promise((r) => { waiters.push(r); }), done.then(() => {})]);
+      if (p.exitCode !== null && lines < n) throw new Error(`ребёнок вышел раньше строки ${n}: ${out}`);
+    }
+  };
+  return { p, done, line };
+}
+
+async function withKids(fn) {
+  const list = [];
+  try {
+    return await fn((code, o) => { const k = child(code, o); list.push(k.p); return k; });
+  } finally {
+    for (const p of list) p.kill('SIGKILL');
+  }
+}
+
+// Ребёнок держит блокировку и печатает «locked».
+async function holdLock(kids, dir, name) {
+  const k = kids(`
+    import { withLock } from ${STORE};
+    await withLock({ dir: ${JSON.stringify(dir)}, now: Date.now }, ${JSON.stringify(name)}, async () => {
+      console.log('locked');
+      await new Promise((r) => setTimeout(r, 60000));
+    });`);
+  await k.line(1);
+  return k;
+}
+
+// Не завершилась ли за ms (promise остаётся ждать).
+const pendingFor = async (promise, ms) => {
+  const SENT = Symbol('pending');
+  return (await Promise.race([promise.then(() => 'done', () => 'done'), sleep(ms).then(() => SENT)])) === SENT;
+};
+
+// ---------- лимиты и порядок ----------
+
+test('лимит считается в байтах: 16 писем по 65536 байт помещаются ровно, +1 - mailbox full', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  assert.deepEqual(LIMITS, {
+    body: 65536, count: 256, bytes: 1048576, batch: 32,
+  });
+  for (let i = 0; i < 16; i += 1) {
+    // Половина писем - двухбайтовые символы: 32768 знаков дают те же 65536 байт.
+    const body = i % 2 ? 'я'.repeat(32768) : 'x'.repeat(65536);
+    assert.deepEqual(await put(bus, letter(lid(i), OLD, { body })), { ok: true });
+  }
+  assert.equal(files(bus, OLD).length, 16);
+  assert.deepEqual(await put(bus, letter(lid(99), OLD, { body: 'x' })), { ok: false, reason: 'mailbox full' });
+  assert.deepEqual(await put(bus, letter(lid(98), OLD, { body: '', notice: true, from: null })), { ok: true });
+  assert.equal(files(bus, OLD).length, 17);
+  // На одну букву меньше предела: хватает ещё одного письма, а на 2 байта уже нет.
+  const { bus: b2 } = setup(t);
+  addMember(b2, OLD);
+  for (let i = 0; i < 15; i += 1) await put(b2, letter(lid(i), OLD, { body: 'x'.repeat(65536) }));
+  assert.deepEqual(await put(b2, letter(lid(50), OLD, { body: 'x'.repeat(65535) })), { ok: true });
+  assert.deepEqual(await put(b2, letter(lid(51), OLD, { body: 'xx' })), { ok: false, reason: 'mailbox full' });
+  assert.deepEqual(await put(b2, letter(lid(52), OLD, { body: 'x' })), { ok: true });
+  assert.equal(files(b2, OLD).length, 17);
+});
+
+test('лимит по числу: 256 писем, 257-е и уведомление - mailbox full, файла не появляется', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  for (let i = 0; i < 256; i += 1) assert.deepEqual(await put(bus, letter(lid(i), OLD)), { ok: true });
+  assert.equal(files(bus, OLD).length, 256);
+  assert.deepEqual(await put(bus, letter(lid(300), OLD)), { ok: false, reason: 'mailbox full' });
+  assert.deepEqual(await put(bus, letter(lid(301), OLD, { from: null, notice: true })), { ok: false, reason: 'mailbox full' });
+  assert.equal(files(bus, OLD).length, 256);
+  // Переполненный ящик отказывает только своему получателю.
+  addMember(bus, NEW);
+  assert.deepEqual(await put(bus, letter(lid(300), NEW)), { ok: true });
+});
+
+test('8 процессов по 40 писем: ровно 256 сохранено, 64 отказа, id без повторов', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  const results = await withKids(async (kids) => {
+    const run = (k) => kids(`
+      import { put } from ${MAILBOX};
+      const bus = { dir: ${JSON.stringify(bus.dir)}, now: Date.now };
+      const out = [];
+      for (let i = 0; i < 40; i++) {
+        const id = 'letter-${k}-' + String(i).padStart(3, '0');
+        const r = await put(bus, { id, from: null, notice: true, to: ${JSON.stringify(OLD)}, ts: 0, body: 'x' });
+        out.push([id, r.ok, r.reason ?? null]);
+      }
+      console.log(JSON.stringify(out));`).done;
+    return Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map(run));
+  });
+  const all = results.flatMap((r) => { assert.equal(r.status, 0); return JSON.parse(r.out); });
+  assert.equal(all.length, 320);
+  const saved = all.filter(([, ok]) => ok);
+  const refused = all.filter(([, ok]) => !ok);
+  assert.equal(saved.length, 256);
+  assert.equal(refused.length, 64);
+  assert.ok(refused.every(([, , why]) => why === 'mailbox full'));
+  const names = files(bus, OLD);
+  assert.equal(names.length, 256);
+  const ids = names.map((n) => n.replace(/^\d+-/, '').replace(/\.json$/, ''));
+  assert.equal(new Set(ids).size, 256);
+  assert.deepEqual([...ids].sort(), saved.map(([id]) => id).sort());
+  // ts строго растут: общий порядок однозначен, а имена не расходятся с содержимым
+  const stamps = names.map((n) => Number(n.split('-')[0]));
+  assert.equal(new Set(stamps).size, 256);
+  for (const n of names) assert.equal(JSON.parse(readFileSync(boxPath(bus, OLD, n), 'utf8')).ts, Number(n.split('-')[0]));
+  assert.deepEqual(readdirSync(join(bus.dir, 'mail', OLD)).filter((n) => !n.endsWith('.json')), []);
+});
+
+test('порядок: одно время и часы назад - ts растёт, имя файла и поле ts совпадают, письмо вызывающего не меняется', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  bus.now = () => T0;
+  const mine = Object.freeze(letter(lid(1), OLD, { ts: 5 }));
+  const copy = JSON.parse(JSON.stringify(mine));
+  await put(bus, mine);
+  assert.deepEqual(JSON.parse(JSON.stringify(mine)), copy);
+  await put(bus, letter(lid(2), OLD));
+  await put(bus, letter(lid(3), OLD));
+  assert.deepEqual(files(bus, OLD), [`${T0}-${lid(1)}.json`, `${T0 + 1}-${lid(2)}.json`, `${T0 + 2}-${lid(3)}.json`]);
+  bus.now = () => T0 - 60_000; // часы ушли назад
+  await put(bus, letter(lid(4), OLD, { ts: 1 }));
+  bus.now = () => T0 + 10_000; // и вперёд
+  await put(bus, letter(lid(5), OLD));
+  assert.deepEqual(files(bus, OLD).map((n) => Number(n.split('-')[0])), [T0, T0 + 1, T0 + 2, T0 + 3, T0 + 10_000]);
+  for (const n of files(bus, OLD)) assert.equal(JSON.parse(readFileSync(boxPath(bus, OLD, n), 'utf8')).ts, Number(n.split('-')[0]));
+  assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [1, 2, 3, 4, 5].map(lid));
+});
+
+test('порядок чтения: по числу ts, а не по строке, при равном ts - по id', (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 10, lid(3));
+  writeLetter(bus, OLD, 9, lid(2));
+  writeLetter(bus, OLD, 100, lid(5));
+  writeLetter(bus, OLD, 100, lid(4));
+  assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(2), lid(3), lid(4), lid(5)]);
+});
+
+test('put: повтор с тем же id не создаёт второй файл, даже с другим ts и в полном ящике', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  bus.now = () => T0;
+  await put(bus, letter(lid(1), OLD, { body: 'первое' }));
+  bus.now = () => T0 + 5000;
+  assert.deepEqual(await put(bus, letter(lid(1), OLD, { body: 'второе' })), { ok: true });
+  assert.deepEqual(files(bus, OLD), [`${T0}-${lid(1)}.json`]);
+  assert.equal(peek(bus, OLD).letters[0].body, 'первое');
+  // Ящик полон, письмо уже лежит: итог ok, а не mailbox full.
+  const { bus: b2 } = setup(t);
+  addMember(b2, OLD);
+  for (let i = 0; i < 256; i += 1) await put(b2, letter(lid(i), OLD));
+  assert.deepEqual(await put(b2, letter(lid(7), OLD)), { ok: true });
+  assert.equal(files(b2, OLD).length, 256);
+});
+
+test('put: у получателя нет записи - not found, каталог ящика не появляется', async (t) => {
+  const { bus } = setup(t);
+  assert.deepEqual(await put(bus, letter(lid(1), OLD)), { ok: false, reason: 'not found' });
+  assert.equal(existsSync(join(bus.dir, 'mail')), false);
+  addMember(bus, OLD);
+  assert.deepEqual(await put(bus, letter(lid(1), OLD, { from: null, notice: true })), { ok: true });
+  await removeMember(bus, OLD);
+  assert.deepEqual(await put(bus, letter(lid(2), OLD)), { ok: false, reason: 'not found' });
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  await assert.rejects(put(bus, letter(lid(3), '../x')), /bad id/);
+  await assert.rejects(put(bus, letter('../y', OLD)), /bad id/);
+});
+
+test('peek можно повторять, take забирает 32 и сообщает remaining', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  for (let i = 0; i < 40; i += 1) await put(bus, letter(lid(i), OLD));
+  const a = peek(bus, OLD);
+  const b = peek(bus, OLD);
+  assert.deepEqual(a, b);
+  assert.equal(a.letters.length, 32);
+  assert.equal(a.remaining, 8);
+  assert.deepEqual(a.letters.map((l) => l.id), Array.from({ length: 32 }, (_, i) => lid(i)));
+  assert.equal(peek(bus, OLD, 100).letters.length, 32);
+  assert.deepEqual(peek(bus, OLD, 5).remaining, 35);
+  assert.equal(files(bus, OLD).length, 40);
+
+  const first = await take(bus, OLD);
+  assert.equal(first.letters.length, 32);
+  assert.equal(first.remaining, 8);
+  assert.deepEqual(first.letters.map((l) => l.id), a.letters.map((l) => l.id));
+  assert.equal(files(bus, OLD).length, 8);
+  const second = await take(bus, OLD, 1000);
+  assert.deepEqual(second.letters.map((l) => l.id), Array.from({ length: 8 }, (_, i) => lid(32 + i)));
+  assert.equal(second.remaining, 0);
+  assert.equal(files(bus, OLD).length, 0);
+  assert.deepEqual(await take(bus, OLD), { letters: [], remaining: 0 });
+  assert.deepEqual(peek(bus, NEW), { letters: [], remaining: 0 });
+});
+
+test('ack: только названные и только из своего ящика, кривой id - ошибка и ничего не удалено', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  addMember(bus, NEW);
+  await put(bus, letter(lid(1), OLD));
+  await put(bus, letter(lid(2), OLD));
+  await put(bus, letter(lid(3), NEW));
+  assert.deepEqual(await ack(bus, OLD, [lid(1), lid(3), lid(9)]), [lid(1)]);
+  assert.deepEqual(files(bus, OLD).map((n) => n.replace(/^\d+-/, '')), [`${lid(2)}.json`]);
+  assert.equal(files(bus, NEW).length, 1, 'чужой ящик цел');
+  await assert.rejects(ack(bus, OLD, [lid(2), '../x']), /bad id/);
+  await assert.rejects(ack(bus, OLD, [lid(2), 5]), /bad id/);
+  await assert.rejects(ack(bus, '../x', [lid(2)]), /bad id/);
+  assert.equal(files(bus, OLD).length, 1, 'кривой id среди прочих: ничего не удалено');
+  assert.deepEqual(await ack(bus, OLD, [lid(2), lid(2)]), [lid(2)]);
+  assert.deepEqual(await ack(bus, OLD, [lid(2)]), []);
+  assert.deepEqual(await ack(bus, OLD, []), []);
+  assert.deepEqual(await ack(bus, THIRD, [lid(3)]), [], 'ящика нет - пусто, каталог не создан');
+  assert.equal(existsSync(boxPath(bus, THIRD)), false);
+});
+
+// ---------- битые и чужие файлы ----------
+
+test('битый файл письма не мешает остальным, переименован в .bad, в журнале одна строка без текста', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  await put(bus, letter(lid(1), OLD));
+  await put(bus, letter(lid(2), OLD));
+  writeRaw(bus, OLD, `${T0 + 50}-${lid(3)}.json`, '{"body": "СЕКРЕТНЫЙ ТЕКСТ", обрыв');
+  for (let i = 0; i < 3; i += 1) {
+    const r = peek(bus, OLD);
+    assert.deepEqual(r.letters.map((l) => l.id), [lid(1), lid(2)]);
+    assert.equal(r.remaining, 0);
+  }
+  const bad = journalLines(bus).filter((l) => l.ev === 'bad-file');
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].path, join('mail', OLD, `${T0 + 50}-${lid(3)}.json`));
+  assert.equal(readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').includes('СЕКРЕТНЫЙ'), false);
+  assert.equal(existsSync(boxPath(bus, OLD, `${T0 + 50}-${lid(3)}.json`)), false);
+  assert.equal(readFileSync(boxPath(bus, OLD, `${T0 + 50}-${lid(3)}.json.bad`), 'utf8'), '{"body": "СЕКРЕТНЫЙ ТЕКСТ", обрыв');
+  // .bad не письмо: не отдаётся, не входит в take и не считается в put
+  assert.equal((await take(bus, OLD)).letters.length, 2);
+  assert.equal(files(bus, OLD).length, 1);
+});
+
+test('файл с неверной формой тоже уходит в .bad: чужой id, нет body, не объект, пустой', (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 1, lid(1));
+  writeRaw(bus, OLD, `2-${lid(2)}.json`, JSON.stringify({ ...letter(lid(9), OLD), ts: 2 })); // id не совпал с именем
+  writeRaw(bus, OLD, `3-${lid(3)}.json`, JSON.stringify({ id: lid(3), to: OLD, ts: 3 }));
+  writeRaw(bus, OLD, `4-${lid(4)}.json`, JSON.stringify([1, 2]));
+  writeRaw(bus, OLD, `5-${lid(5)}.json`, 'null');
+  writeRaw(bus, OLD, `6-${lid(6)}.json`, '');
+  writeRaw(bus, OLD, `7-${lid(7)}.json`, JSON.stringify({ ...letter(lid(7), OLD), ts: 7, from: 'я' }));
+  assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1)]);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'bad-file').length, 6);
+  assert.deepEqual(files(bus, OLD).filter((n) => n.endsWith('.bad')).length, 6);
+  peek(bus, OLD);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'bad-file').length, 6, 'второй проход ничего не добавил');
+});
+
+test('ошибка чтения не переименовывает файл: письмо возвращается, когда права вернулись', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  await put(bus, letter(lid(1), OLD));
+  await put(bus, letter(lid(2), OLD));
+  const name = files(bus, OLD)[0];
+  const file = boxPath(bus, OLD, name);
+  try {
+    chmodSync(file, 0o000);
+    assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(2)]);
+    assert.equal(existsSync(file), true);
+    assert.equal(files(bus, OLD).some((n) => n.endsWith('.bad')), false);
+    const failed = journalLines(bus).filter((l) => l.ev === 'read-failed');
+    assert.equal(failed.length, 1);
+    assert.equal(failed[0].path, join('mail', OLD, name));
+    assert.equal(journalLines(bus).some((l) => l.ev === 'bad-file'), false);
+  } finally {
+    chmodSync(file, 0o600);
+  }
+  assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1), lid(2)]);
+});
+
+test('временные и чужие файлы в ящике игнорируются: не письма, не считаются, журнал чист', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  await put(bus, letter(lid(1), OLD));
+  const real = files(bus, OLD)[0];
+  writeRaw(bus, OLD, `${real}.123.abcd.tmp`, '{"половина');
+  writeRaw(bus, OLD, 'README', 'не письмо');
+  writeRaw(bus, OLD, `x-${lid(5)}.json`, '{}');
+  writeRaw(bus, OLD, '12-.json', '{}');
+  writeRaw(bus, OLD, '12-a.json', '{}');
+  writeRaw(bus, OLD, `12-${lid(6)}.json.bad`, 'старый брак');
+  for (let i = 0; i < 300; i += 1) writeRaw(bus, OLD, `${i}-${lid(i)}.json.${i}.bad`, 'x');
+  assert.deepEqual(peek(bus, OLD).letters.map((l) => l.id), [lid(1)]);
+  assert.deepEqual(await put(bus, letter(lid(2), OLD)), { ok: true });
+  assert.deepEqual((await take(bus, OLD)).letters.map((l) => l.id), [lid(1), lid(2)]);
+  assert.deepEqual(journalLines(bus), []);
+  assert.equal(readFileSync(boxPath(bus, OLD, 'README'), 'utf8'), 'не письмо');
+});
+
+// ---------- блокировка ящика и удаление участника ----------
+
+test('put и removeMember ждут блокировку ящика и не обгоняют друг друга', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  await put(bus, letter(lid(1), OLD));
+  await withKids(async (kids) => {
+    const holder = await holdLock(kids, bus.dir, `box-${OLD}`);
+    const slowPut = put(bus, letter(lid(2), OLD));
+    assert.equal(await pendingFor(slowPut, 400), true, 'put не должен проходить при занятой box-*');
+    assert.equal(files(bus, OLD).length, 1);
+    holder.p.kill('SIGKILL');
+    assert.deepEqual(await slowPut, { ok: true });
+    assert.equal(files(bus, OLD).length, 2);
+
+    const holder2 = await holdLock(kids, bus.dir, `box-${OLD}`);
+    const slowRm = removeMember(bus, OLD);
+    assert.equal(await pendingFor(slowRm, 400), true, 'removeMember не должен удалять при занятой box-*');
+    assert.equal(existsSync(memberPath(bus, OLD)), true);
+    assert.equal(files(bus, OLD).length, 2);
+    holder2.p.kill('SIGKILL');
+    await slowRm;
+  });
+  assert.equal(existsSync(memberPath(bus, OLD)), false);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+});
+
+test('удаление участника и put из разных процессов: ящика без записи не остаётся', async (t) => {
+  const rounds = 12;
+  const { bus } = setup(t);
+  for (let round = 0; round < rounds; round += 1) {
+    const id = `racer-${String(round).padStart(3, '0')}`;
+    addMember(bus, id);
+    await put(bus, letter(lid(round * 100), id));
+    await withKids(async (kids) => {
+      const runs = [0, 1, 2].map((k) => kids(`
+        import { put } from ${MAILBOX};
+        const bus = { dir: ${JSON.stringify(bus.dir)}, now: Date.now };
+        console.log('go');
+        for (let i = 0; i < 40; i++) {
+          await put(bus, { id: 'racer-${round}-${k}-' + i, from: null, notice: true, to: ${JSON.stringify(id)}, ts: 0, body: 'x' });
+        }`));
+      for (const r of runs) await r.line(1);
+      await removeMember(bus, id);
+      for (const r of runs) assert.equal((await r.done).status, 0);
+    });
+    assert.equal(existsSync(memberPath(bus, id)), false, `круг ${round}: запись удалена`);
+    assert.equal(existsSync(boxPath(bus, id)), false, `круг ${round}: ящик остался без записи`);
+  }
+});
+
+test('put и ack из нескольких процессов: письмо либо в ящике, либо подтверждено ровно один раз', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  const stop = join(bus.dir, 'stop');
+  const { puts, acks } = await withKids(async (kids) => {
+    const putters = [0, 1, 2, 3].map((k) => kids(`
+      import { put } from ${MAILBOX};
+      const bus = { dir: ${JSON.stringify(bus.dir)}, now: Date.now };
+      const ok = [];
+      for (let i = 0; i < 40; i++) {
+        const id = 'letter-${k}-' + String(i).padStart(3, '0');
+        const r = await put(bus, { id, from: null, notice: true, to: ${JSON.stringify(OLD)}, ts: 0, body: 'x' });
+        if (r.ok) ok.push(id);
+      }
+      console.log(JSON.stringify(ok));`));
+    const ackers = [0, 1].map(() => kids(`
+      import { peek, ack } from ${MAILBOX};
+      import { existsSync } from 'node:fs';
+      const bus = { dir: ${JSON.stringify(bus.dir)}, now: Date.now };
+      const mine = [];
+      for (;;) {
+        const finish = existsSync(${JSON.stringify(stop)});
+        const ids = peek(bus, ${JSON.stringify(OLD)}, 7).letters.map((l) => l.id);
+        mine.push(...await ack(bus, ${JSON.stringify(OLD)}, ids));
+        if (finish && ids.length === 0) break;
+      }
+      console.log(JSON.stringify(mine));`));
+    const puts2 = (await Promise.all(putters.map((p) => p.done))).flatMap((r) => { assert.equal(r.status, 0); return JSON.parse(r.out); });
+    writeFileSync(stop, '1');
+    const acks2 = (await Promise.all(ackers.map((p) => p.done))).map((r) => { assert.equal(r.status, 0); return JSON.parse(r.out); });
+    return { puts: puts2, acks: acks2 };
+  });
+  assert.equal(puts.length, 160);
+  const acked = acks.flat();
+  assert.equal(new Set(acked).size, acked.length, 'одно письмо подтверждено дважды');
+  const left = peek(bus, OLD, 32).letters.map((l) => l.id);
+  assert.deepEqual([...acked, ...left].sort(), [...puts].sort());
+  assert.equal(files(bus, OLD).length, left.length);
+});
+
+// ---------- перенос ящика ----------
+
+test('moveBox: у нового ящика есть письма - общий порядок по ts, ничего не потеряно', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  addMember(bus, NEW);
+  const at = (ms, id, box) => { bus.now = () => T0 + ms; return put(bus, letter(id, box)); };
+  await at(10, lid(1), OLD);
+  await at(30, lid(3), OLD);
+  await at(20, lid(2), NEW);
+  await at(40, lid(4), NEW);
+  const before = new Map([...files(bus, OLD), ...files(bus, NEW)].map((n) => [n, true]));
+  await moveBox(bus, OLD, NEW);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.deepEqual(peek(bus, NEW).letters.map((l) => l.id), [1, 2, 3, 4].map(lid));
+  assert.deepEqual(peek(bus, NEW).letters.map((l) => l.ts), [10, 20, 30, 40].map((x) => T0 + x));
+  assert.deepEqual(files(bus, NEW), [...before.keys()].sort());
+  // новое письмо после переноса идёт после всех
+  bus.now = () => T0;
+  await put(bus, letter(lid(5), NEW));
+  assert.equal(peek(bus, NEW).letters.at(-1).id, lid(5));
+});
+
+test('moveBox: нового ящика нет - каталог переименован целиком, вместе с .bad', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD);
+  await put(bus, letter(lid(1), OLD));
+  writeRaw(bus, OLD, `5-${lid(2)}.json.bad`, 'брак');
+  const names = files(bus, OLD);
+  await moveBox(bus, OLD, NEW);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.deepEqual(files(bus, NEW), names);
+  assert.equal(readFileSync(boxPath(bus, NEW, `5-${lid(2)}.json.bad`), 'utf8'), 'брак');
+});
+
+test('moveBox: старого ящика нет, ids равны - ничего не происходит', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, NEW);
+  await put(bus, letter(lid(1), NEW));
+  const before = files(bus, NEW);
+  await moveBox(bus, OLD, NEW);
+  await moveBox(bus, NEW, NEW);
+  assert.deepEqual(files(bus, NEW), before);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  await assert.rejects(moveBox(bus, '../x', NEW), /bad id/);
+});
+
+test('moveBox: повтор после сбоя между link и unlink - один и тот же файл в обоих ящиках, источник убран', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 10, lid(1));
+  writeLetter(bus, OLD, 20, lid(2));
+  writeLetter(bus, NEW, 5, lid(3));
+  linkSync(boxPath(bus, OLD, `10-${lid(1)}.json`), boxPath(bus, NEW, `10-${lid(1)}.json`)); // сбой после link
+  assert.equal(inode(boxPath(bus, OLD, `10-${lid(1)}.json`)), inode(boxPath(bus, NEW, `10-${lid(1)}.json`)));
+  await moveBox(bus, OLD, NEW);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.deepEqual(peek(bus, NEW).letters.map((l) => l.id), [lid(3), lid(1), lid(2)]);
+  assert.equal(files(bus, NEW).length, 3);
+});
+
+test('moveBox: то же письмо с другим ts в обоих ящиках - остаётся копия нового ящика', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 10, lid(1), { body: 'старая копия' });
+  writeLetter(bus, OLD, 30, lid(2));
+  writeLetter(bus, NEW, 20, lid(1), { body: 'новая копия' });
+  await moveBox(bus, OLD, NEW);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.deepEqual(files(bus, NEW), [`20-${lid(1)}.json`, `30-${lid(2)}.json`]);
+  assert.equal(peek(bus, NEW).letters[0].body, 'новая копия');
+});
+
+test('moveBox: совпадение id с повреждённой копией в новом ящике не губит целое письмо', async (t) => {
+  const { bus } = setup(t);
+  writeLetter(bus, OLD, 10, lid(1), { body: 'целое' });
+  writeRaw(bus, NEW, `20-${lid(1)}.json`, '{обрыв');
+  await moveBox(bus, OLD, NEW);
+  assert.deepEqual(peek(bus, NEW).letters.map((l) => l.body), ['целое']);
+  assert.equal(files(bus, NEW).filter((n) => n.endsWith('.bad')).length, 1);
+});
+
+test('moveBox: не письмо с занятым именем получает свободное, ничего не теряется, временные файлы удалены', async (t) => {
+  const { bus } = setup(t);
+  writeRaw(bus, OLD, `5-${lid(1)}.json.bad`, 'брак старого');
+  writeRaw(bus, OLD, 'заметка', 'старая заметка');
+  writeRaw(bus, OLD, `9-${lid(2)}.json.123.abcd.tmp`, '{"половина');
+  writeRaw(bus, NEW, `5-${lid(1)}.json.bad`, 'брак нового');
+  writeRaw(bus, NEW, 'заметка', 'новая заметка');
+  writeLetter(bus, NEW, 1, lid(3));
+  await moveBox(bus, OLD, NEW);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  const texts = files(bus, NEW).map((n) => readFileSync(boxPath(bus, NEW, n), 'utf8'));
+  for (const want of ['брак старого', 'брак нового', 'старая заметка', 'новая заметка']) assert.ok(texts.includes(want), want);
+  assert.equal(readFileSync(boxPath(bus, NEW, `5-${lid(1)}.json.bad`), 'utf8'), 'брак нового');
+  assert.equal(readFileSync(boxPath(bus, NEW, 'заметка'), 'utf8'), 'новая заметка');
+  // .bad остаётся .bad и не стал письмом
+  assert.ok(files(bus, NEW).filter((n) => n.includes('.bad')).every((n) => n.endsWith('.bad')));
+  assert.equal(files(bus, NEW).some((n) => n.endsWith('.tmp')), false, 'временный файл удалён');
+  assert.deepEqual(peek(bus, NEW).letters.map((l) => l.id), [lid(3)]);
+});
+
+test('moveBox: сбой после link под свободным именем - повтор убирает источник и не делает ещё копию', async (t) => {
+  const { bus } = setup(t);
+  writeRaw(bus, NEW, `5-${lid(1)}.json.bad`, 'брак нового');
+  writeRaw(bus, OLD, `5-${lid(1)}.json.bad`, 'брак старого');
+  // Первый проход: определяем, какое имя выбрано.
+  await moveBox(bus, OLD, NEW);
+  const chosen = files(bus, NEW).filter((n) => n !== `5-${lid(1)}.json.bad`);
+  assert.equal(chosen.length, 1);
+  // Возвращаем состояние «после link, до unlink»: источник снова есть, и он тот же файл.
+  mkdirSync(boxPath(bus, OLD), { recursive: true });
+  linkSync(boxPath(bus, NEW, chosen[0]), boxPath(bus, OLD, `5-${lid(1)}.json.bad`));
+  await moveBox(bus, OLD, NEW);
+  assert.deepEqual(files(bus, NEW), [...chosen, `5-${lid(1)}.json.bad`].sort());
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+});
+
+test('два moveBox навстречу друг другу из разных процессов: без взаимной блокировки, письма не потеряны и не двоятся', async (t) => {
+  for (let round = 0; round < 4; round += 1) {
+    const { bus } = setup(t);
+    for (let i = 0; i < 6; i += 1) {
+      writeLetter(bus, OLD, 10 + i * 2, lid(i));
+      writeLetter(bus, NEW, 11 + i * 2, lid(100 + i));
+    }
+    writeLetter(bus, OLD, 99, lid(50)); // одно и то же письмо с разным ts в обоих ящиках
+    writeLetter(bus, NEW, 98, lid(50));
+    const results = await withKids(async (kids) => {
+      const run = (a, b) => kids(`
+        import { moveBox } from ${MAILBOX};
+        const bus = { dir: ${JSON.stringify(bus.dir)}, now: Date.now };
+        process.stdin.once('data', async () => {
+          await moveBox(bus, ${JSON.stringify(a)}, ${JSON.stringify(b)});
+          console.log('moved');
+          process.stdin.destroy();
+        });
+        console.log('ready');`, { stdin: true });
+      const ks = [run(OLD, NEW), run(NEW, OLD)];
+      for (const k of ks) await k.line(1);
+      for (const k of ks) k.p.stdin.write('go\n');
+      return Promise.all(ks.map((k) => k.done));
+    });
+    for (const r of results) { assert.equal(r.status, 0, `круг ${round}`); assert.ok(r.out.includes('moved')); }
+    const ids = [...files(bus, OLD), ...files(bus, NEW)].map((n) => n.replace(/^\d+-/, '').replace(/\.json$/, ''));
+    const want = [...Array.from({ length: 6 }, (_, i) => lid(i)), ...Array.from({ length: 6 }, (_, i) => lid(100 + i)), lid(50)];
+    assert.deepEqual(ids.sort(), want.sort(), `круг ${round}`);
+  }
+});
+
+// ---------- сроки ответа ----------
+
+test('expectReply и dueExpects: срок, по одной записи на получателя, только свои и только наступившие', async (t) => {
+  const { bus } = setup(t);
+  bus.now = () => T0;
+  await expectReply(bus, {
+    msgId: lid(1), owner: OLD, recipients: [NEW, THIRD, NEW], minutes: 30,
+  });
+  await expectReply(bus, {
+    msgId: lid(2), owner: OLD, recipients: [NEW], minutes: 5,
+  });
+  await expectReply(bus, {
+    msgId: lid(3), owner: THIRD, recipients: [NEW], minutes: 1,
+  });
+  assert.deepEqual(readExp(bus, lid(1)), {
+    msgId: lid(1), owner: OLD, waiting: [{ ids: [NEW] }, { ids: [THIRD] }], dueAt: T0 + 30 * 60000, minutes: 30,
+  });
+  assert.deepEqual(dueExpects(bus, OLD), []);
+  bus.now = () => T0 + 5 * 60000;
+  assert.deepEqual(dueExpects(bus, OLD).map((e) => e.msgId), [lid(2)]); // dueAt == now уже срок
+  bus.now = () => T0 + 31 * 60000;
+  assert.deepEqual(dueExpects(bus, OLD).map((e) => e.msgId), [lid(2), lid(1)]); // раньше - первым
+  assert.deepEqual(dueExpects(bus, THIRD).map((e) => e.msgId), [lid(3)]);
+  assert.deepEqual(dueExpects(bus, NEW), []);
+  await dropExpects(bus, [lid(2), lid(9)]);
+  assert.deepEqual(dueExpects(bus, OLD).map((e) => e.msgId), [lid(1)]);
+  assert.equal(existsSync(expectPath(bus, lid(2))), false);
+  await assert.rejects(dropExpects(bus, [lid(1), '../x']), /bad id/);
+  assert.equal(existsSync(expectPath(bus, lid(1))), true, 'кривой id среди прочих: ничего не удалено');
+  await assert.rejects(expectReply(bus, {
+    msgId: '../x', owner: OLD, recipients: [NEW], minutes: 1,
+  }), /bad id/);
+});
+
+test('replied: снимает только нужный получатель, второй остаётся в waiting, пустую запись удаляет', async (t) => {
+  const { bus } = setup(t);
+  await expectReply(bus, {
+    msgId: lid(1), owner: OLD, recipients: [NEW, THIRD], minutes: 10,
+  });
+  await replied(bus, letter(lid(20), OLD, { from: { id: 'zzzzzz99-0000', tool: 'fake', name: 'x' }, replyTo: lid(1) }));
+  assert.deepEqual(readExp(bus, lid(1)).waiting, [{ ids: [NEW] }, { ids: [THIRD] }], 'чужой ответ ничего не снял');
+  await replied(bus, letter(lid(21), OLD, { from: { ...SENDER, id: NEW }, replyTo: lid(1) }));
+  assert.deepEqual(readExp(bus, lid(1)).waiting, [{ ids: [THIRD] }]);
+  assert.equal(readExp(bus, lid(1)).dueAt, T0 + 10 * 60000);
+  await replied(bus, letter(lid(22), OLD, { from: { ...SENDER, id: THIRD }, replyTo: lid(1) }));
+  assert.equal(existsSync(expectPath(bus, lid(1))), false);
+});
+
+test('replied: from === null, кривой или отсутствующий replyTo, нет ожидания - не падает и ничего не снимает', async (t) => {
+  const { bus } = setup(t);
+  await expectReply(bus, {
+    msgId: lid(1), owner: OLD, recipients: [NEW], minutes: 10,
+  });
+  const before = readFileSync(expectPath(bus, lid(1)), 'utf8');
+  await replied(bus, { ...letter(lid(20), OLD), from: null, notice: true });
+  await replied(bus, { ...letter(lid(21), OLD), from: null, notice: true, replyTo: lid(1) });
+  await replied(bus, letter(lid(22), OLD, { from: { ...SENDER, id: NEW } }));
+  await replied(bus, letter(lid(23), OLD, { from: { ...SENDER, id: NEW }, replyTo: '../expect/x' }));
+  await replied(bus, letter(lid(24), OLD, { from: { ...SENDER, id: NEW }, replyTo: 42 }));
+  await replied(bus, letter(lid(25), OLD, { from: { ...SENDER, id: NEW }, replyTo: lid(77) }));
+  await replied(bus, letter(lid(26), OLD, { from: { ...SENDER, id: '../x' }, replyTo: lid(1) }));
+  await replied(bus, {});
+  assert.equal(readFileSync(expectPath(bus, lid(1)), 'utf8'), before);
+  assert.equal(existsSync(join(bus.dir, 'expect', `${lid(77)}.json`)), false, 'файл не создан');
+});
+
+test('replied: ответ с нового id получателя после clear засчитан, и по любому адресу в to', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: NEW, proc }); // получатель, его id сменится
+  await expectReply(bus, {
+    msgId: lid(1), owner: THIRD, recipients: [NEW], minutes: 10,
+  });
+  await expectReply(bus, {
+    msgId: lid(2), owner: THIRD, recipients: [NEW], minutes: 10,
+  });
+  await reg(bus, { id: OLD, proc, reason: 'clear' });
+  assert.deepEqual(readExp(bus, lid(1)).waiting, [{ ids: [NEW, OLD] }]);
+  assert.equal(readExp(bus, lid(1)).owner, THIRD, 'чужое ожидание: владелец прежний');
+  await replied(bus, letter(lid(20), THIRD, { from: { ...SENDER, id: OLD }, replyTo: lid(1) }));
+  assert.equal(existsSync(expectPath(bus, lid(1))), false);
+  // Ответ со старого адреса тоже засчитан: после возврата id по resume процесс мог отвечать с любого из двух.
+  await replied(bus, letter(lid(21), OLD, { from: { ...SENDER, id: NEW }, replyTo: lid(2) }));
+  assert.equal(existsSync(expectPath(bus, lid(2))), false);
+});
+
+test('replied: ответ на старый адрес снимает срок, перешедший к новому владельцу', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  bus.now = () => T0;
+  await expectReply(bus, {
+    msgId: lid(1), owner: OLD, recipients: [THIRD], minutes: 1,
+  });
+  await expectReply(bus, {
+    msgId: lid(2), owner: OLD, recipients: [THIRD], minutes: 1,
+  });
+  await reg(bus, { id: NEW, proc, reason: 'clear' });
+  assert.equal(readExp(bus, lid(1)).owner, NEW);
+  assert.deepEqual(dueExpects({ ...bus, now: () => T0 + 61_000 }, OLD), []);
+  assert.deepEqual(dueExpects({ ...bus, now: () => T0 + 61_000 }, NEW).map((e) => e.msgId), [lid(1), lid(2)]);
+  const from = { ...SENDER, id: THIRD };
+  await replied(bus, letter(lid(20), OLD, { from, replyTo: lid(1) })); // адресовано старому id
+  await replied(bus, letter(lid(21), NEW, { from, replyTo: lid(2) })); // и новому
+  assert.equal(existsSync(expectPath(bus, lid(1))), false);
+  assert.equal(existsSync(expectPath(bus, lid(2))), false);
+});
+
+test('битая запись ожидания уходит в .bad с одной строкой журнала и не мешает остальным', async (t) => {
+  const { bus } = setup(t);
+  await expectReply(bus, {
+    msgId: lid(1), owner: OLD, recipients: [NEW], minutes: 1,
+  });
+  bus.now = () => T0 + 99 * 60000;
+  const dir = join(bus.dir, 'expect');
+  writeFileSync(join(dir, `${lid(2)}.json`), '{"owner": "СЕКРЕТ", обрыв');
+  writeFileSync(join(dir, `${lid(3)}.json`), JSON.stringify({ msgId: lid(3), owner: OLD, waiting: 'нет', dueAt: 1, minutes: 1 }));
+  writeFileSync(join(dir, `${lid(4)}.json`), JSON.stringify({ msgId: lid(9), owner: OLD, waiting: [], dueAt: 1, minutes: 1 }));
+  writeFileSync(join(dir, `${lid(5)}.json.123.abcd.tmp`), '{');
+  writeFileSync(join(dir, 'README'), 'x');
+  for (let i = 0; i < 3; i += 1) assert.deepEqual(dueExpects(bus, OLD).map((e) => e.msgId), [lid(1)]);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'bad-file').length, 3);
+  assert.equal(journalLines(bus).filter((l) => l.ev === 'bad-file')[0].path, join('expect', `${lid(2)}.json`));
+  assert.equal(readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').includes('СЕКРЕТ'), false);
+  assert.equal(readFileSync(join(dir, `${lid(2)}.json.bad`), 'utf8'), '{"owner": "СЕКРЕТ", обрыв');
+  // replied тоже не падает на битой записи
+  await replied(bus, letter(lid(30), OLD, { from: { ...SENDER, id: NEW }, replyTo: lid(1) }));
+  assert.equal(existsSync(expectPath(bus, lid(1))), false);
+});
+
+test('ошибка чтения ожидания не переименовывает файл', async (t) => {
+  if (!notRoot(t)) return;
+  const { bus } = setup(t);
+  await expectReply(bus, {
+    msgId: lid(1), owner: OLD, recipients: [NEW], minutes: 1,
+  });
+  bus.now = () => T0 + 99 * 60000;
+  const file = expectPath(bus, lid(1));
+  try {
+    chmodSync(file, 0o000);
+    assert.deepEqual(dueExpects(bus, OLD), []);
+    assert.equal(existsSync(file), true);
+    assert.equal(journalLines(bus).filter((l) => l.ev === 'read-failed').length, 1);
+    assert.equal(readdirSync(join(bus.dir, 'expect')).some((n) => n.endsWith('.bad')), false);
+  } finally {
+    chmodSync(file, 0o600);
+  }
+  assert.deepEqual(dueExpects(bus, OLD).map((e) => e.msgId), [lid(1)]);
+});
+
+test('moveExpect: меняет владельца и добавляет новый id к прежнему; removeOwned убирает только свои', async (t) => {
+  const { bus } = setup(t);
+  await expectReply(bus, {
+    msgId: lid(1), owner: OLD, recipients: [THIRD], minutes: 10,
+  });
+  await expectReply(bus, {
+    msgId: lid(2), owner: THIRD, recipients: [OLD, 'eeeeee05-0000'], minutes: 10,
+  });
+  await expectReply(bus, {
+    msgId: lid(3), owner: THIRD, recipients: ['eeeeee05-0000'], minutes: 10,
+  });
+  const untouched = readFileSync(expectPath(bus, lid(3)), 'utf8');
+  await moveExpect(bus, OLD, NEW);
+  assert.equal(readExp(bus, lid(1)).owner, NEW);
+  assert.deepEqual(readExp(bus, lid(1)).waiting, [{ ids: [THIRD] }]);
+  assert.equal(readExp(bus, lid(2)).owner, THIRD);
+  assert.deepEqual(readExp(bus, lid(2)).waiting, [{ ids: [OLD, NEW] }, { ids: ['eeeeee05-0000'] }]);
+  assert.equal(readFileSync(expectPath(bus, lid(3)), 'utf8'), untouched);
+  const once = readFileSync(expectPath(bus, lid(2)), 'utf8');
+  await moveExpect(bus, OLD, NEW); // повтор безопасен
+  await moveExpect(bus, NEW, NEW);
+  assert.equal(readFileSync(expectPath(bus, lid(2)), 'utf8'), once);
+  await removeOwned(bus, NEW);
+  assert.equal(existsSync(expectPath(bus, lid(1))), false);
+  assert.equal(existsSync(expectPath(bus, lid(2))), true, 'чужое ожидание ответа от удалённого остаётся');
+  await removeOwned(bus, OLD); // нет таких - не падает
+  await assert.rejects(removeOwned(bus, '../x'), /bad id/);
+});
+
+// ---------- register и removeMember ----------
+
+test('register с clear переносит ящик и ожидания, повтор ничего не меняет', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  await put(bus, letter(lid(1), OLD));
+  await expectReply(bus, {
+    msgId: lid(2), owner: OLD, recipients: [THIRD], minutes: 10,
+  });
+  await expectReply(bus, {
+    msgId: lid(3), owner: THIRD, recipients: [OLD], minutes: 10,
+  });
+  const names = files(bus, OLD);
+  await reg(bus, { id: NEW, proc, reason: 'clear' });
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.deepEqual(files(bus, NEW), names);
+  assert.equal(readExp(bus, lid(2)).owner, NEW);
+  assert.deepEqual(readExp(bus, lid(3)).waiting, [{ ids: [OLD, NEW] }]);
+  const snap = [files(bus, NEW), readFileSync(expectPath(bus, lid(2)), 'utf8'), readFileSync(expectPath(bus, lid(3)), 'utf8')];
+  await reg(bus, { id: NEW, proc, reason: 'clear' });
+  assert.deepEqual([files(bus, NEW), readFileSync(expectPath(bus, lid(2)), 'utf8'), readFileSync(expectPath(bus, lid(3)), 'utf8')], snap);
+});
+
+test('register: повтор после сбоя посередине заканчивает перенос ящика и ожиданий', async (t) => {
+  const { bus, proc } = setup(t);
+  const base = { pid: 10, pidStarted: proc.started, boot: proc.boot };
+  addMember(bus, OLD, { ...base, updatedAt: T0 });
+  addMember(bus, NEW, { ...base, updatedAt: T0 + 5 });
+  writeLetter(bus, NEW, 5, lid(1)); // ящик уже перенесён наполовину: письмо там и там
+  writeLetter(bus, OLD, 5, lid(1));
+  writeLetter(bus, OLD, 6, lid(2));
+  await expectReply(bus, {
+    msgId: lid(3), owner: OLD, recipients: [THIRD], minutes: 10,
+  });
+  const r = await reg(bus, { id: NEW, proc, reason: 'clear' });
+  assert.equal(r.ignored, false);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.deepEqual(peek(bus, NEW).letters.map((l) => l.id), [lid(1), lid(2)]);
+  assert.equal(readExp(bus, lid(3)).owner, NEW);
+  assert.equal(JSON.parse(readFileSync(memberPath(bus, OLD), 'utf8')).movedTo, NEW);
+});
+
+test('register без переноса (resume, startup) ящик и ожидания не трогает', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  await put(bus, letter(lid(1), OLD));
+  await expectReply(bus, {
+    msgId: lid(2), owner: OLD, recipients: [THIRD], minutes: 10,
+  });
+  await reg(bus, { id: NEW, proc, reason: 'resume' });
+  assert.equal(files(bus, OLD).length, 1);
+  assert.equal(readExp(bus, lid(2)).owner, OLD);
+  assert.equal(existsSync(boxPath(bus, NEW)), false);
+});
+
+test('запоздалый compact: ящики и ожидания старого и нового id не изменились', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  await reg(bus, { id: NEW, proc, reason: 'clear' });
+  await put(bus, letter(lid(1), NEW));
+  await expectReply(bus, {
+    msgId: lid(2), owner: NEW, recipients: [OLD], minutes: 10,
+  });
+  await expectReply(bus, {
+    msgId: lid(3), owner: THIRD, recipients: [OLD, NEW], minutes: 10,
+  });
+  const snap = () => ({
+    mail: Object.fromEntries(['mail', 'expect'].flatMap((d) => {
+      const dir = join(bus.dir, d);
+      return readdirSync(dir).flatMap((n) => (statSync(join(dir, n)).isDirectory()
+        ? readdirSync(join(dir, n)).map((f) => [`${d}/${n}/${f}`, readFileSync(join(dir, n, f), 'utf8')])
+        : [[`${d}/${n}`, readFileSync(join(dir, n), 'utf8')]]));
+    })),
+    old: files(bus, OLD),
+  });
+  const before = snap();
+  const r = await reg(bus, { id: OLD, proc, reason: 'compact' });
+  assert.equal(r.ignored, true);
+  assert.deepEqual(snap(), before);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.equal(files(bus, NEW).length, 1);
+});
+
+test('removeMember удаляет запись, ящик и свои ожидания, ожидания других остаются; блокировки не залипают', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc });
+  await put(bus, letter(lid(1), OLD));
+  writeRaw(bus, OLD, `5-${lid(2)}.json.bad`, 'брак');
+  await expectReply(bus, {
+    msgId: lid(2), owner: OLD, recipients: [THIRD], minutes: 10,
+  });
+  await expectReply(bus, {
+    msgId: lid(3), owner: THIRD, recipients: [OLD], minutes: 10,
+  });
+  await removeMember(bus, OLD);
+  assert.equal(existsSync(memberPath(bus, OLD)), false);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.equal(existsSync(expectPath(bus, lid(2))), false);
+  assert.deepEqual(readExp(bus, lid(3)).waiting, [{ ids: [OLD] }]);
+  await withLock(bus, `box-${OLD}`, () => {}, { waitMs: 500 });
+  await withLock(bus, 'expect', () => {}, { waitMs: 500 });
+  await withLock(bus, 'members', () => {}, { waitMs: 500 });
+});
+
+test('prune: просроченный участник уходит вместе со своими ожиданиями, живого не трогает', async (t) => {
+  const { bus } = setup(t);
+  addMember(bus, OLD, { deadSince: T0 - 8 * DAY });
+  addMember(bus, NEW, { deadSince: T0 - DAY });
+  writeLetter(bus, OLD, 1, lid(1));
+  await expectReply(bus, {
+    msgId: lid(2), owner: OLD, recipients: [THIRD], minutes: 10,
+  });
+  await expectReply(bus, {
+    msgId: lid(3), owner: NEW, recipients: [THIRD], minutes: 10,
+  });
+  assert.deepEqual(await prune(bus), [OLD]);
+  assert.equal(existsSync(boxPath(bus, OLD)), false);
+  assert.equal(existsSync(expectPath(bus, lid(2))), false);
+  assert.equal(existsSync(expectPath(bus, lid(3))), true);
+});

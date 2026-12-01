@@ -2,10 +2,11 @@
 // Каталоги 0700, файлы 0600 - письма читает только владелец.
 import {
   openSync, closeSync, writeSync, writeFileSync, mkdirSync, chmodSync, fchmodSync, renameSync, unlinkSync,
+  readFileSync, existsSync,
 } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { readJson } from '../sources.mjs';
 
@@ -20,6 +21,11 @@ export function checkId(id) {
   if (typeof id !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z_-]{5,127}$/.test(id)) throw new Error('bad id');
   return id;
 }
+
+// Пути записей. Оба модуля шины (участники и ящики) берут их отсюда, чтобы не импортировать друг друга.
+// id попадает в путь, поэтому каждый проходит checkId.
+export const memberFile = (bus, id) => join(bus.dir, 'members', `${checkId(id)}.json`);
+export const mailDir = (bus, id) => join(bus.dir, 'mail', checkId(id));
 
 // mkdir -p с режимом 0700. umask может отрезать биты (например, 0277 лишает владельца
 // записи), поэтому каталоги создаются по одному и сразу получают chmod - иначе следующий
@@ -70,6 +76,45 @@ export function journal(bus, entry) {
   } catch { /* журнал вторичен */ } finally {
     if (fd !== null) { try { closeSync(fd); } catch { /* уже закрыт */ } }
   }
+}
+
+// Чтение файла шины, который обязан быть целым: письмо, ожидание. readJson для этого не
+// годится, он прячет ошибки чтения. Здесь три исхода:
+// - файла нет (его подтвердили или перенесли): тихо, это норма;
+// - прочитать не удалось (права, ввод-вывод): строка в журнале, файл не трогаем - он может быть целым;
+// - прочитали, но это не JSON или не та форма: файл переименован в `.bad`, в журнале одна строка
+//   с путём (текста нет). Так битый файл не мешает остальным и не разбирается заново на каждом чтении.
+// Возвращает {ok: true, value} или {ok: false, why: 'gone' | 'error' | 'bad'}.
+export function readChecked(bus, file, valid) {
+  const rel = relative(bus.dir, file);
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return { ok: false, why: 'gone' };
+    journal(bus, { ev: 'read-failed', path: rel, code: e.code ?? 'unknown' });
+    return { ok: false, why: 'error' };
+  }
+  let value;
+  try { value = JSON.parse(text); } catch { value = undefined; }
+  if (value !== undefined && valid(value)) return { ok: true, value };
+  quarantine(bus, file, rel, value === undefined ? 'json' : 'shape');
+  return { ok: false, why: 'bad' };
+}
+
+// Старый `.bad` с тем же именем не затираем: в нём может быть другой испорченный файл.
+function quarantine(bus, file, rel, why) {
+  let target = `${file}.bad`;
+  if (existsSync(target)) target = `${file}.${randomBytes(3).toString('hex')}.bad`;
+  try {
+    renameSync(file, target);
+  } catch (e) {
+    // Файл успел исчезнуть: его перенёс или удалил другой процесс, писать нечего.
+    if (e.code === 'ENOENT') return;
+    journal(bus, { ev: 'bad-file', path: rel, why, renamed: false });
+    return;
+  }
+  journal(bus, { ev: 'bad-file', path: rel, why });
 }
 
 // Код выхода flock, когда блокировку не получили (срок или -n). Свой, чтобы не путать
