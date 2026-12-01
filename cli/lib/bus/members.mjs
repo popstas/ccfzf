@@ -2,10 +2,10 @@
 // Все изменения идут под блокировкой `members`. Блокировка не реентерантная, поэтому
 // публичные функции только берут её, а работают внутренние (без блокировки).
 import { readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { sameProcess } from './proc.mjs';
 import {
-  checkId, writeJson, journal, withLock, memberFile, mailDir, listDir,
+  checkId, writeJson, syncDir, journal, withLock, memberFile, mailDir, listDir,
 } from './store.mjs';
 import { moveBox, put } from './mailbox.mjs';
 import { moveExpect, removeOwned } from './expect.mjs';
@@ -26,10 +26,14 @@ const NOT_FOUND = { error: 'not found' };
 // Причина, по которой шина стоит (правило - у listMembers).
 export const MEMBERS_UNREADABLE = 'members unreadable';
 
-// Запись участника или null, если её нет. «Нет» - это ENOENT, битый JSON, не та форма или чужое имя:
-// такой файл не должен ломать остальных участников. Любая другая ошибка чтения - исключение:
-// «не смогли прочитать» не значит «участника нет», и шина стоит (правило - у listMembers).
-// Какая запись нечитаема, решается только здесь. В журнал не пишем: запись читают часто.
+const unreadable = (id, why) => new Error(`member record unreadable: ${id}: ${why}`);
+
+// Запись участника или null, если её нет. «Нет» - это только ENOENT или имя, которое не может быть id.
+// Любая другая ошибка чтения, битый JSON, не та форма и чужой id внутри - исключение: «не смогли
+// прочитать» не значит «участника нет», и шина стоит (правило - у listMembers). Новая регистрация
+// битую запись не заменяет, исправить её может только человек.
+// Какая запись нечитаема, решается только здесь. В ошибке id из имени файла и короткая причина, содержимого
+// файла нет: сообщение JSON.parse его цитирует, а чужой id взят из него. В журнал не пишем: запись читают часто.
 function readMember(bus, id) {
   let file;
   try { file = memberFile(bus, id); } catch { return null; }
@@ -38,23 +42,32 @@ function readMember(bus, id) {
     text = readFileSync(file, 'utf8');
   } catch (e) {
     if (e.code === 'ENOENT') return null;
-    throw new Error(`member record unreadable: ${id}: ${e.code ?? 'unknown'}`);
+    throw unreadable(id, e.code ?? 'unknown');
   }
   let m;
-  try { m = JSON.parse(text); } catch { return null; }
-  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
-  if (m.id !== id || typeof m.tool !== 'string') return null;
+  try { m = JSON.parse(text); } catch { throw unreadable(id, 'bad json'); }
+  // Для массива и всего, что не объект, эти поля не строки.
+  if (typeof m?.id !== 'string' || typeof m.tool !== 'string') throw unreadable(id, 'wrong shape');
+  if (m.id !== id) throw unreadable(id, 'other id');
   return m;
+}
+
+// Любая запись в members/ идёт только отсюда, удаление - в dropMember. Файл сбрасываем до rename, каталог - после.
+function writeMember(bus, m) {
+  const file = memberFile(bus, m.id);
+  writeJson(file, m, { fsync: true });
+  syncDir(bus, dirname(file));
 }
 
 export function getMember(bus, id) {
   return readMember(bus, id);
 }
 
-// Все участники, и заодно общая проверка шины. Хоть одну запись не прочитать или каталог members/
+// Все участники, и заодно общая проверка шины. Хоть одна запись нечитаема (битая - тоже) или каталог members/
 // не перечислить (кроме ENOENT: каталога нет - участников нет) - исключение, и шина стоит.
-// Исключений нет ни по коду ошибки, ни для полного id, ни для посторонних записей: нечитаемая запись
+// Исключений нет ни по причине, ни для полного id, ни для посторонних записей: нечитаемая запись
 // могла быть нужным участником, занимать это имя или принадлежать этому процессу.
+// Записью считается любой файл `<id>.json` с годным id, даже чужой. Остальные имена (.tmp тоже) - не записи.
 // Перед изменением вызывать под той же `members`, что и само изменение: между ними её не отпускают.
 export function listMembers(bus) {
   const members = [];
@@ -320,7 +333,7 @@ async function registerLocked(bus, {
   // compact закончит перенос и удалит записи старого id, и о части писем отправители могут не узнать.
   // Сам незаконченный перенос нигде не записан.
   // Блокировки box-* и expect берём под members, как велит порядок захвата.
-  writeJson(memberFile(bus, id), member);
+  writeMember(bus, member);
   const notified = new Set();
   for (const old of giving) {
     const move = MOVING.has(reason) && old.movedTo == null;
@@ -338,7 +351,7 @@ async function registerLocked(bus, {
     // в конце этого же вызова удалила бы участника с ящиком сразу. Семь суток пойдут от новой отметки.
     const kept = { ...old };
     delete kept.deadSince;
-    writeJson(memberFile(bus, old.id), {
+    writeMember(bus, {
       ...kept, ...(move ? { movedTo: id } : {}), pid: null, updatedAt: bus.now(),
     });
     if (move && listed) dropMoved(bus, old.id);
@@ -369,7 +382,10 @@ async function dropMember(bus, id) {
   dropHanded(bus, id);
   await withLock(bus, `box-${checkId(id)}`, () => {
     rmSync(mailDir(bus, id), { recursive: true, force: true });
-    rmSync(memberFile(bus, id), { force: true });
+    const file = memberFile(bus, id);
+    rmSync(file, { force: true });
+    // Даже если записи уже не было: прошлое удаление могло прерваться до этого места.
+    syncDir(bus, dirname(file));
   });
 }
 
@@ -400,10 +416,10 @@ async function pruneLocked(bus) {
         if ('deadSince' in m) {
           const revived = { ...m, updatedAt: now };
           delete revived.deadSince;
-          writeJson(memberFile(bus, m.id), revived);
+          writeMember(bus, revived);
         }
       } else if (!Number.isFinite(m.deadSince)) {
-        writeJson(memberFile(bus, m.id), { ...m, deadSince: now, updatedAt: now });
+        writeMember(bus, { ...m, deadSince: now, updatedAt: now });
       } else if (now - m.deadSince > WEEK) {
         await dropMember(bus, m.id);
         removed.push(m.id);

@@ -107,22 +107,46 @@ export function lockWaiters(bus, name) {
   return readFileSync('/proc/locks', 'utf8').split('\n').filter((l) => l.includes('->') && l.includes(`:${ino} `)).length;
 }
 
+// Как испортить содержимое записи участника, меняя как можно меньше: способ -> новый текст из прежнего.
+export const BAD_RECORDS = {
+  'битый JSON': (text) => text.slice(0, -1),
+  'не та форма': (text) => JSON.stringify({ ...JSON.parse(text), tool: 5 }),
+  'чужой id': (text) => JSON.stringify({ ...JSON.parse(text), id: 'other-00-0000' }),
+};
+
+// Настоящее чтение, снятое до любой подмены: починка и порча не должны попадать в счёт afterRead.
+const rawRead = fs.readFileSync;
+
 // Сделать файл нечитаемым по-настоящему. 'dir' - на его месте каталог (EISDIR, работает и у root),
-// 'mode' - права 000 (EACCES, у root не работает). Возвращает функцию, которая вернёт файл как был;
-// вызывать в finally, второй вызов ничего не делает.
+// 'mode' - права 000 (EACCES, у root не работает), способ из BAD_RECORDS - испортить содержимое.
+// Возвращает функцию, которая вернёт файл как был; вызывать в finally, второй вызов ничего не делает.
+// Испорченный файл, в отличие от каталога, можно заменить или удалить, и возврат прежнего скрыл бы это.
+// Поэтому сначала возвращаем прежний, а потом бросаем, если испорченный изменился.
 export function breakFile(file, how = 'dir') {
   const saved = `${file}.saved`; // с таким окончанием файл для шины не запись и не письмо
-  if (how === 'dir') { renameSync(file, saved); mkdirSync(file); } else chmodSync(file, 0o000);
+  const bad = BAD_RECORDS[how]?.(rawRead(file, 'utf8'));
+  if (how === 'mode') chmodSync(file, 0o000);
+  else {
+    renameSync(file, saved);
+    if (bad === undefined) mkdirSync(file); else writeFileSync(file, bad, { mode: 0o600 });
+  }
   let broken = true;
   return () => {
     if (!broken) return;
     broken = false;
-    if (how === 'dir') { rmdirSync(file); renameSync(saved, file); } else chmodSync(file, 0o600);
+    if (how === 'mode') { chmodSync(file, 0o600); return; }
+    if (bad === undefined) { rmdirSync(file); renameSync(saved, file); return; }
+    let now = null;
+    try { now = rawRead(file, 'utf8'); } catch { /* файл удалили */ }
+    renameSync(saved, file);
+    if (now !== bad) throw new Error(`испорченный файл изменился: ${file}`);
   };
 }
 export const isRoot = () => process.getuid?.() === 0;
 // Способы, которые работают у этого пользователя.
 export const BREAKS = isRoot() ? ['dir'] : ['dir', 'mode'];
+// Всё, из-за чего запись участника нечитаема.
+export const RECORD_BREAKS = [...BREAKS, ...Object.keys(BAD_RECORDS)];
 
 // Сделать нечитаемым весь список участников dir: имя способа -> функция, которая ломает и возвращает починку.
 // 0300 - сами записи открываются, нельзя только перечислить каталог. Права у root не работают.
@@ -156,6 +180,23 @@ export function afterRead(call, path, fn) {
   };
   syncBuiltinESMExports();
   return () => { fs[call] = orig; syncBuiltinESMExports(); };
+}
+
+// Позвать fn(path) перед каждым fsync файла или каталога внутри dir; path - относительно dir. Ошибка из fn -
+// это внесённая ошибка fsync, настоящий тогда не вызывается. Иначе вызывается настоящий.
+// Возвращает функцию, которая снимает подмену; вызывать в finally.
+export function onFsync(dir, fn) {
+  const real = ownDir(dir);
+  const orig = { fsyncSync: fs.fsyncSync, fdatasyncSync: fs.fdatasyncSync };
+  for (const [call, raw] of Object.entries(orig)) {
+    fs[call] = (fd) => {
+      const path = target(fd);
+      if (path.startsWith(`${real}/`)) fn(relative(real, path));
+      return raw(fd);
+    };
+  }
+  syncBuiltinESMExports();
+  return () => { Object.assign(fs, orig); syncBuiltinESMExports(); };
 }
 
 // Считать чтения каталога dir (list - сколько было) и после первого отнять право его перечислять: 0300,
@@ -267,7 +308,8 @@ export function openAtFd(dir, name, n) {
 // Ошибка занять номер (openAtFd) не прячется внутри подменённого close, где её приняли бы за ошибку кода шины:
 // она сохраняется и assertReuse() бросает её. С chmod заодно ломается fchmodSync (EPERM) на этих файлах.
 // Подмена не заменяет настоящую ошибку закрытия: это внесённый EIO, и в отчёте так и сказано.
-export function failClose(dir, suffix, { chmod = false } = {}) {
+// С error: false закрытие удаётся, а номер всё равно сразу занят: так виден второй close без ошибки первого.
+export function failClose(dir, suffix, { chmod = false, error = true } = {}) {
   const real = ownDir(dir);
   const orig = { close: fs.closeSync, chmod: fs.fchmodSync };
   const hits = [];
@@ -283,7 +325,7 @@ export function failClose(dir, suffix, { chmod = false } = {}) {
     } catch (e) {
       failures.push(e);
     }
-    throw Object.assign(new Error('EIO: i/o error, close'), { code: 'EIO', syscall: 'close', errno: -5 });
+    if (error) throw Object.assign(new Error('EIO: i/o error, close'), { code: 'EIO', syscall: 'close', errno: -5 });
   };
   if (chmod) {
     fs.fchmodSync = (fd, mode) => {

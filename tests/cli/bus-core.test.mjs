@@ -18,7 +18,8 @@ import {
 import { register, removeMember, getMember } from '../../cli/lib/bus/members.mjs';
 import { withLock, tryLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, closeFdUnder, breakFile, isRoot, BREAKS, watchListing,
+  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, closeFdUnder, breakFile, isRoot, BREAKS, BAD_RECORDS,
+  watchListing,
 } from './bus-fake.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2714,17 +2715,36 @@ test('каталог участников закрылся после сохра
   assert.deepEqual(lateRejects(bus), []);
 });
 
-test('запись получателя стала битой или пропала после сохранения: участника нет, как раньше, письмо найдено', async (t) => {
-  for (const change of [(file) => writeFileSync(file, '{'), (file) => unlinkSync(file)]) {
+test('запись получателя стала битой после сохранения: stored/members unreadable, письмо на месте; после починки уходит один раз', async (t) => {
+  for (const how of Object.keys(BAD_RECORDS)) {
     const { bus, calls, a, join: add } = await setup(t);
     await add(B, 20);
-    const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, () => change(memberPath(bus, B)));
-    assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'process gone' }]);
-    assert.deepEqual([calls.length, allBoxes(bus)], [0, { [B]: [[r.id, B]] }]);
-    assert.deepEqual(await deliver(bus, { id: B }), { handed: [], reason: 'not found' });
-    const again = await send(bus, { from: a, to: [B], body: 'y' });
-    assert.deepEqual([again.results, sendCode(again.results)], [[notFound(B)], 2]);
+    let restore;
+    try {
+      const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, () => { restore = breakFile(memberPath(bus, B), how); });
+      assert.deepEqual(r.results, [{ to: B, ...STOPPED }], how);
+      assert.deepEqual([calls.length, allBoxes(bus)], [0, { [B]: [[r.id, B]] }]);
+      assert.deepEqual(await deliver(bus, { id: B }), { handed: [], reason: UNREAD });
+      const again = await send(bus, { from: a, to: [B], body: 'y' });
+      assert.deepEqual([again.results, sendCode(again.results)], [[{ to: B, status: 'rejected', reason: UNREAD }], 1]);
+      restore();
+      assert.deepEqual([await deliver(bus, { id: B }), await deliver(bus, { id: B })], [{ handed: [r.id] }, { handed: [] }]);
+    } finally {
+      restore?.();
+    }
+    assert.deepEqual([calls.length, allBoxes(bus)], [1, {}]);
   }
+});
+
+test('запись получателя пропала после сохранения: участника нет, как раньше, письмо найдено', async (t) => {
+  const { bus, calls, a, join: add } = await setup(t);
+  await add(B, 20);
+  const r = await sendWhile(bus, { from: a, to: [B], body: 'x' }, () => unlinkSync(memberPath(bus, B)));
+  assert.deepEqual(r.results, [{ to: B, status: 'stored', reason: 'process gone' }]);
+  assert.deepEqual([calls.length, allBoxes(bus)], [0, { [B]: [[r.id, B]] }]);
+  assert.deepEqual(await deliver(bus, { id: B }), { handed: [], reason: 'not found' });
+  const again = await send(bus, { from: a, to: [B], body: 'y' });
+  assert.deepEqual([again.results, sendCode(again.results)], [[notFound(B)], 2]);
 });
 
 // --- Не ящики в mail/ ---

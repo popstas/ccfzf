@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import {
   register, servedBy, getMember, currentMember, listMembers, isAlive, resolveMember, removeMember, prune,
 } from '../../cli/lib/bus/members.mjs';
+import { send } from '../../cli/lib/bus/core.mjs';
 import { withLock } from '../../cli/lib/bus/store.mjs';
 import {
   fakeBus, fakeProc, breakFile, filesUnder, isRoot, BREAKS, LIST_BREAKS,
@@ -591,15 +592,31 @@ test('register на существующий id сохраняет joinedAt и �
   assert.equal(statSync(join(bus.dir, 'members')).mode & 0o777, 0o700);
 });
 
-test('битый файл участника не ломает остальных', async (t) => {
+test('битый или посторонний файл с годным именем останавливает остальных, а с негодным - нет', async (t) => {
   const { bus, proc } = setup(t);
   await reg(bus, { id: OLD, proc, name: 'ok' });
-  writeFileSync(join(bus.dir, 'members', 'broken-broken.json'), '{не json');
-  writeFileSync(join(bus.dir, 'members', 'mismatch-0000.json'), JSON.stringify(rec('otherid-0000')));
-  writeFileSync(join(bus.dir, 'members', 'array-array.json'), '[]');
   writeFileSync(join(bus.dir, 'members', 'bad id.json'), JSON.stringify(rec('bad id')));
+  for (const [id, text, why] of [
+    ['broken-broken', '{не json', 'bad json'],
+    ['mismatch-0000', JSON.stringify(rec('otherid-0000')), 'other id'],
+    ['array-array', '[]', 'wrong shape'],
+    ['backup', JSON.stringify({ note: 'не запись участника' }), 'wrong shape'],
+    [`${OLD}-copy`, readFileSync(memberPath(bus, OLD), 'utf8'), 'other id'],
+  ]) {
+    const message = `member record unreadable: ${id}: ${why}`;
+    writeFileSync(memberPath(bus, id), text);
+    const before = state(bus);
+    assert.throws(() => listMembers(bus), { message });
+    assert.throws(() => getMember(bus, id), { message });
+    assert.equal(getMember(bus, OLD).id, OLD); // сама по себе целая запись читается
+    for (const arg of ['ok', OLD, id]) assert.deepEqual(resolveMember(bus, arg), UNREAD, arg);
+    await assert.rejects(reg(bus, { id: NEW, proc: fakeProc(20), name: 'next' }), { message });
+    await assert.rejects(prune(bus), { message });
+    assert.deepEqual(state(bus), before);
+    unlinkSync(memberPath(bus, id));
+  }
   assert.deepEqual(listMembers(bus).map((m) => m.id), [OLD]);
-  assert.equal(getMember(bus, 'broken-broken'), null);
+  assert.equal(getMember(bus, 'bad id'), null);
   assert.equal(getMember(bus, '../x'), null);
   assert.equal(getMember(bus, 5), null);
   assert.equal(resolveMember(bus, 'ok').member.id, OLD);
@@ -885,7 +902,7 @@ test('списка участников нет (ENOENT): пусто, адрес 
 });
 
 for (const how of BREAKS) {
-  test(`запись не прочитать (${how}): getMember, currentMember, listMembers и servedBy - ошибка; нет файла и битый JSON - участника нет`, async (t) => {
+  test(`запись не прочитать (${how}): getMember, currentMember, listMembers и servedBy - ошибка; битая запись - тоже, нет файла - участника нет`, async (t) => {
     const { bus, proc } = setup(t);
     await reg(bus, { id: OLD, proc });
     put(bus, rec(THIRD, { movedTo: OLD }));
@@ -896,12 +913,17 @@ for (const how of BREAKS) {
       assert.equal(getMember(bus, THIRD).movedTo, OLD);
       assert.equal(getMember(bus, NEW), null);
     });
-    for (const text of ['', '{', '[]', JSON.stringify(rec(NEW))]) {
+    for (const [text, why] of [['', 'bad json'], ['{', 'bad json'], ['[]', 'wrong shape'], [JSON.stringify(rec(NEW)), 'other id']]) {
       writeFileSync(memberPath(bus, OLD), text);
-      assert.deepEqual([getMember(bus, OLD), currentMember(bus, OLD), currentMember(bus, THIRD)], [null, null, null], text);
-      assert.deepEqual(listMembers(bus).map((m) => m.id), [THIRD]);
-      assert.deepEqual(resolveMember(bus, OLD), MISSING);
+      const message = `member record unreadable: ${OLD}: ${why}`;
+      for (const fn of [() => getMember(bus, OLD), () => currentMember(bus, OLD), () => currentMember(bus, THIRD),
+        () => listMembers(bus)]) assert.throws(fn, { message }, text);
+      assert.deepEqual(resolveMember(bus, OLD), UNREAD);
     }
+    unlinkSync(memberPath(bus, OLD));
+    assert.deepEqual([getMember(bus, OLD), currentMember(bus, OLD), currentMember(bus, THIRD)], [null, null, null]);
+    assert.deepEqual(listMembers(bus).map((m) => m.id), [THIRD]);
+    assert.deepEqual(resolveMember(bus, OLD), MISSING);
   });
 
   test(`адрес, когда одну запись не прочитать (${how}): любому members unreadable, а когда читаются все - обычные правила`, async (t) => {
@@ -1045,7 +1067,7 @@ for (const how of BREAKS) {
   });
 }
 
-test('removeMember: каталог участников закрыт - ошибка, ящик на месте; записи нет или она битая - ящик удалён, как раньше', async (t) => {
+test('removeMember: каталог участников закрыт или запись битая - ошибка, ящик на месте; записи нет - ящик удалён, как раньше', async (t) => {
   if (!isRoot()) {
     const { bus, proc } = setup(t);
     await reg(bus, { id: OLD, proc });
@@ -1056,26 +1078,35 @@ test('removeMember: каталог участников закрыт - ошиб�
     await during(() => chmodSync(dir, 0o700), () => assert.rejects(removeMember(bus, OLD), /member record unreadable/));
     assert.deepEqual(state(bus), before);
   }
-  for (const text of [null, '{']) {
-    const { bus } = setup(t);
-    put(bus, rec(OLD));
-    if (text === null) unlinkSync(memberPath(bus, OLD)); else writeFileSync(memberPath(bus, OLD), text);
-    putMail(bus, OLD, '1-m.json');
-    await removeMember(bus, OLD);
-    assert.deepEqual([existsSync(memberPath(bus, OLD)), existsSync(mailPath(bus, OLD))], [false, false]);
-  }
+  const { bus } = setup(t);
+  put(bus, rec(OLD));
+  putMail(bus, OLD, '1-m.json');
+  writeFileSync(memberPath(bus, OLD), '{');
+  const broken = state(bus);
+  await assert.rejects(removeMember(bus, OLD), { message: `member record unreadable: ${OLD}: bad json` });
+  assert.deepEqual(state(bus), broken);
+  unlinkSync(memberPath(bus, OLD));
+  await removeMember(bus, OLD);
+  assert.deepEqual([existsSync(memberPath(bus, OLD)), existsSync(mailPath(bus, OLD))], [false, false]);
 });
 
-test('битая запись (JSON или форма): register пишет новую с новым joinedAt, prune и остальные работают, как раньше', async (t) => {
-  for (const text of ['', '{', JSON.stringify(rec(NEW))]) {
+test('битая запись (JSON, форма или чужой id): register и prune - ошибка, запись и ящик на месте; после починки всё работает, joinedAt прежний', async (t) => {
+  for (const [text, why] of [['', 'bad json'], ['{', 'bad json'], ['[]', 'wrong shape'], [JSON.stringify(rec(NEW)), 'other id']]) {
     const { bus, proc } = setup(t);
     await reg(bus, { id: OLD, proc, at: 5 });
     putMail(bus, OLD, '1-m.json', 'письмо');
     put(bus, rec(THIRD, { deadSince: T0 - 8 * DAY }));
+    const good = readFileSync(memberPath(bus, OLD), 'utf8');
     writeFileSync(memberPath(bus, OLD), text);
+    const before = state(bus);
+    const message = `member record unreadable: ${OLD}: ${why}`;
+    await assert.rejects(prune(bus), { message });
+    await assert.rejects(reg(bus, { id: OLD, proc, at: 9 }), { message });
+    assert.deepEqual(state(bus), before, text);
+    writeFileSync(memberPath(bus, OLD), good);
     assert.deepEqual(await prune(bus), [THIRD], text);
     const r = await reg(bus, { id: OLD, proc, at: 9 });
-    assert.equal(r.member.joinedAt, 9);
+    assert.equal(r.member.joinedAt, 5);
     assert.equal(readFileSync(mailPath(bus, OLD, '1-m.json'), 'utf8'), 'письмо');
   }
 });
@@ -1107,4 +1138,79 @@ test('вместо каталога участников файл: getMember - �
   assert.deepEqual(state(bus), before);
   await removeMember(bus, OLD); // контроль: каталог вернулся, и удаление доходит до конца
   assert.deepEqual(Object.keys(state(bus)).sort(), [memberPath(bus, THIRD), mailPath(bus, THIRD, '1-m.json')].sort());
+});
+
+// [что в файле записи OLD, его текст, причина в ошибке]. СЕКРЕТ не должен попасть ни в ошибку, ни в журнал.
+const BROKEN = [
+  ['пустой файл', '', 'bad json'],
+  ['не JSON', 'СЕКРЕТ', 'bad json'],
+  ['незаконченный JSON', JSON.stringify(rec(OLD, { name: 'СЕКРЕТ' })).slice(0, -1), 'bad json'],
+  ['лишнее после JSON', `${JSON.stringify(rec(OLD))} СЕКРЕТ`, 'bad json'],
+  ['массив', '[]', 'wrong shape'],
+  ['запись внутри массива', JSON.stringify([rec(OLD, { name: 'СЕКРЕТ' })]), 'wrong shape'],
+  ['null', 'null', 'wrong shape'],
+  ['число', '5', 'wrong shape'],
+  ['строка', '"СЕКРЕТ"', 'wrong shape'],
+  ['пустой объект', '{}', 'wrong shape'],
+  ['нет tool', JSON.stringify(rec(OLD, { tool: undefined, name: 'СЕКРЕТ' })), 'wrong shape'],
+  ['tool не строка', JSON.stringify(rec(OLD, { tool: ['СЕКРЕТ'] })), 'wrong shape'],
+  ['нет id', JSON.stringify(rec(undefined, { name: 'СЕКРЕТ' })), 'wrong shape'],
+  ['id не строка', JSON.stringify(rec(5)), 'wrong shape'],
+  ['чужой id и не та форма', JSON.stringify(rec('СЕКРЕТ-other-id', { tool: null })), 'wrong shape'],
+  ['чужой id, такого участника нет', JSON.stringify(rec('СЕКРЕТ-other-id')), 'other id'],
+  ['чужой id, такой участник есть', JSON.stringify(rec(NEW)), 'other id'],
+];
+for (const [what, text, why] of BROKEN) {
+  test(`битая запись (${what}): нечитаема (${why}), всё стоит и ничего не меняет, содержимого нет ни в ошибке, ни в журнале`, async (t) => {
+    const { bus, proc, procs } = setup(t);
+    procs.set(20, fakeProc(20));
+    await reg(bus, { id: OLD, proc, name: 'worker' });
+    const from = (await reg(bus, { id: NEW, proc: fakeProc(20), name: 'other' })).member;
+    put(bus, rec(FOURTH, { movedTo: OLD }));
+    put(bus, rec(THIRD, { deadSince: T0 - 8 * DAY }));
+    for (const id of [OLD, THIRD]) putMail(bus, id, '1-m.json');
+    const good = readFileSync(memberPath(bus, OLD), 'utf8');
+    writeFileSync(memberPath(bus, OLD), text);
+    const before = state(bus);
+    const message = `member record unreadable: ${OLD}: ${why}`;
+    for (const fn of [() => getMember(bus, OLD), () => currentMember(bus, OLD), () => currentMember(bus, FOURTH),
+      () => listMembers(bus), () => servedBy(bus, 'fake', proc), () => servedBy(bus, 'fake', fakeProc(99))]) assert.throws(fn, { message });
+    for (const arg of [OLD, OLD.slice(0, 8), 'worker', NEW, 'other', FOURTH, 'nobody-here']) assert.deepEqual(resolveMember(bus, arg), UNREAD, arg);
+    for (const reason of ['startup', 'resume', 'clear', 'compact', 'unknown']) {
+      for (const args of [{ id: OLD, proc }, { id: 'ffffff06-0000', proc }, { id: NEW, proc: fakeProc(20) }, { id: OLD, proc: null }]) {
+        await assert.rejects(reg(bus, { ...args, reason }), { message }, `${reason} ${args.id}`);
+      }
+    }
+    await assert.rejects(prune(bus), { message });
+    for (const id of [OLD, THIRD, 'nobody-here']) await assert.rejects(removeMember(bus, id), { message }, id);
+    assert.deepEqual([state(bus), journalLines(bus)], [before, []]);
+    const sent = await send(bus, { from, to: [OLD], body: 'x' });
+    assert.deepEqual(sent.results, [{ to: OLD, status: 'rejected', reason: 'members unreadable' }]);
+    assert.deepEqual(journalLines(bus)[0], { t: T0, ev: 'prune-failed', error: message });
+    assert.equal(readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').includes('СЕКРЕТ'), false);
+    assert.deepEqual(state(bus), before);
+
+    // Исправить может только человек. Исправил - всё работает, и joinedAt прежний.
+    writeFileSync(memberPath(bus, OLD), good);
+    assert.deepEqual(await prune(bus), [THIRD]);
+    assert.deepEqual([resolveMember(bus, FOURTH).member.id, servedBy(bus, 'fake', proc).id], [OLD, OLD]);
+    assert.equal((await reg(bus, { id: OLD, proc, at: T0 + 9 })).member.joinedAt, JSON.parse(good).joinedAt);
+    assert.equal(existsSync(mailPath(bus, OLD, '1-m.json')), true);
+  });
+}
+
+test('не записи: имя не по правилам id, .tmp и другие окончания, шине они не мешают', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: OLD, proc, name: 'ok' });
+  const names = [
+    'bad id.json', 'short.json', '.json', '-dash-first.json', `${'x'.repeat(129)}.json`, `${NEW}.json.12.0a1b2c3d.tmp`, `${NEW}.json.saved`,
+    `${NEW}.json.bad`, `${NEW}.JSON`, NEW, 'readme',
+  ];
+  for (const name of names) writeFileSync(join(bus.dir, 'members', name), '{не json');
+  assert.deepEqual([listMembers(bus).map((m) => m.id), getMember(bus, NEW), getMember(bus, 'bad id')], [[OLD], null, null]);
+  assert.equal(resolveMember(bus, 'ok').member.id, OLD);
+  await reg(bus, { id: THIRD, proc: null });
+  assert.deepEqual([await prune(bus), listMembers(bus).map((m) => m.id)], [[], [OLD, THIRD]]);
+  await removeMember(bus, THIRD);
+  for (const name of names) assert.equal(readFileSync(join(bus.dir, 'members', name), 'utf8'), '{не json', name);
 });

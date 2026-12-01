@@ -1,7 +1,7 @@
 // Файлы шины: каталог, id, атомарная запись JSON, журнал и блокировки.
 // Каталоги 0700, файлы 0600 - письма читает только владелец.
 import {
-  openSync, closeSync, readSync, writeSync, writeFileSync, mkdirSync, chmodSync, fchmodSync, fstatSync, renameSync, unlinkSync,
+  openSync, closeSync, readSync, writeSync, writeFileSync, fsyncSync, mkdirSync, chmodSync, fchmodSync, fstatSync, renameSync, unlinkSync,
   readFileSync, existsSync, readdirSync, statSync,
 } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -43,7 +43,9 @@ export function ensureDir(dir) {
 }
 
 // Временный файл рядом и rename: читатель не увидит половину записи.
-export function writeJson(file, obj) {
+// fsync: true (только записи участников) - сбросить временный файл на диск до rename. Ошибка fsync - это
+// ошибка записи: rename не будет. Каталог после rename сбрасывает вызывающий (syncDir).
+export function writeJson(file, obj, { fsync = false } = {}) {
   ensureDir(dirname(file));
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   let fd = null;
@@ -53,6 +55,7 @@ export function writeJson(file, obj) {
     // writeFileSync пишет до конца или бросает: одиночный writeSync мог записать часть
     // данных молча, и усечённый файл заменил бы целый.
     writeFileSync(fd, JSON.stringify(obj));
+    if (fsync) fsyncSync(fd);
     // fd обнуляем до close: Linux освобождает номер даже при ошибке закрытия, и второй close
     // закрыл бы чужой файл. Ошибка закрытия остаётся ошибкой: данные могли не записаться.
     const done = fd;
@@ -64,6 +67,26 @@ export function writeJson(file, obj) {
     try { unlinkSync(tmp); } catch { /* временного файла нет */ }
     throw e;
   }
+}
+
+// Сбросить каталог на диск после rename или удаления в нём. Файл уже заменён или удалён, поэтому ничего не
+// бросает: ошибка открытия, fsync или закрытия (или файловая система этого не умеет) - одна строка журнала
+// с кодом первой ошибки. Каталога нет (ENOENT) - сбрасывать нечего, строки тоже нет.
+export function syncDir(bus, dir) {
+  let fd;
+  let failed = null;
+  try {
+    fd = openSync(dir, 'r');
+  } catch (e) {
+    if (e.code === 'ENOENT') return;
+    failed = e;
+  }
+  if (fd !== undefined) {
+    try { fsyncSync(fd); } catch (e) { failed = e; }
+    // Закрываем один раз: после ошибки close этот номер уже мог достаться другому файлу.
+    try { closeSync(fd); } catch (e) { failed ??= e; }
+  }
+  if (failed) journal(bus, { ev: 'fsync-failed', path: relative(bus.dir, dir), code: failed.code ?? 'unknown' });
 }
 
 // Журнал без текста писем. Пишут сразу несколько процессов: строка уходит одним

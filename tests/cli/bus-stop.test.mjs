@@ -1,5 +1,6 @@
 // Шина стоит, пока не прочитать хоть одну запись участника или не перечислить members/.
-// Ошибки чтения настоящие: каталог на месте записи (EISDIR), права 000 (EACCES), сломанный каталог members/.
+// Всё сломано по-настоящему: каталог на месте записи (EISDIR), права 000 (EACCES), битая запись (битый JSON,
+// не та форма, чужой id), сломанный каталог members/.
 // Каждое действие проверяем и после починки: тот же вызов должен сработать.
 import './bus-guard.mjs';
 import test from 'node:test';
@@ -17,7 +18,8 @@ import {
 } from '../../cli/lib/bus/members.mjs';
 import { withLock, tryLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, until, journalLines, breakFile, isRoot, BREAKS, LIST_BREAKS, treeOf, lockWaiters, afterRead,
+  fakeBus, fakeProc, gate, soon, until, journalLines, breakFile, isRoot, BREAKS, RECORD_BREAKS, LIST_BREAKS, treeOf, lockWaiters,
+  afterRead,
 } from './bus-fake.mjs';
 
 const DAY = 24 * 3600 * 1000;
@@ -61,7 +63,7 @@ const during = async (restore, fn) => { try { return await fn(); } finally { res
 
 const breakRecord = (bus, id, how = 'dir') => once(breakFile(memberPath(bus, id), how));
 // Все способы остановить шину: [имя, (bus, id) => починка]. Сломанному списку id не важен.
-const RECORD_STOPS = BREAKS.map((how) => [`запись: ${how}`, (bus, id) => breakRecord(bus, id, how)]);
+const RECORD_STOPS = RECORD_BREAKS.map((how) => [`запись: ${how}`, (bus, id) => breakRecord(bus, id, how)]);
 const LIST_STOPS = Object.entries(LIST_BREAKS).map(([what, spoil]) => [`список: ${what}`, (bus) => once(spoil(join(bus.dir, 'members')))]);
 const STOPS = [...RECORD_STOPS, ...LIST_STOPS];
 // То же для каждой из записей targets ({описание: id}); сломанный список - по одному разу.
@@ -998,7 +1000,7 @@ for (const [what, stop] of STOPS) {
 
 // --- Последовательности, которые раньше проходили, пока запись не читается ---
 
-for (const how of BREAKS) {
+for (const how of RECORD_BREAKS) {
   const refused = (to) => [{ to, status: 'rejected', reason: UNREAD }];
 
   test(`B2 (${how}): посторонняя запись не читается, clear не прошёл - письмо на старый id отклонено, вызова нет`, async (t) => {
