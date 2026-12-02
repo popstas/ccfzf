@@ -371,8 +371,20 @@ async function registerLocked(bus, {
   return { member, notified: [...notified], ignored: false };
 }
 
+// Процесс, который не удалось прочитать (PROC_UNKNOWN или загрузка пустая, не строка, с пробелами по краям), -
+// ошибка до блокировки и до любой записи. Запись с такой загрузкой никогда не жива: уборка в том же вызове
+// поставила бы ей deadSince, а сравнение процессов (перенос ящика, запоздалый compact) её бы не узнало.
+// procOf загрузку обрезает, поэтому с пробелами она не совпала бы ни с одним чтением. null - без процесса, как раньше.
+function checkProc(proc) {
+  if (proc == null) return;
+  const boot = proc?.boot;
+  if (typeof boot !== 'string' || boot === '' || boot !== boot.trim()) throw new Error('process unreadable');
+}
+
 export async function register(bus, args) {
   checkId(args.id);
+  // От блокировки и записей не зависит: отказ не ждёт members и не прячется за остановкой шины.
+  checkProc(args.proc);
   // Время по умолчанию - момент вызова, а не выхода из очереди на блокировку.
   const at = args.at ?? bus.now();
   return withLock(bus, 'members', () => registerLocked(bus, { ...args, at }));
