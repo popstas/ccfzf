@@ -21,7 +21,10 @@
 //                                                 codex сам вступает в шину. Имя по умолчанию <slug>-codex, без точки.
 //                                                 Флаги Claude (--fork, --model, --effort, --mcp-config, --dev-channels,
 //                                                 --permission-mode) с ним - отказ. --prompt-file необязателен: задачу
-//                                                 head шлёт письмом (claude-wt msg send), вступления Claude у codex нет
+//                                                 head шлёт письмом (claude-wt msg send), вступления Claude у codex нет.
+//                                                 Каталог (git-корень cwd) делается доверенным для codex: блок
+//                                                 [projects."<путь>"] trust_level = "trusted" в конец
+//                                                 $CODEX_HOME/config.toml, иначе codex висит на «Trust this folder?»
 // Только изнутри head-сессии (нужны CLAUDE_PID / CLAUDE_CODE_SESSION_ID). Ребёнок стартует с коротким
 // вступлением (кто его head, ответить ему «готов»); задача из --prompt-file лежит в taskFile, и head
 // шлёт её сообщением после «готов»: у первого промпта нет отправителя, и ребёнок с целой задачей
@@ -33,9 +36,9 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   readFileSync, writeFileSync, readdirSync, mkdirSync, chmodSync, rmSync, openSync, readSync, closeSync, fstatSync,
-  accessSync, constants as fsc,
+  accessSync, constants as fsc, realpathSync, renameSync, statSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { readJson, readTrackers } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { ancestors, sessionCwd } from '../lineage.mjs';
@@ -308,6 +311,85 @@ function requireAgentSupport(env) {
   }
 }
 
+// --- доверие каталога для codex (решение Стаса 02.12, 1b) ---
+// codex 0.172 без записи trusted у cwd или его git-корня показывает «Trust this folder?»: первый промпт не уходит,
+// SessionStart не приходит, и codex молча не в шине. -c projects... диалог не снимает, доверенный родитель - тоже.
+// Парсера TOML нет: заголовок [projects."<путь>"] и trust_level в его таблице до следующего заголовка.
+const PROJECT_HEADER = /^\s*\[\s*projects\s*\.\s*(?:"([^"]*)"|'([^']*)')\s*\](?:\s*#.*)?\s*$/;
+const ANY_HEADER = /^\s*\[/;
+const TRUST_LEVEL = /^\s*trust_level\s*=\s*(?:"([^"]*)"|'([^']*)')(?:\s*#.*)?\s*$/;
+
+// путь -> trust_level или null (секция есть, trust_level в ней нет)
+function trustLevels(text) {
+  const out = new Map();
+  let cur = null;
+  for (const line of text.split('\n')) {
+    const h = PROJECT_HEADER.exec(line);
+    if (h) {
+      cur = h[1] ?? h[2];
+      if (!out.has(cur)) out.set(cur, null);
+    } else if (ANY_HEADER.test(line)) cur = null;
+    else if (cur !== null) {
+      const t = TRUST_LEVEL.exec(line);
+      if (t) out.set(cur, t[1] ?? t[2]);
+    }
+  }
+  return out;
+}
+
+// Что делать с доверием: {trustedAlready: true} или {path, file, text, exists} - что дописать. Отказы - до всякой записи.
+function codexTrust(cwd, env, home) {
+  let phys = cwd;
+  try { phys = realpathSync(cwd); } catch {}
+  let root = null;
+  try {
+    root = execFileSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'], env,
+    }).trim() || null;
+  } catch {}
+  // codex пишет git-корень сам («Trusting will apply to the repository root»); вне git - физический cwd.
+  const path = root ?? phys;
+  const paths = [...new Set([cwd, phys, path])];
+  const odd = paths.find((x) => /["\\\x00-\x1f]/.test(x));
+  if (odd !== undefined) fail(`--agent codex: cannot mark ${odd} as trusted for codex: the path has " or \\ or a control character`);
+  const file = join(env.CODEX_HOME || join(home, '.codex'), 'config.toml');
+  let text = '';
+  let exists = true;
+  try { text = readFileSync(file, 'utf8'); } catch (e) {
+    if (e.code !== 'ENOENT') fail(`--agent codex: cannot read ${file} to mark the folder trusted: ${e.code ?? e.message}`);
+    exists = false;
+  }
+  const levels = trustLevels(text);
+  if (paths.some((x) => levels.get(x) === 'trusted')) return { trustedAlready: true };
+  // Чужое решение о доверии не переписываем; вторая таблица с тем же ключом сломала бы весь config.toml.
+  const own = paths.find((x) => levels.has(x));
+  if (own !== undefined) {
+    fail(`--agent codex: ${file} has [projects."${own}"] with trust_level ${levels.get(own) === null ? '(none)' : `"${levels.get(own)}"`}, not trusted: not changing it`, {
+      why: 'codex would stop at "Trust this folder?" and never join the bus: set trust_level = "trusted" there yourself, or remove that section',
+    });
+  }
+  return { path, file, text, exists };
+}
+
+// Дописать блок в конец, остальное байт в байт; атомарно (временный файл рядом + rename), права файла те же.
+// Ссылка (dotfiles) остаётся ссылкой: пишем в файл за ней.
+function writeTrust(t) {
+  const target = t.exists ? realpathSync(t.file) : t.file;
+  const dir = dirname(target);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const mode = t.exists ? statSync(target).mode & 0o7777 : 0o600;
+  const sep = t.text !== '' && !t.text.endsWith('\n') ? '\n' : '';
+  const tmp = join(dir, `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmp, `${t.text}${sep}\n[projects."${t.path}"]\ntrust_level = "trusted"\n`, { mode, flag: 'wx' });
+    chmodSync(tmp, mode);
+    renameSync(tmp, target);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    fail(`--agent codex: cannot write ${target} to mark the folder trusted: ${e.code ?? e.message}`);
+  }
+}
+
 // Промпт запуска codex-ребёнка: claude-wt-new его не передаёт (первый промпт ставит claude-wt agent), файл нужен
 // менеджеру и обёртке как у любого ребёнка. Текст - для человека, читающего каталог.
 function codexNote(me) {
@@ -403,11 +485,16 @@ async function spawnChild(argv, env) {
   }
   if (body.name.startsWith('-') || body.head.startsWith('-')) fail('name and head must not start with a dash');
 
+  // Доверие - после всех проверок флагов, head и адреса, до спутников и запроса.
+  const trust = side.agent ? codexTrust(cwd, env, p.home) : undefined;
   if (args['dry-run']) {
+    const trustOut = trust && (trust.trustedAlready ? { trustedAlready: true } : { trustWouldWrite: trust.path });
     const task = taskFile && { taskFile, taskBytes: Buffer.byteLength(promptText) };
-    return { code: 0, out: { dryRun: true, url, urlSource: target.source, nameRequested: base, sessionId, ...sideOut, body, intro: introText, ...task } };
+    return { code: 0, out: { dryRun: true, url, urlSource: target.source, nameRequested: base, sessionId, ...sideOut, ...trustOut, body, intro: introText, ...task } };
   }
 
+  if (trust && !trust.trustedAlready) writeTrust(trust);
+  const trustOut = trust && (trust.trustedAlready ? { trustedAlready: true } : { trusted: trust.path });
   mkdirSync(p.promptsDir, { recursive: true, mode: 0o700 });
   chmodSync(p.promptsDir, 0o700);
   writeFileSync(promptFile, introText, { mode: 0o600 });
@@ -467,7 +554,7 @@ async function spawnChild(argv, env) {
     return {
       code: 0,
       out: {
-        ok: true, sessionId: data.sessionId ?? sessionId, name: opened, head: me.name, headId: me.headId, url, promptFile, ...(taskFile && { taskFile }), ...sideOut,
+        ok: true, sessionId: data.sessionId ?? sessionId, name: opened, head: me.name, headId: me.headId, url, promptFile, ...(taskFile && { taskFile }), ...sideOut, ...trustOut,
         next,
       },
     };

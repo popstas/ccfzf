@@ -1,7 +1,10 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { chmodSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { legacyWorld, run, runAsync } from './legacy-world.mjs';
 
@@ -17,6 +20,8 @@ beforeEach(() => {
   e.tracker('box-a', { projects: ['/p/demo'], httpHost: 'box-a.test' });
   e.write('task.md', 'задание');
   promptFile = join(e.home, 'task.md');
+  // Доверие каталога для codex пишется в CODEX_HOME: только временный, живой ~/.codex не трогаем.
+  e.env.CODEX_HOME = join(e.home, '.codex');
 });
 afterEach(() => e.cleanup());
 
@@ -839,4 +844,159 @@ test('без --agent: --prompt-file по-прежнему обязателен',
   const r = run(SPAWN, ['--task', 't', '--dry-run'], e.env);
   assert.equal(r.code, 1, r.stdout);
   assert.match(r.json.error, /--prompt-file/);
+});
+
+// --- --agent codex: каталог доверенный для codex (решение Стаса 02.12, 1b) ---
+// Иначе codex 0.172 висит на «Trust this folder?», первый промпт не уходит и в шину он не вступает.
+
+const codexConfig = () => join(e.home, '.codex', 'config.toml');
+const readConfig = () => readFileSync(codexConfig(), 'utf8');
+const writeConfig = (text) => { mkdirSync(join(e.home, '.codex'), { recursive: true }); writeFileSync(codexConfig(), text); };
+const trustBlock = (path) => `\n[projects."${path}"]\ntrust_level = "trusted"\n`;
+// git-репозиторий с подкаталогом и каталог вне git
+function trustWorld() {
+  const repo = join(e.home, 'repo');
+  const sub = join(repo, 'pkg', 'sub');
+  mkdirSync(sub, { recursive: true });
+  execFileSync('git', ['init', '-q', repo]);
+  const plain = join(e.home, 'plain');
+  mkdirSync(plain);
+  return { repo, sub, plain };
+}
+const codexIn = (url, cwd, ...extra) => codexArgs(url, '--cwd', cwd, ...extra);
+
+test('trust: нет записи - дописывает git-корень в конец config.toml байт в байт, права сохранены, trusted в ответе', async () => {
+  wtNew();
+  const w = trustWorld();
+  const old = 'model = "o3"\n\n[projects."/home/x"]\ntrust_level = "trusted"\n# хвост без перевода строки';
+  writeConfig(old);
+  chmodSync(codexConfig(), 0o640);
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, codexIn(m.url, w.sub), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.trusted, w.repo);
+    assert.ok(!('trustedAlready' in r.json));
+    assert.equal(readConfig(), `${old}\n${trustBlock(w.repo)}`);
+    assert.equal(statSync(codexConfig()).mode & 0o777, 0o640);
+    assert.deepEqual(readdirSync(join(e.home, '.codex')), ['config.toml'], 'временный файл не остаётся');
+    assert.equal(m.bodies.length, 1);
+  } finally { m.close(); }
+});
+
+test('trust: файл кончается переводом строки - лишнего не добавляет; вне git - сам cwd', async () => {
+  wtNew();
+  const w = trustWorld();
+  writeConfig('model = "o3"\n');
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, codexIn(m.url, w.plain), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.trusted, w.plain);
+    assert.equal(readConfig(), `model = "o3"\n${trustBlock(w.plain)}`);
+  } finally { m.close(); }
+});
+
+test('trust: файла и каталога нет - создаёт с одним блоком', async () => {
+  wtNew();
+  const w = trustWorld();
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, codexIn(m.url, w.repo), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(readConfig(), trustBlock(w.repo));
+  } finally { m.close(); }
+});
+
+test('trust: config.toml - ссылка (dotfiles) - пишет в файл за ней, ссылка остаётся', async () => {
+  wtNew();
+  const w = trustWorld();
+  mkdirSync(join(e.home, 'dotfiles'));
+  writeFileSync(join(e.home, 'dotfiles', 'codex.toml'), 'model = "o3"\n');
+  mkdirSync(join(e.home, '.codex'));
+  symlinkSync(join(e.home, 'dotfiles', 'codex.toml'), codexConfig());
+  const m = await mockManager();
+  try {
+    assert.equal((await runAsync(SPAWN, codexIn(m.url, w.plain), e.env)).code, 0);
+    assert.equal(readFileSync(join(e.home, 'dotfiles', 'codex.toml'), 'utf8'), `model = "o3"\n${trustBlock(w.plain)}`);
+    assert.ok(statSync(codexConfig()).isFile() && readdirSync(join(e.home, '.codex')).length === 1);
+  } finally { m.close(); }
+});
+
+test('trust: уже доверен cwd или git-корень (пробелы вокруг допустимы) - файл не изменён, trustedAlready', async () => {
+  wtNew();
+  const w = trustWorld();
+  const cases = [
+    ['корень', `[projects."${w.repo}"]\ntrust_level = "trusted"\n`],
+    ['сам подкаталог', `x = 1\n[ projects . "${w.sub}" ]\n# c\n  trust_level="trusted"  # да\n[other]\ny = 2\n`],
+  ];
+  const m = await mockManager();
+  try {
+    for (const [what, text] of cases) {
+      writeConfig(text);
+      const r = await runAsync(SPAWN, codexIn(m.url, w.sub), e.env);
+      assert.equal(r.code, 0, `${what}: ${r.stdout}`);
+      assert.equal(r.json.trustedAlready, true, what);
+      assert.ok(!('trusted' in r.json), what);
+      assert.equal(readConfig(), text, what);
+      rmSync(join(e.home, '.ccfzf/prompts'), { recursive: true, force: true });
+    }
+  } finally { m.close(); }
+});
+
+test('trust: секция пути есть, но trust_level другой или его нет - отказ, файл не изменён, спутников и запроса нет', async () => {
+  wtNew();
+  const w = trustWorld();
+  const cases = [
+    `[projects."${w.repo}"]\ntrust_level = "untrusted"\n`,
+    `[projects."${w.repo}"]\n\n[projects."/other"]\ntrust_level = "trusted"\n`,
+    `[projects."${w.sub}"]\ntrust_level = "untrusted"\n`,
+    // trusted у другого пути после секции без trust_level - не в счёт
+    `[projects."${w.repo}"]\nx = 1\n[projects."${w.repo}/other"]\ntrust_level = "trusted"\n`,
+  ];
+  const m = await mockManager();
+  try {
+    for (const text of cases) {
+      writeConfig(text);
+      const r = await runAsync(SPAWN, codexIn(m.url, w.sub), e.env);
+      assert.equal(r.code, 1, `${text}: ${r.stdout}`);
+      assert.match(r.json.error, /trust/, text);
+      assert.equal(readConfig(), text);
+      assert.deepEqual(prompts(), []);
+    }
+    assert.equal(m.bodies.length, 0);
+  } finally { m.close(); }
+});
+
+test('trust: dry-run ничего не пишет - trustWouldWrite или trustedAlready', () => {
+  wtNew();
+  const w = trustWorld();
+  let r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--cwd', w.sub, '--dry-run'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.trustWouldWrite, w.repo);
+  assert.equal(existsSync(join(e.home, '.codex')), false);
+  writeConfig(`[projects."${w.repo}"]\ntrust_level = "trusted"\n`);
+  r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--cwd', w.sub, '--dry-run'], e.env);
+  assert.equal(r.json.trustedAlready, true);
+  assert.ok(!('trustWouldWrite' in r.json));
+});
+
+test('trust: путь с " или \\ - отказ до записи', async () => {
+  wtNew();
+  const odd = join(e.home, 'a"b');
+  mkdirSync(odd);
+  const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--cwd', odd, '--dry-run'], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.equal(existsSync(join(e.home, '.codex')), false);
+});
+
+test('trust: без --agent codex config.toml не трогается', async () => {
+  const w = trustWorld();
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', m.url, '--cwd', w.repo], e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.ok(!('trusted' in r.json) && !('trustedAlready' in r.json));
+    assert.equal(existsSync(join(e.home, '.codex')), false);
+  } finally { m.close(); }
 });
