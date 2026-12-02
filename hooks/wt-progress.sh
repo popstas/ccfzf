@@ -567,26 +567,6 @@ save_state() {
       ;;
   esac
 
-  # Вопросы последнего ответа для кнопок доски. Новый ход и сбой их стирают, а
-  # остальные события переносят: простой и сжатие ответа не меняют.
-  #
-  # --argjson роняет всю запись на кривом значении, поэтому сюда проходит
-  # ровно один объект, а всё остальное — null. Слишком длинный — тоже null:
-  # аргумент команды не бывает больше 128 КБ.
-  local choices=""
-  case "$event" in
-    stop) choices="$(choices_from_answer)" ;;
-    start | fail) ;;
-    *)
-      if [ -f "$target" ]; then
-        choices="$(jq -c '.choices // empty' "$target" 2>/dev/null || true)"
-      fi
-      ;;
-  esac
-  choices="$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' \
-    <<<"$choices" 2>/dev/null || true)"
-  [ -n "$choices" ] && [ "${#choices}" -le 32768 ] || choices=null
-
   # Начало текущего хода. Двух других отметок для этого не хватает: `updated`
   # сдвигается каждым tool-*, и у работающей сессии возраст всегда «now», а
   # `started` из meta.json — возраст всей сессии, там и час, и сутки. Вопрос
@@ -692,6 +672,43 @@ save_state() {
     quiet="${QUIET:-$prev_quiet}"
   fi
   [ "$quiet" = "true" ] || quiet=false
+
+  # Вопросы последнего ответа для кнопок доски. Сбой их стирает, простой и
+  # сжатие переносят: ответа они не меняют.
+  #
+  # Ход решает тот, кто его начал. Человек и свой head сами отвечают на
+  # вопросы: их start стирает прежние, а stop оставляет только вопросы своего
+  # ответа. Ход извне (уведомление харнесса, сосед, ребёнок, отчёт субагента)
+  # серию не рвёт: start переносит прежние, stop заменяет их только новыми
+  # вопросами. Иначе ответ «жду ответ на вопросы выше» на idle-уведомление
+  # гасил кнопки, а вопросы на экране оставались неотвеченными (решение Стаса
+  # 02.12). `id` тот же, и менеджер продолжает серию с того же шага; узнаёт
+  # ответ он по `marks` на экране, так что ушедшие за экран вопросы печатать
+  # не станет. Длина ответа извне не важна.
+  #
+  # Нет текста или разбор упал (пустой вывод, а не `null`) — неизвестно, были ли
+  # новые вопросы: тогда null и в ходе извне.
+  #
+  # --argjson роняет всю запись на кривом значении, поэтому сюда проходит
+  # ровно один объект, а всё остальное — null. Слишком длинный — тоже null:
+  # аргумент команды не бывает больше 128 КБ.
+  local choices="" external=false prev_choices=""
+  case "$turn_from" in notice | peer | child | wrapper | subagent) external=true ;; esac
+  if [ -f "$target" ]; then
+    prev_choices="$(jq -c '.choices // empty' "$target" 2>/dev/null || true)"
+  fi
+  case "$event" in
+    stop)
+      choices="$(choices_from_answer)"
+      [ "$choices" = "null" ] && [ "$external" = true ] && choices="$prev_choices"
+      ;;
+    start) [ "$external" = true ] && choices="$prev_choices" ;;
+    fail) ;;
+    *) choices="$prev_choices" ;;
+  esac
+  choices="$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' \
+    <<<"$choices" 2>/dev/null || true)"
+  [ -n "$choices" ] && [ "${#choices}" -le 32768 ] || choices=null
 
   # `turnAsked` — в этом ходе был вопрос человеку: запрос разрешения или
   # вопрос (attention, кроме простоя) либо вызов AskUserQuestion. Ставится

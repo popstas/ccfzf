@@ -39,8 +39,21 @@ tables and code blocks. `choices` is `null` when the answer has no questions or
 no marks, when the field is missing from the hook input, or when the parser
 fails or takes longer than 2 seconds; the rest of the state is written anyway.
 The transcript is never used instead: on `stop` it may still end with the
-previous answer. `start` and `fail` reset `choices` to `null`; every other
-event, including the idle notice and compaction, keeps it.
+previous answer. `fail` resets `choices` to `null`; the idle notice,
+compaction and the other events keep it.
+
+Who started the turn (`turnFrom`, [below](#turn-origin-and-quiet)) decides
+what `start` and `stop` do with it. A turn from the human or the session's own
+head is an answer to the questions: its `start` resets `choices`, and its
+`stop` keeps only the questions of its own answer. A turn from outside
+(`notice`, `peer`, `child`, `wrapper`, `subagent`) does not break the series:
+`start` keeps the previous `choices`, and `stop` replaces them only with new
+questions, whatever the length of the answer. Before, a short "waiting for your
+answers above" to an idle notice wiped the answer buttons while the questions
+stayed unanswered on the screen. The kept record has the same `id`, so the
+reader goes on from the same step; it finds the answer on the screen by
+`marks`, so questions pushed off the screen are not typed. No text or a failed
+parser still gives `null`: whether there were new questions is unknown.
 
 ## Declared wait
 
