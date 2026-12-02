@@ -122,7 +122,6 @@ const GROUP_FLAGS = {
     value: ['--name', '--file', '--reply-to', '--reply-within', '--timeout'], list: ['--to'], bool: ['--stdin', '--wait', '--ack'],
   },
   agent: { value: ['--name', '--resume'], list: [], bool: [] },
-  worktree: { value: ['--cwd'], list: [], bool: [] },
 };
 const NO_GROUP = { value: [], list: [], bool: [] };
 
