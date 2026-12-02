@@ -5,7 +5,7 @@
 // Только из head с живой меткой и только своих детей. Запись children остаётся (она нужна
 // истории пикера); копии промпта и боковые файлы (<sid>.md, .task.md, .mcp.json, .channels, .fork, .model, .effort) удаляются.
 // Вывод и коды — как у close.mjs скилла session-close: {ok, sessionId, name, closed, adopted, why}; 0 — закрыт, 1 — нет.
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
@@ -90,5 +90,29 @@ export default async function sessionClose(argv, env) {
     writeFileSync(join(stateDir, `${sessionId}.closed.json`),
       `${JSON.stringify({ sessionId, closedAt: Math.floor(Date.now() / 1000), by: me })}\n`);
   } catch {}
+  await leaveBus(env, sessionId);
   outC(true, { sessionId, name, pid, closed: true, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM' });
+}
+
+// Закрытая сессия уходит из шины, как по msg leave: запись участника, ящик, запись приёмника, свои сроки ответа
+// и записи handed, где она получатель или отправитель. Чужие ожидания ответа от неё остаются: их владелец сам
+// увидит срок. Каталога шины нет - ничего не создаём. Сбой шины закрытие не отменяет и вывод не меняет: процесс
+// уже вышел. О сбое - строка close-failed в журнале шины (код ошибки или короткая причина, без путей).
+// Шина подгружается здесь, а не импортом сверху: её ошибка загрузки тоже не должна мешать закрытию.
+async function leaveBus(env, sessionId) {
+  let bus = null;
+  try {
+    const { openBus } = await import('../bus/adapters/index.mjs');
+    bus = openBus(env);
+    if (!existsSync(bus.dir)) return;
+    const { removeMember } = await import('../bus/members.mjs');
+    await removeMember(bus, sessionId);
+  } catch (e) {
+    if (!bus) return;
+    try {
+      const { journal } = await import('../bus/store.mjs');
+      const { errorText } = await import('../bus/core.mjs');
+      journal(bus, { ev: 'close-failed', id: sessionId, error: typeof e?.code === 'string' ? e.code : errorText(e) });
+    } catch {}
+  }
 }

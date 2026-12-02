@@ -164,10 +164,10 @@ A picker polling once a second passes back the answer's `fingerprint` with `--if
 The `agent` field of `--state` — what each agent is doing, its last answer, the question it waits on, cost and context — is filled by Claude Code hooks shipped in [`hooks/`](hooks). A fourth hook rewrites the dump on SessionStart, so a session started by hand in a terminal shows up without waiting for the next poll.
 
 ```sh
-ccfzf/hooks/install.sh   # symlinks into ~/.claude/hooks/ and ~/bin/claude-wt, prints the settings.json fragment
+ccfzf/hooks/install.sh   # symlinks into ~/.claude/hooks/ and ~/bin/claude-wt, prints the settings.json fragment (and the codex bus hook)
 ```
 
-The installer never edits `~/.claude/settings.json`; merge the printed fragment by hand. The hooks are Linux-only: on Windows and macOS there is no `~/.claude/claude-wt/`, and `ccfzf` reads the agent's state from the transcript tail instead (`tail_facts`), without cost and context.
+The installer never edits `~/.claude/settings.json` or `~/.codex/config.toml`; merge the printed fragments by hand. The hooks are Linux-only: on Windows and macOS there is no `~/.claude/claude-wt/`, and `ccfzf` reads the agent's state from the transcript tail instead (`tail_facts`), without cost and context.
 
 → What each hook writes, install details, requirements: [docs/hooks.md](docs/hooks.md).
 
@@ -189,6 +189,21 @@ It also carries the session commands of the `session-*` and `head-session` skill
 Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown. `hooks/install.sh` links it into `~/bin/`.
 
 → Commands, ownership rules, where a command goes, the session commands: [docs/claude-wt.md](docs/claude-wt.md).
+
+### Bus mail between agents
+
+`claude-wt msg` lets agent sessions of different tools write to each other: the first use is a codex session reviewing a Claude session's work, the two of them talking until they agree. Mail is files under `~/.ccfzf/bus/`, no service; `msg send` stores a letter and delivers it itself — to codex through `codex queue`, to an idle Claude through a waiting hook that wakes it.
+
+```sh
+claude-wt agent codex                   # the human starts codex in this terminal as a bus member
+claude-wt msg members                   # who is on the bus
+claude-wt msg send --to <member> --reply-within 30 --stdin   # a letter; tell me if no reply in 30 min
+claude-wt msg read                      # your mailbox; then msg ack <msgId>
+```
+
+A letter is never the user's instruction: it doesn't allow a merge, a deploy, a push or a deletion, and the recipient checks its facts itself. Claude to Claude stays on `SendMessage`. The bus needs one hook in Claude and one in codex; `hooks/install.sh` only prints them, and you add them by hand (and remove them to roll back).
+
+→ Commands, statuses, holding, storage, limitations: [docs/claude-wt.md](docs/claude-wt.md#bus-mail-between-agents). The hooks: [docs/hooks.md](docs/hooks.md#bus-mail-hooks). A review between agents step by step: [docs/agent-review.md](docs/agent-review.md).
 
 ## Why
 
@@ -239,7 +254,8 @@ For `--state` a session also names one owning project, `projectCwd` (sent only w
 - [docs/live-detection.md](docs/live-detection.md) — how a running session is recognised
 - [docs/hooks.md](docs/hooks.md) — the session state hooks in `hooks/` and how to install them
 - [docs/children.md](docs/children.md) — `claude-wt-new`: a session started with a fixed id and name, and the `head` it reports in `--state`
-- [docs/claude-wt.md](docs/claude-wt.md) — `claude-wt`: the agent's command for its own session windows
+- [docs/claude-wt.md](docs/claude-wt.md) — `claude-wt`: the agent's command for its own session windows, and bus mail between agents
+- [docs/agent-review.md](docs/agent-review.md) — a code review between agents over the bus, and repairing an unreadable member record
 - [CHANGELOG.md](CHANGELOG.md) — what changed between versions
 
 ## Related
