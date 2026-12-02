@@ -758,7 +758,9 @@ its transcript). `session type` and `session compact` read `CLAUDE_WT_SESSIONS_D
 (`~/.claude/sessions`), `CLAUDE_WT_STATE_DIR` (`~/.claude/claude-wt`), writes
 `CLAUDE_WT_TYPED_LOG` (`~/.ccfzf/typed.jsonl`) and runs `CLAUDE_WT_SSH`
 (`ssh`). The bus reads `CCFZF_BUS_DIR` (`~/.ccfzf/bus`), the Claude adapter
-`~/.claude/sessions` under `HOME` and `CLAUDE_WT_STATE_DIR` for holding, the
+`CLAUDE_WT_SESSIONS_DIR` (`~/.claude/sessions`, the same as `session type`) and
+`CLAUDE_WT_STATE_DIR` for holding; the bus directory itself is `CCFZF_BUS_DIR`
+or `~/.ccfzf/bus` under `HOME`, never `CLAUDE_WT_SESSIONS_DIR`. The
 codex adapter `CODEX_BIN` (`codex` from `PATH`, when the live window's binary
 can't be read). `claude-wt agent codex` sets `CLAUDE_WT_AGENT=codex` and
 `CLAUDE_WT_AGENT_NAME` for codex; inherited values never pass through.
