@@ -121,7 +121,12 @@ have to know about them. The files are looked up in the directory of
   permission mode are not passed (`bypassPermissions` is still a wrong
   argument): `claude-wt agent` sets codex's first prompt, and codex's rights
   are its sandbox — it writes only under `cwd` and the bus directory (its
-  replies are `claude-wt msg send`), and a child never gets full access. Any of Claude's side files next to it (`.mcp.json`, `.channels`,
+  replies are `claude-wt msg send`). The sandbox is tried first: when
+  `codex sandbox -- true` fails in `cwd` (bubblewrap blocked, as by Ubuntu
+  24.04's `kernel.apparmor_restrict_unprivileged_userns=1`: every command
+  codex runs would fail, `msg send` included), codex starts with
+  `--sandbox danger-full-access -a never` instead and the window says so on
+  stderr. Any of Claude's side files next to it (`.mcp.json`, `.channels`,
   `.fork`, `.model`, `.effort`) is a wrong argument by its mere presence, even a
   model Claude would skip: codex would start without what was asked for. A
   file with anything else, or one that cannot be read, is exit 2 too.
