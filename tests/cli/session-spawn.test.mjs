@@ -275,9 +275,9 @@ test('no new flags: no side files, body unchanged', async () => {
 // --- --fork: ребёнок стартует копией разговора head (Стас 2026-11-21) ---
 
 // claude-wt-new в подставном PATH раньше настоящего: с поддержкой форка, модели и effort или без.
-const wtNew = (fork = true, model = true, effort = true) => {
+const wtNew = (fork = true, model = true, effort = true, agent = true) => {
   const lines = [fork && 'f=$side_dir/$sid.fork', model && 'f=$side_dir/$sid.model',
-    effort && 'f=$side_dir/$sid.effort'].filter(Boolean).map((l) => `${l}\n`).join('');
+    effort && 'f=$side_dir/$sid.effort', agent && 'f=$side_dir/$sid.agent'].filter(Boolean).map((l) => `${l}\n`).join('');
   e.write('bin/claude-wt-new', `#!/bin/sh\n${lines}exit 0\n`);
   chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
 };
@@ -716,4 +716,127 @@ test('вступление ребёнку зовёт CLI: claude-wt session find
     assert.ok(!r.json.intro.includes('.mjs'), 'ни find.mjs, ни spawn.mjs');
   }
   assert.match(dry('--session-id', SID, '--fork').json.intro, /и вызов claude-wt session spawn, которым head открыл тебя/);
+});
+
+// --- --agent codex: ребёнок - codex в окне claude-wt (спека 2026-12-02) ---
+
+const codexArgs = (url, ...extra) => ['--task', 'review-x', '--agent', 'codex', '--url', url, '--session-id', SID, ...extra];
+const NEXT_CODEX = /claude-wt msg members --json.*review-x-codex.*tool codex.*state alive.*claude-wt msg send --to review-x-codex/;
+
+test('agent codex: dry-run - имя "<slug>-codex" без точки, agent в выводе, без --prompt-file', () => {
+  wtNew();
+  const r = run(SPAWN, ['--task', 'review-x', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.nameRequested, 'review-x-codex');
+  assert.equal(r.json.body.name, 'review-x-codex');
+  assert.equal(r.json.agent, 'codex');
+  assert.equal(r.json.agentFile, join(e.home, `.ccfzf/prompts/${SID}.agent`));
+  assert.ok(!('taskFile' in r.json), 'без --prompt-file задачи нет');
+  assert.ok(!('agent' in r.json.body), 'тело session-new не меняется');
+  assert.deepEqual(prompts(), [], 'dry-run ничего не пишет');
+});
+
+test('agent codex: --name берётся как есть', () => {
+  wtNew();
+  const r = run(SPAWN, ['--name', 'second-opinion', '--agent', 'codex', '--dry-run'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.nameRequested, 'second-opinion');
+});
+
+test('agent: другое слово или без значения - отказ', () => {
+  wtNew();
+  for (const extra of [['--agent', 'gemini'], ['--agent'], ['--agent', 'Codex']]) {
+    const r = run(SPAWN, ['--task', 't', '--dry-run', ...extra], e.env);
+    assert.equal(r.code, 1, `${extra}: ${r.stdout}`);
+    assert.match(r.json.error, /--agent.*codex/);
+  }
+});
+
+test('agent codex несовместим с флагами Claude: отказ до записи и запроса', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    for (const extra of [['--fork'], ['--model', 'sonnet'], ['--effort', 'medium'], ['--mcp-config', mcpFile()],
+      ['--dev-channels', 'server:x'], ['--permission-mode', 'auto']]) {
+      const r = await runAsync(SPAWN, codexArgs(m.url, ...extra), e.env);
+      assert.equal(r.code, 1, `${extra}: ${r.stdout}`);
+      assert.ok(r.json.error.includes(extra[0]), r.json.error);
+      assert.match(r.json.error, /--agent codex/);
+    }
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); }
+});
+
+test('agent codex: старая обёртка без $sid.agent - отказ, а не Claude под именем *-codex', async () => {
+  wtNew(true, true, true, false);
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, codexArgs(m.url), e.env);
+    assert.equal(r.code, 1, r.stdout);
+    assert.ok(r.json.error.includes('не умеет `--agent`'), r.json.error);
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+    const d = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run'], e.env);
+    assert.equal(d.code, 1, 'dry-run тоже отказывает');
+  } finally { m.close(); }
+  rmSync(join(e.home, 'bin/claude-wt-new'));
+  const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run'], { ...e.env, PATH: join(e.home, 'bin') + ':/usr/bin:/bin' });
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.error, /--agent.*PATH/);
+});
+
+test('agent codex: успех с --prompt-file - спутник "codex\\n" 600, taskFile, next про шину, тело без режима', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    // head в bypassPermissions: у codex свой sandbox, режим head ему не передаётся и не мешает
+    const r = await runAsync(SPAWN, codexArgs(m.url, '--prompt-file', promptFile), { ...e.env, SPAWN_TEST_HEAD_MODE: 'bypassPermissions' });
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`, `${SID}.task.md`]);
+    assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.agent`), 'utf8'), 'codex\n');
+    assert.equal(mode(`.ccfzf/prompts/${SID}.agent`), 0o600);
+    assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.task.md`), 'utf8'), 'задание');
+    assert.deepEqual(Object.keys(m.bodies[0]).sort(), ['cwd', 'head', 'headCwd', 'headId', 'name', 'promptFile', 'sessionId']);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.name, 'review-x-codex');
+    assert.equal(r.json.agent, 'codex');
+    assert.equal(r.json.agentFile, join(e.home, `.ccfzf/prompts/${SID}.agent`));
+    assert.equal(r.json.taskFile, join(e.home, `.ccfzf/prompts/${SID}.task.md`));
+    assert.match(r.json.next, NEXT_CODEX);
+    assert.ok(r.json.next.includes(`--file ${r.json.taskFile}`), r.json.next);
+  } finally { m.close(); }
+});
+
+test('agent codex: успех без --prompt-file - taskFile нет, next про --stdin', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, codexArgs(m.url), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`]);
+    assert.ok(!('taskFile' in r.json));
+    assert.match(r.json.next, NEXT_CODEX);
+    assert.match(r.json.next, /--stdin/);
+  } finally { m.close(); }
+});
+
+test('agent codex: отказ менеджера и недоступный менеджер удаляют спутник', async () => {
+  wtNew();
+  const m = await mockManager(403);
+  try {
+    assert.equal((await runAsync(SPAWN, codexArgs(m.url, '--prompt-file', promptFile), e.env)).code, 1);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); }
+  const gone = await mockManager();
+  gone.close();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await runAsync(SPAWN, codexArgs(gone.url), e.env)).code, 1);
+  assert.deepEqual(prompts(), []);
+});
+
+test('без --agent: --prompt-file по-прежнему обязателен', () => {
+  const r = run(SPAWN, ['--task', 't', '--dry-run'], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.error, /--prompt-file/);
 });

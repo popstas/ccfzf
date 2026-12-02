@@ -16,6 +16,12 @@
 //                                                 claude-wt-new передаёт --effort <level>; неверный файл останавливает
 //                                                 запуск. Только на этот запуск: после закрытия и claude --resume
 //                                                 может вернуться умолчание
+//                 [--agent codex]                 ребёнок - codex, а не Claude: ~/.ccfzf/prompts/<sid>.agent, claude-wt-new
+//                                                 запускает claude-wt agent codex (--sandbox workspace-write -a never),
+//                                                 codex сам вступает в шину. Имя по умолчанию <slug>-codex, без точки.
+//                                                 Флаги Claude (--fork, --model, --effort, --mcp-config, --dev-channels,
+//                                                 --permission-mode) с ним - отказ. --prompt-file необязателен: задачу
+//                                                 head шлёт письмом (claude-wt msg send), вступления Claude у codex нет
 // Только изнутри head-сессии (нужны CLAUDE_PID / CLAUDE_CODE_SESSION_ID). Ребёнок стартует с коротким
 // вступлением (кто его head, ответить ему «готов»); задача из --prompt-file лежит в taskFile, и head
 // шлёт её сообщением после «готов»: у первого промпта нет отправителя, и ребёнок с целой задачей
@@ -49,6 +55,10 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // claude --resume, ccfzf --session и менеджере). --name берётся как есть.
 const CHILD_MARK = '.';
 const NOT_HEAD = 'session-spawn только из head-сессии: вызови /head-session';
+// Агенты, которых claude-wt-new умеет запускать вместо claude (тот же список у него).
+const AGENTS = ['codex'];
+// Флаги Claude: codex их не поймёт, молча проглотить - открыть не того ребёнка, что просили.
+const CLAUDE_ONLY = ['fork', 'model', 'effort', 'mcp-config', 'dev-channels', 'permission-mode'];
 
 const fail = (msg, extra = {}) => exit(1, { ok: false, error: msg, ...extra });
 
@@ -189,8 +199,15 @@ function intro(me, cwd, fork) {
   ].join('\n');
 }
 
-// --session-id / --mcp-config / --dev-channels / --fork / --model / --effort: проверка до всякой записи и запроса.
+// --agent / --session-id / --mcp-config / --dev-channels / --fork / --model / --effort: проверка до всякой записи и запроса.
 function sideArgs(args, positional) {
+  let agent;
+  if (args.agent !== undefined) {
+    if (!AGENTS.includes(args.agent)) fail(`--agent: only ${AGENTS.join(', ')} is supported, got: ${args.agent === true ? '(no value)' : args.agent}`);
+    agent = args.agent;
+    const claude = CLAUDE_ONLY.find((k) => args[k] !== undefined);
+    if (claude !== undefined) fail(`--${claude} is a Claude Code flag and does not go with --agent ${agent}`);
+  }
   let sessionId;
   if (args['session-id'] !== undefined) {
     if (typeof args['session-id'] !== 'string' || !UUID.test(args['session-id'])) {
@@ -232,7 +249,7 @@ function sideArgs(args, positional) {
     if (!EFFORTS.includes(args.effort)) fail(`--effort: "${args.effort}" is not one of ${levels}`);
     effort = args.effort;
   }
-  return { sessionId, mcpText, channels, fork: args.fork === true, model, effort };
+  return { agent, sessionId, mcpText, channels, fork: args.fork === true, model, effort };
 }
 
 // claude-wt-new работает на этой машине: менеджер запускает его сюда по ssh, и он читает файлы промпта,
@@ -279,6 +296,25 @@ function requireEffortSupport(env) {
   }
 }
 
+// Без <sid>.agent старая обёртка открыла бы обычного Claude под именем *-codex. Фразу «не умеет `--agent`»
+// ждёт скилл head-session: по ней он говорит пользователю запустить codex самому.
+function requireAgentSupport(env) {
+  const w = wrapperText(env, '--agent');
+  if (w.missing) fail('--agent: claude-wt-new is not in PATH, cannot check that it starts codex');
+  if (!w.text.includes('$sid.agent')) {
+    fail('--agent: этот claude-wt-new не умеет `--agent`, ребёнок стартовал бы обычным Claude', {
+      why: `${w.path} does not read <sid>.agent: update claude-wt-new from popstas/ccfzf`,
+    });
+  }
+}
+
+// Промпт запуска codex-ребёнка: claude-wt-new его не передаёт (первый промпт ставит claude-wt agent), файл нужен
+// менеджеру и обёртке как у любого ребёнка. Текст - для человека, читающего каталог.
+function codexNote(me) {
+  return `codex-ребёнок head-сессии "${me.name}" (sessionId ${me.headId}): claude-wt-new запускает claude-wt agent codex, `
+    + 'этот файл codex не читает. Задачу head шлёт письмом: claude-wt msg send.\n';
+}
+
 async function spawnChild(argv, env) {
   const { flags: args, positional } = parseLegacyArgs(argv);
   const p = legacyPaths(env);
@@ -287,12 +323,16 @@ async function spawnChild(argv, env) {
   if (side.fork) requireForkSupport(env);
   if (side.model) requireModelSupport(env);
   if (side.effort) requireEffortSupport(env);
+  if (side.agent) requireAgentSupport(env);
   requireHead(p, env);
   const cwd = resolve(typeof args.cwd === 'string' ? args.cwd : process.cwd());
   const promptSrc = args['prompt-file'];
-  if (typeof promptSrc !== 'string') fail('--prompt-file <path> is required');
-  const promptText = readFileSync(promptSrc, 'utf8');
-  if (!promptText.trim()) fail(`prompt file is empty: ${promptSrc}`);
+  // codex задачу получает письмом: файл задачи ему необязателен (решение coord 02.12).
+  let promptText;
+  if (typeof promptSrc === 'string') {
+    promptText = readFileSync(promptSrc, 'utf8');
+    if (!promptText.trim()) fail(`prompt file is empty: ${promptSrc}`);
+  } else if (promptSrc !== undefined || !side.agent) fail('--prompt-file <path> is required');
 
   const me = head(p, env);
   let base;
@@ -301,28 +341,34 @@ async function spawnChild(argv, env) {
   else if (typeof args.task === 'string') {
     const s = slug(args.task);
     if (!s) fail('--task gives an empty name: use latin or cyrillic letters or digits');
-    base = `${CHILD_MARK}${s}`;
+    // codex - суффиксом, без точки (так в скилле head-session).
+    base = side.agent ? `${s}-${side.agent}` : `${CHILD_MARK}${s}`;
   } else fail('--task <slug> or --name <full name> is required');
   const name = uniqueName(base, takenNames(p, env));
 
   const sessionId = side.sessionId ?? randomUUID();
   const promptFile = join(p.promptsDir, `${sessionId}.md`); // промпт запуска: вступление
-  const taskFile = join(p.promptsDir, `${sessionId}.task.md`); // вся задача, head шлёт её после «готов»
+  // вся задача, head шлёт её после «готов» (codex - когда вступит в шину)
+  const taskFile = promptText !== undefined ? join(p.promptsDir, `${sessionId}.task.md`) : undefined;
   // Боковые файлы рядом с промптом читает claude-wt-new на машине агентов; тело session-new не меняется.
   const mcpConfig = side.mcpText !== undefined ? join(p.promptsDir, `${sessionId}.mcp.json`) : undefined;
   const channelsFile = side.channels ? join(p.promptsDir, `${sessionId}.channels`) : undefined;
   const forkFile = side.fork ? join(p.promptsDir, `${sessionId}.fork`) : undefined;
   const modelFile = side.model ? join(p.promptsDir, `${sessionId}.model`) : undefined;
   const effortFile = side.effort ? join(p.promptsDir, `${sessionId}.effort`) : undefined;
+  const agentFile = side.agent ? join(p.promptsDir, `${sessionId}.agent`) : undefined;
   const sideOut = {
+    ...(agentFile && { agent: side.agent, agentFile }),
     ...(mcpConfig && { mcpConfig }), ...(side.channels && { devChannels: side.channels }), ...(forkFile && { fork: true, forkFile }),
     ...(modelFile && { model: side.model, modelFile }), ...(effortFile && { effort: side.effort, effortFile }),
   };
-  const introText = intro(me, cwd, side.fork);
+  const introText = side.agent ? codexNote(me) : intro(me, cwd, side.fork);
   // SPAWN_TEST_HEAD_MODE: только для тестов, подменяет режим head из его транскрипта.
-  const mode = typeof args['permission-mode'] === 'string'
-    ? args['permission-mode']
-    : env.SPAWN_TEST_HEAD_MODE || permissionMode(p, me.headId);
+  // codex режима Claude не знает: его права - sandbox, который ставит claude-wt-new.
+  let mode;
+  if (side.agent) mode = undefined;
+  else if (typeof args['permission-mode'] === 'string') mode = args['permission-mode'];
+  else mode = env.SPAWN_TEST_HEAD_MODE || permissionMode(p, me.headId);
   // Решение Стаса: дети не получают bypassPermissions, ни унаследованным, ни явным.
   if (mode === 'bypassPermissions') {
     const own = typeof args['permission-mode'] !== 'string';
@@ -358,20 +404,22 @@ async function spawnChild(argv, env) {
   if (body.name.startsWith('-') || body.head.startsWith('-')) fail('name and head must not start with a dash');
 
   if (args['dry-run']) {
-    return { code: 0, out: { dryRun: true, url, urlSource: target.source, nameRequested: base, sessionId, ...sideOut, body, intro: introText, taskFile, taskBytes: Buffer.byteLength(promptText) } };
+    const task = taskFile && { taskFile, taskBytes: Buffer.byteLength(promptText) };
+    return { code: 0, out: { dryRun: true, url, urlSource: target.source, nameRequested: base, sessionId, ...sideOut, body, intro: introText, ...task } };
   }
 
   mkdirSync(p.promptsDir, { recursive: true, mode: 0o700 });
   chmodSync(p.promptsDir, 0o700);
   writeFileSync(promptFile, introText, { mode: 0o600 });
-  writeFileSync(taskFile, promptText, { mode: 0o600 });
+  if (taskFile) writeFileSync(taskFile, promptText, { mode: 0o600 });
   if (mcpConfig) writeFileSync(mcpConfig, side.mcpText, { mode: 0o600 });
   if (channelsFile) writeFileSync(channelsFile, side.channels.map((c) => `${c}\n`).join(''), { mode: 0o600 });
   // claude-wt-new смотрит только на наличие; id head внутри — для человека, читающего каталог.
   if (forkFile) writeFileSync(forkFile, `${me.headId}\n`, { mode: 0o600 });
   if (modelFile) writeFileSync(modelFile, `${side.model}\n`, { mode: 0o600 });
   if (effortFile) writeFileSync(effortFile, `${side.effort}\n`, { mode: 0o600 });
-  const dropCopies = () => { for (const f of [promptFile, taskFile, mcpConfig, channelsFile, forkFile, modelFile, effortFile]) if (f) rmSync(f, { force: true }); };
+  if (agentFile) writeFileSync(agentFile, `${side.agent}\n`, { mode: 0o600 });
+  const dropCopies = () => { for (const f of [promptFile, taskFile, mcpConfig, channelsFile, forkFile, modelFile, effortFile, agentFile]) if (f) rmSync(f, { force: true }); };
   const unknown = (code) => ({
     code: 3,
     out: {
@@ -410,11 +458,17 @@ async function spawnChild(argv, env) {
   let data = {};
   try { data = JSON.parse(raw); } catch {}
   if (res.status === 200 && data.ok) {
+    const opened = data.name ?? name;
+    // codex не пишет «готов»: он вступает в шину SessionStart-хуком после первого хода.
+    const next = side.agent
+      ? `claude-wt msg members --json: wait for ${opened} with tool codex, state alive; then claude-wt msg send --to ${opened} `
+        + (taskFile ? `--file ${taskFile}` : '--stdin (or --file <path>) with the task')
+      : 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true';
     return {
       code: 0,
       out: {
-        ok: true, sessionId: data.sessionId ?? sessionId, name: data.name ?? name, head: me.name, headId: me.headId, url, promptFile, taskFile, ...sideOut,
-        next: 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true',
+        ok: true, sessionId: data.sessionId ?? sessionId, name: opened, head: me.name, headId: me.headId, url, promptFile, ...(taskFile && { taskFile }), ...sideOut,
+        next,
       },
     };
   }
