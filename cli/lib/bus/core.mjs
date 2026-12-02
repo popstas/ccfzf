@@ -320,8 +320,11 @@ async function putOne(bus, letter) {
 
 // Отправитель и адреса: {sender, entries}, или null, если шина стоит. Сначала проверка. Если что-то не
 // прочитать уже после неё, тоже null: ещё ничего не записано, и письмо не должно уйти части получателей.
-function readParties(bus, from, to) {
+// check() - проверка вызывающего (необязательная), сразу после общей проверки шины: её исключение - отказ
+// всей отправке, ничего не сохранено.
+function readParties(bus, from, to, check) {
   if (busStopped(bus)) return null;
+  check?.();
   let sender;
   // Вызывающий мог прочитать свою запись до смены id, а подпись и срок нужны нынешнему.
   try { sender = currentMember(bus, from.id); } catch { return null; }
@@ -344,11 +347,11 @@ function rejectAll(bus, { from, to, body, replyTo }) {
 
 // Под одной блокировкой `members` от проверки шины и поиска адресов до снятия срока: между ними id
 // не сменится, и письмо со сроком не останутся у старого.
-async function storeLocked(bus, args) {
+async function storeLocked(bus, args, check) {
   const {
     from, to, body, replyTo, replyWithin,
   } = args;
-  const parties = readParties(bus, from, to);
+  const parties = readParties(bus, from, to, check);
   if (!parties) return rejectAll(bus, args);
   const { sender, entries } = parties;
   const letter = {
@@ -486,13 +489,14 @@ function waiterStatus(bus, member) {
 
 // Отправить письмо. Итог - отдельный для каждого получателя: {id, results, warnings?}.
 // Доставляем по очереди и только после того, как сняли `members`. waitMs меняют только тесты.
+// check - проверка вызывающего под той же `members`, под которой сохраняются письма (см. readParties).
 // Письмо одного получателя могла отдать очередь другого, в том числе более поздняя. Поэтому сначала
 // считаем все статусы, потом отмечаем всё, что отдала эта отправка, и только после этого пишем
 // в журнал поздние отказы: у отданного письма отказа быть не должно.
-export async function send(bus, args, { waitMs = DELIVER_WAIT_MS } = {}) {
+export async function send(bus, args, { waitMs = DELIVER_WAIT_MS, check } = {}) {
   checkInput(bus, args);
   try { await prune(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorText(e) }); }
-  const { letter, entries, warnings } = await withLock(bus, 'members', () => storeLocked(bus, args));
+  const { letter, entries, warnings } = await withLock(bus, 'members', () => storeLocked(bus, args, check));
   const delivered = [];
   const statuses = [];
   for (const { member, result } of entries) {

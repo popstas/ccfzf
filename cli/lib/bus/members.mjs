@@ -26,7 +26,8 @@ const NOT_FOUND = { error: 'not found' };
 // Причина, по которой шина стоит (правило - у listMembers).
 export const MEMBERS_UNREADABLE = 'members unreadable';
 
-const unreadable = (id, why) => new Error(`member record unreadable: ${id}: ${why}`);
+// id и reason - для списка участников (msg members): разбирать текст сообщения не нужно.
+const unreadable = (id, why) => Object.assign(new Error(`member record unreadable: ${id}: ${why}`), { id, reason: why });
 
 // Запись участника или null, если её нет. «Нет» - это только ENOENT или имя, которое не может быть id.
 // Любая другая ошибка чтения, битый JSON, не та форма и чужой id внутри - исключение: «не смогли
@@ -82,6 +83,25 @@ export function listMembers(bus) {
 // Та же проверка для тех, кому нужен ответ, а не исключение.
 export function busStopped(bus) {
   try { listMembers(bus); return false; } catch { return true; }
+}
+
+// Список для людей: прочитанные записи и отдельно нечитаемые ({id, reason}), без содержимого и путей.
+// Без блокировки и ничего не меняет. Нечитаема ли запись, решает только readMember. Запись, пропавшая между
+// списком и чтением, - не ошибка. Каталог не перечислить (кроме ENOENT) - исключение.
+export function memberRecords(bus) {
+  const members = [];
+  const broken = [];
+  for (const name of listDir(bus, join(bus.dir, 'members'), { strict: true })) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const m = readMember(bus, name.slice(0, -5));
+      if (m) members.push(m);
+    } catch (e) {
+      broken.push({ id: e.id, reason: e.reason });
+    }
+  }
+  const byId = (a, b) => (a.id < b.id ? -1 : 1);
+  return { members: members.sort(byId), unreadable: broken.sort(byId) };
 }
 
 // Жив ли сам процесс участника. Цепочку movedTo смотрит prune, не эта функция.
@@ -391,6 +411,56 @@ export async function register(bus, args) {
   return withLock(bus, 'members', () => registerLocked(bus, { ...args, at }));
 }
 
+// Вступление по команде: решение и действие под одной members. Порядок проверок:
+// 1. процесс обслуживает другой id (запись без movedTo) - отказ {refused: 'other', other};
+// 2. записи id нет - регистрация с причиной join;
+// 3. у записи movedTo - отказ {refused: 'moved', current} (current - конец цепочки или null);
+// 4. запись обслуживает этот же процесс - ничего не теряем: имя меняется только по name, registeredAt
+//    не меняется (приёмник сверяет его после write);
+// 5. процесс записи доказанно закрыт или снят (pid null) - регистрация с причиной join, как resume;
+// 6. иначе (другой живой процесс или неизвестно, жив ли он) - отказ {refused: 'taken'}.
+// name - имя по просьбе вызывающего, newName - имя только для новой записи.
+// Шина стоит - {refused: 'stopped'}, ничего не меняем. check() зовётся под той же members после общей
+// проверки и до решения; его исключение - отказ без изменений. Ответ без отказа: {member, registered}.
+async function joinLocked(bus, args) {
+  const { id, tool, proc } = args;
+  let records;
+  try { records = listMembers(bus); } catch { return { refused: 'stopped' }; }
+  args.check?.();
+  const other = newest(records.filter((m) => m.id !== id && m.movedTo == null && sameServed(m, tool, proc)));
+  if (other) return { refused: 'other', other: other.id };
+  const existing = records.find((m) => m.id === id) ?? null;
+  const enroll = async (name) => {
+    const r = await registerLocked(bus, { ...args, name, reason: 'join' });
+    return { member: r.member, registered: true };
+  };
+  // Новая запись берёт имя из name, иначе newName (имя сессии у адаптера). Прежняя без name сохраняет своё.
+  if (!existing) return enroll(args.name ?? args.newName);
+  if (existing.movedTo != null) {
+    const byId = new Map(records.map((m) => [m.id, m]));
+    return { refused: 'moved', current: chainEnd(bus, existing, (x) => byId.get(x))?.id ?? null };
+  }
+  if (sameServed(existing, tool, proc)) {
+    if (args.name == null) return { member: existing, registered: false };
+    const renamed = {
+      ...existing, name: freeName(bus, cleanName(String(args.name)) || defaultName(tool, id), id, new Set()), updatedAt: bus.now(),
+    };
+    writeMember(bus, renamed);
+    return { member: renamed, registered: false };
+  }
+  if (existing.pid == null || processState(existing, bus.procOf) === 'gone') return enroll(args.name);
+  return { refused: 'taken' };
+}
+
+export async function joinBus(bus, args) {
+  checkId(args.id);
+  // Вступает только процесс, который удалось прочитать: без процесса команда не вступает.
+  if (args.proc == null) throw new Error('process unreadable');
+  checkProc(args.proc);
+  const at = args.at ?? bus.now();
+  return withLock(bus, 'members', () => joinLocked(bus, { ...args, at }));
+}
+
 // Порядок снятия: сначала записи без movedTo, самая свежая первой, потом записи с movedTo. Если запись
 // оборвётся на середине, процесс уже не обслуживает текущую запись: приёмник её не признает, а clear или
 // compact не унесут её письма. Повтор того же вызова находит оставшиеся записи этого процесса и доделывает.
@@ -455,9 +525,11 @@ async function dropMember(bus, id) {
   });
 }
 
-export async function removeMember(bus, id) {
+// check() (необязательный) - проверка вызывающего под той же members, до первого удаления: её исключение
+// ничего не удаляет.
+export async function removeMember(bus, id, { check } = {}) {
   checkId(id);
-  return withLock(bus, 'members', () => dropMember(bus, id));
+  return withLock(bus, 'members', () => { check?.(); return dropMember(bus, id); });
 }
 
 // Запись жива, пока жив её процесс. Старый id (с movedTo) жив, пока жив конец цепочки:

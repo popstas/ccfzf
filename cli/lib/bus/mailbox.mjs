@@ -173,9 +173,10 @@ export async function put(bus, letter) {
 
 // Без блокировки: письмо может исчезнуть во время чтения, тогда его просто нет в ответе.
 // Группа копий - одно письмо и в ответе, и в limit, и в remaining.
-export function peek(bus, id, limit = LIMITS.batch) {
+// strict: true - ящик не перечислить - исключение, а не пустой ответ (для того, кто покажет ответ человеку).
+export function peek(bus, id, limit = LIMITS.batch, { strict = false } = {}) {
   checkId(id);
-  const groups = readGroups(bus, id, `box-${id}`);
+  const groups = readGroups(bus, id, `box-${id}`, strict);
   const letters = groups.slice(0, clampLimit(limit)).map((g) => g.letter);
   return { letters, remaining: groups.length - letters.length };
 }
