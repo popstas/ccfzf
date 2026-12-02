@@ -1,6 +1,17 @@
 # Changelog
 
 
+## v0.21.2 - 2026-12-02
+
+### Features
+
+- spawn: Вступление codex-ребёнку - письма head как команды пользователя
+- hooks: Ход извне не рвёт серию вопросов доски (#62)
+
+### Bug Fixes
+
+- claude-wt-new: Codex без рабочей песочницы стартует с danger-full-access
+
 ## v0.21.1 - 2026-12-02
 
 ### Bug Fixes
