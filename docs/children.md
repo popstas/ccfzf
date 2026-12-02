@@ -110,6 +110,20 @@ have to know about them. The files are looked up in the directory of
   exit 2, as below. The flag holds for this launch only: a child that is closed
   and opened again with `claude --resume` may be back on the default effort,
   because nothing reads the file then.
+- `<sessionId>.agent` makes the child another agent instead of Claude Code
+  (`claude-wt session spawn --agent codex` writes it): exactly `codex`,
+  trailing newlines dropped. The wrapper then runs
+  `claude-wt agent codex --name <name> -- --sandbox workspace-write -a never`
+  (`CCFZF_CLAUDE_WT_COMMAND` replaces `claude-wt`) with
+  `CLAUDE_WT_SPAWN_ID=<sessionId>` exported after the rc file, so codex joins
+  the bus by itself and its hook links its id to the record. The prompt and the
+  permission mode are not passed (`bypassPermissions` is still a wrong
+  argument): `claude-wt agent` sets codex's first prompt, and codex's rights
+  are its sandbox — it writes only under `cwd`, and a child never gets full
+  access. Any of Claude's side files next to it (`.mcp.json`, `.channels`,
+  `.fork`, `.model`, `.effort`) is a wrong argument by its mere presence, even a
+  model Claude would skip: codex would start without what was asked for. A
+  file with anything else, or one that cannot be read, is exit 2 too.
 
 A line of another shape, or a side file that is not a readable regular file, is
 a wrong argument: exit 2, and nothing written or started. The model file is the
@@ -125,7 +139,8 @@ In this order:
 
 1. `$CCFZF_CHILDREN_DIR/<sessionId>.json` is written through a temporary file
    (default `~/.ccfzf/children`):
-   `{sessionId, name, head, headId, cwd, createdAt}`. `head` is left out when
+   `{sessionId, name, head, headId, cwd, createdAt}`, plus `agent: "codex"`
+   for a codex child (its hook adds `agentId` later). `head` is left out when
    neither the argument nor the mark has a name, `cwd` is the physical path,
    `createdAt` is unix seconds. If claude then fails to start, the record stays: nothing cleans the
    directory up, and nothing has to, since only the ids `--state` or `--dump`
