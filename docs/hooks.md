@@ -311,8 +311,9 @@ codex and trust it there. Never use `--dangerously-bypass-hook-trust`.
 **Roll back:** remove the `claude-wt msg hook claude` entries from
 `settings.json` and the `[[hooks.SessionStart]]` block with
 `claude-wt msg hook codex` from `config.toml`, or restore the backups. The bus
-directory `~/.ccfzf/bus` can stay; nothing reads it without the hooks and the
-`msg` commands.
+directory `~/.ccfzf/bus` can stay: only the `msg` commands, the hooks and
+`session close` (which removes a closed child from it) use it, and it affects
+nothing else.
 
 ## Requirements
 

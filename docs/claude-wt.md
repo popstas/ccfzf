@@ -715,8 +715,10 @@ notice.
   `<codex> resume <id> --no-daemon "Answer…"`, which codex accepted. Inside
   the SessionStart hook the command line was not read; it is inferred from the
   window process. `-i` with several values separated by spaces isn't parsed. A
-  flag value equal to a non-window subcommand (`-p review`) keeps the window
-  out of the bus silently. Whether `codex queue` accepts a `--message` that
+  flag the lists don't know, followed by a word equal to a non-window
+  subcommand (`--new-flag review`), reads as that subcommand, so
+  `agent codex` refuses the command line: write it as `--new-flag=review`.
+  Whether `codex queue` accepts a `--message` that
   starts with `-` is not checked; bus letters start with `[claude-wt`.
 - **Process namespaces.** Processes of different pid namespaces (a host and a
   container) on one bus directory see each other's pids as other processes: a

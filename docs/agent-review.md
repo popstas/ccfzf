@@ -71,11 +71,14 @@ Rules: read the diff and the code yourself. Run only checks that don't change
 project files. Change nothing: no edits, commits, installs or pushes.
 Answer with the verdict approve or changes, and every finding in this format:
 <file>:<line> - <severity: blocker | major | minor> - <failure scenario> - <how you checked it>
-Answer with: claude-wt msg send --to <claude id> --reply-to <this letter id> --stdin
+Answer with the claude-wt msg send ... --reply-to ... command printed at the
+end of this letter.
 EOF
 ```
 
-The reviewer finds the letter id and the reply command in the letter header.
+`msg send` gives the letter its id, so the request can't name it. The
+reviewer finds it in the letter header, and the exact reply command at the end
+of the letter.
 
 ## Finding format
 
