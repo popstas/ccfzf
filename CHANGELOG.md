@@ -1,6 +1,24 @@
 # Changelog
 
 
+## v0.21.0 - 2026-12-02
+
+### Features
+
+- close: Session close закрывает codex-ребёнка
+- bus: Codex-ребёнок записывает свой id в запись spawn
+- claude-wt-new: Спутник <sid>.agent запускает codex в шине
+- spawn: Session spawn --agent codex пишет спутник <sid>.agent
+
+### Bug Fixes
+
+- spawn: Codex-ребёнок пишет шину (--add-dir), close после resume говорит правду
+
+### Documentation
+
+- spawn: Session spawn --agent codex и close codex-ребёнка
+- spawn: Спека и план session spawn --agent codex
+
 ## v0.20.0 - 2026-12-02
 
 ### Features
