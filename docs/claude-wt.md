@@ -546,8 +546,9 @@ review between agents uses 30 minutes.
   deleted only after that write succeeded.
 - **Holding.** A letter stays in the mailbox while the session's
   `<id>.state.json` says `active` or `question`, while the last answer has
-  numbered questions (`choices` is not `null`: a new turn would reset them and
-  the answer buttons would stop working), while the session declared a
+  numbered questions (`choices` is not `null`: the answer to the letter could
+  push the questions off the screen, and the answer buttons would stop
+  working), while the session declared a
   `decision` or `review` wait, and when there is no readable `state.json` (a
   blind turn is worse than a delay). An `external` wait holds nothing. The
   reason is read again every time. A turn interrupted with Esc gets no Stop,

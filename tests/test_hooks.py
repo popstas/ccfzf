@@ -372,7 +372,7 @@ def test_start_and_fail_clear_choices():
         transcript(h.transcript, "что дальше?", ASK)
         for event, name in (("start", "UserPromptSubmit"), ("fail", "StopFailure")):
             assert ask_stop(h)["choices"]
-            st = hook(h, event, hook_event_name=name)
+            st = hook(h, event, hook_event_name=name, prompt="1a")
             assert "choices" in st and st["choices"] is None, (event, st)
     finally:
         h.close()
@@ -449,7 +449,7 @@ def test_choices_are_parsed_on_stop_only():
         want = ask_stop(h)["choices"]
         for event in ("tool-start", "tool-done", "attention", "compact", "fail", "start"):
             st = hook(h, event, env=env, message="Claude needs your permission",
-                      last_assistant_message=ASK)
+                      last_assistant_message=ASK, prompt="1a")
             assert st["choices"] == (None if event in ("fail", "start") else want), (event, st)
             assert not called.exists(), event
         ask_stop(h, env=env)
