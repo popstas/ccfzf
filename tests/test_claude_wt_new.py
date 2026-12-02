@@ -835,12 +835,31 @@ def codex_argv(e, bus=None):
             "--add-dir", str(bus or e.root / ".ccfzf" / "bus"), "-a", "never"]
 
 
-def codex_env(e):
+# codex для пробы песочницы (`codex sandbox -- true`): пишет argv и каталог, код - FAKE_SANDBOX_EXIT.
+FAKE_CODEX = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_CODEX_OUT"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+sys.exit(int(os.environ.get("FAKE_SANDBOX_EXIT", "0")))
+"""
+
+
+def codex_env(e, sandbox_ok=True):
     fake = e.root / "fake-claude-wt"
     fake.write_text(FAKE_WT, encoding="utf-8")
     fake.chmod(0o755)
+    codex = e.root / "fake-codex"
+    codex.write_text(FAKE_CODEX, encoding="utf-8")
+    codex.chmod(0o755)
     out = e.root / "fake-wt.json"
-    return out, {"CCFZF_CLAUDE_WT_COMMAND": str(fake), "FAKE_WT_OUT": str(out)}
+    return out, {"CCFZF_CLAUDE_WT_COMMAND": str(fake), "FAKE_WT_OUT": str(out),
+                 "CODEX_BIN": str(codex), "FAKE_CODEX_OUT": str(e.root / "fake-codex.jsonl"),
+                 "FAKE_SANDBOX_EXIT": "0" if sandbox_ok else "1"}
+
+
+def codex_calls(e):
+    f = e.root / "fake-codex.jsonl"
+    return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
 
 
 def agent_file(e, text="codex\n", where=None):
@@ -960,3 +979,31 @@ def test_agent_codex_bus_dir_follows_ccfzf_bus_dir():
     assert r.returncode == 0, r.stderr
     assert wt_called(out)["argv"] == codex_argv(e, bus)
     assert bus.is_dir()
+
+
+# --- песочница codex не работает (bwrap под AppArmor Ubuntu 24.04): danger-full-access ---------
+# Решение Стаса 02.12: workspace-write, если песочница работает; иначе полный доступ, с предупреждением.
+
+def test_agent_codex_probes_the_sandbox_in_the_cwd():
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    r = e.run(*e.good(name="t-codex"), extra_env=extra)
+    assert r.returncode == 0, r.stderr
+    assert codex_calls(e) == [{"argv": ["sandbox", "--", "true"], "cwd": str(e.proj.resolve())}]
+    assert wt_called(out)["argv"] == codex_argv(e)
+    assert "danger-full-access" not in r.stderr
+
+
+def test_agent_codex_without_a_working_sandbox_gets_full_access_with_a_warning():
+    e = Env()
+    out, extra = codex_env(e, sandbox_ok=False)
+    agent_file(e)
+    r = e.run(*e.good(name="t-codex"), extra_env=extra)
+    assert r.returncode == 0, r.stderr
+    c = wt_called(out)
+    assert c["argv"] == ["agent", "codex", "--name", "t-codex", "--",
+                         "--sandbox", "danger-full-access", "-a", "never"], c
+    assert c["spawnId"] == SID
+    assert "sandbox" in r.stderr and "danger-full-access" in r.stderr, r.stderr
+    assert e.record()["agent"] == "codex"

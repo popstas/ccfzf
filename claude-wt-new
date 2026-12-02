@@ -70,7 +70,11 @@
 #                         wrapper then runs `claude-wt agent codex --name <name>
 #                         -- --sandbox workspace-write --add-dir <bus dir> -a
 #                         never` (bus dir: CCFZF_BUS_DIR or ~/.ccfzf/bus,
-#                         created if missing: codex replies by writing it) with
+#                         created if missing: codex replies by writing it), or
+#                         with `--sandbox danger-full-access -a never` when
+#                         `codex sandbox -- true` fails in the cwd (bubblewrap
+#                         blocked, as by Ubuntu's AppArmor userns restriction),
+#                         with a line about it on stderr, with
 #                         CLAUDE_WT_SPAWN_ID=<sessionId> in the environment, so
 #                         codex joins the bus by itself and its SessionStart hook
 #                         links its own id to the record. The prompt and the
@@ -376,11 +380,23 @@ cmd="${CCFZF_CLAUDE_COMMAND:-claude} $(printf '%q ' "${args[@]}")"
 # assignment, which would stop an alias from expanding.
 # codex answers its head with `claude-wt msg send`, which writes the bus
 # directory outside the cwd: workspace-write gets that one directory more
-# (--add-dir), never full access. It must exist for codex to take it.
+# (--add-dir). It must exist for codex to take it.
+#
+# codex's sandbox is bubblewrap, and it does not work everywhere: on Ubuntu
+# 24.04 with kernel.apparmor_restrict_unprivileged_userns=1 every command codex
+# runs fails with "bwrap: loopback: Failed RTM_NEWADDR", msg send included. So
+# the sandbox is tried first, in the child's cwd, with the codex the rc file
+# gives (`codex sandbox -- true`); when it fails, codex starts with
+# danger-full-access instead, and the window says so (decision of 2026-12-02).
 if [[ -n $agent ]]; then
   bus_dir=${CCFZF_BUS_DIR:-$HOME/.ccfzf/bus}
   mkdir -p -- "$bus_dir" || die "cannot create the bus directory: $bus_dir"
-  cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && ${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' agent "$agent" --name "$name" -- --sandbox workspace-write --add-dir "$bus_dir" -a never)"
+  wt="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' agent "$agent" --name "$name" --)"
+  sandboxed="$wt$(printf '%q ' --sandbox workspace-write --add-dir "$bus_dir" -a never)"
+  full="$wt$(printf '%q ' --sandbox danger-full-access -a never)"
+  warn="echo $(printf '%q' "$me: the codex sandbox does not work here (codex sandbox -- true failed), starting codex with --sandbox danger-full-access") >&2"
+  probe='timeout 30 "${CODEX_BIN:-codex}" sandbox -- true </dev/null >/dev/null 2>&1'
+  cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && if $probe; then ${sandboxed% }; else $warn; ${full% }; fi"
 fi
 #
 # Not `exec`: the exit code is read first. A session closed by a signal — the
