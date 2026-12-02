@@ -3,9 +3,8 @@
 // Порядок захвата: deliver-* -> members -> box-* -> expect. Доставка держит deliver-* всё время
 // вызова адаптера (до минуты), а members и box-* на время вызова всегда свободны.
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import {
-  withLock, journal, checkId, readJson,
+  withLock, journal, checkId, readJson, waiterFile,
 } from './store.mjs';
 import { sameProcess } from './proc.mjs';
 import {
@@ -23,18 +22,18 @@ const DELIVER_WAIT_MS = 120000;
 // Сколько блокировок доставки может взять один вызов. Каждая следующая нужна, только если
 // участника тем временем стал обслуживать другой процесс.
 const MAX_LOCKS = 5;
-const REASON_MAX = 200;
+export const REASON_MAX = 200;
 
 // Общие поля строк send, hand и reject. Текста письма здесь нет, только размер.
 // У уведомления шины отправителя нет: from остаётся в строке и равно null.
-const aboutLetter = (letter) => ({
+export const aboutLetter = (letter) => ({
   msgId: letter.id,
   ...(letter.replyTo == null ? {} : { replyTo: letter.replyTo }),
   from: letter.from?.id ?? null,
   size: Buffer.byteLength(letter.body, 'utf8'),
 });
 
-const errorText = (e) => cleanName(String(e?.message ?? e), REASON_MAX) || 'unknown error';
+export const errorText = (e) => cleanName(String(e?.message ?? e), REASON_MAX) || 'unknown error';
 
 // Процесс участника, если это тот же процесс, что при записи. Проверка и снимок - одно чтение.
 function liveProc(bus, m) {
@@ -251,7 +250,7 @@ export async function deliver(bus, member, { waitMs = DELIVER_WAIT_MS } = {}) {
 
 // Жив ли приёмник участника: процесс из waiters/<id>.json тот же, что при записи.
 export function waiterAlive(bus, member) {
-  return sameProcess(readJson(join(bus.dir, 'waiters', `${checkId(member.id)}.json`)), bus.procOf);
+  return sameProcess(readJson(waiterFile(bus, member.id)), bus.procOf);
 }
 
 // Всё, что можно проверить до записи. Ошибка здесь значит, что на диске ничего не изменилось.

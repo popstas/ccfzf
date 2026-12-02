@@ -1,7 +1,7 @@
 // Сроки ответа: отправитель ждёт ответа на письмо до срока. Запись - файл expect/<id письма>.json.
 // Все изменения идут под блокировкой `expect` (последней в порядке захвата). Читает dueExpects
 // без блокировки: запись пишется атомарно, поэтому он видит либо старую, либо новую.
-import { rmSync } from 'node:fs';
+import { rmSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   checkId, writeJson, withLock, readChecked, listDir, HELD,
@@ -103,10 +103,30 @@ export function dueExpects(bus, owner) {
     .sort((a, b) => (a.dueAt - b.dueAt) || (a.msgId < b.msgId ? -1 : 1));
 }
 
-export async function dropExpects(bus, msgIds) {
-  if (!Array.isArray(msgIds)) throw new Error('bad id');
-  const files = msgIds.map((m) => fileOf(bus, m)); // все id проверены до первого удаления
-  return withLock(bus, 'expect', () => { for (const f of files) rmSync(f, { force: true }); });
+// Удалить записи сроков, о которых уже сообщили: [{msgId, owner, dueAt}] - какими они были при чтении.
+// Под одним захватом expect. Удаляем, только если запись та же (msgId, owner и dueAt): ответ мог её снять,
+// перенос - поменять владельца, новая отправка с тем же id - срок. Пропавший файл удалённым не считается.
+// Сбой одной записи не мешает остальным. Все id проверяются до первого удаления. Итог - что удалено на
+// самом деле и какие были сбои: {deleted: [msgId], errors: [{msgId, error}]}.
+export async function dropExpects(bus, expects, { waitMs } = {}) {
+  if (!Array.isArray(expects)) throw new Error('bad id');
+  const files = expects.map((e) => ({ ...e, file: fileOf(bus, e?.msgId) }));
+  return withLock(bus, 'expect', () => {
+    const deleted = [];
+    const errors = [];
+    for (const { msgId, owner, dueAt, file } of files) {
+      try {
+        const r = readExpect(bus, msgId, HELD);
+        if (r.why === 'error') throw new Error(`expect unreadable: ${msgId}: ${r.code}`);
+        if (!r.ok || r.value.owner !== owner || r.value.dueAt !== dueAt) continue;
+        unlinkSync(file);
+        deleted.push(msgId);
+      } catch (error) {
+        if (error.code !== 'ENOENT') errors.push({ msgId, error });
+      }
+    }
+    return { deleted, errors };
+  }, { waitMs });
 }
 
 // Id сменился: ожидания переходят к новому владельцу, а если старый id ждали как получателя,

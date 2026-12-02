@@ -26,6 +26,8 @@ export function checkId(id) {
 // id попадает в путь, поэтому каждый проходит checkId.
 export const memberFile = (bus, id) => join(bus.dir, 'members', `${checkId(id)}.json`);
 export const mailDir = (bus, id) => join(bus.dir, 'mail', checkId(id));
+// Запись приёмника участника: {pid, pidStarted, boot} процесса самого приёмника.
+export const waiterFile = (bus, id) => join(bus.dir, 'waiters', `${checkId(id)}.json`);
 
 // mkdir -p с режимом 0700. umask может отрезать биты (например, 0277 лишает владельца
 // записи), поэтому каталоги создаются по одному и сразу получают chmod - иначе следующий
@@ -89,9 +91,19 @@ export function syncDir(bus, dir) {
   if (failed) journal(bus, { ev: 'fsync-failed', path: relative(bus.dir, dir), code: failed.code ?? 'unknown' });
 }
 
+// Шина с этим полем (Set) пишет одинаковую строку read-failed (тот же путь и код) один раз: её заводит
+// тот, кто читает одни и те же файлы долго и часто (приёмник), на своей копии шины через Object.create.
+export const READ_ONCE = Symbol('read-once');
+
 // Журнал без текста писем. Пишут сразу несколько процессов: строка уходит одним
 // write в режиме append, поэтому не перемешивается. Сбой журнала не должен ломать доставку.
 export function journal(bus, entry) {
+  const seen = bus[READ_ONCE];
+  if (seen && entry.ev === 'read-failed') {
+    const key = `${entry.path}\n${entry.code}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+  }
   let fd = null;
   try {
     const line = `${JSON.stringify({ t: bus.now(), ...entry })}\n`;

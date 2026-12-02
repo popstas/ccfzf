@@ -5,7 +5,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { processState, sameProcess } from './proc.mjs';
 import {
-  checkId, writeJson, syncDir, journal, withLock, memberFile, mailDir, listDir,
+  checkId, writeJson, syncDir, journal, withLock, memberFile, mailDir, waiterFile, listDir,
 } from './store.mjs';
 import { moveBox, put } from './mailbox.mjs';
 import { moveExpect, removeOwned } from './expect.mjs';
@@ -95,7 +95,8 @@ export function isAlive(bus, m) {
 const mayBeAlive = (bus, m) => processState(m, bus.procOf) !== 'gone';
 
 // Тот же ли это процесс: tool, pid, момент запуска и загрузка совпали (пустая загрузка не доказывает ничего).
-function sameServed(m, tool, proc) {
+// proc - {pid, started, boot}, как у procOf.
+export function sameServed(m, tool, proc) {
   return m.tool === tool && Number.isInteger(m.pid) && m.pid === proc.pid
     && m.pidStarted === proc.started && Boolean(m.boot) && m.boot === proc.boot;
 }
@@ -433,7 +434,7 @@ export async function arrive(bus, args) {
   return withLock(bus, 'members', () => arriveLocked(bus, { ...args, at }));
 }
 
-// Сначала ожидания участника и записи о передаче, затем ящик, запись последней: при сбое запись
+// Сначала ожидания участника и записи о передаче, затем ящик и запись приёмника, запись последней: при сбое запись
 // остаётся, и следующий проход (или повтор removeMember) найдёт остальное. Наоборот ящик с письмами осиротел бы навсегда.
 // Ящик и запись удаляются под box-<id>: параллельный put проверяет запись под той же блокировкой
 // и не оставит ящик без записи.
@@ -446,6 +447,7 @@ async function dropMember(bus, id) {
   dropHanded(bus, id);
   await withLock(bus, `box-${checkId(id)}`, () => {
     rmSync(mailDir(bus, id), { recursive: true, force: true });
+    rmSync(waiterFile(bus, id), { force: true });
     const file = memberFile(bus, id);
     rmSync(file, { force: true });
     // Даже если записи уже не было: прошлое удаление могло прерваться до этого места.

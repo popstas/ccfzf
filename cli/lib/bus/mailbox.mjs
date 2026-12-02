@@ -81,11 +81,11 @@ function sizeBound(file) {
 // размера: оно занимает место, id и номер ts, а выдавать его нечем. Иначе повтор создал бы дубль,
 // а новые письма получили бы ts меньше него.
 // lock: HELD (под блокировкой ящика; нельзя перечислить - исключение) или имя блокировки читателя
-// без блокировки (нельзя перечислить - строка в журнале и пусто).
-function listBox(bus, id, lock) {
+// без блокировки (нельзя перечислить - строка в журнале и пусто). strict: true - исключение и читателю.
+function listBox(bus, id, lock, strict = lock === HELD) {
   const dir = mailDir(bus, id);
   const out = [];
-  for (const name of listDir(bus, dir, { strict: lock === HELD })) {
+  for (const name of listDir(bus, dir, { strict })) {
     const parsed = parseName(name);
     if (!parsed) continue;
     const file = join(dir, name);
@@ -116,9 +116,9 @@ const sameLetter = (a, b) => isDeepStrictEqual(
 // Читаемые письма ящика группами копий. Группа стоит на месте самой ранней копии (listBox уже упорядочен),
 // и выдаётся эта копия. Конфликты не выдаём и не считаем: какое письмо настоящее, шина не знает.
 // Их файлы остаются в ящике, в журнале одна строка. Нечитаемая копия в группу не входит.
-function readGroups(bus, id, lock) {
+function readGroups(bus, id, lock, strict) {
   const byId = new Map();
-  for (const e of listBox(bus, id, lock)) {
+  for (const e of listBox(bus, id, lock, strict)) {
     if (!e.letter) continue;
     if (!byId.has(e.id)) byId.set(e.id, []);
     byId.get(e.id).push(e);
@@ -178,6 +178,21 @@ export function peek(bus, id, limit = LIMITS.batch) {
   const groups = readGroups(bus, id, `box-${id}`);
   const letters = groups.slice(0, clampLimit(limit)).map((g) => g.letter);
   return { letters, remaining: groups.length - letters.length };
+}
+
+// То же для того, кто по ответу будет действовать (приёмник): ящик не перечислить - исключение,
+// а не пустой ответ. Без блокировки ящика.
+export function peekStrict(bus, id, limit = LIMITS.batch) {
+  checkId(id);
+  return readGroups(bus, id, `box-${id}`, true).slice(0, clampLimit(limit)).map((g) => g.letter);
+}
+
+// id писем ящика по одним именам файлов, без чтения, по порядку ящика и без повторов (у копий id общий).
+// Каталога нет - пусто, не перечислить - исключение.
+export function letterIds(bus, id) {
+  const names = listDir(bus, mailDir(bus, id), { strict: true }).map(parseName).filter(Boolean);
+  names.sort((a, b) => (a.ts - b.ts) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return [...new Set(names.map((n) => n.id))];
 }
 
 // Первая группа копий ящика: письмо и to всех её копий. Пусто - null.
@@ -357,6 +372,29 @@ export async function ack(bus, id, msgIds) {
   });
 }
 
+// Под box-<box>: удалить читаемые копии письма, для которых `match(to)` истинно. Итог как у ackCopies,
+// conflict - рядом другое письмо с этим id, и тогда ничего не удалено. Ящик не перечислить - исключение.
+function ackLocked(bus, box, letter, match) {
+  const found = { to: [], deleted: [], error: null };
+  const copies = copiesOf(bus, box, letter.id).filter(({ r }) => r.ok);
+  if (!copies.every(({ r }) => sameLetter(r.value, letter))) {
+    noteConflict(bus, box, letter.id, HELD);
+    return { found, conflict: true };
+  }
+  for (const { file, r } of copies) {
+    if (!match(r.value.to)) continue;
+    found.to.push(r.value.to);
+    try {
+      unlinkSync(file);
+      found.deleted.push(r.value.to);
+      journalAck(bus, box, letter.id);
+    } catch (e) {
+      if (e.code !== 'ENOENT') found.error ??= e;
+    }
+  }
+  return { found, conflict: false };
+}
+
 // Подтвердить отданное письмо: удалить в ящике его читаемые копии, для которых `match(to)` истинно.
 // Возвращает:
 // - to: получатели найденных копий, даже если файл удалить не удалось;
@@ -365,26 +403,30 @@ export async function ack(bus, id, msgIds) {
 // Рядом оказалось другое письмо с этим id (конфликт) - не удаляем ничего и никого не называем.
 export async function ackCopies(bus, box, letter, match) {
   checkId(box);
+  return withLock(bus, `box-${box}`, () => ackLocked(bus, box, letter, match).found);
+}
+
+// Подтвердить пачку писем в ящике box под одним захватом box-<box>: у каждого письма удалить все читаемые
+// копии (тот же id, from, body, replyTo и notice), какой бы ни был их to. Конфликт по id - для этого id
+// ничего. Сбой одного письма не останавливает остальные. Итог - что удалено на самом деле и какие были сбои:
+// deleted [{msgId, to}], errors [{msgId, error}]. Блокировку не получили - исключение, ничего не удалено.
+export async function ackLetters(bus, box, letters, { waitMs } = {}) {
+  checkId(box);
   return withLock(bus, `box-${box}`, () => {
-    const found = { to: [], deleted: [], error: null };
-    const copies = copiesOf(bus, box, letter.id).filter(({ r }) => r.ok);
-    if (!copies.every(({ r }) => sameLetter(r.value, letter))) {
-      noteConflict(bus, box, letter.id, HELD);
-      return found;
-    }
-    for (const { file, r } of copies) {
-      if (!match(r.value.to)) continue;
-      found.to.push(r.value.to);
+    const deleted = [];
+    const errors = [];
+    for (const letter of letters) {
       try {
-        unlinkSync(file);
-        found.deleted.push(r.value.to);
-        journalAck(bus, box, letter.id);
-      } catch (e) {
-        if (e.code !== 'ENOENT') found.error ??= e;
+        const { found, conflict } = ackLocked(bus, box, letter, () => true);
+        for (const to of found.deleted) deleted.push({ msgId: letter.id, to });
+        if (conflict) errors.push({ msgId: letter.id, error: new Error(`id conflict: different letters have the id ${letter.id}`) });
+        if (found.error) errors.push({ msgId: letter.id, error: found.error });
+      } catch (error) {
+        errors.push({ msgId: letter.id, error });
       }
     }
-    return found;
-  });
+    return { deleted, errors };
+  }, { waitMs });
 }
 
 const sameFile = (a, b) => {

@@ -2159,9 +2159,11 @@ test('joinedAt нет или он не число с любой стороны: 
   for (const value of [undefined, null, '1700000000001', {}, true]) {
     for (const side of ['до отправки', 'после вступления']) {
       const set = (bus, id) => editMember(bus, id, (m) => { if (value === undefined) delete m.joinedAt; else m.joinedAt = value; });
-      const rejoin = async ({ bus, add }, id, pid, over) => {
+      const rejoin = async ({ bus, add, waiter }, id, pid, over) => {
         await removeMember(bus, id);
         await add(id, pid, over);
+        // removeMember удаляет и запись приёмника, а живой приёмник пишет её снова на следующем опросе.
+        if (id === C) waiter(C, 77);
         if (side === 'после вступления') set(bus, id);
         else assert.equal(Number.isFinite(getMember(bus, id).joinedAt), true);
       };

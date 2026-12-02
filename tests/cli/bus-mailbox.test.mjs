@@ -933,10 +933,11 @@ test('expectReply и dueExpects: срок, по одной записи на п�
   assert.deepEqual(dueExpects(bus, OLD).map((e) => e.msgId), [lid(2), lid(1)]); // раньше - первым
   assert.deepEqual(dueExpects(bus, THIRD).map((e) => e.msgId), [lid(3)]);
   assert.deepEqual(dueExpects(bus, NEW), []);
-  await dropExpects(bus, [lid(2), lid(9)]);
+  const due = Object.fromEntries(dueExpects(bus, OLD).map((e) => [e.msgId, e]));
+  assert.deepEqual(await dropExpects(bus, [due[lid(2)], { msgId: lid(9), owner: OLD, dueAt: T0 }]), { deleted: [lid(2)], errors: [] });
   assert.deepEqual(dueExpects(bus, OLD).map((e) => e.msgId), [lid(1)]);
   assert.equal(existsSync(expectPath(bus, lid(2))), false);
-  await assert.rejects(dropExpects(bus, [lid(1), '../x']), /bad id/);
+  await assert.rejects(dropExpects(bus, [due[lid(1)], { msgId: '../x', owner: OLD, dueAt: T0 }]), /bad id/);
   assert.equal(existsSync(expectPath(bus, lid(1))), true, 'кривой id среди прочих: ничего не удалено');
   await assert.rejects(expectReply(bus, {
     msgId: '../x', owner: OLD, recipients: [NEW], minutes: 1,
