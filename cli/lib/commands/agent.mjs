@@ -7,7 +7,7 @@ import { basename } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import {
-  AGENT_ENV, FIRST_PROMPT, NAME_ENV, RETRY_ENV,
+  AGENT_ENV, codex, FIRST_PROMPT, NAME_ENV, RETRY_ENV,
 } from '../bus/adapters/codex.mjs';
 import { getMember } from '../bus/members.mjs';
 import { checkId } from '../bus/store.mjs';
@@ -41,7 +41,23 @@ export default async function agent(rest, opts, env, ctx = {}) {
   delete runEnv[RETRY_ENV];
   const bin = typeof env.CODEX_BIN === 'string' && env.CODEX_BIN !== '' ? env.CODEX_BIN : 'codex';
   const args = [...(opts.resume === undefined ? [] : ['resume', opts.resume]), '--no-daemon', ...flags, FIRST_PROMPT];
-  const r = spawnSync(bin, args, { stdio: 'inherit', env: runEnv, shell: false });
+  // Окно, которое хук не признает окном (флаги сделали из него подкоманду), в шину не вступило бы молча.
+  if (codex.matchProcess({ comm: 'codex', argv: ['codex', ...args] }) !== 'interactive') {
+    return refused(`with these codex flags the window would not join the bus: ${flags.join(' ')} (give a flag value as --flag=value)`);
+  }
+  // Как system(3): пока codex работает, Ctrl-C и Ctrl-\ в терминале (вне сырого режима) не убивают обёртку,
+  // иначе codex остался бы читать терминал без неё. Сигнал получает и сам codex. Обработчик JS ловит сигнал и
+  // во время spawnSync: снимаем его после.
+  const ignore = () => {};
+  process.on('SIGINT', ignore);
+  process.on('SIGQUIT', ignore);
+  let r;
+  try {
+    r = spawnSync(bin, args, { stdio: 'inherit', env: runEnv, shell: false });
+  } finally {
+    process.off('SIGINT', ignore);
+    process.off('SIGQUIT', ignore);
+  }
   if (r.error) return refused(`cannot run codex: ${typeof r.error.code === 'string' ? r.error.code : 'error'}`);
   if (r.signal) return { code: 128 + (constants.signals[r.signal] ?? 0) };
   return { code: Number.isInteger(r.status) ? r.status : EXIT.REFUSED };

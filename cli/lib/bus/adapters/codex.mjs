@@ -49,10 +49,19 @@ const NO_VALUE = new Set([
   '--no-daemon', '--search', '--oss', '--full-auto', '--dangerously-bypass-approvals-and-sandbox', '--yolo',
   '-h', '--help', '-V', '--version',
 ]);
+// Глобальные флаги со значением: следующее слово (если это не флаг) - всегда значение, а не подкоманда.
+// --profile и --local-provider со значением видны в строках бинарника codex 0.172, остальные имена там
+// есть, а со значением ли они - сверить вживую. -i/--image принимает несколько значений; здесь - одно, а
+// следующие слова идут по общим правилам (через запятую codex их тоже принимает).
+const VALUE = new Set([
+  '-c', '--config', '-m', '--model', '-p', '--profile', '-s', '--sandbox', '-a', '--ask-for-approval',
+  '-C', '--cd', '-i', '--image', '--add-dir', '--enable', '--disable', '--local-provider',
+]);
 const WORD = /^[a-z][a-z0-9-]*$/;
 
 // argv ближайшего codex: 'interactive' - окно (без подкоманды, с промптом, resume или fork) с --no-daemon,
-// иначе 'other'. Подкоманда - первое позиционное слово, если все слова перед ним могли быть значениями флагов.
+// иначе 'other'. Слово после флага из VALUE - его значение. Подкоманда - первое позиционное слово, если все
+// слова перед ним могли быть значениями незнакомых флагов.
 // Подкоманда не окна, которая могла стоять на этом месте при любом прочтении флагов, - 'other'. Незнакомое
 // слово там, где значения флага быть не может, - тоже подкоманда (новая, не окно). Слова после `--` -
 // промпт, --no-daemon среди них не считается.
@@ -62,12 +71,18 @@ function windowKind(argv) {
   let mayTake = false; // предыдущее слово - флаг, который мог взять это слово значением
   let open = true; // все прежние позиционные могли быть значениями: это слово ещё может быть подкомандой
   let decided = false; // подкоманда (resume, fork) или промпт уже найдены
+  let value = false; // предыдущее слово - флаг из VALUE: это слово - его значение
   for (const a of args) {
     if (a === '--') break;
     if (a.startsWith('-') && a !== '-') {
       if (a === '--no-daemon') noDaemon = true;
+      value = VALUE.has(a);
       // --flag=value и -mVALUE значение уже несут.
-      mayTake = !a.includes('=') && !NO_VALUE.has(a) && !/^-[^-]./.test(a);
+      mayTake = !value && !a.includes('=') && !NO_VALUE.has(a) && !/^-[^-]./.test(a);
+      continue;
+    }
+    if (value) {
+      value = false;
       continue;
     }
     if (!decided && open) {

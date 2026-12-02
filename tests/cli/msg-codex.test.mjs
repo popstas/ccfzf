@@ -6,7 +6,7 @@
 import './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs, {
   existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
@@ -95,6 +95,9 @@ const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
 let mode = {};
 try { mode = JSON.parse(readFileSync(join(dir, 'mode.json'), 'utf8')); } catch {}
 if (mode.ignoreTerm) process.on('SIGTERM', () => {});
+if (mode.ignoreInt) {
+  for (const sig of ['SIGINT', 'SIGQUIT']) process.on(sig, () => appendFileSync(join(dir, 'signals.log'), sig + '\\n'));
+}
 const args = process.argv.slice(2);
 const env = Object.fromEntries(['CLAUDE_WT_AGENT', 'CLAUDE_WT_AGENT_NAME', 'CLAUDE_WT_CODEX_RETRY'].map((k) => [k, process.env[k] ?? null]));
 appendFileSync(join(dir, 'calls.jsonl'), JSON.stringify({
@@ -274,6 +277,15 @@ test('matchProcess: обычный, с промптом, -m x, resume ID - inter
     ['resume', X, '--no-daemon', FIRST_PROMPT],
     ['--no-daemon', 'resume', X],
     ['fork', X, '--no-daemon', FIRST_PROMPT],
+    // Значение флага со значением - никогда не подкоманда, в каком бы виде флаг ни стоял.
+    ['--no-daemon', '-p', 'review', FIRST_PROMPT],
+    ['--no-daemon', '--profile', 'debug', FIRST_PROMPT],
+    ['--profile=debug', '--no-daemon', FIRST_PROMPT],
+    ['--no-daemon', '-pdebug', FIRST_PROMPT],
+    ['--no-daemon', '-m', 'a'],
+    ['--no-daemon', '-c', 'exec'],
+    ['--no-daemon', '-i', 'shot.png', FIRST_PROMPT],
+    ['resume', X, '--no-daemon', '--profile', 'review', FIRST_PROMPT],
   ]) assert.equal(m(argv), 'interactive', argv.join(' '));
   for (const argv of [
     [],
@@ -296,6 +308,11 @@ test('matchProcess: обычный, с промптом, -m x, resume ID - inter
     ['--no-daemon', 'app-server'],
     ['--no-daemon', 'some-new-subcommand'],
     ['--', '--no-daemon'],
+    ['--no-daemon', '-p', 'review', 'exec', 'do it'],
+    ['--no-daemon', '--profile=debug', 'review'],
+    ['--no-daemon', '--some-flag=v', 'some-new-subcommand'],
+    // Незнакомый флаг мог взять v1.2 значением: exec за ним может быть подкомандой.
+    ['--no-daemon', '--some-flag', 'v1.2', 'exec', 'do it'],
   ]) assert.equal(m(argv), 'other', argv.join(' ') || '(без аргументов)');
   // Не codex - не его дело; cmdline не прочитан (argv пуст) - не окно.
   assert.equal(m(WINDOW, 'claude'), null);
@@ -1061,6 +1078,54 @@ test('agent: имя <каталог>-codex, занято живым - -2, зан
   assert.deepEqual([getMember(w.bus, X).name, getMember(w.bus, X).pid], ['proj-codex-2', 48]);
   // --resume id, которого нет в шине: имя по каталогу.
   assert.equal(nameOf(['codex', '--resume', E]), 'proj-codex');
+});
+
+test('agent: флаги, с которыми окно не вступило бы в шину, - отказ до запуска; значение флага в любом виде - не подкоманда', () => {
+  const a = agentWorld();
+  for (const flags of [['exec'], ['review'], ['--some-flag', 'review'], ['--no-alt-screen', 'exec']]) {
+    const r = a.run(['codex', '--', ...flags]);
+    assert.equal(r.code, 1, flags.join(' '));
+    assert.equal(r.err, `claude-wt: with these codex flags the window would not join the bus: ${flags.join(' ')} (give a flag value as --flag=value)\n`);
+  }
+  assert.deepEqual(a.stub.calls(), []);
+  for (const flags of [['-p', 'review'], ['--profile', 'debug'], ['--some-flag=review'], ['-m', 'a']]) {
+    assert.equal(a.run(['codex', '--', ...flags]).code, 0, flags.join(' '));
+    assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', ...flags, FIRST_PROMPT]);
+  }
+});
+
+test('agent: Ctrl-C и Ctrl-\\ группе процессов не убивают обёртку, пока codex работает; код codex по сигналу - 128 + номер', async (t) => {
+  const a = agentWorld();
+  // Без сторожа (spawnChild загрузил бы его в обёртку, а у него свой обработчик SIGINT): своя группа
+  // процессов, в конце - SIGTERM этой группе, если она ещё жива.
+  const run = () => {
+    const p = spawn(process.execPath, [CLI, 'agent', 'codex'], {
+      cwd: a.proj, env: a.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let err = '';
+    p.stderr.on('data', (d) => { err += d; });
+    const closed = new Promise((resolve) => { p.on('close', (code, signal) => resolve({ code, signal, err })); });
+    t.after(() => { if (p.exitCode === null && p.signalCode === null) { try { process.kill(-p.pid, 'SIGTERM'); } catch { /* уже нет */ } } });
+    return { p, closed };
+  };
+  // codex сам Ctrl-C пережил (как в сыром режиме), сигнал пришёл всей группе: обёртка дождалась его кода.
+  const go = join(a.dir, 'go');
+  a.stub.mode({ ignoreInt: true, waitFor: go, exit: 5 });
+  const first = run();
+  await until(() => a.stub.calls().length === 1, 15000);
+  process.kill(-first.p.pid, 'SIGINT');
+  process.kill(-first.p.pid, 'SIGQUIT');
+  await until(() => { try { return readFileSync(join(a.stub.dir, 'signals.log'), 'utf8').split('\n').filter(Boolean).length === 2; } catch { return false; } }, 15000);
+  writeFileSync(go, '');
+  assert.deepEqual(await done(first.closed), { code: 5, signal: null, err: '' });
+  // codex убит сигналом: код обёртки 128 + номер сигнала.
+  a.stub.mode({ waitFor: join(a.dir, 'never') });
+  const second = run();
+  await until(() => a.stub.calls().length === 2, 15000);
+  const { pid, started } = a.stub.calls()[1];
+  assert.equal(hasEnded({ pid, started }), false);
+  process.kill(pid, 'SIGTERM');
+  assert.deepEqual(await done(second.closed), { code: 143, signal: null, err: '' });
 });
 
 test('agent: нет codex - код 1; неизвестный tool - код 1', () => {
