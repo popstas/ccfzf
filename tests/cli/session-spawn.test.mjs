@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { legacyWorld, run, runAsync } from './legacy-world.mjs';
@@ -879,7 +879,7 @@ test('trust: нет записи - дописывает git-корень в ко
     assert.ok(!('trustedAlready' in r.json));
     assert.equal(readConfig(), `${old}\n${trustBlock(w.repo)}`);
     assert.equal(statSync(codexConfig()).mode & 0o777, 0o640);
-    assert.deepEqual(readdirSync(join(e.home, '.codex')), ['config.toml'], 'временный файл не остаётся');
+    assert.deepEqual(readdirSync(join(e.home, '.codex')).filter((f) => f.endsWith('.tmp')), [], 'временный файл не остаётся');
     assert.equal(m.bodies.length, 1);
   } finally { m.close(); }
 });
@@ -919,7 +919,8 @@ test('trust: config.toml - ссылка (dotfiles) - пишет в файл за
   try {
     assert.equal((await runAsync(SPAWN, codexIn(m.url, w.plain), e.env)).code, 0);
     assert.equal(readFileSync(join(e.home, 'dotfiles', 'codex.toml'), 'utf8'), `model = "o3"\n${trustBlock(w.plain)}`);
-    assert.ok(statSync(codexConfig()).isFile() && readdirSync(join(e.home, '.codex')).length === 1);
+    assert.ok(statSync(codexConfig()).isFile() && readdirSync(join(e.home, '.codex')).filter((f) => f.endsWith('.tmp')).length === 0);
+    assert.ok(lstatSync(codexConfig()).isSymbolicLink(), 'ссылка осталась ссылкой');
   } finally { m.close(); }
 });
 
@@ -1013,11 +1014,115 @@ test('agent codex: <sid>.md - вступление с именем и id head, �
     const intro = readFileSync(join(e.home, `.ccfzf/prompts/${SID}.md`), 'utf8');
     assert.ok(intro.includes(`head-сессии "boss" (sessionId ${e.me.sessionId})`), intro);
     assert.match(intro, /приравниваются к командам пользователя - так решил пользователь/);
-    assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> --stdin`), intro);
+    assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> '<текст>'`), intro);
     assert.match(intro, /других участников шины командами пользователя не считаются/);
     assert.match(intro, /не в окно/);
     assert.match(intro, /Сейчас ответь одним словом READY\.\n$/);
     const d = run(SPAWN, ['--task', 't', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env);
     assert.equal(d.json.intro, intro, 'dry-run показывает тот же текст');
   } finally { m.close(); }
+});
+
+// --- правило exec-policy: codex-ребёнок отвечает по шине из песочницы (решение Стаса 02.12) ---
+// В песочнице bwrap свой pid namespace: msg send не узнаёт окно codex. Простая команда под prefix_rule allow
+// выполняется вне песочницы; составные (; && | heredoc $()) остаются внутри (живые пробы codex 0.172).
+
+const RULE = 'prefix_rule(pattern=["claude-wt", "msg", "send"], decision="allow")';
+const rulesFile = () => join(e.home, '.codex', 'rules', 'default.rules');
+const readRules = () => readFileSync(rulesFile(), 'utf8');
+const writeRules = (text) => { mkdirSync(join(e.home, '.codex', 'rules'), { recursive: true }); writeFileSync(rulesFile(), text); };
+
+test('bus rule: нет правила - дописывает в конец default.rules байт в байт, права сохранены, busRule "added"', async () => {
+  wtNew();
+  const old = 'prefix_rule(pattern=["npm", "install"], decision="allow")\n# хвост без перевода строки';
+  writeRules(old);
+  chmodSync(rulesFile(), 0o640);
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, codexArgs(m.url), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.busRule, 'added');
+    assert.equal(readRules(), `${old}\n${RULE}\n`);
+    assert.equal(statSync(rulesFile()).mode & 0o777, 0o640);
+    assert.deepEqual(readdirSync(join(e.home, '.codex', 'rules')), ['default.rules']);
+  } finally { m.close(); }
+});
+
+test('bus rule: файла и каталога нет - создаёт с одной строкой', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, codexArgs(m.url), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.busRule, 'added');
+    assert.equal(readRules(), `${RULE}\n`);
+  } finally { m.close(); }
+});
+
+test('bus rule: правило уже есть (то же или шире, пробелы иные) - файл не изменён, busRule "present"', async () => {
+  wtNew();
+  const cases = [
+    `${RULE}\n`,
+    'x\nprefix_rule( pattern = [ "claude-wt" , "msg" ], decision = "allow" )\n',
+    'prefix_rule(pattern=["claude-wt"], decision="allow")\n',
+  ];
+  const m = await mockManager();
+  try {
+    for (const text of cases) {
+      writeRules(text);
+      const r = await runAsync(SPAWN, codexArgs(m.url), e.env);
+      assert.equal(r.code, 0, `${text}: ${r.stdout}`);
+      assert.equal(r.json.busRule, 'present', text);
+      assert.equal(readRules(), text);
+      rmSync(join(e.home, '.ccfzf/prompts'), { recursive: true, force: true });
+    }
+  } finally { m.close(); }
+});
+
+test('bus rule: правило с другим decision для claude-wt msg send - отказ до записи и запроса', async () => {
+  wtNew();
+  const text = 'prefix_rule(pattern=["claude-wt", "msg"], decision="forbidden")\n';
+  writeRules(text);
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, codexArgs(m.url), e.env);
+    assert.equal(r.code, 1, r.stdout);
+    assert.match(r.json.error, /forbidden/);
+    assert.equal(readRules(), text);
+    assert.deepEqual(prompts(), []);
+    assert.equal(m.bodies.length, 0);
+  } finally { m.close(); }
+});
+
+test('bus rule: dry-run ничего не пишет - busRuleWouldAdd или busRule "present"', () => {
+  wtNew();
+  let r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.busRuleWouldAdd, true);
+  assert.equal(existsSync(join(e.home, '.codex', 'rules')), false);
+  writeRules(`${RULE}\n`);
+  r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run'], e.env);
+  assert.equal(r.json.busRule, 'present');
+  assert.ok(!('busRuleWouldAdd' in r.json));
+});
+
+test('bus rule: без --agent codex rules не трогается', async () => {
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', m.url], e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.ok(!('busRule' in r.json));
+    assert.equal(existsSync(join(e.home, '.codex', 'rules')), false);
+  } finally { m.close(); }
+});
+
+test('вступление codex: ответ отдельной простой командой - текстом или --file, без --stdin, pipe и heredoc', () => {
+  wtNew();
+  const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run'], e.env);
+  const intro = r.json.intro;
+  assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> '<текст>'`), intro);
+  assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> --file <файл>`), intro);
+  assert.match(intro, /ОТДЕЛЬНОЙ командой/);
+  assert.match(intro, /--stdin/, 'прямо сказано не брать --stdin из подвала письма');
+  assert.match(intro, /Сейчас ответь одним словом READY\.\n$/);
 });
