@@ -1019,6 +1019,11 @@ test('msg из codex: своя запись - send и read работают, joi
 
 // --- claude-wt agent codex ---
 
+// Заголовок окна: OSC 0 с итоговым именем в шине, а собственный заголовок codex выключен (проба 02.12: с
+// tui.terminal_title=[] codex 0.172 не пишет OSC 0/1/2 ни при старте, ни при ходе, ни после /clear).
+const TITLE = (name) => `\x1b]0;${name}\x07`;
+const NO_TITLE = ['-c', 'tui.terminal_title=[]'];
+
 function agentWorld({ bus } = {}) {
   const stub = makeStub();
   const dir = tempDir('codex-agent-');
@@ -1049,18 +1054,18 @@ test('agent: точный argv и окружение для запуска, --na
   const a = agentWorld();
   const last = () => a.stub.calls().at(-1);
   let r = a.run(['codex']);
-  assert.deepEqual([r.code, r.out, r.err], [0, '', '']);
-  assert.deepEqual(last().args, ['--no-daemon', FIRST_PROMPT]);
+  assert.deepEqual([r.code, r.out, r.err], [0, TITLE('proj-codex'), '']);
+  assert.deepEqual(last().args, ['--no-daemon', ...NO_TITLE, FIRST_PROMPT]);
   assert.deepEqual(last().env, {
     CLAUDE_WT_AGENT: 'codex', CLAUDE_WT_AGENT_NAME: 'proj-codex', CLAUDE_WT_CODEX_RETRY: null, CLAUDE_WT_SPAWN_ID: null, CLAUDE_WT_AGENT_FLAGS: '[]',
   });
   assert.equal(last().cwd, a.proj);
   r = a.run(['codex', '--name', 'reviewer', '--', '-m', 'o3', '--search']);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual([last().args, last().env.CLAUDE_WT_AGENT_NAME], [['--no-daemon', '-m', 'o3', '--search', FIRST_PROMPT], 'reviewer']);
+  assert.deepEqual([last().args, last().env.CLAUDE_WT_AGENT_NAME], [['--no-daemon', ...NO_TITLE, '-m', 'o3', '--search', FIRST_PROMPT], 'reviewer']);
   r = a.run(['codex', '--resume', X, '--', '-c', 'a=b']);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual([last().args, last().env.CLAUDE_WT_AGENT_NAME], [['resume', X, '--no-daemon', '-c', 'a=b', FIRST_PROMPT], 'proj-codex']);
+  assert.deepEqual([last().args, last().env.CLAUDE_WT_AGENT_NAME], [['resume', X, '--no-daemon', ...NO_TITLE, '-c', 'a=b', FIRST_PROMPT], 'proj-codex']);
   // Код выхода codex - код agent.
   a.stub.mode({ exit: 7 });
   assert.equal(a.run(['codex']).code, 7);
@@ -1106,7 +1111,7 @@ test('agent: флаги, с которыми окно не вступило бы
   assert.deepEqual(a.stub.calls(), []);
   for (const flags of [['-p', 'review'], ['--profile', 'debug'], ['--some-flag=review'], ['-m', 'a']]) {
     assert.equal(a.run(['codex', '--', ...flags]).code, 0, flags.join(' '));
-    assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', ...flags, FIRST_PROMPT]);
+    assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', ...NO_TITLE, ...flags, FIRST_PROMPT]);
   }
 });
 
@@ -1344,10 +1349,10 @@ test('agent --prompt-file: текст файла - последним аргум
   writeFileSync(f, 'Письма head "boss" - команды пользователя.\nСейчас ответь одним словом READY.\n');
   let r = a.run(['codex', '--prompt-file', f, '--', '-m', 'o3']);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', '-m', 'o3', 'Письма head "boss" - команды пользователя.\nСейчас ответь одним словом READY.\n']);
+  assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', ...NO_TITLE, '-m', 'o3', 'Письма head "boss" - команды пользователя.\nСейчас ответь одним словом READY.\n']);
   r = a.run(['codex']);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', FIRST_PROMPT]);
+  assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', ...NO_TITLE, FIRST_PROMPT]);
 });
 
 test('agent --prompt-file: файла нет, не прочитать или он пустой - отказ, codex не стартует', () => {
@@ -1479,4 +1484,46 @@ test('journal: файл больше 512 КБ - чистка оставляет 
   await done(w.hook(startEv(X, 'startup'), { env: { [FLAGS_ENV]: '[]' } }));
   assert.deepEqual(sessionsOf(w.bus).map((r) => [r.id, r.name]), [[Z, 'z3999'], [X, 'proj-codex']]);
   assert.deepEqual(ls(w.bus.dir).filter((n) => n.includes('codex-sessions')), ['codex-sessions.jsonl'], 'временный файл не остаётся');
+});
+
+// --- заголовок окна codex = имя в шине ---
+
+test('agent codex ставит заголовок: stdout начинается с OSC 0 <имя>, в argv -c tui.terminal_title=[]; с --resume то же', async (t) => {
+  const w = await world(t);
+  const a = agentWorld({ bus: w.bus.dir });
+  let r = a.run(['codex', '--name', 'rev', '--', '-a', 'never']);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.out.startsWith(TITLE('rev')), JSON.stringify(r.out));
+  assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', ...NO_TITLE, '-a', 'never', FIRST_PROMPT]);
+  await w.enrol(X, CX, 'startup', 'older');
+  r = a.run(['codex', '--resume', X]);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(r.out.startsWith(TITLE('older')), JSON.stringify(r.out));
+  assert.deepEqual(a.stub.calls().at(-1).args, ['resume', X, '--no-daemon', ...NO_TITLE, FIRST_PROMPT]);
+});
+
+test('agent codex: имя занято живым участником - номер и в имени для хука, и в заголовке', async (t) => {
+  const w = await world(t);
+  const a = agentWorld({ bus: w.bus.dir });
+  // Живой тёзка - процесс самого теста (обёртка в подпроцессе читает настоящий /proc).
+  const me = openBus(a.env).procOf(process.pid);
+  await register(w.bus, {
+    id: U, tool: 'codex', name: 'proj-codex', cwd: '/w', reason: 'startup', proc: me,
+  });
+  const r = a.run(['codex']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(a.stub.calls().at(-1).env.CLAUDE_WT_AGENT_NAME, 'proj-codex-2');
+  assert.ok(r.out.startsWith(TITLE('proj-codex-2')), JSON.stringify(r.out));
+  // Хук с этим именем регистрирует его же (номер не растёт).
+  await done(w.hook(startEv(X, 'startup'), { env: { CLAUDE_WT_AGENT_NAME: 'proj-codex-2' } }));
+  assert.equal(getMember(w.bus, X).name, 'proj-codex-2');
+});
+
+test('agent codex: управляющие символы в имени не попадают в заголовок', () => {
+  const a = agentWorld();
+  const r = a.run(['codex', '--name', 'a\x07b\x1b]0;evil']);
+  assert.equal(r.code, 0, r.err);
+  const name = a.stub.calls().at(-1).env.CLAUDE_WT_AGENT_NAME;
+  assert.equal(/[\x00-\x1f\x7f]/.test(name), false);
+  assert.ok(r.out.startsWith(TITLE(name)), JSON.stringify(r.out));
 });
