@@ -3,9 +3,11 @@
 // которое запустил claude-wt agent codex (метка CLAUDE_WT_AGENT=codex в окружении), и только SessionStart-хуком.
 // Какая это сессия в командах msg, говорит CODEX_THREAD_ID; CLAUDE_CODE_SESSION_ID codex не читает.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkId, journal } from '../store.mjs';
+import { checkId, journal, writeJson } from '../store.mjs';
 import { currentMember, register } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
@@ -19,6 +21,11 @@ export const FIRST_PROMPT = 'Answer with the single word READY.';
 // Метка шины и имя окна: их ставит claude-wt agent codex, codex передаёт их хуку.
 export const AGENT_ENV = 'CLAUDE_WT_AGENT';
 export const NAME_ENV = 'CLAUDE_WT_AGENT_NAME';
+// spawn-id окна, которое открыл session spawn --agent codex: его ставит claude-wt-new, claude-wt agent передаёт
+// codex. Хук по нему дописывает id codex в запись ребёнка (session close находит по нему процесс). Дальше хука
+// не уходит (cleanEnv): повтор получает его во входных данных.
+export const SPAWN_ENV = 'CLAUDE_WT_SPAWN_ID';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Входные данные отдельного процесса повтора (JSON). Только для него: ни команды, ни флага, ни строки справки.
 export const RETRY_ENV = 'CLAUDE_WT_CODEX_RETRY';
 // Срок одного `codex queue`; переменная - для тестов.
@@ -120,7 +127,40 @@ const timeoutOf = (env) => {
 export function cleanEnv(env) {
   const out = { ...env };
   delete out[RETRY_ENV];
+  delete out[SPAWN_ENV];
   return out;
+}
+
+// --- связь spawn-id с id codex ---
+
+// Записи детей - там же, где их пишет claude-wt-new (legacyPaths().childrenDir).
+const childrenDir = (env) => text(env?.CCFZF_CHILDREN_DIR) ?? join(text(env?.HOME) ?? homedir(), '.ccfzf', 'children');
+
+// Запись ребёнка spawnId (claude-wt-new, agent: codex) получает agentId: id этого разговора codex. Записи нет,
+// она не codex или не того spawn-id - ничего. Уже записан другой id (переменная протекла в другой разговор, или
+// окно сделало clear: session close пройдёт цепочку movedTo от первого id) - не переписывается. Запись -
+// атомарно, как у claude-wt-new. Сбой - строка журнала, регистрация от него не срывается.
+function linkSpawn(bus, spawnId, id) {
+  if (spawnId === null || !UUID.test(spawnId)) return;
+  try {
+    const file = join(childrenDir(bus.env), `${spawnId.toLowerCase()}.json`);
+    let rec;
+    try { rec = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
+    if (rec === null || typeof rec !== 'object' || Array.isArray(rec)) return;
+    if (String(rec.sessionId).toLowerCase() !== spawnId.toLowerCase() || rec.agent !== TOOL) return;
+    if (rec.agentId === id) return;
+    if (rec.agentId !== undefined) {
+      journal(bus, {
+        ev: 'spawn-link-skipped', id, spawnId, agentId: rec.agentId,
+      });
+      return;
+    }
+    writeJson(file, { ...rec, agentId: id });
+  } catch (e) {
+    journal(bus, {
+      ev: 'spawn-link-failed', id, spawnId, error: errorCode(e),
+    });
+  }
 }
 
 // --- отдельные процессы хука ---
@@ -148,8 +188,9 @@ function launch(bus, args, env, opts) {
 // После регистрации: запоздалый compact (ignored) - ничего. Иначе накопленное нынешнего id отдаёт отдельный
 // msg deliver, а после clear - ещё по одному для каждого предупреждённого отправителя с push (приёмник
 // waiter возьмёт предупреждение сам).
-function afterRegister(bus, r, reason, opts) {
+function afterRegister(bus, r, reason, opts, spawnId = null) {
   if (r.ignored) return;
+  linkSpawn(bus, spawnId, r.member.id);
   const env = cleanEnv(bus.env);
   const ids = new Set([r.member.id]);
   launch(bus, ['msg', 'deliver', r.member.id], env, opts);
@@ -187,9 +228,10 @@ async function sessionStart(bus, { event, proc, at }, opts) {
   const args = {
     id, tool: TOOL, name: text(env[NAME_ENV]), cwd: text(event.cwd), reason, at: Number.isFinite(at) ? at : bus.now(),
   };
+  const spawnId = text(env[SPAWN_ENV]);
   let error;
   try {
-    afterRegister(bus, await register(bus, { ...args, proc }, { waitMs: opts.waitMs }), reason, opts);
+    afterRegister(bus, await register(bus, { ...args, proc }, { waitMs: opts.waitMs }), reason, opts, spawnId);
     return QUIET;
   } catch (e) {
     error = errorCode(e);
@@ -207,7 +249,7 @@ async function sessionStart(bus, { event, proc, at }, opts) {
   };
   if (pauses.length === 0) return end('attempts');
   const input = {
-    ...args, pid: proc.pid, started: proc.started, boot: typeof proc.boot === 'string' ? proc.boot : '', pauses, error,
+    ...args, pid: proc.pid, started: proc.started, boot: typeof proc.boot === 'string' ? proc.boot : '', pauses, error, spawnId,
   };
   if (!launch(bus, ['msg', 'hook', TOOL], { ...cleanEnv(env), [RETRY_ENV]: JSON.stringify(input) }, opts)) return end('no retry');
   return QUIET;
@@ -223,7 +265,7 @@ function retryInput(raw) {
   try { checkId(v.id); } catch { return null; }
   const optional = (s) => s === null || typeof s === 'string';
   if (v.tool !== TOOL || !(SOURCES.has(v.reason) || v.reason === 'unknown') || !Number.isFinite(v.at)) return null;
-  if (!optional(v.name) || !optional(v.cwd) || !optional(v.error ?? null)) return null;
+  if (!optional(v.name) || !optional(v.cwd) || !optional(v.error ?? null) || !optional(v.spawnId ?? null)) return null;
   if (!Number.isInteger(v.pid) || v.pid <= 0 || !Number.isFinite(v.started) || typeof v.boot !== 'string') return null;
   if (!Array.isArray(v.pauses) || v.pauses.length > RETRY_PAUSES_MS.length || !v.pauses.every((ms) => Number.isFinite(ms) && ms >= 0)) return null;
   return {
@@ -233,6 +275,7 @@ function retryInput(raw) {
     ref: { pid: v.pid, started: v.started, boot: v.boot },
     pauses: v.pauses,
     error: v.error ?? null,
+    spawnId: v.spawnId ?? null,
   };
 }
 
@@ -266,7 +309,7 @@ async function retry(bus, raw, opts) {
     journal(bus, { ev: 'hook-failed', error: 'bad retry input' });
     return QUIET;
   }
-  const { args, ref, pauses } = input;
+  const { args, ref, pauses, spawnId } = input;
   const sleep = opts.sleep ?? realSleep;
   let { error } = input;
   const end = (attempts, why) => {
@@ -284,7 +327,7 @@ async function retry(bus, raw, opts) {
       continue;
     }
     try {
-      afterRegister(bus, await register(bus, { ...args, proc: seen.proc }, { waitMs: opts.waitMs }), args.reason, opts);
+      afterRegister(bus, await register(bus, { ...args, proc: seen.proc }, { waitMs: opts.waitMs }), args.reason, opts, spawnId);
       return QUIET;
     } catch (e) {
       error = errorCode(e);

@@ -13,7 +13,9 @@ import fs, {
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import * as msg from '../../cli/lib/commands/msg.mjs';
-import { codex, codexBinary, FIRST_PROMPT } from '../../cli/lib/bus/adapters/codex.mjs';
+import {
+  cleanEnv, codex, codexBinary, FIRST_PROMPT, SPAWN_ENV,
+} from '../../cli/lib/bus/adapters/codex.mjs';
 import { claude, RETRY_PAUSES_MS } from '../../cli/lib/bus/adapters/claude.mjs';
 import { ADAPTERS, openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { caller } from '../../cli/lib/bus/identity.mjs';
@@ -99,7 +101,7 @@ if (mode.ignoreInt) {
   for (const sig of ['SIGINT', 'SIGQUIT']) process.on(sig, () => appendFileSync(join(dir, 'signals.log'), sig + '\\n'));
 }
 const args = process.argv.slice(2);
-const env = Object.fromEntries(['CLAUDE_WT_AGENT', 'CLAUDE_WT_AGENT_NAME', 'CLAUDE_WT_CODEX_RETRY'].map((k) => [k, process.env[k] ?? null]));
+const env = Object.fromEntries(['CLAUDE_WT_AGENT', 'CLAUDE_WT_AGENT_NAME', 'CLAUDE_WT_CODEX_RETRY', 'CLAUDE_WT_SPAWN_ID'].map((k) => [k, process.env[k] ?? null]));
 appendFileSync(join(dir, 'calls.jsonl'), JSON.stringify({
   args, bytes: args.map((a) => Buffer.byteLength(a)), pid: process.pid, ppid: Number(rest[1]), started: Number(rest[19]), cwd: process.cwd(), env,
 }) + '\\n');
@@ -1048,7 +1050,9 @@ test('agent: точный argv и окружение для запуска, --na
   let r = a.run(['codex']);
   assert.deepEqual([r.code, r.out, r.err], [0, '', '']);
   assert.deepEqual(last().args, ['--no-daemon', FIRST_PROMPT]);
-  assert.deepEqual(last().env, { CLAUDE_WT_AGENT: 'codex', CLAUDE_WT_AGENT_NAME: 'proj-codex', CLAUDE_WT_CODEX_RETRY: null });
+  assert.deepEqual(last().env, {
+    CLAUDE_WT_AGENT: 'codex', CLAUDE_WT_AGENT_NAME: 'proj-codex', CLAUDE_WT_CODEX_RETRY: null, CLAUDE_WT_SPAWN_ID: null,
+  });
   assert.equal(last().cwd, a.proj);
   r = a.run(['codex', '--name', 'reviewer', '--', '-m', 'o3', '--search']);
   assert.equal(r.code, 0, r.err);
@@ -1215,3 +1219,119 @@ function cliWorld(t) {
     stub, dir, proc, bus, env, setProc, runHook, ownBus: () => openBus(env), reap: () => reap(bus),
   };
 }
+
+// --- spawn link: codex-ребёнок от session spawn --agent codex записывает свой id в запись ребёнка ---
+
+const SPAWN = '77777777-7777-4777-8777-777777777777'; // spawn-id: sessionId записи ребёнка
+const HEADX = '88888888-8888-4888-8888-888888888888';
+
+// Каталог записей детей с записью spawn, как её пишет claude-wt-new. over дополняет запись, null - записи нет.
+function spawnWorld(t, over = {}) {
+  const dir = join(tempDir('codex-children-'), 'children');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${SPAWN}.json`);
+  if (over !== null) {
+    writeFileSync(file, `${JSON.stringify({
+      sessionId: SPAWN, name: 't-codex', head: 'h', headId: HEADX, cwd: '/work', createdAt: 1, agent: 'codex', ...over,
+    })}\n`);
+  }
+  const env = { [SPAWN_ENV]: SPAWN, CCFZF_CHILDREN_DIR: dir };
+  const read = () => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+  t.after(() => { try { fs.chmodSync(dir, 0o755); } catch {} });
+  return { dir, file, env, read };
+}
+
+test('spawn link: регистрация дописывает agentId в запись ребёнка, остальное как было', async (t) => {
+  const w = await world(t);
+  const s = spawnWorld(t);
+  const before = s.read();
+  assert.deepEqual(await done(w.hook(startEv(X, 'startup'), { env: s.env })), { code: 0, text: '' });
+  assert.equal(getMember(w.bus, X).pid, CX);
+  assert.deepEqual(s.read(), { ...before, agentId: X });
+  assert.deepEqual(ls(s.dir), [`${SPAWN}.json`], 'временный файл не остаётся');
+  // Повтор хука (compact того же id) запись не трогает.
+  const again = readFileSync(s.file, 'utf8');
+  await done(w.hook(startEv(X, 'compact'), { env: s.env }));
+  assert.equal(readFileSync(s.file, 'utf8'), again);
+});
+
+test('spawn link: записи нет, agent не codex, чужой sessionId, битый spawn-id - ничего не пишет, регистрация успешна', async (t) => {
+  const cases = [
+    ['записи нет', null, {}],
+    ['agent не codex', { agent: undefined }, {}],
+    ['agent другой', { agent: 'gemini' }, {}],
+    ['чужой sessionId', { sessionId: HEADX }, {}],
+    ['битый spawn-id', {}, { [SPAWN_ENV]: '../x' }],
+    ['пустой spawn-id', {}, { [SPAWN_ENV]: '' }],
+  ];
+  for (const [what, over, env] of cases) {
+    const w = await world(t);
+    const s = spawnWorld(t, over);
+    const before = existsSync(s.file) ? readFileSync(s.file, 'utf8') : null;
+    assert.deepEqual(await done(w.hook(startEv(X, 'startup'), { env: { ...s.env, ...env } })), { code: 0, text: '' }, what);
+    assert.equal(getMember(w.bus, X)?.pid, CX, what);
+    assert.equal(existsSync(s.file) ? readFileSync(s.file, 'utf8') : null, before, what);
+  }
+});
+
+test('spawn link: agentId уже другой - не переписывает, строка журнала spawn-link-skipped', async (t) => {
+  const w = await world(t);
+  const s = spawnWorld(t, { agentId: Y });
+  const before = readFileSync(s.file, 'utf8');
+  assert.deepEqual(await done(w.hook(startEv(X, 'resume'), { env: s.env })), { code: 0, text: '' });
+  assert.equal(getMember(w.bus, X).pid, CX);
+  assert.equal(readFileSync(s.file, 'utf8'), before);
+  assert.deepEqual(ev(w.bus, 'spawn-link-skipped'), [{ ev: 'spawn-link-skipped', id: X, spawnId: SPAWN, agentId: Y }]);
+});
+
+test('spawn link: сбой записи - строка журнала spawn-link-failed, регистрация успешна', async (t) => {
+  const w = await world(t);
+  const s = spawnWorld(t);
+  const before = readFileSync(s.file, 'utf8');
+  fs.chmodSync(s.dir, 0o555);
+  assert.deepEqual(await done(w.hook(startEv(X, 'startup'), { env: s.env })), { code: 0, text: '' });
+  fs.chmodSync(s.dir, 0o755);
+  assert.equal(getMember(w.bus, X).pid, CX);
+  assert.equal(readFileSync(s.file, 'utf8'), before);
+  assert.deepEqual(ev(w.bus, 'spawn-link-failed').map((e) => [e.id, e.spawnId, e.error]), [[X, SPAWN, 'EACCES']]);
+});
+
+test('spawn link: повтор регистрации в отдельном процессе связывает по spawn-id из входных данных, не из окружения', async (t) => {
+  const w = await world(t);
+  const s = spawnWorld(t);
+  const free = await STOPS.lock(w);
+  t.after(free);
+  assert.deepEqual(await done(w.hook(startEv(X, 'startup'), { env: s.env })), { code: 0, text: '' });
+  const rec = w.retries()[0];
+  assert.equal(rec.env[SPAWN_ENV], undefined, 'переменная не уходит дальше хука');
+  assert.equal(JSON.parse(rec.env.CLAUDE_WT_CODEX_RETRY).spawnId, SPAWN);
+  assert.equal(s.read().agentId, undefined);
+  w.onPause = (n) => (n === 1 ? free() : undefined);
+  assert.deepEqual(await done(w.retry(rec)), { code: 0, text: '' });
+  assert.equal(getMember(w.bus, X).pid, CX);
+  assert.equal(s.read().agentId, X);
+  // Битый spawnId во входных данных - входные данные битые целиком.
+  const bad = JSON.parse(rec.env.CLAUDE_WT_CODEX_RETRY);
+  const r = await done(w.retry({ env: { ...rec.env, CLAUDE_WT_CODEX_RETRY: JSON.stringify({ ...bad, spawnId: 5 }) } }));
+  assert.deepEqual(r, { code: 0, text: '' });
+  assert.equal(ev(w.bus, 'hook-failed').at(-1).error, 'bad retry input');
+});
+
+test('cleanEnv снимает CLAUDE_WT_SPAWN_ID у запусков из хука (msg deliver)', async (t) => {
+  assert.equal(SPAWN_ENV, 'CLAUDE_WT_SPAWN_ID');
+  assert.deepEqual(cleanEnv({ [SPAWN_ENV]: SPAWN, KEEP: '1' }), { KEEP: '1' });
+  const w = await world(t);
+  const s = spawnWorld(t);
+  await done(w.hook(startEv(X, 'startup'), { env: s.env }));
+  const d = w.spawned.filter((x) => x.args[1] === 'deliver');
+  assert.equal(d.length, 1);
+  assert.equal(d[0].env[SPAWN_ENV], undefined);
+});
+
+test('agent codex пробрасывает CLAUDE_WT_SPAWN_ID в окружение codex', () => {
+  const a = agentWorld();
+  assert.equal(a.run(['codex'], { CLAUDE_WT_SPAWN_ID: SPAWN }).code, 0);
+  assert.equal(a.stub.calls().at(-1).env.CLAUDE_WT_SPAWN_ID, SPAWN);
+  assert.equal(a.run(['codex']).code, 0);
+  assert.equal(a.stub.calls().at(-1).env.CLAUDE_WT_SPAWN_ID, null);
+});
