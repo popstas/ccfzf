@@ -1,6 +1,12 @@
 # Changelog
 
 
+## v0.21.3 - 2026-12-02
+
+### Bug Fixes
+
+- spawn: Codex-ребёнок отвечает по шине из песочницы (exec-policy для claude-wt msg)
+
 ## v0.21.2 - 2026-12-02
 
 ### Features
