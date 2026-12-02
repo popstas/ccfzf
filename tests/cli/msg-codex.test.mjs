@@ -16,6 +16,7 @@ import * as msg from '../../cli/lib/commands/msg.mjs';
 import {
   cleanEnv, codex, codexBinary, FIRST_PROMPT, SPAWN_ENV,
 } from '../../cli/lib/bus/adapters/codex.mjs';
+import { FLAGS_ENV, readCodexSessions } from '../../cli/lib/bus/adapters/codex-sessions.mjs';
 import { claude, RETRY_PAUSES_MS } from '../../cli/lib/bus/adapters/claude.mjs';
 import { ADAPTERS, openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { caller } from '../../cli/lib/bus/identity.mjs';
@@ -101,7 +102,7 @@ if (mode.ignoreInt) {
   for (const sig of ['SIGINT', 'SIGQUIT']) process.on(sig, () => appendFileSync(join(dir, 'signals.log'), sig + '\\n'));
 }
 const args = process.argv.slice(2);
-const env = Object.fromEntries(['CLAUDE_WT_AGENT', 'CLAUDE_WT_AGENT_NAME', 'CLAUDE_WT_CODEX_RETRY', 'CLAUDE_WT_SPAWN_ID'].map((k) => [k, process.env[k] ?? null]));
+const env = Object.fromEntries(['CLAUDE_WT_AGENT', 'CLAUDE_WT_AGENT_NAME', 'CLAUDE_WT_CODEX_RETRY', 'CLAUDE_WT_SPAWN_ID', 'CLAUDE_WT_AGENT_FLAGS'].map((k) => [k, process.env[k] ?? null]));
 appendFileSync(join(dir, 'calls.jsonl'), JSON.stringify({
   args, bytes: args.map((a) => Buffer.byteLength(a)), pid: process.pid, ppid: Number(rest[1]), started: Number(rest[19]), cwd: process.cwd(), env,
 }) + '\\n');
@@ -1051,7 +1052,7 @@ test('agent: точный argv и окружение для запуска, --na
   assert.deepEqual([r.code, r.out, r.err], [0, '', '']);
   assert.deepEqual(last().args, ['--no-daemon', FIRST_PROMPT]);
   assert.deepEqual(last().env, {
-    CLAUDE_WT_AGENT: 'codex', CLAUDE_WT_AGENT_NAME: 'proj-codex', CLAUDE_WT_CODEX_RETRY: null, CLAUDE_WT_SPAWN_ID: null,
+    CLAUDE_WT_AGENT: 'codex', CLAUDE_WT_AGENT_NAME: 'proj-codex', CLAUDE_WT_CODEX_RETRY: null, CLAUDE_WT_SPAWN_ID: null, CLAUDE_WT_AGENT_FLAGS: '[]',
   });
   assert.equal(last().cwd, a.proj);
   r = a.run(['codex', '--name', 'reviewer', '--', '-m', 'o3', '--search']);
@@ -1359,4 +1360,123 @@ test('agent --prompt-file: файла нет, не прочитать или о�
     assert.match(r.err, /--prompt-file/, f);
   }
   assert.equal(a.stub.calls().length, 0);
+});
+
+// --- журнал codex-сессий: флаги запуска для продолжения закрытого codex ---
+
+const sessionsOf = (bus) => {
+  try {
+    return readFileSync(join(bus.dir, 'codex-sessions.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  } catch { return []; }
+};
+const FLAGS = ['--sandbox', 'workspace-write', '-a', 'never'];
+
+test('agent codex передаёт флаги после -- в CLAUDE_WT_AGENT_FLAGS (JSON), без -- - "[]"; снаружи переменная не проходит', () => {
+  const a = agentWorld();
+  assert.equal(FLAGS_ENV, 'CLAUDE_WT_AGENT_FLAGS');
+  let r = a.run(['codex', '--name', 'x', '--', ...FLAGS], { CLAUDE_WT_AGENT_FLAGS: '["--yolo"]' });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(a.stub.calls().at(-1).env.CLAUDE_WT_AGENT_FLAGS, '["--sandbox","workspace-write","-a","never"]');
+  r = a.run(['codex'], { CLAUDE_WT_AGENT_FLAGS: '["--yolo"]' });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(a.stub.calls().at(-1).env.CLAUDE_WT_AGENT_FLAGS, '[]');
+});
+
+test('journal: регистрация codex дописывает запись {id, name, cwd, flags, spawnId, at}; spawnId из CLAUDE_WT_SPAWN_ID или null', async (t) => {
+  const w = await world(t);
+  const s = spawnWorld(t);
+  assert.deepEqual(await done(w.hook(startEv(X, 'startup'), { env: { ...s.env, [FLAGS_ENV]: JSON.stringify(FLAGS) } })), { code: 0, text: '' });
+  const m = getMember(w.bus, X);
+  assert.deepEqual(sessionsOf(w.bus), [{
+    id: X, name: 'proj-codex', cwd: '/work', flags: FLAGS, spawnId: SPAWN, at: m.registeredAt,
+  }]);
+  const w2 = await world(t);
+  await done(w2.hook(startEv(X, 'startup'), { env: { [FLAGS_ENV]: '[]' } }));
+  assert.deepEqual(sessionsOf(w2.bus).map((r) => [r.flags, r.spawnId]), [[[], null]]);
+  assert.deepEqual(readCodexSessions(w2.bus).get(X).flags, []);
+});
+
+test('journal: переменной нет или она битая - запись без поля flags (не [])', async (t) => {
+  for (const env of [{}, { [FLAGS_ENV]: 'nope' }, { [FLAGS_ENV]: '[1]' }, { [FLAGS_ENV]: '{"a":1}' }]) {
+    const w = await world(t);
+    await done(w.hook(startEv(X, 'startup'), { env }));
+    const recs = sessionsOf(w.bus);
+    assert.equal(recs.length, 1, JSON.stringify(env));
+    assert.equal('flags' in recs[0], false, JSON.stringify(env));
+  }
+});
+
+test('journal: /clear (новая регистрация того же окна) - новая запись с теми же flags; последняя по id главная', async (t) => {
+  const w = await world(t);
+  const env = { [FLAGS_ENV]: JSON.stringify(FLAGS) };
+  await done(w.hook(startEv(X, 'startup'), { env }));
+  await done(w.hook(startEv(N, 'clear'), { env }));
+  assert.deepEqual(sessionsOf(w.bus).map((r) => [r.id, r.flags]), [[X, FLAGS], [N, FLAGS]]);
+  // resume X с другим именем: главная запись X - последняя.
+  await done(w.hook(startEv(X, 'resume'), { env: { ...env, CLAUDE_WT_AGENT_NAME: 'renamed' } }));
+  const map = readCodexSessions(w.bus);
+  assert.deepEqual([...map.keys()].sort(), [X, N].sort());
+  assert.equal(map.get(X).name, getMember(w.bus, X).name);
+  assert.equal(map.get(X).name, 'renamed');
+});
+
+test('journal: сбой записи - строка журнала шины codex-session-failed, регистрация успешна', async (t) => {
+  const w = await world(t);
+  mkdirSync(join(w.bus.dir, 'codex-sessions.jsonl'));
+  assert.deepEqual(await done(w.hook(startEv(X, 'startup'), { env: { [FLAGS_ENV]: '[]' } })), { code: 0, text: '' });
+  assert.equal(getMember(w.bus, X).pid, CX);
+  assert.deepEqual(ev(w.bus, 'codex-session-failed').map((e) => [e.id, e.error]), [[X, 'EISDIR']]);
+  assert.equal(w.retries().length, 0, 'сбой журнала не повод для повтора');
+});
+
+test('journal: повтор регистрации в отдельном процессе пишет флаги из входных данных', async (t) => {
+  const w = await world(t);
+  const free = await STOPS.lock(w);
+  t.after(free);
+  await done(w.hook(startEv(X, 'startup'), { env: { [FLAGS_ENV]: JSON.stringify(FLAGS) } }));
+  const rec = w.retries()[0];
+  assert.equal(rec.env[FLAGS_ENV], undefined, 'переменная не уходит дальше хука');
+  assert.deepEqual(JSON.parse(rec.env.CLAUDE_WT_CODEX_RETRY).flags, FLAGS);
+  w.onPause = (n) => (n === 1 ? free() : undefined);
+  assert.deepEqual(await done(w.retry(rec)), { code: 0, text: '' });
+  assert.deepEqual(sessionsOf(w.bus).map((r) => [r.id, r.flags]), [[X, FLAGS]]);
+  // Без флагов у хука - во входных данных null, запись без flags.
+  const bad = JSON.parse(rec.env.CLAUDE_WT_CODEX_RETRY);
+  const r = await done(w.retry({ env: { ...rec.env, CLAUDE_WT_CODEX_RETRY: JSON.stringify({ ...bad, flags: [1] }) } }));
+  assert.deepEqual(r, { code: 0, text: '' });
+  assert.equal(ev(w.bus, 'hook-failed').at(-1).error, 'bad retry input');
+});
+
+test('journal: запоздалый compact (ignored) записи не добавляет', async (t) => {
+  const w = await world(t);
+  const env = { [FLAGS_ENV]: '[]' };
+  await done(w.hook(startEv(X, 'startup'), { env }));
+  await done(w.hook(startEv(N, 'clear'), { env }));
+  const before = sessionsOf(w.bus).length;
+  await done(w.hook(startEv(X, 'compact'), { env }));
+  assert.equal(sessionsOf(w.bus).length, before);
+});
+
+test('readCodexSessions: нет файла - пустая карта; битые строки и записи без id пропускаются', async (t) => {
+  const w = await world(t);
+  assert.equal(readCodexSessions(w.bus).size, 0);
+  writeFileSync(join(w.bus.dir, 'codex-sessions.jsonl'), `{"id":"${X}","name":"a","cwd":"/w","at":1}\nnot json\n{"name":"b"}\n{"id":"../x"}\n{"id":"${X}","name":"c","cwd":"/w","flags":[],"at":2}\n{"id":"${Y}","na`);
+  const map = readCodexSessions(w.bus);
+  assert.deepEqual([...map.keys()], [X]);
+  assert.equal(map.get(X).name, 'c');
+});
+
+test('cleanEnv снимает CLAUDE_WT_AGENT_FLAGS', () => {
+  assert.deepEqual(cleanEnv({ [FLAGS_ENV]: '[]', KEEP: '1' }), { KEEP: '1' });
+});
+
+test('journal: файл больше 512 КБ - чистка оставляет последнюю строку каждого id не старше 180 суток, атомарно', async (t) => {
+  const w = await world(t);
+  const old = { id: Y, name: 'old', cwd: '/w', flags: [], spawnId: null, at: T0 - 200 * 24 * 3600 * 1000 };
+  const lines = [JSON.stringify(old)];
+  for (let i = 0; i < 4000; i += 1) lines.push(JSON.stringify({ id: Z, name: `z${i}`, cwd: '/w'.padEnd(100, 'x'), flags: [], spawnId: null, at: T0 }));
+  writeFileSync(join(w.bus.dir, 'codex-sessions.jsonl'), `${lines.join('\n')}\n`);
+  await done(w.hook(startEv(X, 'startup'), { env: { [FLAGS_ENV]: '[]' } }));
+  assert.deepEqual(sessionsOf(w.bus).map((r) => [r.id, r.name]), [[Z, 'z3999'], [X, 'proj-codex']]);
+  assert.deepEqual(ls(w.bus.dir).filter((n) => n.includes('codex-sessions')), ['codex-sessions.jsonl'], 'временный файл не остаётся');
 });

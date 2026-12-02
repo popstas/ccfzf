@@ -10,6 +10,7 @@ import { openBus } from '../bus/adapters/index.mjs';
 import {
   AGENT_ENV, cleanEnv, codex, codexBinary, FIRST_PROMPT, NAME_ENV, SPAWN_ENV,
 } from '../bus/adapters/codex.mjs';
+import { FLAGS_ENV } from '../bus/adapters/codex-sessions.mjs';
 import { getMember } from '../bus/members.mjs';
 import { checkId } from '../bus/store.mjs';
 import { cleanName } from '../bus/render.mjs';
@@ -52,7 +53,12 @@ export default async function agent(rest, opts, env, ctx = {}) {
   // свяжет запись ребёнка со своим id.
   const spawnId = typeof env[SPAWN_ENV] === 'string' && env[SPAWN_ENV] !== '' ? env[SPAWN_ENV] : null;
   const runEnv = {
-    ...cleanEnv(env), [AGENT_ENV]: 'codex', [NAME_ENV]: name, ...(spawnId !== null && { [SPAWN_ENV]: spawnId }),
+    ...cleanEnv(env),
+    [AGENT_ENV]: 'codex',
+    [NAME_ENV]: name,
+    // Флаги запуска (после --) - в журнал codex-сессий: закрытый codex продолжается с ними же.
+    [FLAGS_ENV]: JSON.stringify(flags),
+    ...(spawnId !== null && { [SPAWN_ENV]: spawnId }),
   };
   const bin = codexBinary(null, env);
   const args = [...(opts.resume === undefined ? [] : ['resume', opts.resume]), '--no-daemon', ...flags, prompt];
