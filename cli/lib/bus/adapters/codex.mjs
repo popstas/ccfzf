@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkId, journal, writeJson } from '../store.mjs';
 import { FLAGS_ENV, parseFlags, recordCodexSession } from './codex-sessions.mjs';
-import { currentMember, register } from '../members.mjs';
+import { currentMember, listMembers, register } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
@@ -189,10 +189,21 @@ function launch(bus, args, env, opts) {
 
 // Строка журнала codex-сессий (codex-sessions.mjs): имя и cwd - итоговые из записи участника, флаги запуска -
 // от обёртки. Сбой - строка журнала шины, регистрация от него не срывается и не повторяется.
+// movedFrom - id, которые этот id сменил (/clear, compact с новым id): записи участников удаляются на выходе, а
+// ccfzf по журналу показывает только конец цепочки.
+function movedFrom(bus, id) {
+  try {
+    return listMembers(bus).filter((m) => m.movedTo === id).map((m) => m.id).sort();
+  } catch {
+    return [];
+  }
+}
+
 async function recordSession(bus, member, flags, spawnId, opts) {
   try {
+    const from = movedFrom(bus, member.id);
     await recordCodexSession(bus, {
-      id: member.id, name: member.name, cwd: member.cwd, flags, spawnId, at: member.registeredAt ?? bus.now(),
+      id: member.id, name: member.name, cwd: member.cwd, flags, spawnId, at: member.registeredAt ?? bus.now(), movedFrom: from,
     }, { waitMs: opts.waitMs });
   } catch (e) {
     journal(bus, { ev: 'codex-session-failed', id: member.id, error: errorCode(e) });

@@ -1417,6 +1417,8 @@ test('journal: /clear (новая регистрация того же окна)
   await done(w.hook(startEv(X, 'startup'), { env }));
   await done(w.hook(startEv(N, 'clear'), { env }));
   assert.deepEqual(sessionsOf(w.bus).map((r) => [r.id, r.flags]), [[X, FLAGS], [N, FLAGS]]);
+  // Цепочка /clear - в журнале: после session close записей участников нет, а ccfzf показывает только её конец.
+  assert.deepEqual(sessionsOf(w.bus).map((r) => r.movedFrom), [undefined, [X]]);
   // resume X с другим именем: главная запись X - последняя.
   await done(w.hook(startEv(X, 'resume'), { env: { ...env, CLAUDE_WT_AGENT_NAME: 'renamed' } }));
   const map = readCodexSessions(w.bus);

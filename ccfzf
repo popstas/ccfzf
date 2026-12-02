@@ -1927,6 +1927,308 @@ def read_children(path, sids):
     return out
 
 
+# --- Codex-участники шины: третий источник сессий ---------------------------
+#
+# Показываются только codex, которые вступали в шину claude-wt (claude-wt agent
+# codex, session spawn --agent codex): решение 02.12. `codex exec` и codex,
+# запущенный руками, в журнал не попадают и здесь не видны. Список — журнал
+# codex-сессий шины (<bus>/codex-sessions.jsonl, его дописывает SessionStart-хук
+# codex на каждой регистрации) плюс записи участников (<bus>/members/*.json):
+# записи удаляются на выходе, журнал остаётся. Состояние, сводку и контекст
+# даёт хвост rollout-файла codex — своих хуков состояния у codex нет (решение
+# 02.12), и «ждёт разрешения» отсюда не видно.
+
+CODEX_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{5,127}$")
+CODEX_TAIL = 512 * 1024   # хвост rollout: события хода, последний ответ, token_count
+CODEX_META_LIMIT = 1024 * 1024  # первая строка (session_meta) несёт инструкции целиком
+
+
+def codex_bus_dir():
+    """Каталог шины claude-wt — тем же правилом, что у CLI (sources.mjs)."""
+    return os.environ.get("CCFZF_BUS_DIR") or os.path.expanduser("~/.ccfzf/bus")
+
+
+def codex_home():
+    return os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+
+
+def read_codex_journal(bus):
+    """id → последняя запись журнала, в порядке последних записей.
+
+    Строку пишет один `write` в режиме append, но последняя может быть
+    недописана, а чистка файла (под блокировкой, атомарно) могла и не
+    случиться: битые строки пропускаются молча.
+    """
+    out = {}
+    try:
+        with open(os.path.join(bus, "codex-sessions.jsonl"), encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().split("\n")
+    except OSError:
+        return out
+    for line in lines:
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or not isinstance(rec.get("id"), str) \
+                or not CODEX_ID_RE.match(rec["id"]):
+            continue
+        out.pop(rec["id"], None)
+        out[rec["id"]] = rec
+    return out
+
+
+def read_codex_members(bus):
+    """id → запись участника шины с tool == codex."""
+    d = os.path.join(bus, "members")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return {}
+    out = {}
+    for name in names:
+        if not name.endswith(".json") or not CODEX_ID_RE.match(name[:-5]):
+            continue
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and rec.get("tool") == "codex" and rec.get("id") == name[:-5]:
+            out[rec["id"]] = rec
+    return out
+
+
+def codex_member_alive(m, started_of=None, boot=None):
+    """Жив ли процесс участника: та же сверка pid, времени запуска и загрузки,
+    что у session close (proc.mjs processState). «Не узнали» — не жив: строка
+    без живого процесса честнее, чем живая без него."""
+    started_of = started_of or proc_started
+    pid, at, b = m.get("pid"), m.get("pidStarted"), m.get("boot")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if not isinstance(at, (int, float)) or isinstance(at, bool) or not isinstance(b, str) or not b:
+        return False
+    if (boot_id() if boot is None else boot) != b:
+        return False
+    got = started_of(pid)
+    return bool(got) and got == at
+
+
+def codex_v7_ms(sid):
+    """Миллисекунды создания UUIDv7, или None — id не v7."""
+    if not re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", sid, re.I):
+        return None
+    return int(sid[:8] + sid[9:13], 16)
+
+
+def codex_rollout(sid, root=None):
+    """Путь rollout-файла сессии codex, или "".
+
+    codex кладёт его в каталог дня создания (местное время), и день виден в
+    самом id (UUIDv7): сначала смотрим этот день и соседние, и только потом —
+    все дни. Полный обход (сотни файлов) достаётся лишь id не v7 и разговорам,
+    продолженным через полночь от другого дня, — у тех он и так один раз.
+    """
+    base = os.path.join(root or codex_home(), "sessions")
+    name = "rollout-*-%s.jsonl" % glob.escape(sid)
+    ms = codex_v7_ms(sid)
+    if ms is not None:
+        for shift in (0, -1, 1):
+            d = datetime.datetime.fromtimestamp(ms / 1000 + shift * 86400)
+            hits = glob.glob(os.path.join(base, d.strftime("%Y"), d.strftime("%m"), d.strftime("%d"), name))
+            if hits:
+                return sorted(hits)[-1]
+    hits = glob.glob(os.path.join(base, "*", "*", "*", name))
+    return sorted(hits)[-1] if hits else ""
+
+
+def codex_text(item):
+    """Текст сообщения агента из события rollout (разные версии codex)."""
+    if not isinstance(item, dict):
+        return ""
+    for key in ("text", "message"):
+        if isinstance(item.get(key), str):
+            return item[key]
+    parts = item.get("content")
+    if isinstance(parts, list):
+        return "".join(p.get("text", "") for p in parts
+                       if isinstance(p, dict) and isinstance(p.get("text"), str))
+    return ""
+
+
+def first_line(text):
+    for line in str(text or "").splitlines():
+        line = clean(line)
+        if line:
+            return line[:200]
+    return ""
+
+
+def codex_tail_facts(path):
+    """Факты из rollout-файла codex: state, summary, turnAt, contextPct, cwd.
+
+    Состояние — по последнему событию хода, как у `from_tail` для Claude:
+    `task_started` без `task_complete` — ход идёт (`active`), `task_complete` —
+    ход кончился и ответ ждёт взгляда (`review`), `turn_aborted` (Esc) —
+    `idle`. Сводка — первая строка последнего ответа агента. Контекст — доля
+    окна по последнему `token_count`. cwd — из первой строки (`session_meta`).
+    Файла нет или в нём нечего понять — пустые значения, не исключение.
+    """
+    out = {"state": "", "summary": "", "turnAt": 0, "contextPct": 0, "cwd": ""}
+    try:
+        with open(path, "rb") as fh:
+            meta = fh.readline(CODEX_META_LIMIT)
+            size = os.fstat(fh.fileno()).st_size
+            start = max(len(meta), size - CODEX_TAIL)
+            fh.seek(start)
+            data = fh.read()
+    except OSError:
+        return out
+    try:
+        m = json.loads(meta)
+        cwd = m.get("payload", {}).get("cwd") if m.get("type") == "session_meta" else ""
+        out["cwd"] = cwd if isinstance(cwd, str) else ""
+    except (ValueError, AttributeError):
+        pass
+    lines = data.split(b"\n")
+    if start > len(meta):
+        lines = lines[1:]  # первая строка хвоста обрезана
+    summary = None
+    for raw in reversed(lines):
+        if not raw.strip():
+            continue
+        try:
+            o = json.loads(raw)
+        except ValueError:
+            continue  # недописанная последняя строка, мусор
+        if not isinstance(o, dict) or o.get("type") != "event_msg":
+            if summary is None and isinstance(o, dict) and o.get("type") == "response_item":
+                p = o.get("payload") or {}
+                if isinstance(p, dict) and p.get("type") == "message" and p.get("role") == "assistant":
+                    t = first_line(codex_text(p))
+                    summary = t or None
+            continue
+        p = o.get("payload")
+        if not isinstance(p, dict):
+            continue
+        kind = p.get("type")
+        if kind == "token_count" and not out["contextPct"]:
+            info = p.get("info") if isinstance(p.get("info"), dict) else {}
+            used = num((info.get("last_token_usage") or {}).get("total_tokens")
+                       if isinstance(info.get("last_token_usage"), dict) else 0)
+            window = num(info.get("model_context_window"))
+            if used and window:
+                out["contextPct"] = min(100, int(round(used * 100.0 / window)))
+        elif kind in ("task_started", "task_complete", "turn_aborted") and not out["state"]:
+            out["state"] = {"task_started": "active", "task_complete": "review"}.get(kind, "idle")
+            out["turnAt"] = num(p.get("started_at"))
+            if kind == "task_complete" and summary is None:
+                t = first_line(p.get("last_agent_message"))
+                summary = t or None
+        elif kind == "item_completed" and summary is None:
+            item = p.get("item")
+            if isinstance(item, dict) and item.get("type") == "AgentMessage":
+                summary = first_line(codex_text(item)) or None
+        elif kind == "agent_message" and summary is None:
+            summary = first_line(p.get("message")) or None
+        if out["state"] and out["contextPct"] and summary is not None:
+            break
+    out["summary"] = summary or ""
+    return out
+
+
+def codex_facts_for(path, mtime, cache, tail=None):
+    """Факты rollout с памяткой по mtime — как facts_for у транскриптов Claude.
+
+    Запись лежит в той же памятке фактов, ключ — путь rollout (с путями
+    транскриптов Claude он не совпадает). `--state` зовут раз в секунду, а
+    rollout активного codex бывает в мегабайты.
+    """
+    old = cache.get(path) or {}
+    if old.get("mtime") == mtime and isinstance(old.get("codex"), dict):
+        return old
+    return {"mtime": mtime, "codex": (tail or codex_tail_facts)(path)}
+
+
+def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", limit=DUMP_SESSIONS,
+                   bus=None, started_of=None):
+    """Строки codex-участников шины по форме строк Claude.
+
+    Открытый codex — участник с живым процессом и концом цепочки movedTo
+    (/clear даёт новый id, старая запись отдаёт адрес). Закрытые — остальные
+    из журнала; цепочку закрытых, чьих записей участников уже нет, знает
+    журнал (`movedFrom`). Голова — по записи ребёнка (`spawnId` журнала, запись
+    claude-wt-new с agent: codex). `facts` получает записи памятки для rollout.
+    """
+    bus = bus or codex_bus_dir()
+    journal = read_codex_journal(bus)
+    members = read_codex_members(bus)
+    moved = set()
+    for rec in journal.values():
+        for old in rec.get("movedFrom") or []:
+            if isinstance(old, str):
+                moved.add(old)
+    for m in members.values():
+        if m.get("movedTo"):
+            moved.add(m["id"])
+    ids = [sid for sid in list(journal) + [s for s in members if s not in journal] if sid not in moved]
+    spawns = {}
+    for sid in ids:
+        sp = (journal.get(sid) or {}).get("spawnId")
+        if isinstance(sp, str) and UUID_RE.match(sp):
+            spawns[sid] = sp
+    heads = read_children(children_dir, set(spawns.values())) if spawns else {}
+    boot = boot_id()
+    rows = []
+    for sid in ids:
+        rec, m = journal.get(sid) or {}, members.get(sid) or {}
+        live = bool(m) and codex_member_alive(m, started_of, boot)
+        path = codex_rollout(sid)
+        mtime = 0.0
+        f = {}
+        if path:
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                path = ""
+        if path:
+            entry = codex_facts_for(path, mtime, cache)
+            facts[path] = entry
+            f = entry["codex"]
+        cwd = next((c for c in (m.get("cwd"), rec.get("cwd"), f.get("cwd")) if isinstance(c, str) and c), "")
+        title = next((t for t in (m.get("name"), rec.get("name")) if isinstance(t, str) and t.strip()), sid)
+        if not mtime:
+            at = num(rec.get("at")) or num(m.get("registeredAt"))
+            mtime = at / 1000.0 if at else 0.0
+        agent = None
+        if f.get("state"):
+            agent = settle_stale({
+                "state": f["state"], "summary": f.get("summary", ""), "updated": int(num(mtime)),
+                "turnAt": num(f.get("turnAt")), "contextPct": int(num(f.get("contextPct"))),
+                "source": "codex",
+            }, now)
+        owner = project_owner(cwd, projects, marks or {}) if cwd else ""
+        rows.append({
+            "id": sid, "cwd": cwd, "title": clean(title),
+            "projects": sorted(owners_of(cwd, marks or {}, projects)) if cwd else [],
+            "projectCwd": owner if owner and owner != cwd else "",
+            "projectType": project_type_of(owner, projects) if owner else "",
+            "worktree": worktree_field(cwd) if cwd else {},
+            **heads.get(spawns.get(sid, ""), {}),
+            "mtime": mtime, "age": ago(mtime, now) if mtime else "",
+            "live": live, "kind": "interactive", "parent": "", "vendor": "codex",
+            "activityAt": int(num(mtime)), "shell": False,
+            **({"pid": m["pid"]} if live else {}),
+            "agent": agent,
+        })
+    open_rows = [r for r in rows if r["live"]]
+    closed = sorted((r for r in rows if not r["live"]), key=lambda r: -r["mtime"])
+    return open_rows + closed[:max(0, limit)]
+
+
 def set_comment(path, sid, text, now, host):
     """Записать или стереть комментарий. Ответ — удалось ли.
 
@@ -4232,6 +4534,10 @@ DUMP_KEEP = ("id", "title", "cwd", "live", "mtime", "kind", "parent", "activityA
 # у дочерних сессий; имя головы (`head`) дереву не нужно и сюда не едет.
 # Ключа нет, когда значения нет: у почти всех сессий все три поля пусты.
 DUMP_OPTIONAL = ("projectCwd", "worktree", "headId")
+# Строка codex (codex_sessions) несёт ещё `vendor` и компактное `agent`: файлов
+# хуков состояния у codex нет, и менеджеру показать его состояние больше нечем.
+# Только у строк codex — у Claude дамп прежний, байт в байт.
+DUMP_CODEX_AGENT = ("state", "summary", "turnAt", "contextPct")
 
 
 def dump_record(s):
@@ -4246,6 +4552,11 @@ def dump_record(s):
     for k in DUMP_OPTIONAL:
         if s.get(k):
             out[k] = s[k]
+    if s.get("vendor") == "codex":
+        out["vendor"] = "codex"
+        if isinstance(s.get("agent"), dict):
+            out["agent"] = {k: s["agent"].get(k, "" if k in ("state", "summary") else 0)
+                            for k in DUMP_CODEX_AGENT}
     return out
 
 
@@ -5018,6 +5329,11 @@ elif mode == "dump":
                 "worktree": worktree_field(cwd),
                 "headId": heads.get(sid, {}).get("headId", ""),
             }))
+        # Codex-участники шины - после Claude: их строки свои, и строки Claude
+        # от них не меняются.
+        codex_rows = codex_sessions(now, cache, facts, marks, window_projects, children_dir, limit)
+        sessions += [dump_record(r) for r in codex_rows]
+        total += len(codex_rows)
         if facts != cache:
             save_facts(FACTS_FILE, facts)
 
@@ -5247,6 +5563,17 @@ elif mode == "state":
             "windows": wins,
         })
 
+    # Codex-участники шины (codex_sessions) - после Claude. Окно трекера и
+    # комментарий - как у Claude: менеджер привязывает окно codex по заголовку.
+    codex_rows = codex_sessions(now, cache, facts, marks, window_projects, children_dir, limit)
+    for r in codex_rows:
+        wins = windows.get(r["id"])
+        if wins:
+            r["window"], r["windows"] = wins[0], wins
+        if r["id"] in comments:
+            r["comment"] = comments[r["id"]]["text"]
+    sessions += codex_rows
+
     # Записи файлов, выпавших из среза, в памятку не попали — чистка выходит
     # сама. Пишем только при отличии: иначе каждый опрос пикера стоил бы
     # записи всей памятки на диск.
@@ -5263,7 +5590,7 @@ elif mode == "state":
     # обоснование — у DUMP_KEEP.
     if stale_dump(sessions_path, now, env_int("CCFZF_STATE_DUMP_MAX_AGE", STATE_DUMP_MAX_AGE)):
         write_json(sessions_path, {
-            "generated": now, "total": len(files) + len(extra), "shown": len(sessions),
+            "generated": now, "total": len(files) + len(extra) + len(codex_rows), "shown": len(sessions),
             "sessions": [dump_record(s) for s in sessions],
         })
 

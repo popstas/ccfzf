@@ -1,0 +1,407 @@
+"""Codex-участники шины в --state и дампе: третий источник сессий.
+
+Список - журнал codex-сессий шины (<bus>/codex-sessions.jsonl, пишет SessionStart-хук codex) и записи
+участников (<bus>/members/<id>.json). Состояние, сводка и контекст - хвост rollout-файла
+($CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl).
+
+Запуск: python3 -m pytest tests/test_codex_sessions.py -q
+"""
+import datetime
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness
+from test_state_mode import A, B, build_home, run_dump, run_state
+
+CC = harness.load()
+
+HEAD_ID = "cccccccc-1111-2222-3333-444444444444"
+SPAWN = "77777777-7777-4777-8777-777777777777"
+
+
+def v7(ms, tail="000000000001"):
+    """UUIDv7 с моментом ms: по нему ccfzf ищет каталог дня rollout-файла."""
+    h = "%012x" % ms
+    return "%s-%s-7000-8000-%s" % (h[:8], h[8:12], tail)
+
+
+NOW_MS = int(time.time() * 1000)
+X = v7(NOW_MS - 60000, "00000000000a")
+N = v7(NOW_MS - 30000, "00000000000b")
+Z = v7(NOW_MS - 20000, "00000000000c")
+E = v7(NOW_MS - 10000, "00000000000e")
+
+
+def boot():
+    with open("/proc/sys/kernel/random/boot_id") as fh:
+        return fh.read().strip()
+
+
+def started(pid):
+    with open("/proc/%d/stat" % pid) as fh:
+        return int(fh.read().rpartition(") ")[2].split()[19])
+
+
+class World:
+    def __init__(self, tmp):
+        self.tmp = tmp
+        self.bus = os.path.join(tmp, "bus")
+        self.codex = os.path.join(tmp, "codex")
+        self.children = os.path.join(tmp, ".ccfzf", "children")
+        os.makedirs(os.path.join(self.bus, "members"), exist_ok=True)
+        self.cwd = build_home(tmp, [A, B])
+        self.procs = []
+
+    def env(self):
+        return {"CCFZF_BUS_DIR": self.bus, "CODEX_HOME": self.codex}
+
+    def proc(self):
+        p = subprocess.Popen(["sleep", "60"])
+        self.procs.append(p)
+        return p.pid
+
+    def close(self):
+        for p in self.procs:
+            p.kill()
+            p.wait()
+
+    def journal(self, sid, name="proj-codex", cwd="", flags=None, spawn=None, at=None, **more):
+        rec = {"id": sid, "name": name, "cwd": cwd or self.cwd, "spawnId": spawn, "at": at or NOW_MS}
+        if flags is not None:
+            rec["flags"] = flags
+        rec.update(more)
+        with open(os.path.join(self.bus, "codex-sessions.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+
+    def member(self, sid, name="proj-codex", pid=None, alive=True, tool="codex", **more):
+        rec = {"id": sid, "tool": tool, "name": name, "cwd": self.cwd, "pid": None,
+               "pidStarted": None, "boot": None, "joinedAt": NOW_MS, "registeredAt": NOW_MS,
+               "updatedAt": NOW_MS}
+        if alive:
+            pid = pid or self.proc()
+            rec.update(pid=pid, pidStarted=started(pid), boot=boot())
+        elif pid:
+            rec.update(pid=pid, pidStarted=1, boot=boot())
+        rec.update(more)
+        with open(os.path.join(self.bus, "members", sid + ".json"), "w", encoding="utf-8") as fh:
+            json.dump(rec, fh)
+        return rec
+
+    def rollout(self, sid, events, cwd="", mtime=None, day_ms=None, raw_tail=""):
+        ms = day_ms if day_ms is not None else int(sid[:8] + sid[9:13], 16)
+        d = datetime.datetime.fromtimestamp(ms / 1000)
+        folder = os.path.join(self.codex, "sessions", d.strftime("%Y"), d.strftime("%m"), d.strftime("%d"))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "rollout-%s-%s.jsonl" % (d.strftime("%Y-%m-%dT%H-%M-%S"), sid))
+        meta = {"timestamp": "t", "type": "session_meta",
+                "payload": {"id": sid, "cwd": cwd or self.cwd, "originator": "codex-tui", "source": "cli",
+                            "base_instructions": {"text": "x" * 5000}}}
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(meta) + "\n")
+            for e in events:
+                fh.write(json.dumps(e) + "\n")
+            fh.write(raw_tail)
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def state(self, **env):
+        return {s["id"]: s for s in run_state(self.tmp, os.path.join(self.tmp, "dump.json"),
+                                              env_extra={**self.env(), **env})["sessions"]}
+
+    def dump(self):
+        path = os.path.join(self.tmp, "dump-only.json")
+        run_dump(self.tmp, path, env_extra=self.env())
+        with open(path, encoding="utf-8") as fh:
+            return {s["id"]: s for s in json.load(fh)["sessions"]}
+
+
+def ev(kind, **payload):
+    return {"timestamp": "t", "type": "event_msg", "payload": dict(type=kind, **payload)}
+
+
+def started_ev(at=1000):
+    return ev("task_started", turn_id="t1", started_at=at, model_context_window=200000)
+
+
+def complete_ev(msg="Готово: тесты зелёные\nвторая строка", at=1000):
+    return ev("task_complete", turn_id="t1", last_agent_message=msg, started_at=at, completed_at=at + 5)
+
+
+def tokens_ev(total=50000, window=200000):
+    return ev("token_count", info={"last_token_usage": {"total_tokens": total},
+                                   "total_token_usage": {"total_tokens": total * 3},
+                                   "model_context_window": window})
+
+
+def agent_msg_ev(text):
+    return ev("item_completed", item={"type": "AgentMessage", "content": [{"type": "Text", "text": text}]})
+
+
+def picker_valid(s):
+    """Правила validateState пикера (ccfzf-picker/frontend-src/state-shape.js): у живой строки pid - число, у
+    agent, если он есть, updated - число. Иначе пикер отбрасывает весь опрос."""
+    if s.get("live") and not isinstance(s.get("pid"), (int, float)):
+        return False
+    if "agent" in s and s["agent"] is not None:
+        if not isinstance(s["agent"], dict) or not isinstance(s["agent"].get("updated"), (int, float)):
+            return False
+    return True
+
+
+def with_world(fn):
+    def run():
+        with tempfile.TemporaryDirectory() as tmp:
+            w = World(tmp)
+            try:
+                fn(w)
+            finally:
+                w.close()
+    run.__name__ = fn.__name__
+    return run
+
+
+@with_world
+def test_live_member_with_a_turn_running(w):
+    w.journal(X, flags=["-a", "never"])
+    m = w.member(X, name="bus-smoke-codex")
+    path = w.rollout(X, [started_ev(), tokens_ev(), agent_msg_ev("Читаю план")])
+    s = w.state()[X]
+    assert s["vendor"] == "codex" and s["title"] == "bus-smoke-codex", s
+    assert s["live"] is True and s["pid"] == m["pid"], s
+    assert s["kind"] == "interactive", s
+    assert s["agent"]["state"] == "active", s["agent"]
+    assert s["agent"]["source"] == "codex", s["agent"]
+    assert s["agent"]["updated"] == int(os.path.getmtime(path)), s["agent"]
+    assert s["cwd"] == w.cwd, s
+    assert picker_valid(s), s
+    # Поля, которые есть только у Claude, не выдумываются.
+    for k in ("tty", "entrypoint", "file"):
+        assert k not in s, (k, s)
+
+
+@with_world
+def test_a_finished_turn_gives_summary_and_context(w):
+    w.journal(X, flags=[])
+    w.member(X)
+    w.rollout(X, [started_ev(1000), tokens_ev(50000, 200000), complete_ev(at=1000)])
+    a = w.state()[X]["agent"]
+    assert a["state"] == "review", a
+    assert a["summary"] == "Готово: тесты зелёные", a
+    assert a["contextPct"] == 25, a
+    assert a["turnAt"] == 1000, a
+
+
+@with_world
+def test_an_aborted_turn_is_idle(w):
+    w.journal(X, flags=[])
+    w.member(X)
+    w.rollout(X, [started_ev(), ev("turn_aborted", turn_id="t1", reason="interrupted")])
+    assert w.state()[X]["agent"]["state"] == "idle"
+
+
+@with_world
+def test_only_the_end_of_a_moved_to_chain_is_listed(w):
+    # Живой: старая запись участника с movedTo.
+    w.journal(X, flags=[])
+    w.journal(N, flags=[], movedFrom=[X])
+    w.member(X, alive=False, movedTo=N)
+    w.member(N)
+    w.rollout(X, [complete_ev()])
+    w.rollout(N, [started_ev()])
+    got = w.state()
+    assert N in got and X not in got, sorted(got)
+
+
+@with_world
+def test_a_closed_chain_is_known_from_the_journal(w):
+    # Записей участников нет (session close их удалил): цепочку знает журнал (movedFrom).
+    w.journal(X, flags=[])
+    w.journal(N, flags=[], movedFrom=[X])
+    w.rollout(X, [complete_ev()])
+    w.rollout(N, [complete_ev()])
+    got = w.state()
+    assert N in got and X not in got, sorted(got)
+    assert got[N]["live"] is False and "pid" not in got[N], got[N]
+
+
+@with_world
+def test_a_dead_or_reused_process_is_not_live(w):
+    w.journal(X, flags=[])
+    w.journal(Z, flags=[])
+    # Тот же pid, другое время запуска: процесс уже не тот.
+    w.member(X, pid=os.getpid(), alive=False)
+    # Процесса нет вовсе.
+    w.member(Z, pid=2 ** 22 + 7, alive=False)
+    w.rollout(X, [complete_ev()])
+    got = w.state()
+    for sid in (X, Z):
+        assert got[sid]["live"] is False, got[sid]
+        assert "pid" not in got[sid], got[sid]
+        assert picker_valid(got[sid]), got[sid]
+
+
+@with_world
+def test_a_journal_id_without_member_is_a_closed_row_with_cwd_from_session_meta(w):
+    other = os.path.join(w.tmp, "elsewhere")
+    os.makedirs(other)
+    w.journal(X, flags=[], cwd=None)
+    # cwd записи пуст - берётся из session_meta.
+    with open(os.path.join(w.bus, "codex-sessions.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"id": X, "name": "gone-codex", "cwd": None, "flags": [], "spawnId": None,
+                             "at": NOW_MS}) + "\n")
+    w.rollout(X, [complete_ev()], cwd=other)
+    s = w.state()[X]
+    assert s["live"] is False and s["title"] == "gone-codex" and s["cwd"] == other, s
+
+
+@with_world
+def test_a_missing_broken_or_half_written_rollout_keeps_the_row(w):
+    w.journal(X, flags=[])
+    w.journal(N, flags=[])
+    w.journal(Z, flags=[])
+    w.member(X)
+    # N: rollout нет вовсе. Z: последняя строка дописана наполовину. X: файл - мусор.
+    w.rollout(Z, [started_ev(), complete_ev("первый")], raw_tail='{"timestamp":"t","type":"event_msg","payl')
+    p = w.rollout(X, [])
+    with open(p, "w") as fh:
+        fh.write("not json at all\n\x00\x01")
+    got = w.state()
+    for sid in (X, N, Z):
+        assert sid in got, sid
+        assert picker_valid(got[sid]), got[sid]
+    assert got[Z]["agent"]["state"] == "review" and got[Z]["agent"]["summary"] == "первый", got[Z]
+    assert "agent" not in got[N] and "agent" not in got[X], (got[N], got[X])
+    assert got[X]["live"] is True and isinstance(got[X]["pid"], int), got[X]
+
+
+@with_world
+def test_a_child_record_gives_head_and_head_id(w):
+    w.journal(X, flags=[], spawn=SPAWN)
+    w.journal(N, flags=[], spawn=SPAWN, movedFrom=[X])
+    w.member(N)
+    os.makedirs(w.children, exist_ok=True)
+    with open(os.path.join(w.children, SPAWN + ".json"), "w", encoding="utf-8") as fh:
+        json.dump({"sessionId": SPAWN, "name": "t-codex", "head": "boss", "headId": HEAD_ID,
+                   "agent": "codex", "agentId": X}, fh)
+    s = w.state()[N]
+    assert s["head"] == "boss" and s["headId"] == HEAD_ID, s
+    assert w.dump()[N]["headId"] == HEAD_ID
+
+
+@with_world
+def test_codex_exec_rollouts_outside_the_journal_are_not_listed(w):
+    w.rollout(E, [complete_ev()])
+    w.member(Z, tool="claude")
+    got = w.state()
+    assert E not in got and Z not in got, sorted(got)
+    assert sorted(got) == sorted([A, B])
+
+
+@with_world
+def test_a_live_codex_member_without_journal_record_is_listed(w):
+    # Вступил до журнала: строка есть (продолжить его нельзя - флагов нет, это решает --session).
+    w.member(X, name="old-codex")
+    got = w.state()
+    assert got[X]["live"] is True and got[X]["vendor"] == "codex", got[X]
+
+
+@with_world
+def test_every_codex_row_passes_the_picker_rules(w):
+    w.journal(X, flags=[])
+    w.journal(N, flags=[])
+    w.journal(Z, flags=[])
+    w.member(X)
+    w.member(N, pid=2 ** 22 + 9, alive=False)
+    w.rollout(X, [started_ev()])
+    w.rollout(N, [complete_ev()])
+    got = w.state()
+    rows = [s for s in got.values() if s.get("vendor") == "codex"]
+    assert len(rows) == 3, rows
+    for s in rows:
+        assert picker_valid(s), s
+
+
+@with_world
+def test_dump_codex_row_has_the_dump_fields_and_compact_agent(w):
+    w.journal(X, flags=[])
+    w.member(X, name="bus-smoke-codex")
+    path = w.rollout(X, [started_ev(1000), tokens_ev(), complete_ev(at=1000)])
+    for rows in (w.dump(), _dump_written_by_state(w)):
+        s = rows[X]
+        assert set(CC["DUMP_KEEP"]) <= set(s), s
+        assert isinstance(s["activityAt"], int) and s["activityAt"] == int(os.path.getmtime(path)), s
+        assert s["vendor"] == "codex" and s["title"] == "bus-smoke-codex" and s["live"] is True, s
+        assert s["shell"] is False and s["kind"] == "interactive", s
+        assert s["agent"] == {"state": "review", "summary": "Готово: тесты зелёные", "turnAt": 1000,
+                              "contextPct": 25}, s["agent"]
+        assert set(s) <= set(CC["DUMP_KEEP"]) | set(CC["DUMP_OPTIONAL"]) | {"vendor", "agent"}, s
+        # У строк Claude ни vendor, ни agent, набор полей прежний.
+        for sid in (A, B):
+            assert "vendor" not in rows[sid] and "agent" not in rows[sid], rows[sid]
+            assert set(rows[sid]) <= set(CC["DUMP_KEEP"]) | set(CC["DUMP_OPTIONAL"]), rows[sid]
+
+
+def _dump_written_by_state(w):
+    path = os.path.join(w.tmp, "dump.json")
+    if os.path.exists(path):
+        os.unlink(path)
+    w.state()
+    with open(path, encoding="utf-8") as fh:
+        return {s["id"]: s for s in json.load(fh)["sessions"]}
+
+
+@with_world
+def test_claude_rows_are_unchanged_by_codex_rows(w):
+    before = w.state()
+    before_dump = w.dump()
+    w.journal(X, flags=[])
+    w.member(X)
+    w.rollout(X, [complete_ev()])
+    after = w.state()
+    after_dump = w.dump()
+    for sid in (A, B):
+        assert after[sid] == before[sid], (before[sid], after[sid])
+        assert after_dump[sid] == before_dump[sid], (before_dump[sid], after_dump[sid])
+
+
+def test_codex_facts_are_cached_by_mtime():
+    calls = {"n": 0}
+
+    def tail(path):
+        calls["n"] += 1
+        return {"state": "review", "summary": "s", "turnAt": 1, "contextPct": 2, "cwd": "/w"}
+
+    cache = {}
+    first = CC["codex_facts_for"]("/r.jsonl", 100.0, cache, tail=tail)
+    cache = {"/r.jsonl": first}
+    again = CC["codex_facts_for"]("/r.jsonl", 100.0, cache, tail=tail)
+    assert calls["n"] == 1 and again == first, (calls, again)
+    CC["codex_facts_for"]("/r.jsonl", 200.0, cache, tail=tail)
+    assert calls["n"] == 2, calls
+
+
+@with_world
+def test_state_does_not_reread_an_unchanged_rollout(w):
+    w.journal(X, flags=[])
+    w.member(X)
+    path = w.rollout(X, [complete_ev("один")], mtime=1_700_000_000)
+    assert w.state()[X]["agent"]["summary"] == "один"
+    # Тот же mtime, другое содержимое: ответ из памятки.
+    assert w.rollout(X, [complete_ev("два")], mtime=1_700_000_000) == path
+    assert w.state()[X]["agent"]["summary"] == "один"
+    os.utime(path, (1_700_000_100, 1_700_000_100))
+    assert w.state()[X]["agent"]["summary"] == "два"
+
+
+@with_world
+def test_a_rollout_in_another_day_folder_is_still_found(w):
+    w.journal(X, flags=[])
+    w.member(X)
+    w.rollout(X, [complete_ev("далеко")], day_ms=NOW_MS - 40 * 86400 * 1000)
+    assert w.state()[X]["agent"]["summary"] == "далеко"

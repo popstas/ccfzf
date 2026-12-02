@@ -1,5 +1,5 @@
 // Журнал codex-сессий шины: каждая регистрация окна codex (SessionStart-хук) дописывает строку
-// {id, name, cwd, flags, spawnId, at} в <bus>/codex-sessions.jsonl. Записи участников удаляются на выходе, а журнал
+// {id, name, cwd, flags, spawnId, at, movedFrom?} в <bus>/codex-sessions.jsonl. Записи участников удаляются на выходе, а журнал
 // остаётся: по нему ccfzf показывает закрытые codex и продолжает их с теми же флагами запуска (--sandbox, --add-dir,
 // -a). Флаги приходят от claude-wt agent codex в CLAUDE_WT_AGENT_FLAGS (JSON-массив флагов после --). Переменной
 // нет или она битая - запись без поля flags: такой codex продолжать нельзя (права из конфига codex шире).
@@ -81,12 +81,19 @@ function compact(bus, now) {
   writeLines(sessionsFile(bus), keep.map((r) => JSON.stringify(r)));
 }
 
-// Дописать запись регистрации. flags: массив строк или null (поля не будет). Бросает при сбое записи.
+// Дописать запись регистрации. flags: массив строк или null (поля не будет). movedFrom: id, которые этот сменил
+// (/clear), пустой - поля нет. Бросает при сбое записи.
 export async function recordCodexSession(bus, {
-  id, name, cwd, flags, spawnId, at,
+  id, name, cwd, flags, spawnId, at, movedFrom = [],
 }, { waitMs } = {}) {
   const rec = {
-    id, name: name ?? null, cwd: cwd ?? null, ...(flags == null ? {} : { flags }), spawnId: spawnId ?? null, at,
+    id,
+    name: name ?? null,
+    cwd: cwd ?? null,
+    ...(flags == null ? {} : { flags }),
+    spawnId: spawnId ?? null,
+    at,
+    ...(movedFrom.length > 0 ? { movedFrom } : {}),
   };
   const line = `${JSON.stringify(rec)}\n`;
   await withLock(bus, LOCK, () => {
