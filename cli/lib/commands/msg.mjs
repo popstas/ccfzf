@@ -8,7 +8,7 @@ import { join as pathJoin } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import {
-  asSelf, joinSelf, leaveSelf, standing, whoAmI,
+  asSelf, caller, joinSelf, leaveSelf, standing, whoAmI,
 } from '../bus/identity.mjs';
 import { send as sendLetter, sendCode, deliver as deliverTo } from '../bus/core.mjs';
 import {
@@ -17,12 +17,14 @@ import {
 import {
   busStopped, currentMember, MEMBERS_UNREADABLE, memberRecords, resolveMember, visibleName,
 } from '../bus/members.mjs';
-import { processState } from '../bus/proc.mjs';
+import { PROC_UNKNOWN, processState } from '../bus/proc.mjs';
 import { checkId, listDir } from '../bus/store.mjs';
 import { renderLetter } from '../bus/render.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const POLL_MS = 1000;
+// Вход хука целиком: в Stop есть последний ответ модели, он бывает больше письма.
+const HOOK_INPUT_MAX = 64 * 1024 * 1024;
 const REVIEW_DOC = 'docs/agent-review.md';
 
 // Флаги каждой команды msg; остальные флаги группы msg - отказ, как незнакомый флаг.
@@ -34,6 +36,7 @@ const ALLOWED = {
   read: ['ack', 'wait', 'timeout'],
   ack: [],
   deliver: [],
+  hook: [],
 };
 const MSG_FLAGS = ['to', 'name', 'file', 'reply-to', 'reply-within', 'timeout', 'stdin', 'wait', 'ack'];
 
@@ -332,4 +335,43 @@ export async function deliver(rest, opts, env, ctx = {}) {
     ...(unreadable ? { error: MEMBERS_UNREADABLE } : {}),
     text: [`handed: ${list.length ? list.join(', ') : 'none'}`, ...stopped.map((s) => `${s.id}: ${s.reason}`)].join('\n'),
   };
+}
+
+// Процесс агента для хука: ближайший процесс агента среди родителей, если это процесс адаптера хука и он
+// интерактивный. Цепочку не прочитать - PROC_UNKNOWN (не путать с «агента нет»), иначе null.
+function hookProc(bus, adapter, startPid) {
+  const c = caller(bus, startPid);
+  if (c.adapter === adapter) return c.proc;
+  return c.unreadable ? PROC_UNKNOWN : null;
+}
+
+// msg hook <tool>: вход хука агента (только для хуков). Время начала берём до чтения stdin. Дальше решает
+// адаптер. stdout пуст всегда, error в ответе не бывает: любая ошибка - код 0 (строку журнала пишет адаптер).
+// Код 2 - только когда приёмник отдал письма (текст уже в stderr).
+export async function hook(rest, opts, env, ctx = {}) {
+  const quiet = { code: EXIT.OK, text: '' };
+  try {
+    const bus = ctx.bus ?? openBus(env);
+    const at = bus.now();
+    const adapter = rest.length === 1 && Object.hasOwn(bus.adapters ?? {}, rest[0]) ? bus.adapters[rest[0]] : null;
+    if (typeof adapter?.hook !== 'function') return quiet;
+    let event = null;
+    try {
+      event = JSON.parse(String((ctx.readStdin ?? (() => readCapped(0, HOOK_INPUT_MAX).toString('utf8')))()));
+    } catch { /* битый вход: адаптер ответит кодом 0 */ }
+    const startPid = ctx.startPid ?? process.ppid;
+    const findProc = () => hookProc(bus, adapter, startPid);
+    const r = await adapter.hook(bus, { event, proc: findProc(), at }, {
+      findProc,
+      sleep: ctx.sleep,
+      pauses: ctx.pauses,
+      write: ctx.write,
+      waitMs: ctx.waitMs,
+      waiter: ctx.waiter,
+      runWaiter: ctx.runWaiter,
+    });
+    return { code: r?.code === 2 ? 2 : EXIT.OK, text: '' };
+  } catch {
+    return quiet;
+  }
 }

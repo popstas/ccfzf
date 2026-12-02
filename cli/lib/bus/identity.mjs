@@ -24,7 +24,8 @@ export function caller(bus, startPid = process.ppid) {
   for (let pid = startPid; Number.isInteger(pid) && pid > 0 && !seen.has(pid) && seen.size < MAX_DEPTH;) {
     seen.add(pid);
     const proc = bus.procOf(pid);
-    if (proc === PROC_UNKNOWN) return { error: `${UNKNOWN_SESSION}: a parent process can't be read` };
+    // unreadable - для хука: «не узнали» нельзя путать с «агента нет».
+    if (proc === PROC_UNKNOWN) return { error: `${UNKNOWN_SESSION}: a parent process can't be read`, unreadable: true };
     if (!proc) break;
     for (const adapter of Object.values(bus.adapters ?? {})) {
       let kind;

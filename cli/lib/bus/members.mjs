@@ -497,11 +497,12 @@ async function arriveLocked(bus, args) {
 // SessionStart: решение и действие под одной members. Своя запись есть - обычная регистрация. Её нет: clear
 // или compact - регистрация, если процесс обслуживает другой id, иначе ничего; любая другая причина - снятие
 // процесса с его записей. Ответ регистрации - как у register; иначе {member: null, released: [id...]}.
-export async function arrive(bus, args) {
+// waitMs - ожидание members (меняют только тесты; по умолчанию как у withLock).
+export async function arrive(bus, args, { waitMs } = {}) {
   checkId(args.id);
   checkProc(args.proc);
   const at = args.at ?? bus.now();
-  return withLock(bus, 'members', () => arriveLocked(bus, { ...args, at }));
+  return withLock(bus, 'members', () => arriveLocked(bus, { ...args, at }), { waitMs });
 }
 
 // Сначала ожидания участника и записи о передаче, затем ящик и запись приёмника, запись последней: при сбое запись
