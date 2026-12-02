@@ -1,0 +1,48 @@
+// claude-wt agent codex: запустить codex в этом терминале участником шины. Метка шины и имя - в окружении
+// (их увидит SessionStart-хук codex), --no-daemon (окно без общего сервера), первый промпт без задачи:
+// SessionStart приходит только после первого промпта. Код выхода - код codex.
+import { spawnSync } from 'node:child_process';
+import { constants } from 'node:os';
+import { basename } from 'node:path';
+import { EXIT } from '../out.mjs';
+import { openBus } from '../bus/adapters/index.mjs';
+import {
+  AGENT_ENV, FIRST_PROMPT, NAME_ENV, RETRY_ENV,
+} from '../bus/adapters/codex.mjs';
+import { getMember } from '../bus/members.mjs';
+import { checkId } from '../bus/store.mjs';
+import { cleanName } from '../bus/render.mjs';
+
+const refused = (error) => ({ code: EXIT.REFUSED, error });
+
+// Имя возобновлённого разговора - из его записи в шине (без блокировки, только чтение). Записи нет или её не
+// прочитать - null: тогда имя по каталогу, как у нового окна.
+function resumedName(env, id) {
+  try {
+    return cleanName(getMember(openBus(env), id)?.name) || null;
+  } catch {
+    return null;
+  }
+}
+
+// rest: [tool, ...флаги codex] (флаги codex - после --). ctx (тесты): cwd.
+export default async function agent(rest, opts, env, ctx = {}) {
+  const [tool, ...flags] = rest;
+  if (tool === undefined) return refused('agent needs a tool: claude-wt agent codex');
+  if (tool !== 'codex') return refused(`unknown agent tool: ${tool} (only codex)`);
+  if (opts.resume !== undefined) {
+    try { checkId(opts.resume); } catch { return refused('--resume needs a codex session id'); }
+  }
+  if (opts.name !== undefined && cleanName(opts.name) === '') return refused('--name must not be empty');
+  const name = opts.name ?? (opts.resume === undefined ? null : resumedName(env, opts.resume))
+    ?? `${basename(ctx.cwd ?? process.cwd()) || 'codex'}-codex`;
+  // Имя и метка ставятся всегда: унаследованные от внешней сессии в codex не пройдут.
+  const runEnv = { ...env, [AGENT_ENV]: 'codex', [NAME_ENV]: name };
+  delete runEnv[RETRY_ENV];
+  const bin = typeof env.CODEX_BIN === 'string' && env.CODEX_BIN !== '' ? env.CODEX_BIN : 'codex';
+  const args = [...(opts.resume === undefined ? [] : ['resume', opts.resume]), '--no-daemon', ...flags, FIRST_PROMPT];
+  const r = spawnSync(bin, args, { stdio: 'inherit', env: runEnv, shell: false });
+  if (r.error) return refused(`cannot run codex: ${typeof r.error.code === 'string' ? r.error.code : 'error'}`);
+  if (r.signal) return { code: 128 + (constants.signals[r.signal] ?? 0) };
+  return { code: Number.isInteger(r.status) ? r.status : EXIT.REFUSED };
+}

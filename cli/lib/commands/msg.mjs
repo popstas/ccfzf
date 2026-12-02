@@ -1,6 +1,7 @@
 // claude-wt msg: письма между сессиями агентов через шину (cli/lib/bus).
 // Каждая команда - (rest, opts, env, ctx). ctx нужен тестам: bus (иначе openBus(env)), startPid (с кого искать
-// процесс агента, иначе родитель CLI), readStdin, sleep. Отказ - код 1 и ничего не изменено.
+// процесс агента, иначе родитель CLI), readStdin, sleep; у hook ещё pauses, write, waitMs, waiter, runWaiter и
+// spawn (запуск отдельных процессов хука). Отказ - код 1 и ничего не изменено.
 import {
   closeSync, constants, fstatSync, openSync, readSync,
 } from 'node:fs';
@@ -369,6 +370,7 @@ export async function hook(rest, opts, env, ctx = {}) {
       waitMs: ctx.waitMs,
       waiter: ctx.waiter,
       runWaiter: ctx.runWaiter,
+      spawn: ctx.spawn,
     });
     return { code: r?.code === 2 ? 2 : EXIT.OK, text: '' };
   } catch {

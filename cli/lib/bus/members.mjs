@@ -402,13 +402,14 @@ function checkProc(proc) {
   if (typeof boot !== 'string' || boot === '' || boot !== boot.trim()) throw new Error('process unreadable');
 }
 
-export async function register(bus, args) {
+// waitMs - ожидание members (меняют только тесты хука; по умолчанию как у withLock).
+export async function register(bus, args, { waitMs } = {}) {
   checkId(args.id);
   // От блокировки и записей не зависит: отказ не ждёт members и не прячется за остановкой шины.
   checkProc(args.proc);
   // Время по умолчанию - момент вызова, а не выхода из очереди на блокировку.
   const at = args.at ?? bus.now();
-  return withLock(bus, 'members', () => registerLocked(bus, { ...args, at }));
+  return withLock(bus, 'members', () => registerLocked(bus, { ...args, at }), { waitMs });
 }
 
 // Вступление по команде: решение и действие под одной members. Порядок проверок:
