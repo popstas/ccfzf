@@ -68,13 +68,16 @@
 #   <sessionId>.agent     the child is another agent instead of Claude Code:
 #                         exactly `codex` (trailing newlines dropped). The
 #                         wrapper then runs `claude-wt agent codex --name <name>
-#                         -- --sandbox workspace-write -a never` with
+#                         -- --sandbox workspace-write --add-dir <bus dir> -a
+#                         never` (bus dir: CCFZF_BUS_DIR or ~/.ccfzf/bus,
+#                         created if missing: codex replies by writing it) with
 #                         CLAUDE_WT_SPAWN_ID=<sessionId> in the environment, so
 #                         codex joins the bus by itself and its SessionStart hook
 #                         links its own id to the record. The prompt and the
 #                         permission mode are not passed: claude-wt agent sets
 #                         the first prompt, and codex's rights are its sandbox
-#                         (workspace-write: it writes only under its cwd; full
+#                         (workspace-write: it writes only under its cwd and the
+#                         bus directory; full
 #                         access is never given to a child). Claude's side files
 #                         (.mcp.json, .channels, .fork, .model, .effort) next to
 #                         it are a wrong argument, even a model that Claude would
@@ -371,8 +374,13 @@ cmd="${CCFZF_CLAUDE_COMMAND:-claude} $(printf '%q ' "${args[@]}")"
 # An agent child: claude-wt starts codex in the bus. The spawn id is exported
 # after the rc file has run (it could not unset it) and not as a prefix
 # assignment, which would stop an alias from expanding.
+# codex answers its head with `claude-wt msg send`, which writes the bus
+# directory outside the cwd: workspace-write gets that one directory more
+# (--add-dir), never full access. It must exist for codex to take it.
 if [[ -n $agent ]]; then
-  cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && ${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' agent "$agent" --name "$name" -- --sandbox workspace-write -a never)"
+  bus_dir=${CCFZF_BUS_DIR:-$HOME/.ccfzf/bus}
+  mkdir -p -- "$bus_dir" || die "cannot create the bus directory: $bus_dir"
+  cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && ${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' agent "$agent" --name "$name" -- --sandbox workspace-write --add-dir "$bus_dir" -a never)"
 fi
 #
 # Not `exec`: the exit code is read first. A session closed by a signal — the

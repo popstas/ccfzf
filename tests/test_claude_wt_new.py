@@ -829,8 +829,10 @@ with open(os.environ["FAKE_WT_OUT"], "w", encoding="utf-8") as fh:
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
 
-CODEX_ARGV = ["agent", "codex", "--name", "t-codex", "--",
-              "--sandbox", "workspace-write", "-a", "never"]
+def codex_argv(e, bus=None):
+    """workspace-write и каталог шины: ответ codex - msg send, он пишет шину вне cwd."""
+    return ["agent", "codex", "--name", "t-codex", "--", "--sandbox", "workspace-write",
+            "--add-dir", str(bus or e.root / ".ccfzf" / "bus"), "-a", "never"]
 
 
 def codex_env(e):
@@ -860,7 +862,8 @@ def test_agent_codex_runs_claude_wt_agent():
     r = e.run(*e.good(name="t-codex"), extra_env=dict(extra, CLAUDE_CODE_SESSION_ID=OTHER))
     assert r.returncode == 0, r.stderr
     c = wt_called(out)
-    assert c["argv"] == CODEX_ARGV, c
+    assert c["argv"] == codex_argv(e), c
+    assert (e.root / ".ccfzf" / "bus").is_dir(), "каталог шины есть до старта codex"
     assert c["cwd"] == str(e.proj.resolve()), c
     assert c["spawnId"] == SID, c
     assert c["env"] == [], "переменные родительской сессии не протекают"
@@ -874,7 +877,7 @@ def test_agent_codex_ignores_the_prompt_and_the_mode():
     agent_file(e, where=e.root / ".ccfzf" / "prompts")
     r = e.run(*e.good(name="t-codex", prompt="-", mode="plan"), extra_env=extra)
     assert r.returncode == 0, r.stderr
-    assert wt_called(out)["argv"] == CODEX_ARGV
+    assert wt_called(out)["argv"] == codex_argv(e)
     r = e.run(*e.good(name="t-codex", mode="bypassPermissions"), extra_env=extra)
     assert r.returncode == 2, "bypassPermissions по-прежнему ошибка аргумента"
 
@@ -946,3 +949,14 @@ def test_agent_head_check_still_applies():
     assert r.returncode == 3, r.stderr
     assert wt_called(out) is None
     e.nothing_happened("no head mark")
+
+
+def test_agent_codex_bus_dir_follows_ccfzf_bus_dir():
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    bus = e.root / "other bus"
+    r = e.run(*e.good(name="t-codex"), extra_env=dict(extra, CCFZF_BUS_DIR=str(bus)))
+    assert r.returncode == 0, r.stderr
+    assert wt_called(out)["argv"] == codex_argv(e, bus)
+    assert bus.is_dir()

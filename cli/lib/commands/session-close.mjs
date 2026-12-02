@@ -134,6 +134,11 @@ async function closeCodex(p, env, args, me, sessionId, record) {
   } catch (e) {
     no(`cannot read the bus member ${record.agentId}: ${e.code ?? e.message}; not signalling`);
   }
+  // Запись есть, но процесс её отдал (resume другого треда, startup в том же окне): agentId в записи ребёнка не
+  // переписывается (переменная могла протечь), и окна по нему уже не найти.
+  if (state === 'gone' && member?.tool === 'codex' && member.pid === null && member.movedTo == null) {
+    no(`codex member ${member.id} is no longer served by a process: the window may still be open (it resumed another thread) - the user closes it`);
+  }
   if (state === 'gone') no(NOT_RUNNING);
   if (state !== 'alive') no(`cannot tell whether codex process ${member.pid} is still the same: not signalling`);
   const pid = member.pid;

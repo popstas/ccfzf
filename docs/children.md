@@ -113,14 +113,15 @@ have to know about them. The files are looked up in the directory of
 - `<sessionId>.agent` makes the child another agent instead of Claude Code
   (`claude-wt session spawn --agent codex` writes it): exactly `codex`,
   trailing newlines dropped. The wrapper then runs
-  `claude-wt agent codex --name <name> -- --sandbox workspace-write -a never`
+  `claude-wt agent codex --name <name> -- --sandbox workspace-write --add-dir <bus dir> -a never`
+  (bus dir: `CCFZF_BUS_DIR` or `~/.ccfzf/bus`, created if missing)
   (`CCFZF_CLAUDE_WT_COMMAND` replaces `claude-wt`) with
   `CLAUDE_WT_SPAWN_ID=<sessionId>` exported after the rc file, so codex joins
   the bus by itself and its hook links its id to the record. The prompt and the
   permission mode are not passed (`bypassPermissions` is still a wrong
   argument): `claude-wt agent` sets codex's first prompt, and codex's rights
-  are its sandbox — it writes only under `cwd`, and a child never gets full
-  access. Any of Claude's side files next to it (`.mcp.json`, `.channels`,
+  are its sandbox — it writes only under `cwd` and the bus directory (its
+  replies are `claude-wt msg send`), and a child never gets full access. Any of Claude's side files next to it (`.mcp.json`, `.channels`,
   `.fork`, `.model`, `.effort`) is a wrong argument by its mere presence, even a
   model Claude would skip: codex would start without what was asked for. A
   file with anything else, or one that cannot be read, is exit 2 too.

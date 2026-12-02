@@ -444,3 +444,13 @@ test('close codex: SIGTERM не помог - без --kill отказ, с --kill
   assert.equal(isAlive(proc.pid), false);
   assert.equal(existsSync(join(e.home, `.ccfzf/prompts/${c.sid}.agent`)), false);
 });
+
+test('close codex: участник agentId больше не обслуживается (окно сделало resume другого треда) - отказ, окно может быть открыто', async () => {
+  const c = codexChild({}, { pid: null, pidStarted: null, boot: null });
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1'], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.equal(r.json.closed, false);
+  assert.match(r.json.why, /no longer served by a process/);
+  assert.match(r.json.why, /window may still be open/);
+  assert.ok(isAlive(proc.pid));
+});
