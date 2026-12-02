@@ -3,8 +3,12 @@
 //     --force  закрыть и занятого ребёнка
 //     --kill   SIGKILL, если SIGTERM не помог (только по явной просьбе пользователя)
 // Только из head с живой меткой и только своих детей. Запись children остаётся (она нужна
-// истории пикера); копии промпта и боковые файлы (<sid>.md, .task.md, .mcp.json, .channels, .fork, .model, .effort) удаляются.
+// истории пикера); копии промпта и боковые файлы (<sid>.md, .task.md, .mcp.json, .channels, .fork, .model, .effort,
+// .agent) удаляются.
 // Вывод и коды — как у close.mjs скилла session-close: {ok, sessionId, name, closed, adopted, why}; 0 — закрыт, 1 — нет.
+// codex-ребёнок (session spawn --agent codex, в записи agent: codex): Claude Code о нём не знает, процесс - по
+// agentId из записи ребёнка через запись участника шины. Вывод {ok, sessionId, name, agent, agentId, closed, busy:
+// 'unknown', pid, signal, why}: признака «занят» у codex нет, --force ему не нужен.
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson } from '../sources.mjs';
@@ -15,6 +19,28 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_HEAD = 'session-close только из head-сессии: вызови /head-session';
 const out = (ok, o) => exit(ok ? 0 : 1, { ok, ...o });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SIDE = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'agent'];
+const NOT_RUNNING = 'session is not running: nothing to close';
+
+const alive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+async function waitExit(pid, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (!alive(pid)) return true; await sleep(300); }
+  return !alive(pid);
+}
+// SIGTERM, ждать --wait; SIGKILL только по --kill. {closed, signal}.
+async function stop(pid, args) {
+  process.kill(pid, 'SIGTERM');
+  let closed = await waitExit(pid, Number(args.wait ?? 15) * 1000);
+  let signal = 'SIGTERM';
+  if (!closed && args.kill) {
+    process.kill(pid, 'SIGKILL'); // окно остаётся открытым с кодом 137
+    signal = 'SIGKILL';
+    closed = await waitExit(pid, 5000);
+  }
+  return { closed, signal };
+}
+const dropSide = (p, sessionId) => { for (const ext of SIDE) rmSync(join(p.promptsDir, `${sessionId}.${ext}`), { force: true }); };
 
 export default async function sessionClose(argv, env) {
   const args = parseLegacyArgs(argv).flags;
@@ -32,6 +58,10 @@ export default async function sessionClose(argv, env) {
   if (readJson(join(p.headsDir, `${me}.json`))?.sessionId !== me) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'no head mark' });
   if (!registry().some((r) => r.sessionId === me)) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'head mark of a session that is not alive' });
   if (sessionId === me) out(false, { sessionId, closed: false, why: 'a head does not close itself' });
+
+  // codex-ребёнок - до liveAgents: среди сессий Claude Code его нет.
+  const record = readJson(join(p.childrenDir, `${sessionId}.json`));
+  if (record?.agent === 'codex') await closeCodex(p, env, args, me, sessionId, record);
 
   // --- цель: живая, своя, свободная ---
   const live = liveAgents(p, env);
@@ -61,25 +91,11 @@ export default async function sessionClose(argv, env) {
     outC(false, { sessionId, name, closed: false, why: `pid ${pid} does not match the session registry: not signalling` });
   }
 
-  const alive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-  async function waitExit(ms) {
-    const end = Date.now() + ms;
-    while (Date.now() < end) { if (!alive(pid)) return true; await sleep(300); }
-    return !alive(pid);
-  }
-
-  process.kill(pid, 'SIGTERM');
-  let closed = await waitExit(Number(args.wait ?? 15) * 1000);
-  let signal = 'SIGTERM';
-  if (!closed && args.kill) {
-    process.kill(pid, 'SIGKILL'); // окно остаётся открытым с кодом 137
-    signal = 'SIGKILL';
-    closed = await waitExit(5000);
-  }
+  const { closed, signal } = await stop(pid, args);
   if (!closed) {
     outC(false, { sessionId, name, pid, closed: false, why: `did not exit after ${signal}; SIGKILL only on an explicit request of the user (--kill)` });
   }
-  for (const f of [`${sessionId}.md`, `${sessionId}.task.md`, `${sessionId}.mcp.json`, `${sessionId}.channels`, `${sessionId}.fork`, `${sessionId}.model`, `${sessionId}.effort`]) rmSync(join(p.promptsDir, f), { force: true });
+  dropSide(p, sessionId);
   // Отметка закрытия рядом с состоянием хуков: ccfzf (closed_marks) перестаёт
   // считать последнюю отметку хука доводом о жизни. Без неё закрытый ребёнок ещё
   // до HOOK_LIVE_TTL (2 мин) стоял `live` без процесса, и `waiting` его показывал.
@@ -92,6 +108,42 @@ export default async function sessionClose(argv, env) {
   } catch {}
   await leaveBus(env, sessionId);
   outC(true, { sessionId, name, pid, closed: true, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM' });
+}
+
+// codex-ребёнок: своя запись (headId) - до всего остального; затем участник шины по agentId (конец цепочки movedTo:
+// после clear у окна другой id) и его процесс. Сигнал - только доказанно живому процессу участника (тот же pid,
+// время запуска и загрузка); не вступил, закрылся или процесс не прочитать - отказ, никого не трогаем.
+async function closeCodex(p, env, args, me, sessionId, record) {
+  const name = record.name;
+  const base = { sessionId, name, agent: 'codex', ...(typeof record.agentId === 'string' && { agentId: record.agentId }) };
+  const no = (why, extra = {}) => out(false, { ...base, closed: false, busy: 'unknown', ...extra, why });
+  if (record.headId !== me) no(`not your child (head: ${record.head ?? record.headId})`);
+  if (typeof record.agentId !== 'string' || record.agentId === '') {
+    no('codex has not joined the bus yet: no agentId in its record, nothing to signal');
+  }
+  let bus;
+  let member;
+  let state;
+  try {
+    const { openBus } = await import('../bus/adapters/index.mjs');
+    const { currentMember } = await import('../bus/members.mjs');
+    const { processState } = await import('../bus/proc.mjs');
+    bus = openBus(env);
+    member = currentMember(bus, record.agentId);
+    state = member?.tool === 'codex' ? processState(member, bus.procOf) : 'gone';
+  } catch (e) {
+    no(`cannot read the bus member ${record.agentId}: ${e.code ?? e.message}; not signalling`);
+  }
+  if (state === 'gone') no(NOT_RUNNING);
+  if (state !== 'alive') no(`cannot tell whether codex process ${member.pid} is still the same: not signalling`);
+  const pid = member.pid;
+  const { closed, signal } = await stop(pid, args);
+  if (!closed) no(`did not exit after ${signal}; SIGKILL only on an explicit request of the user (--kill)`, { pid });
+  dropSide(p, sessionId);
+  await leaveBus(env, member.id);
+  out(true, {
+    ...base, closed: true, busy: 'unknown', pid, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM',
+  });
 }
 
 // Закрытая сессия уходит из шины, как по msg leave: запись участника, ящик, запись приёмника, свои сроки ответа

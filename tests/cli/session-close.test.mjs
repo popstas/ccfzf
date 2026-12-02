@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { put } from '../../cli/lib/bus/mailbox.mjs';
 import { expectReply } from '../../cli/lib/bus/expect.mjs';
 import { writeJson } from '../../cli/lib/bus/store.mjs';
+import { procOf } from '../../cli/lib/bus/proc.mjs';
+import { spawn } from 'node:child_process';
 import { BAD_RECORDS, fakeBus, journalLines, treeOf } from './bus-fake.mjs';
 import { run } from './legacy-world.mjs';
 import { legacyWorld as makeEnv, runAsync, liveProcess } from './legacy-world.mjs';
@@ -300,4 +302,145 @@ test('close ребёнка вне шины не создаёт файлов в �
   assert.equal(r.code, 0, r.stdout);
   assert.equal(existsSync(at(bus, 'members', `${joined}.json`)), false, 'вступивший удалён');
   assert.equal(existsSync(at(bus, 'mail', joined)), false);
+});
+
+// --- codex-ребёнок (session spawn --agent codex): процесс - по agentId из записи участника шины ---
+
+// Процесс codex: настоящий sleep (или игнорирующий SIGTERM), запись участника шины - как её пишет хук codex.
+// member: дополнение записи участника, null - записи нет. Claude Code о нём не знает: в agents только head.
+function codexChild(record = {}, member = {}, { ignoreTerm = false } = {}) {
+  if (ignoreTerm) {
+    // exec сохраняет игнорирование: SIGTERM не берёт сам sleep.
+    const c = spawn('sh', ['-c', 'trap "" TERM; exec sleep 60'], { stdio: 'ignore' });
+    proc = { pid: c.pid, kill: () => { try { c.kill('SIGKILL'); } catch {} } };
+  } else proc = liveProcess();
+  const sid = randomUUID();
+  const agentId = randomUUID();
+  const dir = join(e.home, '.ccfzf', 'bus');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (member !== null) {
+    // Процесс читается после exec: до него pidStarted тот же, но cmdline ещё sh.
+    const p = procOf(proc.pid);
+    writeJson(join(dir, 'members', `${agentId}.json`), {
+      id: agentId, tool: 'codex', name: 'kid-codex', cwd: '/p/x', pid: p.pid, pidStarted: p.started, boot: p.boot,
+      joinedAt: 1, updatedAt: 1, registeredAt: 1, ...member,
+    });
+  }
+  e.write(`.ccfzf/children/${sid}.json`, {
+    sessionId: sid, name: 'kid-codex', head: 'boss', headId: e.me.sessionId, cwd: '/p/x', createdAt: 1, agent: 'codex', agentId, ...record,
+  });
+  return { sid, agentId, dir };
+}
+const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('close codex: SIGTERM процессу из записи участника, closed: true, спутники <sid>.* удалены, участник ушёл из шины', async () => {
+  const c = codexChild();
+  for (const ext of ['md', 'task.md', 'agent']) e.write(`.ccfzf/prompts/${c.sid}.${ext}`, 'x');
+  e.write('.ccfzf/prompts/other.md', 'x');
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '5'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  const { pid, ...rest } = r.json;
+  assert.equal(pid, proc.pid);
+  assert.deepEqual(rest, {
+    ok: true, sessionId: c.sid, name: 'kid-codex', agent: 'codex', agentId: c.agentId, closed: true, busy: 'unknown',
+    signal: 'SIGTERM', why: 'exited on SIGTERM',
+  });
+  assert.equal(isAlive(proc.pid), false);
+  assert.deepEqual(readdirSync(join(e.home, '.ccfzf/prompts')), ['other.md']);
+  assert.equal(existsSync(join(c.dir, 'members', `${c.agentId}.json`)), false);
+  assert.ok(existsSync(join(e.home, `.ccfzf/children/${c.sid}.json`)), 'запись ребёнка остаётся истории');
+});
+
+test('close codex: после clear - процесс по концу цепочки movedTo', async () => {
+  const c = codexChild({}, { pid: null, pidStarted: null, boot: null, movedTo: '' });
+  const next = randomUUID();
+  const p = procOf(proc.pid);
+  writeJson(join(c.dir, 'members', `${c.agentId}.json`), {
+    id: c.agentId, tool: 'codex', name: 'kid-codex', cwd: '/p/x', pid: null, pidStarted: null, boot: null,
+    joinedAt: 1, updatedAt: 1, registeredAt: 1, movedTo: next,
+  });
+  writeJson(join(c.dir, 'members', `${next}.json`), {
+    id: next, tool: 'codex', name: 'kid-codex', cwd: '/p/x', pid: p.pid, pidStarted: p.started, boot: p.boot,
+    joinedAt: 1, updatedAt: 1, registeredAt: 2,
+  });
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '5'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.closed, true);
+  assert.equal(isAlive(proc.pid), false);
+});
+
+test('close codex: нет agentId - отказ "codex has not joined the bus yet", никто не убит', async () => {
+  const c = codexChild({ agentId: undefined });
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1'], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.equal(r.json.closed, false);
+  assert.equal(r.json.agent, 'codex');
+  assert.match(r.json.why, /codex has not joined the bus yet/);
+  assert.ok(isAlive(proc.pid));
+});
+
+test('close codex: процесс участника не тот, участника нет, не codex или процесс мёртв - "session is not running"', async () => {
+  const cases = [
+    ['другое время запуска', (p) => ({ pidStarted: p.started + 1 })],
+    ['другая загрузка', () => ({ boot: 'other-boot' })],
+    ['участник не codex', () => ({ tool: 'claude' })],
+    ['участника нет', null],
+  ];
+  for (const [what, over] of cases) {
+    const pre = liveProcess();
+    const p = procOf(pre.pid);
+    pre.kill();
+    const c = codexChild({}, over === null ? null : over(p));
+    if (over !== null) {
+      // поля - от этого процесса, сдвиг - как в over
+      const m = JSON.parse(readFileSync(join(c.dir, 'members', `${c.agentId}.json`), 'utf8'));
+      const q = procOf(proc.pid);
+      writeJson(join(c.dir, 'members', `${c.agentId}.json`), { ...m, pid: q.pid, pidStarted: q.started, boot: q.boot, ...over(q) });
+    }
+    const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1'], e.env);
+    assert.equal(r.code, 1, `${what}: ${r.stdout}`);
+    assert.equal(r.json.closed, false, what);
+    assert.match(r.json.why, /session is not running/, what);
+    assert.ok(isAlive(proc.pid), what);
+    proc.kill();
+  }
+  // Процесс уже закрылся сам.
+  const c = codexChild();
+  const dead = proc.pid;
+  proc.kill();
+  await proc.exited;
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1'], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.why, /session is not running/);
+  assert.equal(isAlive(dead), false);
+});
+
+test('close codex: чужой headId - отказ, как у Claude, даже без agentId', async () => {
+  for (const record of [{ head: 'other', headId: 'O' }, { head: 'other', headId: 'O', agentId: undefined }]) {
+    const c = codexChild(record);
+    const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1'], e.env);
+    assert.equal(r.code, 1, r.stdout);
+    assert.equal(r.json.closed, false);
+    assert.match(r.json.why, /not your child \(head: other\)/);
+    assert.ok(isAlive(proc.pid));
+    proc.kill();
+  }
+});
+
+test('close codex: SIGTERM не помог - без --kill отказ, с --kill SIGKILL', async () => {
+  let c = codexChild({}, {}, { ignoreTerm: true });
+  let r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1'], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.equal(r.json.closed, false);
+  assert.match(r.json.why, /did not exit after SIGTERM/);
+  assert.ok(isAlive(proc.pid));
+  proc.kill();
+  c = codexChild({}, {}, { ignoreTerm: true });
+  e.write(`.ccfzf/prompts/${c.sid}.agent`, 'codex\n');
+  r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1', '--kill'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.closed, true);
+  assert.equal(r.json.signal, 'SIGKILL');
+  assert.equal(isAlive(proc.pid), false);
+  assert.equal(existsSync(join(e.home, `.ccfzf/prompts/${c.sid}.agent`)), false);
 });
