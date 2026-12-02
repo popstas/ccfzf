@@ -390,6 +390,49 @@ export async function register(bus, args) {
   return withLock(bus, 'members', () => registerLocked(bus, { ...args, at }));
 }
 
+// Порядок снятия: сначала записи без movedTo, самая свежая первой, потом записи с movedTo. Если запись
+// оборвётся на середине, процесс уже не обслуживает текущую запись: приёмник её не признает, а clear или
+// compact не унесут её письма. Повтор того же вызова находит оставшиеся записи этого процесса и доделывает.
+const releaseOrder = (list) => [...list].sort((a, b) => {
+  if ((a.movedTo == null) !== (b.movedTo == null)) return a.movedTo == null ? -1 : 1;
+  return newest([a, b]) === a ? -1 : 1;
+});
+
+async function arriveLocked(bus, args) {
+  const { id, tool, reason } = args;
+  const proc = args.proc ?? null;
+  // Общая проверка до первого изменения, и для снятия тоже. Решение - по этому же чтению под этой же members.
+  const records = listMembers(bus);
+  if (records.some((m) => m.id === id)) return registerLocked(bus, args);
+  const mine = proc ? records.filter((m) => sameServed(m, tool, proc)) : [];
+  if (MOVING.has(reason)) {
+    // Процесс обслуживает другой id - обычная смена id с переносом. Никого не обслуживает - переносить нечего.
+    if (mine.some((m) => m.movedTo == null)) return registerLocked(bus, args);
+    return { member: null, released: [] };
+  }
+  // Сессия ушла в разговор, который не вступал: процесс снимаем со всех его записей. Ящики, ожидания,
+  // записи о передаче, movedTo и время регистрации не трогаем, запись id не создаём, уборку не запускаем.
+  // deadSince снимаем, как у записи, отдавшей процесс при регистрации: семь суток пойдут от новой отметки.
+  const released = [];
+  for (const m of releaseOrder(mine)) {
+    const kept = { ...m, pid: null, updatedAt: bus.now() };
+    delete kept.deadSince;
+    writeMember(bus, kept);
+    released.push(m.id);
+  }
+  return { member: null, released };
+}
+
+// SessionStart: решение и действие под одной members. Своя запись есть - обычная регистрация. Её нет: clear
+// или compact - регистрация, если процесс обслуживает другой id, иначе ничего; любая другая причина - снятие
+// процесса с его записей. Ответ регистрации - как у register; иначе {member: null, released: [id...]}.
+export async function arrive(bus, args) {
+  checkId(args.id);
+  checkProc(args.proc);
+  const at = args.at ?? bus.now();
+  return withLock(bus, 'members', () => arriveLocked(bus, { ...args, at }));
+}
+
 // Сначала ожидания участника и записи о передаче, затем ящик, запись последней: при сбое запись
 // остаётся, и следующий проход (или повтор removeMember) найдёт остальное. Наоборот ящик с письмами осиротел бы навсегда.
 // Ящик и запись удаляются под box-<id>: параллельный put проверяет запись под той же блокировкой
