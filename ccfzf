@@ -1983,8 +1983,10 @@ def read_codex_journal(path=None, firsts=None):
     Строку пишет один `write` в режиме append, но последняя может быть
     недописана: битые строки и записи чужой формы пропускаются молча.
     `movedFrom` — объединение по всем строкам id: продолжение конца цепочки
-    /clear пишет строку без него, а цепочку терять нельзя. `firsts`, если
-    дан, получает первую запись каждого id (права первого запуска).
+    /clear пишет строку без него, а цепочку терять нельзя. `spawnId` —
+    последний непустой: продолжение через ccfzf --session пишет строку без
+    него. `firsts`, если дан, получает первую запись каждого id (права
+    первого запуска).
     """
     out = {}
     try:
@@ -2012,8 +2014,10 @@ def read_codex_journal(path=None, firsts=None):
             moved[sid] += [o for o in olds if codex_id(o) and o not in moved[sid]]
         if firsts is not None and sid not in firsts:
             firsts[sid] = rec
+        spawn = rec.get("spawnId") if isinstance(rec.get("spawnId"), str) and UUID_RE.match(rec["spawnId"]) \
+            else (out.get(sid) or {}).get("spawnId")
         out.pop(sid, None)
-        out[sid] = dict(rec, movedFrom=moved[sid])
+        out[sid] = dict(rec, movedFrom=moved[sid], spawnId=spawn)
     return out
 
 
@@ -2316,21 +2320,34 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
     at_of = lambda sid: num((journal.get(sid) or {}).get("at")) or num((members.get(sid) or {}).get("registeredAt"))
     closed = sorted((sid for sid in ids if sid not in live), key=lambda sid: -at_of(sid))[:max(0, limit)]
     ids = [sid for sid in ids if sid in live] + closed
+    # spawnId — с любого id цепочки /clear (по movedFrom журнала): ребёнок
+    # после /clear и продолжение через ccfzf --session могут его не знать.
     spawns = {}
     for sid in ids:
-        sp = (journal.get(sid) or {}).get("spawnId")
-        if isinstance(sp, str) and UUID_RE.match(sp):
-            spawns[sid] = sp
+        seen, todo = {sid}, [sid]
+        while todo:
+            rec = journal.get(todo.pop(0)) or {}
+            sp = rec.get("spawnId")
+            if isinstance(sp, str) and UUID_RE.match(sp):
+                spawns[sid] = sp
+                break
+            for old in rec.get("movedFrom") or []:
+                if old not in seen:
+                    seen.add(old)
+                    todo.append(old)
     heads = read_children(children_dir, set(spawns.values())) if spawns else {}
-    # Без записи журнала (вступил до него, запись не удалась) spawnId неизвестен:
-    # голова — по agentId записи ребёнка, с любым id цепочки /clear.
+    # spawnId неизвестен (вступил до журнала, запись не удалась, его нет ни в
+    # одной строке цепочки): голова — по agentId записи ребёнка, с любым id
+    # цепочки /clear.
     prev = {}
     for m in members.values():
         if m.get("movedTo"):
             prev.setdefault(m["movedTo"], set()).add(m["id"])
+    for rec in journal.values():
+        prev.setdefault(rec["id"], set()).update(rec.get("movedFrom") or [])
     chains = {}
     for sid in ids:
-        if sid in journal:
+        if sid in spawns:
             continue
         seen, todo = {sid}, [sid]
         while todo:

@@ -63,3 +63,27 @@ test('файл мака без http не роняет readTrackers', () => {
     w.cleanup();
   }
 });
+
+test('codex-ребёнок: в наборе и spawn-id, и agentId (строка и окно codex ключуются по agentId)', () => {
+  const SPAWN = 'cccccccc-0000-4000-8000-000000000001';
+  const AID = '01a23923-3e2d-79b0-a200-10355b1f4629';
+  const w = world({
+    children: [
+      ...CHILDREN,
+      { sessionId: SPAWN, headId: HEAD, agent: 'codex', agentId: AID },
+      // Кривой agentId и agentId не у codex - не добавляются.
+      { sessionId: 'cccccccc-0000-4000-8000-000000000002', headId: HEAD, agent: 'codex', agentId: '../x' },
+      { sessionId: 'cccccccc-0000-4000-8000-000000000003', headId: CHILD2, agentId: OTHER },
+    ],
+  });
+  try {
+    const own = ownSet(HEAD, w.childrenDir);
+    assert.equal(own.has(AID), true);
+    assert.equal(own.has(SPAWN), true);
+    assert.equal(own.has('../x'), false);
+    assert.equal(own.has(OTHER), false);
+    assert.deepEqual([...ownSet(CHILD1, w.childrenDir)].sort(), [CHILD1, GRAND].sort(), 'набор для детей Claude прежний');
+  } finally {
+    w.cleanup();
+  }
+});

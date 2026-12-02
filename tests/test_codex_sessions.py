@@ -542,3 +542,39 @@ def test_heads_by_agent_id_are_memoised_by_the_directory_mtime():
         assert CC["codex_heads_by_agent"](tmp, {N: {N, X}}, dict(facts), {})[N]["head"] == "boss"
         os.utime(tmp, (m + 5, m + 5))
         assert CC["codex_heads_by_agent"](tmp, {N: {N, X}}, dict(facts), {})[N]["head"] == "other"
+
+
+def _kid_record(w, agent_id=X):
+    os.makedirs(w.children, exist_ok=True)
+    with open(os.path.join(w.children, SPAWN + ".json"), "w", encoding="utf-8") as fh:
+        json.dump({"sessionId": SPAWN, "name": "t-codex", "head": "boss", "headId": HEAD_ID,
+                   "agent": "codex", "agentId": agent_id}, fh)
+
+
+@with_world
+def test_a_resume_line_with_null_spawn_id_keeps_the_head(w):
+    # Продолжение через менеджер (ccfzf --session) дописывает строку без spawnId: голова не теряется.
+    w.journal(X, flags=[], spawn=SPAWN)
+    w.journal(X, flags=[], spawn=None)
+    _kid_record(w)
+    s = w.state()[X]
+    assert s["head"] == "boss" and s["headId"] == HEAD_ID, s
+
+
+@with_world
+def test_a_resumed_chain_end_keeps_its_head_and_its_moved_from(w):
+    w.journal(X, flags=[], spawn=SPAWN, at=NOW_MS - 2000)
+    w.journal(N, flags=[], spawn=None, movedFrom=[X], at=NOW_MS - 1000)
+    w.journal(N, flags=[], spawn=None)
+    _kid_record(w)
+    got = w.state()
+    assert got[N]["head"] == "boss" and got[N]["headId"] == HEAD_ID, got[N]
+    assert X not in got, "resume не теряет movedFrom: старый id цепочки строкой не всплывает"
+
+
+@with_world
+def test_a_journal_line_without_any_spawn_id_gets_its_head_by_agent_id(w):
+    w.journal(X, flags=[], spawn=None)
+    _kid_record(w)
+    s = w.state()[X]
+    assert s["head"] == "boss" and s["headId"] == HEAD_ID, s
