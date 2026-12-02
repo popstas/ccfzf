@@ -299,6 +299,12 @@ why `agent codex` starts it with one. After a registration the hook starts
 was closed arrive. codex asks the human to trust a new hook: open `/hooks` in
 codex and trust it there. Never use `--dangerously-bypass-hook-trust`.
 
+The codex window must also be able to write the bus directory (`~/.ccfzf/bus`
+or `CCFZF_BUS_DIR`), or its replies with `msg send` fail. Codex in its sandbox
+is not supported, and this was not checked live. Start it with write access
+there, for example `claude-wt agent codex -- --sandbox=danger-full-access`
+(see [agent-review.md](agent-review.md#before-you-start)).
+
 **Install, in this order:**
 
 1. Update the clone the links point to (`git pull`).
@@ -306,7 +312,10 @@ codex and trust it there. Never use `--dangerously-bypass-hook-trust`.
    fragments by hand. Keep your own hooks.
 3. Trust the codex hook in `/hooks`.
 4. Try it: `claude-wt agent codex` in a project directory, then
-   `claude-wt msg members` from a Claude session there.
+   `claude-wt msg members` from a Claude session there. Check also a reply
+   from codex in its usual sandbox mode (a letter from Claude, codex answering
+   with `msg send`). If the reply fails or asks for an approval, start codex
+   with write access to the bus directory, as above.
 
 **Roll back:** remove the `claude-wt msg hook claude` entries from
 `settings.json` and the `[[hooks.SessionStart]]` block with

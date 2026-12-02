@@ -16,6 +16,16 @@ in [hooks.md](hooks.md#bus-mail-hooks).
 - Both hooks are installed: the Claude one on SessionStart and Stop, the codex
   one on SessionStart. Without the Claude hook, letters don't come to Claude by
   themselves: it has to run `claude-wt msg read` itself.
+- The codex window must be able to write the bus directory, `~/.ccfzf/bus`
+  (or `CCFZF_BUS_DIR`): its reply is a `claude-wt msg send`, which stores the
+  letter there. Codex in its sandbox is not supported, and this was not
+  checked live. A sandbox that confines writes to the workspace can make every
+  reply fail or ask for an approval, and then Claude ends up telling the human
+  that there was no review. Start codex with write access there, for example
+  `claude-wt agent codex -- --sandbox=danger-full-access` (a value from
+  `codex --help` 0.172), or with a full-access profile of your own.
+  `--add-dir <bus dir>` with `workspace-write` might be enough; that is not
+  verified.
 - `claude-wt msg members` shows the codex session as `<dir>-codex` (or the
   `--name` it was started with) once codex has answered its first prompt. Use
   its full id in `--to` when names could repeat.
@@ -129,9 +139,10 @@ carries out the steps below; an agent only explains them.
    cleanup can delete that mailbox: the 7 days count from the old mark. The
    mark is the `deadSince` field in `members/*.json`; read it with ordinary
    tools, not bus commands. An unreadable record can't be checked this way.
-3. **Repair.** Put back a good copy of the file. Without a good copy: move a
-   stray file out of `members/`. For a broken member record, weigh the
-   consequences below before you remove it. If cleanup deleted a mailbox, the
+3. **Repair.** A broken member record is restored, not removed: put back a
+   good copy of the file. A stray file (not a member record) is moved out of
+   `members/`. Remove a broken member record only when no good copy exists,
+   and only knowing the consequences below. If cleanup deleted a mailbox, the
    human reads the letters in the copy and decides what to do with them; they
    don't go back into the bus. Resuming the sessions that matter first is only
    a partial measure: any registration starts cleanup. A broken record of an

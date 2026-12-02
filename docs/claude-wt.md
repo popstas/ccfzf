@@ -455,7 +455,7 @@ only your own sessions: that is the one exception to the ownership rule
 | `agent codex [--name <n>] [--resume <id>] [-- <codex flags>]` | Starts codex in this terminal as a bus member: `codex [resume <id>] --no-daemon <flags> "Answer with the single word READY."`. codex runs its SessionStart hook only after the first prompt, hence the prompt. The name is `--name`, else for `--resume` the bus name of that id, else `<dir>-codex`; a name taken by a live member gets a number. The binary is `CODEX_BIN`, else `codex` from `PATH`. The exit code is codex's (128 + signal number after a signal); codex didn't start, or the flags after `--` would turn the window into a subcommand, is code 1 (write such a flag as `--flag=value`). Ctrl-C and Ctrl-\ go to codex, not to the wrapper |
 | `msg join [--name <n>]` | Claude only. Joins, or does nothing if this window already serves this id (`--name` still renames). A record whose process is proven gone or released is taken over like a resume, mailbox kept. JSON `{id, name, joined}` |
 | `msg leave` | Leaves the bus: your record, mailbox and reply deadlines are deleted, and the handed records where you are the recipient or the sender. Deadlines others set on a reply from you stay. JSON `{left}` |
-| `msg members [--json]` | Works outside a session too, changes nothing, takes no lock. Each member: `id`, `name`, `tool`, `cwd`, `state` (`alive`, `gone`, `unknown`: the process can't be read) and `movedTo` for an old id. JSON `{members, unreadable}`. When some record can't be read: the readable ones, `unreadable: [{id, reason}]`, a stderr line that the bus is stopped, exit 1 ([agent-review.md](agent-review.md#an-unreadable-member-record)) |
+| `msg members [--json]` | Works outside a session too, changes nothing, takes no lock. Each member: `id`, `name`, `tool`, `cwd`, `state` (`alive`, `gone`, `unknown`: the process can't be read) and `movedTo` for an old id. `gone` also shows for a record whose process was released (a `/resume` into a conversation that isn't a member, or a later registration of another id) while that process is still alive. JSON `{members, unreadable}`. When some record can't be read: the readable ones, `unreadable: [{id, reason}]`, a stderr line that the bus is stopped, exit 1 ([agent-review.md](agent-review.md#an-unreadable-member-record)) |
 | `msg send --to <member> ... (<text> \| --stdin \| --file <path>)` | One letter to every `--to`, one source of text, 65536 bytes at most (`--file` must be a regular file). `--reply-to <msgId>` marks the answer to a letter; `--reply-within <minutes>` asks the bus to tell you if no reply comes ([deadlines](#reply-deadlines)). Input is checked before anything is joined or written |
 | `msg read [--ack] [--wait [--timeout <s>]]` | Letters in your own mailbox, 32 at most, oldest first. Without `--ack` it changes nothing and can be repeated. `--ack` takes them out. `--wait` reads and takes them as soon as one comes, at most once a second; without `--timeout` it waits until one comes, after `--timeout` it answers an empty list, exit 0. JSON `{letters, remaining}` |
 | `msg ack <msgId>...` | Removes letters you have handled from your own mailbox. JSON `{acked, missing}` |
@@ -633,6 +633,7 @@ mail/<id>/<ts>-<msgId>.json   a letter not yet taken
 expect/<msgId>.json           a reply deadline
 handed/<id>/<msgId>.json      when a letter was handed over, without its text
 waiters/<id>.json             the live receiver of a Claude member
+locks/<name>.lock             lock files: never deleted, one per member and per process
 journal.jsonl                 the journal, without letter text
 ```
 
@@ -683,13 +684,18 @@ notice.
   blocks that codex mailbox, like any letter that always fails.
 - **`codex queue` timeout:** the SIGKILL reaches only `codex queue` itself;
   its descendants, if it starts any, are not killed. Not probed.
-- **A Claude letter can be lost in one window:** the receiver deleted it, and
-  Claude closed before the turn started. A letter can also land inside a turn
+- **A Claude letter can be lost in a short interval:** the receiver deleted
+  it, and Claude closed before the turn started. A letter can also land inside a turn
   that has just started before `active` is written; the model gets it but may
   not take it into account. `--reply-within` notices only a missing reply.
-- **Not more than one call is not guaranteed without failures** either: while
-  a call for an old process is running (up to 60 s), another process can serve
+- **Even without failures, one call per letter is not guaranteed:** while a
+  call for an old process is running (up to 60 s), another process can serve
   the same id, and the letter can go again with the same `msgId`.
+- **A short `stored` with `no receiver`.** After `msg leave` and a new
+  `msg join`, and also right after Claude's `/clear` or `/resume` while the new
+  receiver takes over, `msg send` can answer `stored` with `no receiver` for
+  about a second. The letter is handed over right after. Never resend
+  `stored`.
 - **A slow send.** `msg send` can wait for locks, delivery and `codex queue`
   for longer than 10 s. A send killed meanwhile has already stored its
   letters: check before you send them again.
@@ -723,6 +729,15 @@ notice.
   `agent codex` refuses the command line: write it as `--new-flag=review`.
   Whether `codex queue` accepts a `--message` that
   starts with `-` is not checked; bus letters start with `[claude-wt`.
+- **codex must be able to write the bus.** A codex reply is a `msg send`,
+  which writes `~/.ccfzf/bus` (or `CCFZF_BUS_DIR`). Codex in its sandbox is
+  not supported (a non-goal), and this was not checked live: a sandbox that
+  confines writes to the workspace can make every reply fail or ask for an
+  approval, and the review then ends with "there was no review". Start codex
+  with write access there, for example
+  `claude-wt agent codex -- --sandbox=danger-full-access` (a value from
+  `codex --help` 0.172), or with a full-access profile of your own.
+  `--add-dir <bus dir>` with `workspace-write` might be enough; not verified.
 - **Process namespaces.** Processes of different pid namespaces (a host and a
   container) on one bus directory see each other's pids as other processes: a
   live member can look gone and lose its mailbox after 7 days. Not checked.
