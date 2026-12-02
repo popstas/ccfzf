@@ -3,7 +3,7 @@
 // публичные функции только берут её, а работают внутренние (без блокировки).
 import { readFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { sameProcess } from './proc.mjs';
+import { processState, sameProcess } from './proc.mjs';
 import {
   checkId, writeJson, syncDir, journal, withLock, memberFile, mailDir, listDir,
 } from './store.mjs';
@@ -85,9 +85,14 @@ export function busStopped(bus) {
 }
 
 // Жив ли сам процесс участника. Цепочку movedTo смотрит prune, не эта функция.
+// Не узнали - не жив. Где ответ «закрыт» отдаёт имя, вместо неё mayBeAlive.
 export function isAlive(bus, m) {
   return sameProcess(m, bus.procOf);
 }
+
+// Может ли процесс участника быть жив: имя отдаёт только доказанно закрытый. Иначе из-за ошибки чтения
+// его занял бы другой, и письма на это имя ушли бы не туда.
+const mayBeAlive = (bus, m) => processState(m, bus.procOf) !== 'gone';
 
 // Тот же ли это процесс: tool, pid, момент запуска и загрузка совпали (пустая загрузка не доказывает ничего).
 function sameServed(m, tool, proc) {
@@ -143,7 +148,9 @@ const choose = (list) => {
   return list.length === 1 ? { member: list[0] } : null;
 };
 
-// Адрес: полный id, уникальный префикс от 6 знаков или имя, в этом порядке. Живые по имени важнее закрытых.
+// Адрес: полный id, уникальный префикс от 6 знаков или имя, в этом порядке. По имени живые и те, чей процесс
+// не узнали, важнее закрытых; двое таких - ambiguous. Один живой побеждает сразу. Один, чей процесс не узнали,
+// побеждает, только если и прежние имена не ведут к другому живому или непрочитанному: он мог закрыться.
 // Шина стоит - members unreadable на любой адрес. Записи и цепочки берём из одного чтения:
 // после проверки ничего не читаем.
 export function resolveMember(bus, arg) {
@@ -162,20 +169,21 @@ export function resolveMember(bus, arg) {
     const r = choose(finals(all.filter((m) => m.id.startsWith(arg))));
     if (r) return r;
   }
-  // Имя занимает только живой: сначала смотрим живых с таким видимым именем, без movedTo.
+  // Закрытый имя не занимает: сначала смотрим остальных с таким видимым именем, без movedTo.
   const named = all.filter((m) => visibleName(bus, m) === arg);
-  const live = choose(named.filter((m) => isAlive(bus, m)));
-  if (live) return live;
-  // Живых нет: закрытые с этим именем ведут к своим нынешним id; среди них живые важнее.
+  const live = choose(named.filter((m) => mayBeAlive(bus, m)));
+  if (live && (live.error || isAlive(bus, live.member))) return live;
+  // Таких нет или он один, но не узнали, жив ли он: закрытые с этим именем ведут к своим нынешним id, порядок тот же.
+  // Он сам здесь тоже: movedTo у него нет, и конец его цепочки - он сам.
   const ends = finals(named);
-  return choose(ends.filter((m) => isAlive(bus, m))) ?? choose(ends) ?? NOT_FOUND;
+  return choose(ends.filter((m) => mayBeAlive(bus, m))) ?? choose(ends) ?? NOT_FOUND;
 }
 
-// Имя, свободное среди живых участников. Записи из `giving` (их процесс отдаёт адрес
-// в этом вызове) и сама запись `id` имя не занимают.
+// Имя, которого нет у живых участников и у тех, чей процесс не узнали. Записи из `giving` (их
+// процесс отдаёт адрес в этом вызове) и сама запись `id` имя не занимают.
 function freeName(bus, base, id, giving) {
   const taken = new Set(listMembers(bus)
-    .filter((m) => m.id !== id && !giving.has(m.id) && isAlive(bus, m))
+    .filter((m) => m.id !== id && !giving.has(m.id) && mayBeAlive(bus, m))
     .map((m) => visibleName(bus, m)));
   if (!taken.has(base)) return base;
   for (let n = 2; ; n += 1) {
@@ -397,6 +405,8 @@ export async function removeMember(bus, id) {
 // Запись жива, пока жив её процесс. Старый id (с movedTo) жив, пока жив конец цепочки:
 // иначе его забыли бы через 7 дней при работающем процессе, и запоздалый compact
 // выглядел бы как compact с неизвестным id и перенёс ящик обратно.
+// Не узнали, что с процессом (ошибка чтения /proc), - запись не трогаем: ни отметки, ни удаления. Строки в
+// журнале тоже нет, иначе она появлялась бы при каждом send, пока ошибка не пройдёт. Прежняя отметка остаётся.
 // Шина стоит - ошибка до первого изменения. register тогда тоже не работает, и вернувшийся участник
 // не может снять свой deadSince: уборка удалила бы его ящик при живой сессии.
 async function pruneLocked(bus) {
@@ -406,13 +416,14 @@ async function pruneLocked(bus) {
   // Решения принимаем по снимку до удаления: цепочка не должна меняться по ходу прохода.
   const verdict = records.map((m) => {
     const end = m.movedTo == null ? m : chainEnd(bus, m);
-    return [m, Boolean(end) && isAlive(bus, end)];
+    return [m, end ? processState(end, bus.procOf) : 'gone'];
   });
-  for (const [m, alive] of verdict) {
+  for (const [m, state] of verdict) {
+    if (state === 'unknown') continue;
     // Сбой одного участника не должен останавливать проход: иначе застрявший ящик
     // блокировал бы уборку остальных при каждом проходе.
     try {
-      if (alive) {
+      if (state === 'alive') {
         if ('deadSince' in m) {
           const revived = { ...m, updatedAt: now };
           delete revived.deadSince;

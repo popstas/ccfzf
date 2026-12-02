@@ -35,6 +35,7 @@ function fakeRoot({ pid = 42, statTail = 'S 7 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 
   const root = tmp();
   mkdirSync(join(root, String(pid)), { recursive: true });
   mkdirSync(join(root, 'sys', 'kernel', 'random'), { recursive: true });
+  mkdirSync(join(root, 'self')); // без него procOf не верит ENOENT: /proc мог быть не смонтирован
   writeFileSync(join(root, String(pid), 'stat'), `${pid} (${comm}) ${statTail}\n`);
   writeFileSync(join(root, String(pid), 'cmdline'), 'node\0--flag\0arg with space\0');
   symlinkSync('/usr/bin/node (deleted)', join(root, String(pid), 'exe'));

@@ -182,6 +182,19 @@ export function afterRead(call, path, fn) {
   return () => { fs[call] = orig; syncBuiltinESMExports(); };
 }
 
+// Ошибка чтения, которую не устроить по-настоящему (EIO, EMFILE): вместо чтения path бросаем её.
+// Остальные файлы читает настоящая функция. Возвращает функцию, которая снимает подмену; вызывать в finally.
+export function failRead(path, code) {
+  ownDir(join(path, '..'));
+  const orig = fs.readFileSync;
+  fs.readFileSync = (target_, ...rest) => {
+    if (target_ === path) throw Object.assign(new Error(`${code}: внесённая ошибка чтения`), { code });
+    return orig(target_, ...rest);
+  };
+  syncBuiltinESMExports();
+  return () => { fs.readFileSync = orig; syncBuiltinESMExports(); };
+}
+
 // Позвать fn(path) перед каждым fsync файла или каталога внутри dir; path - относительно dir. Ошибка из fn -
 // это внесённая ошибка fsync, настоящий тогда не вызывается. Иначе вызывается настоящий.
 // Возвращает функцию, которая снимает подмену; вызывать в finally.

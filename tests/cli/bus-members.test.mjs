@@ -664,7 +664,7 @@ test('просроченный участник вернулся через regi
   assert.equal(readFileSync(mailPath(bus, OLD, '1-m.json'), 'utf8'), 'ждёт resume');
 });
 
-// Живая запись со старой отметкой deadSince: например, /proc не читался в один проход, и с тех пор
+// Живая запись со старой отметкой deadSince: например, её ошибочно поставила прежняя версия, и с тех пор
 // отметку никто не снимал.
 const staleLive = async (bus, id, proc, over = {}) => {
   await reg(bus, { id, proc, ...over });
