@@ -1,6 +1,27 @@
 # Changelog
 
 
+## v0.22.0 - 2026-12-02
+
+### Features
+
+- session: ccfzf --session для codex и --codex-new
+- state: Codex-участники шины в --state и дампе
+- agent: Окно codex называется именем в шине
+- bus: Журнал codex-сессий с флагами запуска
+
+### Bug Fixes
+
+- codex: Codex-ребёнок свой для head по agentId, голова после продолжения
+- codex: Журнал вне шины, продолжение только по журналу, устойчивость --state
+- state: Голова codex-ребёнка без записи журнала - по agentId записи ребёнка
+
+### Documentation
+
+- План codex в связке claude-wt с поправкой coord по ревью C1
+- План codex в связке claude-wt с поправками coord
+- Спека и план codex в связке claude-wt
+
 ## v0.21.3 - 2026-12-02
 
 ### Bug Fixes
