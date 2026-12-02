@@ -255,6 +255,9 @@ export function waiterAlive(bus, member) {
   return sameProcess(readJson(waiterFile(bus, member.id)), bus.procOf);
 }
 
+// Срок ответа в минутах: положительное конечное число, и в миллисекундах тоже конечное (так он хранится).
+export const positiveMinutes = (n) => Number.isFinite(n) && n > 0 && Number.isFinite(n * 60000);
+
 // Всё, что можно проверить до записи. Ошибка здесь значит, что на диске ничего не изменилось.
 function checkInput(bus, {
   from, to, body, replyTo, replyWithin,
@@ -265,8 +268,7 @@ function checkInput(bus, {
   if (Buffer.byteLength(body, 'utf8') > LIMITS.body) throw new Error(`body is over ${LIMITS.body} bytes`);
   if (replyTo != null) checkId(replyTo);
   if (replyWithin == null) return;
-  // Срок хранится в миллисекундах и тоже должен остаться конечным.
-  if (!Number.isFinite(replyWithin) || replyWithin <= 0 || !Number.isFinite(replyWithin * 60000)) {
+  if (!positiveMinutes(replyWithin)) {
     throw new Error('bad reply-within: a positive number of minutes is required');
   }
   if (bus.adapters?.[from.tool]?.deadlines !== true) throw new Error(`${from.tool} cannot track reply deadlines`);

@@ -12,7 +12,9 @@ import { realSleep } from '../bus/adapters/common.mjs';
 import {
   asSelf, caller, joinSelf, leaveSelf, standing, whoAmI,
 } from '../bus/identity.mjs';
-import { send as sendLetter, sendCode, deliver as deliverTo } from '../bus/core.mjs';
+import {
+  send as sendLetter, sendCode, deliver as deliverTo, positiveMinutes,
+} from '../bus/core.mjs';
 import {
   LIMITS, ack as ackLetters, letterIds, peek, take,
 } from '../bus/mailbox.mjs';
@@ -22,25 +24,13 @@ import {
 import { PROC_UNKNOWN, processState } from '../bus/proc.mjs';
 import { checkId, listDir } from '../bus/store.mjs';
 import { renderLetter } from '../bus/render.mjs';
+import { ALLOWED, MSG_FLAGS } from '../msg-flags.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const POLL_MS = 1000;
 // Вход хука целиком: в Stop есть последний ответ модели, он бывает больше письма.
 const HOOK_INPUT_MAX = 64 * 1024 * 1024;
 const REVIEW_DOC = 'docs/agent-review.md';
-
-// Флаги каждой команды msg; остальные флаги группы msg - отказ, как незнакомый флаг.
-const ALLOWED = {
-  join: ['name'],
-  leave: [],
-  members: [],
-  send: ['to', 'stdin', 'file', 'reply-to', 'reply-within'],
-  read: ['ack', 'wait', 'timeout'],
-  ack: [],
-  deliver: [],
-  hook: [],
-};
-const MSG_FLAGS = ['to', 'name', 'file', 'reply-to', 'reply-within', 'timeout', 'stdin', 'wait', 'ack'];
 
 const refused = (error, extra = {}) => ({ code: EXIT.REFUSED, error, ...extra });
 
@@ -49,9 +39,9 @@ function badFlag(action, opts) {
   return extra ? refused(`unknown option for msg ${action}: --${extra}`) : null;
 }
 
-// Общее начало команд: флаги, шина, вызывающий (если нужен).
-function setup(action, opts, env, ctx = {}, { caller = true } = {}) {
-  const bad = badFlag(action, opts);
+// Общее начало команд: флаги (flags: false - их уже проверили), шина, вызывающий (если нужен).
+function setup(action, opts, env, ctx = {}, { caller = true, flags = true } = {}) {
+  const bad = flags ? badFlag(action, opts) : null;
   if (bad) return { result: bad };
   const bus = ctx.bus ?? openBus(env);
   if (!caller) return { bus };
@@ -138,7 +128,7 @@ function sendInput(pos, opts, ctx) {
   if (opts['reply-within'] !== undefined) {
     replyWithin = Number(opts['reply-within']);
     // Срок хранится в миллисекундах и тоже должен остаться конечным (как в core).
-    if (opts['reply-within'].trim() === '' || !Number.isFinite(replyWithin) || replyWithin <= 0 || !Number.isFinite(replyWithin * 60000)) {
+    if (opts['reply-within'].trim() === '' || !positiveMinutes(replyWithin)) {
       return { error: '--reply-within must be a positive number of minutes' };
     }
   }
@@ -220,7 +210,7 @@ export async function send(rest, opts, env, ctx = {}) {
   // Ввод - до всего остального: плохой флаг никого не регистрирует.
   const input = sendInput(rest, opts, ctx);
   if (input.error) return refused(input.error);
-  const { result, bus, who } = setup('send', opts, env, ctx);
+  const { result, bus, who } = setup('send', opts, env, ctx, { flags: false });
   if (result) return result;
   // Первое письмо Claude вступает. Шина стоит - вступления нет, а send ответит отказом каждому адресу.
   const joined = await joinSelf(bus, who);

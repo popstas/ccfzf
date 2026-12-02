@@ -3,6 +3,7 @@
 // Точка входа: разбор argv, диспетчер команд, код выхода. Сами команды — cli/lib/commands/.
 import { EXIT, emit } from './lib/out.mjs';
 import { runLegacy, emitLegacy } from './lib/legacy.mjs';
+import { MSG_GROUP_FLAGS } from './lib/msg-flags.mjs';
 
 const USAGE = `usage: claude-wt <group> <action> [args] [--json] [--url URL] [--machine HOST]
 
@@ -118,9 +119,7 @@ const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--ki
 // Флаги только своей группы (первое позиционное слово): у остальных команд они по-прежнему незнакомые.
 // list — флаг повторяется и даёт массив.
 const GROUP_FLAGS = {
-  msg: {
-    value: ['--name', '--file', '--reply-to', '--reply-within', '--timeout'], list: ['--to'], bool: ['--stdin', '--wait', '--ack'],
-  },
+  msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume'], list: [], bool: [] },
 };
 const NO_GROUP = { value: [], list: [], bool: [] };
