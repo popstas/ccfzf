@@ -405,3 +405,26 @@ def test_a_rollout_in_another_day_folder_is_still_found(w):
     w.member(X)
     w.rollout(X, [complete_ev("далеко")], day_ms=NOW_MS - 40 * 86400 * 1000)
     assert w.state()[X]["agent"]["summary"] == "далеко"
+
+
+@with_world
+def test_a_child_without_journal_record_gets_its_head_by_agent_id(w):
+    # Открыт до журнала (или запись в журнал не удалась): голова - по записи ребёнка с agentId == id
+    # (или id из его цепочки /clear).
+    w.member(X, alive=False, movedTo=N)
+    w.member(N, name="state-probe-codex")
+    w.member(Z, name="plain-codex")
+    os.makedirs(w.children, exist_ok=True)
+    with open(os.path.join(w.children, SPAWN + ".json"), "w", encoding="utf-8") as fh:
+        json.dump({"sessionId": SPAWN, "name": "t-codex", "head": "boss", "headId": HEAD_ID,
+                   "agent": "codex", "agentId": X}, fh)
+    # Чужие записи: не codex, другой agentId, битая.
+    other = "88888888-8888-4888-8888-888888888888"
+    with open(os.path.join(w.children, other + ".json"), "w", encoding="utf-8") as fh:
+        json.dump({"sessionId": other, "head": "x", "headId": HEAD_ID, "agentId": Z}, fh)
+    with open(os.path.join(w.children, "99999999-9999-4999-8999-999999999999.json"), "w") as fh:
+        fh.write("{")
+    got = w.state()
+    assert got[N]["head"] == "boss" and got[N]["headId"] == HEAD_ID, got[N]
+    assert "headId" not in got[Z], got[Z]
+    assert w.dump()[N]["headId"] == HEAD_ID

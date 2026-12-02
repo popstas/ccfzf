@@ -2174,6 +2174,44 @@ def codex_facts_for(path, mtime, cache, tail=None):
     return {"mtime": mtime, "codex": (tail or codex_tail_facts)(path)}
 
 
+def codex_heads_by_agent(children_dir, chains):
+    """Голова codex-ребёнка без записи журнала: запись claude-wt-new с agent:
+    codex и agentId из цепочки /clear строки. `chains` — id строки → множество
+    id её цепочки (agentId — первый id, после /clear он не переписывается).
+
+    Запасной путь для codex, вступившего до журнала или чья запись в журнал не
+    удалась: перечисляет все записи детей, поэтому зовётся, только когда такие
+    строки есть.
+    """
+    if not children_dir or not chains:
+        return {}
+    d = os.path.expanduser(children_dir)
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return {}
+    owner = {i: sid for sid, ids in chains.items() for i in ids}
+    out = {}
+    for name in names:
+        spawn = name[:-5] if name.endswith(".json") else ""
+        if not UUID_RE.match(spawn):
+            continue
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict) or rec.get("sessionId") != spawn or rec.get("agent") != "codex":
+            continue
+        sid = owner.get(rec.get("agentId")) if isinstance(rec.get("agentId"), str) else None
+        if sid is None or sid in out:
+            continue
+        got = read_children(d, {spawn}).get(spawn)
+        if got:
+            out[sid] = got
+    return out
+
+
 def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", limit=DUMP_SESSIONS,
                    bus=None, started_of=None):
     """Строки codex-участников шины по форме строк Claude.
@@ -2202,6 +2240,24 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
         if isinstance(sp, str) and UUID_RE.match(sp):
             spawns[sid] = sp
     heads = read_children(children_dir, set(spawns.values())) if spawns else {}
+    # Без записи журнала (вступил до него, запись не удалась) spawnId неизвестен:
+    # голова — по agentId записи ребёнка, с любым id цепочки /clear.
+    prev = {}
+    for m in members.values():
+        if isinstance(m.get("movedTo"), str):
+            prev.setdefault(m["movedTo"], set()).add(m["id"])
+    chains = {}
+    for sid in ids:
+        if sid in journal:
+            continue
+        seen, todo = {sid}, [sid]
+        while todo:
+            for old in prev.get(todo.pop(), ()):
+                if old not in seen:
+                    seen.add(old)
+                    todo.append(old)
+        chains[sid] = seen
+    by_agent = codex_heads_by_agent(children_dir, chains)
     boot = boot_id()
     rows = []
     for sid in ids:
@@ -2238,7 +2294,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             "projectCwd": owner if owner and owner != cwd else "",
             "projectType": project_type_of(owner, projects) if owner else "",
             "worktree": worktree_field(cwd) if cwd else {},
-            **heads.get(spawns.get(sid, ""), {}),
+            **(heads.get(spawns[sid], {}) if sid in spawns else by_agent.get(sid, {})),
             "mtime": mtime, "age": ago(mtime, now) if mtime else "",
             "live": live, "kind": "interactive", "parent": "", "vendor": "codex",
             "activityAt": int(num(mtime)), "shell": False,
