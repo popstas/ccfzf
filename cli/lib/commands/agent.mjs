@@ -2,6 +2,7 @@
 // (их увидит SessionStart-хук codex), --no-daemon (окно без общего сервера), первый промпт без задачи:
 // SessionStart приходит только после первого промпта. Код выхода - код codex.
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { basename } from 'node:path';
 import { EXIT } from '../out.mjs';
@@ -34,6 +35,15 @@ export default async function agent(rest, opts, env, ctx = {}) {
     try { checkId(opts.resume); } catch { return refused('--resume needs a codex session id'); }
   }
   if (opts.name !== undefined && cleanName(opts.name) === '') return refused('--name must not be empty');
+  // Первый промпт из файла: вступление codex-ребёнку от session spawn (claude-wt-new передаёт <sid>.md). Он должен
+  // сам просить ответ READY: SessionStart приходит только после первого промпта.
+  let prompt = FIRST_PROMPT;
+  if (opts['prompt-file'] !== undefined) {
+    try { prompt = readFileSync(opts['prompt-file'], 'utf8'); } catch (e) {
+      return refused(`--prompt-file: cannot read ${opts['prompt-file']}: ${typeof e?.code === 'string' ? e.code : 'error'}`);
+    }
+    if (prompt.trim() === '') return refused(`--prompt-file: ${opts['prompt-file']} is empty`);
+  }
   const name = opts.name ?? (opts.resume === undefined ? null : resumedName(env, opts.resume))
     ?? `${basename(ctx.cwd ?? process.cwd()) || 'codex'}-codex`;
   // Имя и метка ставятся всегда: унаследованные от внешней сессии в codex не пройдут.
@@ -45,7 +55,7 @@ export default async function agent(rest, opts, env, ctx = {}) {
     ...cleanEnv(env), [AGENT_ENV]: 'codex', [NAME_ENV]: name, ...(spawnId !== null && { [SPAWN_ENV]: spawnId }),
   };
   const bin = codexBinary(null, env);
-  const args = [...(opts.resume === undefined ? [] : ['resume', opts.resume]), '--no-daemon', ...flags, FIRST_PROMPT];
+  const args = [...(opts.resume === undefined ? [] : ['resume', opts.resume]), '--no-daemon', ...flags, prompt];
   // Окно, которое хук не признает окном (флаги сделали из него подкоманду), в шину не вступило бы молча.
   if (codex.matchProcess({ comm: 'codex', argv: ['codex', ...args] }) !== 'interactive') {
     return refused(`with these codex flags the window would not join the bus: ${flags.join(' ')} (give a flag value as --flag=value)`);

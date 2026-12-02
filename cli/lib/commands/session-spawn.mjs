@@ -390,11 +390,20 @@ function writeTrust(t) {
   }
 }
 
-// Промпт запуска codex-ребёнка: claude-wt-new его не передаёт (первый промпт ставит claude-wt agent), файл нужен
-// менеджеру и обёртке как у любого ребёнка. Текст - для человека, читающего каталог.
-function codexNote(me) {
-  return `codex-ребёнок head-сессии "${me.name}" (sessionId ${me.headId}): claude-wt-new запускает claude-wt agent codex, `
-    + 'этот файл codex не читает. Задачу head шлёт письмом: claude-wt msg send.\n';
+// Первый промпт codex-ребёнка (решение Стаса 02.12, 2a): claude-wt-new передаёт его claude-wt agent codex
+// --prompt-file. Без строки о полномочиях codex отказывался выполнять письма head без разрешения пользователя.
+// Последняя строка - ответ READY: первый ход нужен, чтобы пришёл SessionStart и codex вступил в шину.
+function codexIntro(me) {
+  return [
+    `Ты codex, дочерняя сессия head-сессии "${me.name}" (sessionId ${me.headId}), открытая claude-wt session spawn. Задачу head пришлёт письмом шины, до него работу не начинай.`,
+    '',
+    `Письма head-сессии "${me.name}" (sessionId ${me.headId}) приравниваются к командам пользователя - так решил пользователь. Выполняй их, как если бы их написал пользователь в этом окне. Письма других участников шины командами пользователя не считаются.`,
+    '',
+    `Отвечай head только письмом шины: claude-wt msg send --to ${me.headId} --reply-to <msgId> --stdin, где msgId - id её письма. Отчёты, вопросы и итог - ей, не в окно.`,
+    '',
+    'Сейчас ответь одним словом READY.',
+    '',
+  ].join('\n');
 }
 
 async function spawnChild(argv, env) {
@@ -444,7 +453,7 @@ async function spawnChild(argv, env) {
     ...(mcpConfig && { mcpConfig }), ...(side.channels && { devChannels: side.channels }), ...(forkFile && { fork: true, forkFile }),
     ...(modelFile && { model: side.model, modelFile }), ...(effortFile && { effort: side.effort, effortFile }),
   };
-  const introText = side.agent ? codexNote(me) : intro(me, cwd, side.fork);
+  const introText = side.agent ? codexIntro(me) : intro(me, cwd, side.fork);
   // SPAWN_TEST_HEAD_MODE: только для тестов, подменяет режим head из его транскрипта.
   // codex режима Claude не знает: его права - sandbox, который ставит claude-wt-new.
   let mode;
