@@ -83,6 +83,7 @@
   - `codex_sessions(now) -> list[dict]` — строки по форме Claude: `id`, `title`, `cwd`, `projectCwd`, `projectType`, `live`, `kind: "interactive"`, `vendor: "codex"`, `agent`, `mtime`, `activityAt`, `head`, `headId`;
   - `codex_tail_facts(path) -> dict` с кэшем по mtime;
   - в дампе у строк codex дополнительно `vendor` и `agent: {state, summary, turnAt, contextPct}`.
+  - (coord 02.12, по `validateState` пикера) у живой строки codex `pid` — настоящий pid процесса codex, числом; у закрытой `live: false` без pid. Если у строки есть `agent`, у него всегда числовой `agent.updated` (секунды, mtime rollout). Иначе уже стоящие пикеры выбросят весь опрос.
 
 - [ ] **Step 1: тесты**
   - `live member, task_started последним` → `live: True`, `agent.state` — то же значение, что `from_tail` ставит идущему ходу; `vendor == "codex"`, `title == имя участника`.
@@ -119,6 +120,7 @@
   - `flags: []` → запуск без `--`.
   - `--codex-new <dir>` → `claude-wt agent codex` в `<dir>`; несуществующий каталог → код 1.
   - `--session <claude id>` → прежний путь, argv тот же.
+  - (coord 02.12) `--session` у живого codex → код 1 «уже запущен», `claude-wt` не вызван; процесс, который выходит в течение ~3 с, → продолжение.
 - [ ] **Step 2–4: прогнать, реализовать, весь набор ccfzf.** Доки: `--session` для codex, `--codex-new`, `vendor` в `--state` и дампе, журнал.
 - [ ] **Step 5: коммит, пуш, PR.**
 
@@ -147,7 +149,7 @@
 
 **Interfaces:**
 - Consumes: `ccfzf --codex-new <dir> --kiosk` (Task 4).
-- Produces: команда менеджера для пикера (MQTT `<base>/windows/claude-codex-new` и http `/claude-wt/codex-new`, тело `{cwd, placement?}`). Отклониться от этой формы можно только по решению coord и с правкой Task 7.
+- Produces: команда менеджера для пикера (MQTT `<base>/windows/claude-codex-new` и http `/claude-wt/codex-new`, тело `{cwd, cursor?, noAutoplace?}` — ключи размещения верхнего уровня, как в `claude-session-open`; coord 02.12). Отклониться от этой формы можно только по решению coord и с правкой Task 7.
 
 - [ ] **Step 1: тесты.** `codex-new открывает окно с launch-шаблоном, где ccfzf --codex-new <cwd> --kiosk`. Каталог берётся из тела, проходит экранирование как `{id}`. Тело `claude-session-open` и его поведение прежние.
 - [ ] **Step 2–4: прогнать, реализовать, `vitest run`.**
@@ -168,6 +170,8 @@
   - `codex-строка получает метку вендора`, у Claude метки нет.
   - `resume для codex` → `ccfzf --session <id> --kiosk` (флаги подставляет ccfzf), для Claude прежний `claude --resume <id>`.
   - `codex с pid` → в стратегиях нет reptyr и takeover.
+  - (coord 02.12) auto_compact явно пропускает `vendor == "codex"`.
+  - (coord 02.12) живой codex без окна: Enter ничего не запускает (ни `--session`, ни перехват), только подсказка; «Продолжить» только у закрытого codex.
   - меню: у проекта и у сессии Claude с ssh-источника есть «Открыть в codex» → `codex-new` с `cwd` строки; у локальных строк nb и мака пункта нет; у codex вместо него «Продолжить».
 - [ ] **Step 2–4: прогнать, реализовать, `node --test`.**
 - [ ] **Step 5: коммит, пуш, PR.**
@@ -178,4 +182,5 @@
 
 - [ ] ccfzf: мерж, релиз по правилам репо, pull на pc-virt. Затем windows11-manager на nb, затем пикер на nb и мак параллельно (скилл claude-wt).
 - [ ] Пункты 1–7 раздела «Проверка» спеки, по каждому что видно. Окно codex в зоне ребёнка, заголовок равен имени, ребёнок под head в `claude-wt tree`.
+- [ ] (coord 02.12) Между выкаткой ccfzf и пикера старые пикеры видят codex-строки как Claude (Enter → `claude --resume <codexId>`, перехват). Окно выкатки держать коротким: пикер сразу за ccfzf и менеджером.
 - [ ] Хвост из `docs/TODO.md` ccfzf «окно codex не в реестре менеджера» закрыть.
