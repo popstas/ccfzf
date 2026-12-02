@@ -5,7 +5,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { isFullBoot, processState, sameProcess } from './proc.mjs';
 import {
-  checkId, writeJson, syncDir, journal, withLock, memberFile, mailDir, waiterFile, listDir,
+  checkId, writeJson, syncDir, journal, withLock, memberFile, mailDir, waiterFile, listRecords,
 } from './store.mjs';
 import { moveBox, put } from './mailbox.mjs';
 import { moveExpect, removeOwned } from './expect.mjs';
@@ -67,6 +67,24 @@ export function getMember(bus, id) {
   return readMember(bus, id);
 }
 
+const byId = (a, b) => (a.id < b.id ? -1 : 1);
+
+// Один проход по members/ (strict: каталог не перечислить, кроме ENOENT, - исключение): прочитанные записи по id
+// и ошибки нечитаемых (readMember) в порядке каталога. Запись, пропавшая между списком и чтением, - не ошибка.
+// stopOnBroken - первая нечитаемая запись бросает сразу, дальше каталог не читается.
+function scanMembers(bus, { stopOnBroken = false } = {}) {
+  const members = [];
+  const broken = [];
+  const read = stopOnBroken
+    ? (id) => ({ m: readMember(bus, id) })
+    : (id) => { try { return { m: readMember(bus, id) }; } catch (e) { return { e }; } };
+  for (const r of listRecords(bus, join(bus.dir, 'members'), read, { strict: true })) {
+    if (r.e) broken.push(r.e);
+    else if (r.m) members.push(r.m);
+  }
+  return { members: members.sort(byId), broken };
+}
+
 // Все участники, и заодно общая проверка шины. Хоть одна запись нечитаема (битая - тоже) или каталог members/
 // не перечислить (кроме ENOENT: каталога нет - участников нет) - исключение, и шина стоит.
 // Исключений нет ни по причине, ни для полного id, ни для посторонних записей: нечитаемая запись
@@ -74,13 +92,7 @@ export function getMember(bus, id) {
 // Записью считается любой файл `<id>.json` с годным id, даже чужой. Остальные имена (.tmp тоже) - не записи.
 // Перед изменением вызывать под той же `members`, что и само изменение: между ними её не отпускают.
 export function listMembers(bus) {
-  const members = [];
-  for (const name of listDir(bus, join(bus.dir, 'members'), { strict: true })) {
-    if (!name.endsWith('.json')) continue;
-    const m = readMember(bus, name.slice(0, -5));
-    if (m) members.push(m);
-  }
-  return members.sort((a, b) => (a.id < b.id ? -1 : 1));
+  return scanMembers(bus, { stopOnBroken: true }).members;
 }
 
 // Та же проверка для тех, кому нужен ответ, а не исключение.
@@ -92,19 +104,8 @@ export function busStopped(bus) {
 // Без блокировки и ничего не меняет. Нечитаема ли запись, решает только readMember. Запись, пропавшая между
 // списком и чтением, - не ошибка. Каталог не перечислить (кроме ENOENT) - исключение.
 export function memberRecords(bus) {
-  const members = [];
-  const broken = [];
-  for (const name of listDir(bus, join(bus.dir, 'members'), { strict: true })) {
-    if (!name.endsWith('.json')) continue;
-    try {
-      const m = readMember(bus, name.slice(0, -5));
-      if (m) members.push(m);
-    } catch (e) {
-      broken.push({ id: e.id, reason: e.reason });
-    }
-  }
-  const byId = (a, b) => (a.id < b.id ? -1 : 1);
-  return { members: members.sort(byId), unreadable: broken.sort(byId) };
+  const { members, broken } = scanMembers(bus);
+  return { members, unreadable: broken.map((e) => ({ id: e.id, reason: e.reason })).sort(byId) };
 }
 
 // Жив ли сам процесс участника. Цепочку movedTo смотрит prune, не эта функция.
@@ -140,7 +141,7 @@ export function servedBy(bus, tool, proc) {
 
 // Конец цепочки movedTo: участник без movedTo. Цикл и пропавшее звено - null, нечитаемое - исключение.
 // read - откуда брать звенья: по умолчанию с диска, у resolveMember - из уже прочитанного списка.
-function chainEnd(bus, m, read = (id) => readMember(bus, id)) {
+export function chainEnd(bus, m, read = (id) => readMember(bus, id)) {
   const seen = new Set();
   let cur = m;
   while (cur) {

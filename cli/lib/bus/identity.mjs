@@ -5,7 +5,7 @@
 import { PROC_UNKNOWN, processState } from './proc.mjs';
 import { checkId, withLock } from './store.mjs';
 import {
-  joinBus, listMembers, MEMBERS_UNREADABLE, removeMember, sameServed,
+  chainEnd, joinBus, listMembers, MEMBERS_UNREADABLE, removeMember, sameServed,
 } from './members.mjs';
 import { errorMessage } from './render.mjs';
 
@@ -89,7 +89,11 @@ export function standing(bus, who) {
   if (other) throw new Refusal(servesOther(who, other.id));
   const rec = all.find((m) => m.id === who.id);
   if (!rec) throw new Refusal(notMember(who));
-  if (rec.movedTo != null) throw new Refusal(`session ${who.id} has moved to ${chainEnd(all, rec) ?? 'a session that is gone'}`);
+  if (rec.movedTo != null) {
+    // Нынешний id по цепочке movedTo из уже прочитанного списка; цикл или пропавшее звено - null (как в joinBus).
+    const byId = new Map(all.map((m) => [m.id, m]));
+    throw new Refusal(`session ${who.id} has moved to ${chainEnd(bus, rec, (id) => byId.get(id))?.id ?? 'a session that is gone'}`);
+  }
   if (!sameServed(rec, who.tool, who.proc)) {
     // Процесс снят или закрыт: вступить снова можно. Живой или непрочитанный другой процесс адрес не отдаёт.
     if (rec.pid == null || processState(rec, bus.procOf) === 'gone') throw new Refusal(notMember(who));
@@ -99,18 +103,6 @@ export function standing(bus, who) {
   if (state === 'unknown') throw new Refusal(PROCESS_UNREADABLE);
   if (state === 'gone') throw new Refusal(UNKNOWN_SESSION);
   return rec;
-}
-
-// Нынешний id по цепочке movedTo из уже прочитанного списка; цикл или пропавшее звено - null (как в joinBus).
-function chainEnd(all, rec) {
-  const byId = new Map(all.map((m) => [m.id, m]));
-  const seen = new Set();
-  for (let cur = rec; cur; cur = byId.get(cur.movedTo)) {
-    if (cur.movedTo == null) return cur.id;
-    if (seen.has(cur.id)) return null;
-    seen.add(cur.id);
-  }
-  return null;
 }
 
 // fn(member) под той же members, что и проверка. {value} или {error}. Ошибка действия - текст (errorMessage): отказ

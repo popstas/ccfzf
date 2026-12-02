@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { rmSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  checkId, writeJson, journal, readChecked, listDir, HELD, isObject,
+  checkId, writeJson, journal, readChecked, listDir, listRecords, HELD, isObject,
 } from './store.mjs';
 import { errorMessage } from './render.mjs';
 
@@ -31,16 +31,9 @@ const readRecord = (bus, to, msgId) => readChecked(bus, fileOf(bus, to, msgId), 
 
 // Целые записи одного получателя. Нечитаемая или битая запись уже в журнале и пропускается:
 // она не должна мешать остальным. strict - нельзя перечислить каталог: исключение, а не «пусто».
-function listRecords(bus, to, { strict }) {
-  const out = [];
-  for (const name of listDir(bus, dirOf(bus, to), { strict })) {
-    if (!name.endsWith('.json')) continue;
-    let msgId;
-    try { msgId = checkId(name.slice(0, -5)); } catch { continue; }
-    const r = readRecord(bus, to, msgId);
-    if (r.ok) out.push(r.value);
-  }
-  return out;
+function recordsOf(bus, to, { strict }) {
+  return listRecords(bus, dirOf(bus, to), (msgId) => readRecord(bus, to, msgId), { strict })
+    .filter((r) => r.ok).map((r) => r.value);
 }
 
 // Перед каждым вызовом адаптера, в том числе повторным. Запись пишем заново, из прежней ничего не берём:
@@ -64,7 +57,7 @@ export function markHanded(bus, to, msgId) {
 // Удаляет записи чужих получателей, которые выбрал `match`, и опустевший каталог. Сбой на одной записи
 // или каталоге только в журнале: сломанный каталог одного участника не должен мешать остальным.
 function sweep(bus, to, match) {
-  for (const rec of listRecords(bus, to, { strict: false })) {
+  for (const rec of recordsOf(bus, to, { strict: false })) {
     if (!match(rec)) continue;
     try {
       rmSync(fileOf(bus, to, rec.msgId), { force: true });
@@ -111,7 +104,7 @@ export function windowStart({
 // Письма, о которых нельзя сказать, в какой тред они попали. Без handedAt - тоже в окне:
 // после ошибки или сбоя неясно, принял ли tool письмо. Каталог не перечислить - исключение.
 export function uncertain(bus, oldId, since) {
-  return listRecords(bus, oldId, { strict: true })
+  return recordsOf(bus, oldId, { strict: true })
     .filter((rec) => rec.handedAt === undefined || rec.handedAt >= since);
 }
 

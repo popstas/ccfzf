@@ -175,6 +175,19 @@ export function listDir(bus, dir, { strict }) {
   }
 }
 
+// Записи каталога: read(id) для каждого файла `<id>.json` с годным id, в порядке каталога (остальные имена -
+// .tmp, .bad, чужие - не записи). Что делать с нечитаемой записью, решает read. strict - как у listDir.
+export function listRecords(bus, dir, read, { strict }) {
+  const out = [];
+  for (const name of listDir(bus, dir, { strict })) {
+    if (!name.endsWith('.json')) continue;
+    let id;
+    try { id = checkId(name.slice(0, -5)); } catch { continue; }
+    out.push(read(id));
+  }
+  return out;
+}
+
 // Есть ли путь. Только ENOENT и ENOTDIR значат «нет»: прав на каталог выше может не быть,
 // и тогда ответ неизвестен, а не «нет».
 export function present(path) {

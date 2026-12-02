@@ -4,7 +4,7 @@
 import { rmSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  checkId, writeJson, withLock, readChecked, listDir, HELD, isObject,
+  checkId, writeJson, withLock, readChecked, listRecords, HELD, isObject,
 } from './store.mjs';
 
 const dirOf = (bus) => join(bus.dir, 'expect');
@@ -26,14 +26,7 @@ function readExpect(bus, msgId, lock) {
 // Все файлы `<id>.json` каталога с результатом чтения каждого (остальное: .tmp, .bad, чужое - не запись).
 // Нельзя перечислить каталог: меняющий состояние (HELD) получает исключение, читатель - пусто и строку в журнале.
 function scan(bus, lock) {
-  const out = [];
-  for (const name of listDir(bus, dirOf(bus), { strict: lock === HELD })) {
-    if (!name.endsWith('.json')) continue;
-    let msgId;
-    try { msgId = checkId(name.slice(0, -5)); } catch { continue; }
-    out.push({ msgId, r: readExpect(bus, msgId, lock) });
-  }
-  return out;
+  return listRecords(bus, dirOf(bus), (msgId) => ({ msgId, r: readExpect(bus, msgId, lock) }), { strict: lock === HELD });
 }
 
 const listExpects = (bus, lock) => scan(bus, lock).filter(({ r }) => r.ok).map(({ r }) => r.value);
