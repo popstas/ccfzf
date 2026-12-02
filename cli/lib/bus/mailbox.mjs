@@ -172,19 +172,13 @@ export async function put(bus, letter) {
 
 // Без блокировки: письмо может исчезнуть во время чтения, тогда его просто нет в ответе.
 // Группа копий - одно письмо и в ответе, и в limit, и в remaining.
-// strict: true - ящик не перечислить - исключение, а не пустой ответ (для того, кто покажет ответ человеку).
+// strict: true - ящик не перечислить - исключение, а не пустой ответ (для того, кто покажет ответ человеку
+// или будет по нему действовать, как приёмник).
 export function peek(bus, id, limit = LIMITS.batch, { strict = false } = {}) {
   checkId(id);
   const groups = readGroups(bus, id, `box-${id}`, strict);
   const letters = groups.slice(0, clampLimit(limit)).map((g) => g.letter);
   return { letters, remaining: groups.length - letters.length };
-}
-
-// То же для того, кто по ответу будет действовать (приёмник): ящик не перечислить - исключение,
-// а не пустой ответ. Без блокировки ящика.
-export function peekStrict(bus, id, limit = LIMITS.batch) {
-  checkId(id);
-  return readGroups(bus, id, `box-${id}`, true).slice(0, clampLimit(limit)).map((g) => g.letter);
 }
 
 // id писем ящика по одним именам файлов, без чтения, по порядку ящика и без повторов (у копий id общий).
@@ -287,18 +281,19 @@ export function findLetter(bus, { id, to }, expected, { damaged = false } = {}) 
 // поэтому она здесь, а не у вызывающих.
 const journalAck = (bus, box, msgId) => journal(bus, { ev: 'ack', msgId, to: box });
 
-// Удаляет копии группы по одной. removed - сколько удалили, error - на чём остановились.
-function takeGroup(bus, id, { copies }) {
+// Удаляет файлы письма msgId из ящика box по одному, по порядку. Пропавший (ENOENT) пропускается, на другой ошибке
+// останавливается. removed - сколько удалили, error - на чём остановились.
+function unlinkAll(bus, box, msgId, files) {
   let removed = 0;
-  for (const e of copies) {
+  for (const file of files) {
     try {
-      unlinkSync(e.file);
+      unlinkSync(file);
     } catch (err) {
       if (err.code === 'ENOENT') continue;
       return { removed, error: err };
     }
     removed += 1;
-    journalAck(bus, id, e.id);
+    journalAck(bus, box, msgId);
   }
   return { removed, error: null };
 }
@@ -318,7 +313,8 @@ export async function take(bus, id, limit = LIMITS.batch) {
     let remaining = groups.length;
     for (const group of groups) {
       if (letters.length === max) break;
-      const { removed, error } = takeGroup(bus, id, group);
+      // У копий группы id общий: это id письма.
+      const { removed, error } = unlinkAll(bus, id, group.letter.id, group.copies.map((e) => e.file));
       if (removed > 0) letters.push(group.letter);
       if (error) {
         // Дальше не идём: порядок не должен нарушиться, уже удалённые вернём вызывающему.
@@ -355,17 +351,8 @@ export async function ack(bus, id, msgIds) {
     for (const [msgId, names] of files) if (names.length > 1) checkCopies(bus, id, msgId);
     const deleted = [];
     for (const [msgId, names] of files) {
-      let removed = 0;
-      for (const file of names) {
-        try {
-          unlinkSync(file);
-        } catch (e) {
-          if (e.code === 'ENOENT') continue;
-          throw e;
-        }
-        removed += 1;
-        journalAck(bus, id, msgId);
-      }
+      const { removed, error } = unlinkAll(bus, id, msgId, names);
+      if (error) throw error;
       if (removed > 0) deleted.push(msgId);
     }
     return deleted;

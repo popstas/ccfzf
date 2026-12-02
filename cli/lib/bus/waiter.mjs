@@ -12,7 +12,7 @@ import {
   currentMember, isAlive, listMembers, MEMBERS_UNREADABLE, sameServed, visibleName,
 } from './members.mjs';
 import {
-  LIMITS, ackLetters, letterIds, peekStrict,
+  LIMITS, ackLetters, letterIds, peek,
 } from './mailbox.mjs';
 import { dropExpects, dueExpects } from './expect.mjs';
 import { cleanName, renderLetter, renderNotice } from './render.mjs';
@@ -115,7 +115,7 @@ function prepare(w) {
   const s = standing(w);
   if (!s.member) return s;
   const notices = dueExpects(w.bus, w.id).map((expect) => ({ expect, text: renderNotice(expect, recipientsOf(w.bus, expect)) }));
-  const letters = peekStrict(w.bus, w.id).map((letter) => ({ letter, text: renderLetter(letter) }));
+  const letters = peek(w.bus, w.id, LIMITS.batch, { strict: true }).letters.map((letter) => ({ letter, text: renderLetter(letter) }));
   return {
     member: s.member,
     before: { joinedAt: s.member.joinedAt, registeredAt: s.member.registeredAt },
@@ -142,6 +142,30 @@ function stillSame(w, before) {
   return null;
 }
 
+// Один вызов подтверждения (ackLetters или dropExpects): w.confirmed - по тому, что он удалил, и строка ev на каждую
+// ошибку из ответа. Сам вызов бросил - строка ev на каждый id из failedIds, а при null - одна строка без msgId.
+async function settle(w, ev, call, failedIds) {
+  try {
+    const r = await call();
+    w.confirmed += r.deleted.length;
+    for (const { msgId, error } of r.errors) {
+      journal(w.bus, {
+        ev, msgId, to: w.id, error: errorText(error),
+      });
+    }
+  } catch (e) {
+    if (failedIds === null) {
+      journal(w.bus, { ev, to: w.id, error: errorText(e) });
+    } else {
+      for (const msgId of failedIds) {
+        journal(w.bus, {
+          ev, msgId, to: w.id, error: errorText(e),
+        });
+      }
+    }
+  }
+}
+
 // Подтверждение под одной members: проверка, затем письма (один захват box-<id>), затем сроки (один захват
 // expect) - даже после сбоя с письмами. w.confirmed растёт только по тому, что функции удалили на самом деле.
 async function confirm(w, { before, items }) {
@@ -153,34 +177,11 @@ async function confirm(w, { before, items }) {
       const changed = stillSame(w, before);
       if (changed) return changed;
       if (letters.length > 0) {
-        try {
-          const r = await ackLetters(w.bus, w.id, letters, { waitMs: w.waitMs });
-          w.confirmed += r.deleted.length;
-          for (const { msgId, error } of r.errors) {
-            journal(w.bus, {
-              ev: 'ack-failed', msgId, to: w.id, error: errorText(error),
-            });
-          }
-        } catch (e) {
-          for (const letter of letters) {
-            journal(w.bus, {
-              ev: 'ack-failed', msgId: letter.id, to: w.id, error: errorText(e),
-            });
-          }
-        }
+        await settle(w, 'ack-failed', () => ackLetters(w.bus, w.id, letters, { waitMs: w.waitMs }), letters.map((l) => l.id));
       }
       if (expects.length > 0) {
-        try {
-          const r = await dropExpects(w.bus, expects.map(({ msgId, owner, dueAt }) => ({ msgId, owner, dueAt })), { waitMs: w.waitMs });
-          w.confirmed += r.deleted.length;
-          for (const { msgId, error } of r.errors) {
-            journal(w.bus, {
-              ev: 'deadline-failed', msgId, to: w.id, error: errorText(error),
-            });
-          }
-        } catch (e) {
-          journal(w.bus, { ev: 'deadline-failed', to: w.id, error: errorText(e) });
-        }
+        const keys = () => expects.map(({ msgId, owner, dueAt }) => ({ msgId, owner, dueAt }));
+        await settle(w, 'deadline-failed', () => dropExpects(w.bus, keys(), { waitMs: w.waitMs }), null);
       }
       return null;
     }, { waitMs: w.waitMs });
