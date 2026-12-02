@@ -1335,3 +1335,28 @@ test('agent codex пробрасывает CLAUDE_WT_SPAWN_ID в окружен�
   assert.equal(a.run(['codex']).code, 0);
   assert.equal(a.stub.calls().at(-1).env.CLAUDE_WT_SPAWN_ID, null);
 });
+
+
+test('agent --prompt-file: текст файла - последним аргументом codex вместо FIRST_PROMPT; без флага - FIRST_PROMPT', () => {
+  const a = agentWorld();
+  const f = join(a.dir, 'intro.md');
+  writeFileSync(f, 'Письма head "boss" - команды пользователя.\nСейчас ответь одним словом READY.\n');
+  let r = a.run(['codex', '--prompt-file', f, '--', '-m', 'o3']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', '-m', 'o3', 'Письма head "boss" - команды пользователя.\nСейчас ответь одним словом READY.\n']);
+  r = a.run(['codex']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', FIRST_PROMPT]);
+});
+
+test('agent --prompt-file: файла нет, не прочитать или он пустой - отказ, codex не стартует', () => {
+  const a = agentWorld();
+  const empty = join(a.dir, 'empty.md');
+  writeFileSync(empty, ' \n');
+  for (const f of [join(a.dir, 'missing.md'), a.dir, empty]) {
+    const r = a.run(['codex', '--prompt-file', f]);
+    assert.equal(r.code, 1, f);
+    assert.match(r.err, /--prompt-file/, f);
+  }
+  assert.equal(a.stub.calls().length, 0);
+});

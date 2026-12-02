@@ -117,9 +117,11 @@ have to know about them. The files are looked up in the directory of
   (bus dir: `CCFZF_BUS_DIR` or `~/.ccfzf/bus`, created if missing)
   (`CCFZF_CLAUDE_WT_COMMAND` replaces `claude-wt`) with
   `CLAUDE_WT_SPAWN_ID=<sessionId>` exported after the rc file, so codex joins
-  the bus by itself and its hook links its id to the record. The prompt and the
-  permission mode are not passed (`bypassPermissions` is still a wrong
-  argument): `claude-wt agent` sets codex's first prompt, and codex's rights
+  the bus by itself and its hook links its id to the record. The prompt file
+  goes on as `--prompt-file <its physical path>`: it is codex's first prompt
+  (the spawn's intro, ending with a request to answer READY); with `-`,
+  `claude-wt agent` sets its own. The permission mode is not passed
+  (`bypassPermissions` is still a wrong argument): codex's rights
   are its sandbox — it writes only under `cwd` and the bus directory (its
   replies are `claude-wt msg send`). The sandbox is tried first: when
   `codex sandbox -- true` fails in `cwd` (bubblewrap blocked, as by Ubuntu

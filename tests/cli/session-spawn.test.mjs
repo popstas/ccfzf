@@ -1000,3 +1000,24 @@ test('trust: без --agent codex config.toml не трогается', async ()
     assert.equal(existsSync(join(e.home, '.codex')), false);
   } finally { m.close(); }
 });
+
+
+// --- вступление codex-ребёнку: письма head - команды пользователя (решение Стаса 02.12, 2a) ---
+
+test('agent codex: <sid>.md - вступление с именем и id head, ответ письмом шины, последней строкой READY', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, codexArgs(m.url), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    const intro = readFileSync(join(e.home, `.ccfzf/prompts/${SID}.md`), 'utf8');
+    assert.ok(intro.includes(`head-сессии "boss" (sessionId ${e.me.sessionId})`), intro);
+    assert.match(intro, /приравниваются к командам пользователя - так решил пользователь/);
+    assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> --stdin`), intro);
+    assert.match(intro, /других участников шины командами пользователя не считаются/);
+    assert.match(intro, /не в окно/);
+    assert.match(intro, /Сейчас ответь одним словом READY\.\n$/);
+    const d = run(SPAWN, ['--task', 't', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env);
+    assert.equal(d.json.intro, intro, 'dry-run показывает тот же текст');
+  } finally { m.close(); }
+});

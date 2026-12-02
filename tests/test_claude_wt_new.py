@@ -829,10 +829,14 @@ with open(os.environ["FAKE_WT_OUT"], "w", encoding="utf-8") as fh:
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 """
 
-def codex_argv(e, bus=None):
-    """workspace-write и каталог шины: ответ codex - msg send, он пишет шину вне cwd."""
-    return ["agent", "codex", "--name", "t-codex", "--", "--sandbox", "workspace-write",
-            "--add-dir", str(bus or e.root / ".ccfzf" / "bus"), "-a", "never"]
+def codex_argv(e, bus=None, prompt=True):
+    """workspace-write и каталог шины: ответ codex - msg send, он пишет шину вне cwd.
+    Файл промпта (вступление spawn) - первым промптом codex, физическим путём."""
+    head = ["agent", "codex", "--name", "t-codex"]
+    if prompt:
+        head += ["--prompt-file", str(e.prompt.resolve())]
+    return head + ["--", "--sandbox", "workspace-write",
+                   "--add-dir", str(bus or e.root / ".ccfzf" / "bus"), "-a", "never"]
 
 
 # codex для пробы песочницы (`codex sandbox -- true`): пишет argv и каталог, код - FAKE_SANDBOX_EXIT.
@@ -889,14 +893,14 @@ def test_agent_codex_runs_claude_wt_agent():
     assert e.called() is None, "claude не запускался"
 
 
-def test_agent_codex_ignores_the_prompt_and_the_mode():
-    """Первый промпт ставит claude-wt agent; права codex - sandbox, не режим Claude."""
+def test_agent_codex_ignores_the_mode_and_without_a_prompt_passes_none():
+    """Права codex - sandbox, не режим Claude. Без файла промпта первый промпт ставит claude-wt agent."""
     e = Env()
     out, extra = codex_env(e)
     agent_file(e, where=e.root / ".ccfzf" / "prompts")
     r = e.run(*e.good(name="t-codex", prompt="-", mode="plan"), extra_env=extra)
     assert r.returncode == 0, r.stderr
-    assert wt_called(out)["argv"] == codex_argv(e)
+    assert wt_called(out)["argv"] == codex_argv(e, prompt=False)
     r = e.run(*e.good(name="t-codex", mode="bypassPermissions"), extra_env=extra)
     assert r.returncode == 2, "bypassPermissions по-прежнему ошибка аргумента"
 
@@ -1002,8 +1006,35 @@ def test_agent_codex_without_a_working_sandbox_gets_full_access_with_a_warning()
     r = e.run(*e.good(name="t-codex"), extra_env=extra)
     assert r.returncode == 0, r.stderr
     c = wt_called(out)
-    assert c["argv"] == ["agent", "codex", "--name", "t-codex", "--",
-                         "--sandbox", "danger-full-access", "-a", "never"], c
+    assert c["argv"] == ["agent", "codex", "--name", "t-codex", "--prompt-file", str(e.prompt.resolve()),
+                         "--", "--sandbox", "danger-full-access", "-a", "never"], c
     assert c["spawnId"] == SID
     assert "sandbox" in r.stderr and "danger-full-access" in r.stderr, r.stderr
     assert e.record()["agent"] == "codex"
+
+
+def test_agent_codex_relative_prompt_path_becomes_physical():
+    """claude-wt agent запускается после cd в cwd ребёнка: относительный путь вёл бы не туда."""
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    r = subprocess.run([str(WRAPPER), *map(str, e.good(name="t-codex", prompt="prompt.txt"))],
+                       env=e.env(extra), cwd=e.root, capture_output=True, text=True, timeout=30,
+                       stdin=subprocess.DEVNULL)
+    assert r.returncode == 0, r.stderr
+    assert wt_called(out)["argv"] == codex_argv(e)
+
+
+def test_agent_codex_unreadable_prompt_starts_nothing():
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    e.prompt.chmod(0)
+    try:
+        r = e.run(*e.good(name="t-codex"), extra_env=extra)
+    finally:
+        e.prompt.chmod(0o644)
+    if os.geteuid() != 0:
+        assert r.returncode == 2, r.stderr
+        assert wt_called(out) is None
+        e.nothing_happened("unreadable prompt")

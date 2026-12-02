@@ -77,9 +77,11 @@
 #                         with a line about it on stderr, with
 #                         CLAUDE_WT_SPAWN_ID=<sessionId> in the environment, so
 #                         codex joins the bus by itself and its SessionStart hook
-#                         links its own id to the record. The prompt and the
-#                         permission mode are not passed: claude-wt agent sets
-#                         the first prompt, and codex's rights are its sandbox
+#                         links its own id to the record. The prompt file goes
+#                         on as `--prompt-file <physical path>` (codex's first
+#                         prompt: the spawn's intro); without one claude-wt
+#                         agent sets the first prompt. The permission mode is
+#                         not passed: codex's rights are its sandbox
 #                         (workspace-write: it writes only under its cwd and the
 #                         bus directory; full
 #                         access is never given to a child). Claude's side files
@@ -391,7 +393,14 @@ cmd="${CCFZF_CLAUDE_COMMAND:-claude} $(printf '%q ' "${args[@]}")"
 if [[ -n $agent ]]; then
   bus_dir=${CCFZF_BUS_DIR:-$HOME/.ccfzf/bus}
   mkdir -p -- "$bus_dir" || die "cannot create the bus directory: $bus_dir"
-  wt="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' agent "$agent" --name "$name" --)"
+  # The prompt file is the spawn's intro for codex (whose letters count as the
+  # user's, how to answer, then READY); physical, since claude-wt runs after cd.
+  wt_args=(agent "$agent" --name "$name")
+  if [[ $prompt_file != - ]]; then
+    prompt_dir=$(phys "$(dirname -- "$prompt_file")") || die "cannot enter the directory of the prompt file: $prompt_file"
+    wt_args+=(--prompt-file "$prompt_dir/$(basename -- "$prompt_file")")
+  fi
+  wt="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' "${wt_args[@]}" --)"
   sandboxed="$wt$(printf '%q ' --sandbox workspace-write --add-dir "$bus_dir" -a never)"
   full="$wt$(printf '%q ' --sandbox danger-full-access -a never)"
   warn="echo $(printf '%q' "$me: the codex sandbox does not work here (codex sandbox -- true failed), starting codex with --sandbox danger-full-access") >&2"
