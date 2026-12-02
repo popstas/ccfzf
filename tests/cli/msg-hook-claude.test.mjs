@@ -772,6 +772,31 @@ test('повтор: перед попыткой процесс прочитан 
   assert.deepEqual(ev(w.bus, 'arrive-failed').map((e) => [e.attempts, e.end]), [[1, 'process changed']]);
 });
 
+test('повтор: первое полное чтение процесса на повторе - дальше процесс сверяется с ним', async (t) => {
+  const w = await world(t);
+  w.procs.set(51, claudeProc(51));
+  await w.enrol(X, 51);
+  w.procs.delete(51);
+  await w.put(mid(1), X);
+  const window = w.procs.get(CL);
+  w.procs.set(CL, PROC_UNKNOWN); // первая попытка: процесс не прочитать
+  let free = async () => {};
+  t.after(() => free());
+  w.onPause = async (n) => {
+    if (n === 1) { w.procs.set(CL, window); free = await hold(w.bus, 'members'); } // вторая: полный процесс, members занята
+    if (n === 2) { // третья: тот же pid, другой запуск
+      await free();
+      w.procs.set(CL, claudeProc(CL, { started: 5555 }));
+      w.session(CL, X, { procStart: '5555' });
+    }
+  };
+  const calls = [];
+  const r = await done(w.hook(startEv(X, 'resume'), { runWaiter: async () => { calls.push(1); return { code: 2 }; } }));
+  assert.deepEqual([r, w.pauses.length, calls.length], [{ code: 0, text: '' }, 2, 0]);
+  assert.deepEqual([getMember(w.bus, X).pid, boxes(w.bus)], [51, { [X]: [mid(1)] }]);
+  assert.deepEqual(ev(w.bus, 'arrive-failed').map((e) => [e.attempts, e.end]), [[2, 'process changed']]);
+});
+
 test('повтор: окна над хуком больше нет - конец повторов', async (t) => {
   const w = await world(t);
   await w.enrol(X);
@@ -798,6 +823,43 @@ test('повтор: проверка без блокировок перед ка
   const r = await done(w.hook(startEv(N, 'clear'), { runWaiter: async () => { calls.push(1); return { code: 2 }; } }));
   assert.deepEqual([r, w.pauses.length, calls.length, getMember(w.bus, N)], [{ code: 0, text: '' }, 1, 0, null]);
   assert.deepEqual(ev(w.bus, 'arrive-failed').map((e) => [e.id, e.attempts, e.end, e.error]), [[N, 1, 'not a member', 'lock timeout']]);
+});
+
+// --- процесс не окно Claude ---
+
+// Похожий на codex адаптер другого tool: его интерактивный процесс - не процесс хука Claude.
+const cdxAdapter = {
+  tool: 'cdx', wake: 'push', deadlines: false, nativePeer: null, matchProcess: (proc) => (proc.comm === 'cdx' ? 'interactive' : null),
+};
+
+test('процесс над хуком не окно Claude (claude -p, вне агента, окно другого tool): SessionStart и Stop - код 0, ни блокировок, ни записей, ни журнала', async (t) => {
+  for (const [what, setup] of [
+    ['claude без записи kind interactive', (w) => w.session(CL, X, { kind: 'bg' })],
+    ['наверху не агент', (w) => w.procs.set(SH, fakeProc(SH, { comm: 'bash', ppid: 1 }))],
+    ['окно другого tool', (w) => {
+      w.bus.adapters.cdx = cdxAdapter;
+      w.procs.set(70, fakeProc(70, { comm: 'cdx', ppid: 1 }));
+      w.procs.set(SH, fakeProc(SH, { comm: 'bash', ppid: 70 }));
+    }],
+  ]) {
+    for (const own of [false, true]) {
+      const w = await world(t);
+      if (own) await w.enrol(X);
+      await w.enrol(Y, 55);
+      setup(w);
+      const before = treeOf(w.bus);
+      const journal = journalLines(w.bus);
+      const calls = [];
+      const spy = async () => { calls.push(1); return { code: 2 }; };
+      for (const event of [startEv(X, 'resume'), startEv(X, 'startup'), startEv(N, 'clear'), stopEv(X)]) {
+        const locks = countLocks(w.bus);
+        let r;
+        try { r = await done(w.hook(event, { runWaiter: spy })); } finally { locks.restore(); }
+        assert.deepEqual([r, locks.seen], [{ code: 0, text: '' }, []], `${what}, своя запись ${own}, ${JSON.stringify(event)}`);
+      }
+      assert.deepEqual([treeOf(w.bus), journalLines(w.bus), calls.length, w.pauses], [before, journal, 0, []], `${what}, своя запись ${own}`);
+    }
+  }
 });
 
 // --- Stop ---
