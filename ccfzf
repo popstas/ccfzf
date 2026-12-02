@@ -40,7 +40,8 @@
 #                                    --state and --dump count such a session live
 #                                    (default ~/.ccfzf.sessions.claude-wt.json)
 #   CCFZF_CHILDREN_DIR               records written by claude-wt-new; --state
-#                                    puts head/headId on those sessions' rows
+#                                    puts head/headId on those sessions' rows,
+#                                    the sessions dump gets headId
 #                                    (default ~/.ccfzf/children, empty — off)
 #   CCFZF_AUTOCOMPACT_FILE           sessions with auto-compact turned off
 #                                    (default ~/.ccfzf.autocompact.json, empty — off)
@@ -96,7 +97,8 @@ AUTOCOMPACT_FILE="${CCFZF_AUTOCOMPACT_FILE-$HOME/.ccfzf.autocompact.json}"
 VAULTS_CONFIG="${CCFZF_VAULTS_CONFIG-$HOME/.claude/vaults-config.md}"
 
 # Записи claude-wt-new о дочерних сессиях, по файлу на сессию: из них --state
-# ставит строке `head`/`headId` — кто её открыл. Пустая строка выключает чтение.
+# ставит строке `head`/`headId` — кто её открыл, а в дамп уезжает `headId`.
+# Пустая строка выключает чтение.
 CHILDREN_DIR="${CCFZF_CHILDREN_DIR-$HOME/.ccfzf/children}"
 
 # Up to three custom commands run in the project directory: each adds a list
@@ -4224,9 +4226,12 @@ DUMP_KEEP = ("id", "title", "cwd", "live", "mtime", "kind", "parent", "activityA
 # Поля, которые едут в дамп только непустыми. `projectCwd` — проект-владелец
 # (project_owner), когда он не сам `cwd`: по нему менеджер ищет иконку,
 # значки и профиль терминала сессии из подкаталога или git worktree.
-# `worktree` — `{path, branch}` у сессии из git worktree (worktree_of). Ключа
-# нет, когда значения нет: у почти всех сессий оба поля пусты.
-DUMP_OPTIONAL = ("projectCwd", "worktree")
+# `worktree` — `{path, branch}` у сессии из git worktree (worktree_of).
+# `headId` — id сессии-руководителя (read_children): менеджер строит по нему
+# дерево и видит, чьи потомки работают. Стоит он около 50 байт и есть только
+# у дочерних сессий; имя головы (`head`) дереву не нужно и сюда не едет.
+# Ключа нет, когда значения нет: у почти всех сессий все три поля пусты.
+DUMP_OPTIONAL = ("projectCwd", "worktree", "headId")
 
 
 def dump_record(s):
@@ -4926,6 +4931,7 @@ elif mode == "dump":
     projects_path = sys.argv[4] if len(sys.argv) > 4 else ""
     windows_path = sys.argv[5] if len(sys.argv) > 5 else ""
     limit = int(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] else DUMP_SESSIONS
+    children_dir = sys.argv[8] if len(sys.argv) > 8 else ""
     now = time.time()
 
     dirs = scan_dirs()
@@ -4971,6 +4977,9 @@ elif mode == "dump":
         extra = fileless_sessions(registry_by_pid(), procs,
                                   {sid_of(f) for f, _, _ in files})
         total += len(extra)
+        # Вместе с `extra`: новый ребёнок до первого хода живёт только там.
+        heads = read_children(children_dir,
+                              {sid_of(p) for p, _, _ in picked} | {sid_of(r[0]) for r in extra})
 
         cache = load_facts(FACTS_FILE)
         facts = {}
@@ -5007,6 +5016,7 @@ elif mode == "dump":
                 "shell": shell,
                 "projectCwd": owner if owner != cwd else "",
                 "worktree": worktree_field(cwd),
+                "headId": heads.get(sid, {}).get("headId", ""),
             }))
         if facts != cache:
             save_facts(FACTS_FILE, facts)
@@ -5448,7 +5458,8 @@ fi
 # the interactive UI. Run in the foreground so ssh returns only after the rename.
 if ((dump_only)); then
   [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] || exit 0
-  py dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR"
+  py dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR" \
+    "$CHILDREN_DIR"
   exit 0
 fi
 
@@ -5492,7 +5503,7 @@ build_srows() {
 dump_state() {
   [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] || return 0
   py dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR" \
-    >/dev/null 2>&1 &
+    "$CHILDREN_DIR" >/dev/null 2>&1 &
 }
 
 row_index() { awk -F'\t' -v p="$1" '$1 == p { print NR; exit }' <<<"$all_rows"; }
