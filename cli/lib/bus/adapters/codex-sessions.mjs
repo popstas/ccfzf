@@ -1,17 +1,23 @@
-// Журнал codex-сессий шины: каждая регистрация окна codex (SessionStart-хук) дописывает строку
-// {id, name, cwd, flags, spawnId, at, movedFrom?} в <bus>/codex-sessions.jsonl. Записи участников удаляются на выходе, а журнал
-// остаётся: по нему ccfzf показывает закрытые codex и продолжает их с теми же флагами запуска (--sandbox, --add-dir,
-// -a). Флаги приходят от claude-wt agent codex в CLAUDE_WT_AGENT_FLAGS (JSON-массив флагов после --). Переменной
-// нет или она битая - запись без поля flags: такой codex продолжать нельзя (права из конфига codex шире).
-// Последняя строка по id главная. Дописывание и чистка - под блокировкой codex-sessions; чистка оставляет
-// последнюю строку каждого id не старше KEEP_MS и пишет файл атомарно (временный файл + rename).
+// Журнал codex-сессий: каждая регистрация окна codex (SessionStart-хук) дописывает строку
+// {id, name, cwd, flags?, spawnId, at, movedFrom?} в ~/.ccfzf/codex-sessions.jsonl (CCFZF_CODEX_SESSIONS_FILE).
+// Записи участников удаляются на выходе, а журнал остаётся: по нему ccfzf показывает закрытые codex и продолжает их
+// с теми же флагами запуска (--sandbox, --add-dir, -a). Флаги приходят от claude-wt agent codex в
+// CLAUDE_WT_AGENT_FLAGS (JSON-массив флагов после --). Переменной нет или она битая - запись без поля flags: такой
+// codex продолжать нельзя (права из конфига codex шире).
+// Журнал - НЕ в каталоге шины: песочный codex-ребёнок пишет туда (--add-dir <bus>) и выбрал бы флаги своего
+// следующего запуска сам. Хук SessionStart работает вне песочницы (проба 03.12: хук песочного ребёнка записал
+// agentId в ~/.ccfzf/children, вне корней записи песочницы). Блокировка - там же, рядом с журналом.
+// Последняя строка по id главная, movedFrom - объединение по всем строкам id. Дописывание и чистка - под
+// блокировкой codex-sessions; чистка оставляет последнюю строку каждого id не старше KEEP_MS и пишет файл атомарно.
 import {
   closeSync, fchmodSync, openSync, readFileSync, statSync, writeSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import {
   checkId, ensureDir, isObject, withLock, writeLines,
 } from '../store.mjs';
+import { text } from './common.mjs';
 
 export const FLAGS_ENV = 'CLAUDE_WT_AGENT_FLAGS';
 const FILE = 'codex-sessions.jsonl';
@@ -20,7 +26,8 @@ const LOCK = 'codex-sessions';
 const COMPACT_BYTES = 512 * 1024;
 const KEEP_MS = 180 * 24 * 3600 * 1000;
 
-export const sessionsFile = (bus) => join(bus.dir, FILE);
+export const sessionsFile = (bus) => text(bus.env?.CCFZF_CODEX_SESSIONS_FILE)
+  ?? join(text(bus.env?.HOME) ?? homedir(), '.ccfzf', FILE);
 
 // Флаги из переменной: JSON-массив строк, иначе null (флагов не знаем).
 export function parseFlags(raw) {
@@ -48,21 +55,30 @@ function readLines(bus) {
   return raw.split('\n');
 }
 
-// id -> последняя запись. Нет файла или его не прочитать - пустая карта; битые строки пропускаются.
+// id -> последняя запись, movedFrom - объединение по всем строкам id (продолжение конца цепочки /clear пишет строку
+// без него). Нет файла или его не прочитать - пустая карта; битые строки пропускаются.
 export function readCodexSessions(bus) {
   const out = new Map();
+  const moved = new Map();
   for (const line of readLines(bus)) {
     if (line === '') continue;
     const rec = parseRecord(line);
     if (rec === null) continue;
+    const all = moved.get(rec.id) ?? [];
+    for (const old of Array.isArray(rec.movedFrom) ? rec.movedFrom : []) {
+      try { checkId(old); } catch { continue; }
+      if (!all.includes(old)) all.push(old);
+    }
+    moved.set(rec.id, all);
+    const { movedFrom, ...rest } = rec;
     out.delete(rec.id);
-    out.set(rec.id, rec);
+    out.set(rec.id, { ...rest, ...(all.length > 0 ? { movedFrom: [...all] } : {}) });
   }
   return out;
 }
 
 function append(bus, line) {
-  ensureDir(bus.dir);
+  ensureDir(dirname(sessionsFile(bus)));
   const fd = openSync(sessionsFile(bus), 'a', 0o600);
   try {
     fchmodSync(fd, 0o600);
@@ -96,7 +112,8 @@ export async function recordCodexSession(bus, {
     ...(movedFrom.length > 0 ? { movedFrom } : {}),
   };
   const line = `${JSON.stringify(rec)}\n`;
-  await withLock(bus, LOCK, () => {
+  // Блокировка рядом с журналом (<его каталог>/locks/), не в каталоге шины: там её мог бы держать ребёнок.
+  await withLock({ ...bus, dir: dirname(sessionsFile(bus)) }, LOCK, () => {
     append(bus, line);
     compact(bus, bus.now());
   }, { waitMs });

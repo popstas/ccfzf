@@ -1941,13 +1941,20 @@ def read_children(path, sids):
 # Показываются только codex, которые вступали в шину claude-wt (claude-wt agent
 # codex, session spawn --agent codex): решение 02.12. `codex exec` и codex,
 # запущенный руками, в журнал не попадают и здесь не видны. Список — журнал
-# codex-сессий шины (<bus>/codex-sessions.jsonl, его дописывает SessionStart-хук
+# codex-сессий (~/.ccfzf/codex-sessions.jsonl, его дописывает SessionStart-хук
 # codex на каждой регистрации) плюс записи участников (<bus>/members/*.json):
-# записи удаляются на выходе, журнал остаётся. Состояние, сводку и контекст
+# записи удаляются на выходе, журнал остаётся. Журнал — вне каталога шины:
+# песочный codex-ребёнок пишет в шину (--add-dir), и флаги своего следующего
+# запуска мог бы выбрать сам. Хук SessionStart работает вне песочницы. Состояние, сводку и контекст
 # даёт хвост rollout-файла codex — своих хуков состояния у codex нет (решение
 # 02.12), и «ждёт разрешения» отсюда не видно.
 
-CODEX_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_-]{5,127}$")
+CODEX_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{5,127}\Z")
+# Флаги codex, дающие больше песочницы: продолжение с ними, если у первой
+# записи цепочки их не было, — отказ (защита в глубину, журнал вне песочницы).
+CODEX_WIDE_FLAG = re.compile(r"^--dangerously|^--yolo$|danger-full-access")
+CODEX_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+CODEX_MISS_RECHECK = 600  # промах поиска rollout перепроверяется через столько секунд
 CODEX_TAIL = 512 * 1024   # хвост rollout: события хода, последний ответ, token_count
 CODEX_META_LIMIT = 1024 * 1024  # первая строка (session_meta) несёт инструкции целиком
 
@@ -1957,23 +1964,35 @@ def codex_bus_dir():
     return os.environ.get("CCFZF_BUS_DIR") or os.path.expanduser("~/.ccfzf/bus")
 
 
+def codex_journal_file():
+    """Журнал codex-сессий — тем же правилом, что у CLI (codex-sessions.mjs)."""
+    return os.environ.get("CCFZF_CODEX_SESSIONS_FILE") or os.path.expanduser("~/.ccfzf/codex-sessions.jsonl")
+
+
+def codex_id(v):
+    return v if isinstance(v, str) and CODEX_ID_RE.match(v) else None
+
+
 def codex_home():
     return os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
 
 
-def read_codex_journal(bus):
+def read_codex_journal(path=None, firsts=None):
     """id → последняя запись журнала, в порядке последних записей.
 
     Строку пишет один `write` в режиме append, но последняя может быть
-    недописана, а чистка файла (под блокировкой, атомарно) могла и не
-    случиться: битые строки пропускаются молча.
+    недописана: битые строки и записи чужой формы пропускаются молча.
+    `movedFrom` — объединение по всем строкам id: продолжение конца цепочки
+    /clear пишет строку без него, а цепочку терять нельзя. `firsts`, если
+    дан, получает первую запись каждого id (права первого запуска).
     """
     out = {}
     try:
-        with open(os.path.join(bus, "codex-sessions.jsonl"), encoding="utf-8", errors="replace") as fh:
+        with open(path or codex_journal_file(), encoding="utf-8", errors="replace") as fh:
             lines = fh.read().split("\n")
     except OSError:
         return out
+    moved = {}
     for line in lines:
         if not line:
             continue
@@ -1981,11 +2000,20 @@ def read_codex_journal(bus):
             rec = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(rec, dict) or not isinstance(rec.get("id"), str) \
-                or not CODEX_ID_RE.match(rec["id"]):
+        if not isinstance(rec, dict) or not codex_id(rec.get("id")):
             continue
-        out.pop(rec["id"], None)
-        out[rec["id"]] = rec
+        if "flags" in rec and not (isinstance(rec["flags"], list)
+                                   and all(isinstance(f, str) for f in rec["flags"])):
+            continue
+        sid = rec["id"]
+        olds = rec.get("movedFrom")
+        moved.setdefault(sid, [])
+        if isinstance(olds, list):
+            moved[sid] += [o for o in olds if codex_id(o) and o not in moved[sid]]
+        if firsts is not None and sid not in firsts:
+            firsts[sid] = rec
+        out.pop(sid, None)
+        out[sid] = dict(rec, movedFrom=moved[sid])
     return out
 
 
@@ -2006,6 +2034,8 @@ def read_codex_members(bus):
         except (OSError, ValueError):
             continue
         if isinstance(rec, dict) and rec.get("tool") == "codex" and rec.get("id") == name[:-5]:
+            if not codex_id(rec.get("movedTo")):
+                rec.pop("movedTo", None)
             out[rec["id"]] = rec
     return out
 
@@ -2058,12 +2088,34 @@ def codex_rollout(sid, root=None):
     ms = codex_v7_ms(sid)
     if ms is not None:
         for shift in (0, -1, 1):
-            d = datetime.datetime.fromtimestamp(ms / 1000 + shift * 86400)
+            try:
+                d = datetime.datetime.fromtimestamp(ms / 1000 + shift * 86400)
+            except (ValueError, OverflowError, OSError):
+                return ""
             hits = glob.glob(os.path.join(base, d.strftime("%Y"), d.strftime("%m"), d.strftime("%d"), name))
             if hits:
                 return sorted(hits)[-1]
+        return ""
     hits = glob.glob(os.path.join(base, "*", "*", "*", name))
     return sorted(hits)[-1] if hits else ""
+
+
+def codex_rollout_memo(sid, now, cache, facts, find=None, exists=os.path.isfile):
+    """Путь rollout с памяткой: найденный — пока файл на месте, промах —
+    CODEX_MISS_RECHECK секунд. Иначе журнал за полгода стоил бы глоба на каждом
+    опросе, а у пропавшего (архивного) rollout — полного обхода дней."""
+    key = "codex-rollout:" + sid
+    old = cache.get(key) or {}
+    path = old.get("path") if isinstance(old.get("path"), str) else None
+    if path and exists(path):
+        facts[key] = old
+        return path
+    if path == "" and now - num(old.get("at")) < CODEX_MISS_RECHECK:
+        facts[key] = old
+        return ""
+    path = (find or codex_rollout)(sid)
+    facts[key] = {"path": path, "at": now}
+    return path
 
 
 def codex_text(item):
@@ -2158,6 +2210,7 @@ def codex_tail_facts(path):
         if out["state"] and out["contextPct"] and summary is not None:
             break
     out["summary"] = summary or ""
+    out["cwd"] = "" if CODEX_CONTROL.search(out["cwd"]) else out["cwd"]
     return out
 
 
@@ -2174,66 +2227,95 @@ def codex_facts_for(path, mtime, cache, tail=None):
     return {"mtime": mtime, "codex": (tail or codex_tail_facts)(path)}
 
 
-def codex_heads_by_agent(children_dir, chains):
+def codex_heads_by_agent(children_dir, chains, cache=None, facts=None):
     """Голова codex-ребёнка без записи журнала: запись claude-wt-new с agent:
     codex и agentId из цепочки /clear строки. `chains` — id строки → множество
     id её цепочки (agentId — первый id, после /clear он не переписывается).
 
     Запасной путь для codex, вступившего до журнала или чья запись в журнал не
     удалась: перечисляет все записи детей, поэтому зовётся, только когда такие
-    строки есть.
+    строки есть, и разбор (agentId → голова) лежит в памятке по mtime каталога:
+    claude-wt-new и хук пишут записи через rename, и mtime каталога сдвигается.
     """
     if not children_dir or not chains:
         return {}
     d = os.path.expanduser(children_dir)
     try:
-        names = os.listdir(d)
+        dir_mtime = os.path.getmtime(d)
     except OSError:
         return {}
-    owner = {i: sid for sid, ids in chains.items() for i in ids}
-    out = {}
-    for name in names:
-        spawn = name[:-5] if name.endswith(".json") else ""
-        if not UUID_RE.match(spawn):
-            continue
+    cache = cache if cache is not None else {}
+    old = cache.get("codex-heads") or {}
+    if old.get("dir") == d and old.get("mtime") == dir_mtime and isinstance(old.get("agents"), dict):
+        agents = old["agents"]
+    else:
+        agents = {}
         try:
-            with open(os.path.join(d, name), encoding="utf-8") as fh:
-                rec = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(rec, dict) or rec.get("sessionId") != spawn or rec.get("agent") != "codex":
-            continue
-        sid = owner.get(rec.get("agentId")) if isinstance(rec.get("agentId"), str) else None
-        if sid is None or sid in out:
-            continue
-        got = read_children(d, {spawn}).get(spawn)
-        if got:
-            out[sid] = got
+            names = os.listdir(d)
+        except OSError:
+            names = []
+        for name in names:
+            spawn = name[:-5] if name.endswith(".json") else ""
+            if not UUID_RE.match(spawn):
+                continue
+            try:
+                with open(os.path.join(d, name), encoding="utf-8") as fh:
+                    rec = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(rec, dict) or rec.get("sessionId") != spawn or rec.get("agent") != "codex":
+                continue
+            aid = codex_id(rec.get("agentId"))
+            got = read_children(d, {spawn}).get(spawn)
+            if aid and got and aid not in agents:
+                agents[aid] = got
+    if facts is not None:
+        facts["codex-heads"] = {"dir": d, "mtime": dir_mtime, "agents": agents}
+    out = {}
+    for sid, ids in chains.items():
+        for i in ids:
+            if i in agents:
+                out[sid] = agents[i]
+                break
     return out
 
 
+def codex_text_field(*vals):
+    """Первая непустая строка без управляющих символов, или ""."""
+    for v in vals:
+        if isinstance(v, str) and v.strip() and not CODEX_CONTROL.search(v):
+            return v
+    return ""
+
+
 def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", limit=DUMP_SESSIONS,
-                   bus=None, started_of=None):
+                   bus=None, started_of=None, journal_file=None):
     """Строки codex-участников шины по форме строк Claude.
 
     Открытый codex — участник с живым процессом и концом цепочки movedTo
     (/clear даёт новый id, старая запись отдаёт адрес). Закрытые — остальные
-    из журнала; цепочку закрытых, чьих записей участников уже нет, знает
-    журнал (`movedFrom`). Голова — по записи ребёнка (`spawnId` журнала, запись
-    claude-wt-new с agent: codex). `facts` получает записи памятки для rollout.
+    из журнала, не больше `limit` новейших по времени регистрации, и срез — до
+    любых обращений к rollout. Цепочку закрытых, чьих записей участников уже
+    нет, знает журнал (`movedFrom`). Голова — по записи ребёнка (`spawnId`
+    журнала; без записи журнала — по agentId). cwd и имя — из журнала прежде
+    записи участника: ту песочный ребёнок может переписать. `facts` получает
+    записи памятки для rollout.
     """
     bus = bus or codex_bus_dir()
-    journal = read_codex_journal(bus)
+    journal = read_codex_journal(journal_file)
     members = read_codex_members(bus)
     moved = set()
     for rec in journal.values():
-        for old in rec.get("movedFrom") or []:
-            if isinstance(old, str):
-                moved.add(old)
+        moved.update(rec.get("movedFrom") or [])
     for m in members.values():
         if m.get("movedTo"):
             moved.add(m["id"])
     ids = [sid for sid in list(journal) + [s for s in members if s not in journal] if sid not in moved]
+    boot = boot_id()
+    live = {sid for sid in ids if sid in members and codex_member_alive(members[sid], started_of, boot)}
+    at_of = lambda sid: num((journal.get(sid) or {}).get("at")) or num((members.get(sid) or {}).get("registeredAt"))
+    closed = sorted((sid for sid in ids if sid not in live), key=lambda sid: -at_of(sid))[:max(0, limit)]
+    ids = [sid for sid in ids if sid in live] + closed
     spawns = {}
     for sid in ids:
         sp = (journal.get(sid) or {}).get("spawnId")
@@ -2244,7 +2326,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
     # голова — по agentId записи ребёнка, с любым id цепочки /clear.
     prev = {}
     for m in members.values():
-        if isinstance(m.get("movedTo"), str):
+        if m.get("movedTo"):
             prev.setdefault(m["movedTo"], set()).add(m["id"])
     chains = {}
     for sid in ids:
@@ -2257,13 +2339,11 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
                     seen.add(old)
                     todo.append(old)
         chains[sid] = seen
-    by_agent = codex_heads_by_agent(children_dir, chains)
-    boot = boot_id()
+    by_agent = codex_heads_by_agent(children_dir, chains, cache, facts)
     rows = []
     for sid in ids:
         rec, m = journal.get(sid) or {}, members.get(sid) or {}
-        live = bool(m) and codex_member_alive(m, started_of, boot)
-        path = codex_rollout(sid)
+        path = codex_rollout_memo(sid, now, cache, facts)
         mtime = 0.0
         f = {}
         if path:
@@ -2275,10 +2355,10 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             entry = codex_facts_for(path, mtime, cache)
             facts[path] = entry
             f = entry["codex"]
-        cwd = next((c for c in (m.get("cwd"), rec.get("cwd"), f.get("cwd")) if isinstance(c, str) and c), "")
-        title = next((t for t in (m.get("name"), rec.get("name")) if isinstance(t, str) and t.strip()), sid)
+        cwd = codex_text_field(rec.get("cwd"), m.get("cwd"), f.get("cwd"))
+        title = codex_text_field(rec.get("name"), m.get("name")) or sid
         if not mtime:
-            at = num(rec.get("at")) or num(m.get("registeredAt"))
+            at = at_of(sid)
             mtime = at / 1000.0 if at else 0.0
         agent = None
         if f.get("state"):
@@ -2296,34 +2376,56 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             "worktree": worktree_field(cwd) if cwd else {},
             **(heads.get(spawns[sid], {}) if sid in spawns else by_agent.get(sid, {})),
             "mtime": mtime, "age": ago(mtime, now) if mtime else "",
-            "live": live, "kind": "interactive", "parent": "", "vendor": "codex",
+            "live": sid in live, "kind": "interactive", "parent": "", "vendor": "codex",
             "activityAt": int(num(mtime)), "shell": False,
-            **({"pid": m["pid"]} if live else {}),
+            **({"pid": m["pid"]} if sid in live else {}),
             "agent": agent,
         })
     open_rows = [r for r in rows if r["live"]]
-    closed = sorted((r for r in rows if not r["live"]), key=lambda r: -r["mtime"])
-    return open_rows + closed[:max(0, limit)]
+    closed_rows = sorted((r for r in rows if not r["live"]), key=lambda r: -r["mtime"])
+    return open_rows + closed_rows
+
+
+def codex_rows_safe(*args, **kw):
+    """codex_sessions, чья ошибка стоит только строк codex, а не всего ответа:
+    журнал и записи участников пишет не ccfzf, и строки Claude от них зависеть
+    не должны."""
+    try:
+        return codex_sessions(*args, **kw)
+    except Exception:
+        return []
 
 
 CODEX_LIVE_WAIT = 3.0  # сколько ждать выхода живого codex перед отказом (обрыв ssh: SIGHUP не мгновенен)
 
 
-def codex_chain_end(sid, journal, members):
-    """Конец цепочки /clear от id: movedTo участников, movedFrom журнала."""
+def codex_chain_end(sid, journal):
+    """Конец цепочки /clear от id — только по журналу (movedFrom): записи
+    участников песочный ребёнок может переписать."""
     nxt = {}
     for rec in journal.values():
         for old in rec.get("movedFrom") or []:
-            if isinstance(old, str):
-                nxt[old] = rec["id"]
-    for m in members.values():
-        if isinstance(m.get("movedTo"), str):
-            nxt[m["id"]] = m["movedTo"]
+            nxt[old] = rec["id"]
     seen = set()
     while sid in nxt and sid not in seen:
         seen.add(sid)
         sid = nxt[sid]
     return sid
+
+
+def codex_chain_root(sid, journal):
+    """Первый id цепочки /clear, которой кончается sid (по movedFrom журнала)."""
+    seen = {sid}
+    while True:
+        olds = [o for o in (journal.get(sid) or {}).get("movedFrom") or [] if o not in seen]
+        if not olds:
+            return sid
+        sid = min(olds, key=lambda o: num((journal.get(o) or {}).get("at")) or float("inf"))
+        seen.add(sid)
+
+
+def codex_wide(flags):
+    return any(CODEX_WIDE_FLAG.search(f) for f in flags or [])
 
 
 def codex_spawn_agent(arg, children_dir):
@@ -2337,38 +2439,40 @@ def codex_spawn_agent(arg, children_dir):
         return ""
     if not isinstance(rec, dict) or rec.get("sessionId") != arg or rec.get("agent") != "codex":
         return ""
-    aid = rec.get("agentId")
-    return aid if isinstance(aid, str) and CODEX_ID_RE.match(aid) else ""
+    return codex_id(rec.get("agentId")) or ""
 
 
-def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sleep=time.sleep):
+def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sleep=time.sleep,
+                 journal_file=None):
     """Чем `--session <arg>` продолжает codex: None — arg не codex (путь Claude).
 
-    arg — id codex из журнала или из записей участников, любой id его цепочки
-    /clear, или spawn-id codex-ребёнка (так переподключает менеджер и
-    восстанавливает снимок). Ответ — {how: "resume", cwd, args} или
-    {how: "refuse", message}.
+    arg — id codex из журнала, любой id его цепочки /clear, или spawn-id
+    codex-ребёнка (так переподключает менеджер и восстанавливает снимок).
+    Ответ — {how: "resume", cwd, args} или {how: "refuse", message}.
 
-    Живой codex — отказ: `agent codex --resume` всегда шлёт промпт и поднял бы
-    второй процесс того же разговора. Но сначала до `wait` секунд ждём его
-    выхода: после обрыва ssh codex умирает от SIGHUP не мгновенно, а менеджер
-    переподключает окно сразу. Закрытый — продолжается с флагами запуска из
-    журнала (решение 02.12, 4a); записи о флагах нет — отказ: `resume` взял бы
-    права из конфига codex, а там danger-full-access.
+    cwd, имя, флаги и цепочка — только из журнала (~/.ccfzf, вне песочницы
+    ребёнка); запись участника в каталоге шины ребёнок может переписать, и
+    она нужна лишь для проверки «жив ли». Живой codex — отказ: `agent codex
+    --resume` всегда шлёт промпт и поднял бы второй процесс того же разговора;
+    но сначала до `wait` секунд ждём его выхода — после обрыва ssh codex
+    умирает от SIGHUP не мгновенно. Закрытый продолжается с флагами запуска
+    из журнала (решение 02.12, 4a); записи о флагах нет — отказ: `resume` взял
+    бы права из конфига codex, а там danger-full-access. Флаги шире песочницы,
+    которых не было у первой записи цепочки, — тоже отказ.
     """
     bus = bus or codex_bus_dir()
-    journal = read_codex_journal(bus)
+    firsts = {}
+    journal = read_codex_journal(journal_file, firsts)
     members = read_codex_members(bus)
-    known = lambda s: s in journal or s in members
-    sid = arg if CODEX_ID_RE.match(arg) and known(arg) else codex_spawn_agent(arg, children_dir)
+    sid = codex_id(arg) if codex_id(arg) and (arg in journal or arg in members) else None
+    sid = sid or codex_spawn_agent(arg, children_dir)
     if not sid:
         return None
-    sid = codex_chain_end(sid, journal, members)
-    if not known(sid):
+    sid = codex_chain_end(sid, journal)
+    rec, m = journal.get(sid), members.get(sid) or {}
+    if rec is None and not m:
         return None
-    rec, m = journal.get(sid) or {}, members.get(sid) or {}
-    name = next((t for t in (m.get("name"), rec.get("name")) if isinstance(t, str) and t.strip()), sid)
-    name = clean(name)
+    name = codex_text_field((rec or {}).get("name")) or sid
     if m:
         wait = CODEX_LIVE_WAIT if wait is None else wait
         deadline = time.time() + max(0.0, wait)
@@ -2376,18 +2480,24 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
             if time.time() >= deadline:
                 return {"how": "refuse", "message": "codex %s уже запущен, второй процесс не поднимаю" % name}
             sleep(0.1)
-    flags = rec.get("flags")
-    if not isinstance(flags, list) or not all(isinstance(f, str) for f in flags):
+    flags = (rec or {}).get("flags")
+    if not isinstance(flags, list):
         return {"how": "refuse",
                 "message": "codex %s: no saved launch flags, not resuming it with the rights from the "
                            "codex config" % name}
-    cwd = next((c for c in (m.get("cwd"), rec.get("cwd")) if isinstance(c, str) and c), "")
+    if codex_wide(flags) and not codex_wide((firsts.get(codex_chain_root(sid, journal)) or {}).get("flags")):
+        return {"how": "refuse",
+                "message": "codex %s: its saved launch flags are wider than its first launch had, "
+                           "not resuming it" % name}
+    cwd = codex_text_field(rec.get("cwd"))
     if not cwd or not os.path.isdir(cwd):
         path = codex_rollout(sid)
-        cwd = codex_tail_facts(path)["cwd"] if path else cwd
+        cwd = codex_text_field(codex_tail_facts(path)["cwd"]) if path else ""
     if not cwd or not os.path.isdir(cwd):
         return {"how": "refuse", "message": "codex %s has no usable cwd" % name}
     args = ["agent", "codex", "--resume", sid, "--name", name] + (["--"] + flags if flags else [])
+    if any(CODEX_CONTROL.search(a) for a in args):
+        return {"how": "refuse", "message": "codex %s: a control character in its launch flags" % sid}
     return {"how": "resume", "cwd": cwd, "args": args}
 
 
@@ -5493,7 +5603,7 @@ elif mode == "dump":
             }))
         # Codex-участники шины - после Claude: их строки свои, и строки Claude
         # от них не меняются.
-        codex_rows = codex_sessions(now, cache, facts, marks, window_projects, children_dir, limit)
+        codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
         sessions += [dump_record(r) for r in codex_rows]
         total += len(codex_rows)
         if facts != cache:
@@ -5727,7 +5837,7 @@ elif mode == "state":
 
     # Codex-участники шины (codex_sessions) - после Claude. Окно трекера и
     # комментарий - как у Claude: менеджер привязывает окно codex по заголовку.
-    codex_rows = codex_sessions(now, cache, facts, marks, window_projects, children_dir, limit)
+    codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
     for r in codex_rows:
         wins = windows.get(r["id"])
         if wins:
@@ -5839,8 +5949,13 @@ elif mode == "codex-target":
     # resume, cwd, хвост команды claude-wt (уже в кавычках шелла); или
     # refuse, пусто, текст отказа. Не codex — ничего, bash идёт путём Claude.
     import shlex
-    t = codex_target(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "",
-                     wait=float(os.environ.get("CCFZF_CODEX_LIVE_WAIT") or CODEX_LIVE_WAIT))
+    # Сбой разбора журнала - не codex: дальше путь Claude («not found»), а не
+    # запуск codex с правами конфига.
+    try:
+        t = codex_target(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "",
+                         wait=float(os.environ.get("CCFZF_CODEX_LIVE_WAIT") or CODEX_LIVE_WAIT))
+    except Exception:
+        t = None
     if t is not None and t["how"] == "resume":
         print("resume\n%s\n%s" % (t["cwd"], " ".join(shlex.quote(a) for a in t["args"])))
     elif t is not None:

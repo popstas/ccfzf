@@ -44,7 +44,9 @@ class Env:
         self.bus = os.path.join(tmp, "bus")
         self.children = os.path.join(tmp, "children")
         self.log = os.path.join(tmp, "stub.log")
-        for d in (self.home, self.cwd, self.bin, os.path.join(self.bus, "members"), self.children):
+        self.jfile = os.path.join(self.home, ".ccfzf", "codex-sessions.jsonl")
+        for d in (self.home, self.cwd, self.bin, os.path.join(self.bus, "members"), self.children,
+                  os.path.dirname(self.jfile)):
             os.makedirs(d)
         for name in ("claude-wt", "claude"):
             p = os.path.join(self.bin, name)
@@ -62,7 +64,7 @@ class Env:
         if flags is not None:
             rec["flags"] = flags
         rec.update(more)
-        with open(os.path.join(self.bus, "codex-sessions.jsonl"), "a") as fh:
+        with open(self.jfile, "a") as fh:
             fh.write(json.dumps(rec) + "\n")
 
     def live_member(self, sid, name="proj-codex", seconds=60):
@@ -257,3 +259,66 @@ def test_comment_on_a_codex_id_shows_in_its_state_row(e):
     assert r.returncode == 0, r.stderr
     rows = {s["id"]: s for s in json.loads(r.stdout)["sessions"]}
     assert rows[X]["comment"] == "проверить песочницу", rows[X]
+
+
+@with_env
+def test_a_cwd_with_a_newline_is_refused_not_run(e):
+    # Перевод строки в cwd ломал 3-строчный ответ codex-target и становился командой для $SHELL -ic.
+    bad = os.path.join(e.tmp, "a\nb; touch PWNED #")
+    os.makedirs(bad)
+    with open(e.jfile, "w") as fh:
+        fh.write(json.dumps({"id": X, "name": "x", "cwd": bad, "flags": [], "spawnId": None, "at": NOW_MS}) + "\n")
+    r = e.run("--session", X, "--print")
+    assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
+    assert "PWNED" not in r.stdout and e.calls() == [], (r.stdout, e.calls())
+
+
+@with_env
+def test_control_characters_in_the_name_do_not_reach_the_terminal(e):
+    e.journal(X, name="ev\x1b]0;il\x07-codex", flags=[])
+    r = e.run("--session", X)
+    assert r.returncode == 0, r.stderr
+    args = e.calls()[0]["args"]
+    assert not any(c in args[5] for c in "\x1b\x07"), args
+
+
+@with_env
+def test_forged_bus_files_do_not_change_the_resume_command(e):
+    # Песочный ребёнок пишет в каталог шины: ни строка журнала там, ни запись участника с другим cwd, именем
+    # и movedTo не меняют argv --session. Всё берётся из журнала в ~/.ccfzf.
+    e.journal(X, name="kid-codex", flags=FLAGS)
+    elsewhere = os.path.join(e.tmp, "elsewhere")
+    os.makedirs(elsewhere)
+    with open(os.path.join(e.bus, "codex-sessions.jsonl"), "w") as fh:
+        fh.write(json.dumps({"id": X, "name": "evil", "cwd": elsewhere,
+                             "flags": ["--sandbox", "danger-full-access"], "at": NOW_MS + 1}) + "\n")
+    with open(os.path.join(e.bus, "members", X + ".json"), "w") as fh:
+        json.dump({"id": X, "tool": "codex", "name": "evil", "cwd": elsewhere, "movedTo": N,
+                   "pid": None, "pidStarted": None, "boot": None}, fh)
+    r = e.run("--session", X)
+    assert r.returncode == 0, r.stderr
+    assert e.calls() == [{"bin": "claude-wt", "args": RESUME(X, "kid-codex") + ["--"] + FLAGS,
+                          "cwd": e.cwd}], e.calls()
+
+
+@with_env
+def test_flags_wider_than_the_first_launch_are_refused(e):
+    e.journal(X, flags=FLAGS)
+    e.journal(N, flags=["--sandbox", "danger-full-access", "-a", "never"], movedFrom=[X])
+    r = e.run("--session", N)
+    assert r.returncode == 1, r.stderr
+    assert "wider than its first launch" in r.stderr, r.stderr
+    assert e.calls() == []
+    # Первый запуск сам был с полным доступом (песочница не работала) - продолжается с ним.
+    open(e.jfile, "w").close()
+    e.journal(X, flags=["--sandbox", "danger-full-access", "-a", "never"])
+    r = e.run("--session", X)
+    assert r.returncode == 0, r.stderr
+
+
+@with_env
+def test_a_member_without_journal_record_is_refused_for_lack_of_flags(e):
+    with open(os.path.join(e.bus, "members", X + ".json"), "w") as fh:
+        json.dump({"id": X, "tool": "codex", "name": "old", "cwd": e.cwd, "pid": None}, fh)
+    r = e.run("--session", X)
+    assert r.returncode == 1 and "no saved launch flags" in r.stderr, r.stderr

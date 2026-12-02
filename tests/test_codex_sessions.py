@@ -1,6 +1,6 @@
 """Codex-участники шины в --state и дампе: третий источник сессий.
 
-Список - журнал codex-сессий шины (<bus>/codex-sessions.jsonl, пишет SessionStart-хук codex) и записи
+Список - журнал codex-сессий (~/.ccfzf/codex-sessions.jsonl, пишет SessionStart-хук codex) и записи
 участников (<bus>/members/<id>.json). Состояние, сводка и контекст - хвост rollout-файла
 ($CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl).
 
@@ -53,7 +53,10 @@ class World:
         self.bus = os.path.join(tmp, "bus")
         self.codex = os.path.join(tmp, "codex")
         self.children = os.path.join(tmp, ".ccfzf", "children")
+        # Журнал codex-сессий - вне каталога шины, умолчание ~/.ccfzf (HOME подставной).
+        self.jfile = os.path.join(tmp, ".ccfzf", "codex-sessions.jsonl")
         os.makedirs(os.path.join(self.bus, "members"), exist_ok=True)
+        os.makedirs(os.path.dirname(self.jfile), exist_ok=True)
         self.cwd = build_home(tmp, [A, B])
         self.procs = []
 
@@ -75,7 +78,7 @@ class World:
         if flags is not None:
             rec["flags"] = flags
         rec.update(more)
-        with open(os.path.join(self.bus, "codex-sessions.jsonl"), "a", encoding="utf-8") as fh:
+        with open(self.jfile, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec) + "\n")
 
     def member(self, sid, name="proj-codex", pid=None, alive=True, tool="codex", **more):
@@ -168,7 +171,7 @@ def with_world(fn):
 
 @with_world
 def test_live_member_with_a_turn_running(w):
-    w.journal(X, flags=["-a", "never"])
+    w.journal(X, name="bus-smoke-codex", flags=["-a", "never"])
     m = w.member(X, name="bus-smoke-codex")
     path = w.rollout(X, [started_ev(), tokens_ev(), agent_msg_ev("Читаю план")])
     s = w.state()[X]
@@ -252,7 +255,7 @@ def test_a_journal_id_without_member_is_a_closed_row_with_cwd_from_session_meta(
     os.makedirs(other)
     w.journal(X, flags=[], cwd=None)
     # cwd записи пуст - берётся из session_meta.
-    with open(os.path.join(w.bus, "codex-sessions.jsonl"), "w", encoding="utf-8") as fh:
+    with open(w.jfile, "w", encoding="utf-8") as fh:
         fh.write(json.dumps({"id": X, "name": "gone-codex", "cwd": None, "flags": [], "spawnId": None,
                              "at": NOW_MS}) + "\n")
     w.rollout(X, [complete_ev()], cwd=other)
@@ -329,7 +332,7 @@ def test_every_codex_row_passes_the_picker_rules(w):
 
 @with_world
 def test_dump_codex_row_has_the_dump_fields_and_compact_agent(w):
-    w.journal(X, flags=[])
+    w.journal(X, name="bus-smoke-codex", flags=[])
     w.member(X, name="bus-smoke-codex")
     path = w.rollout(X, [started_ev(1000), tokens_ev(), complete_ev(at=1000)])
     for rows in (w.dump(), _dump_written_by_state(w)):
@@ -400,11 +403,12 @@ def test_state_does_not_reread_an_unchanged_rollout(w):
 
 
 @with_world
-def test_a_rollout_in_another_day_folder_is_still_found(w):
+def test_a_rollout_in_a_neighbouring_day_folder_is_still_found(w):
+    # Каталог дня - местное время создания; соседний день тоже смотрится.
     w.journal(X, flags=[])
     w.member(X)
-    w.rollout(X, [complete_ev("далеко")], day_ms=NOW_MS - 40 * 86400 * 1000)
-    assert w.state()[X]["agent"]["summary"] == "далеко"
+    w.rollout(X, [complete_ev("рядом")], day_ms=NOW_MS - 86400 * 1000)
+    assert w.state()[X]["agent"]["summary"] == "рядом"
 
 
 @with_world
@@ -428,3 +432,113 @@ def test_a_child_without_journal_record_gets_its_head_by_agent_id(w):
     assert got[N]["head"] == "boss" and got[N]["headId"] == HEAD_ID, got[N]
     assert "headId" not in got[Z], got[Z]
     assert w.dump()[N]["headId"] == HEAD_ID
+
+
+# --- находки финального ревью ---
+
+@with_world
+def test_a_bad_journal_record_does_not_take_down_state(w):
+    # movedFrom не список, v7-id с запредельной датой, id с переводом строки в конце: --state жив,
+    # строки Claude на месте.
+    w.journal(X, flags=[], movedFrom=5)
+    w.journal("ffffffff-ffff-7000-8000-000000000001", flags=[])
+    with open(w.jfile, "a") as fh:
+        fh.write(json.dumps({"id": N + "\n", "name": "nl", "flags": [], "at": NOW_MS}) + "\n")
+    w.member(Z, movedTo=7)
+    got = w.state()
+    assert A in got and B in got, sorted(got)
+    assert X in got, sorted(got)
+    assert N + "\n" not in got
+
+
+@with_world
+def test_moved_from_is_the_union_of_all_lines_of_an_id(w):
+    # A -> /clear -> B, B закрыт, запись A убрана уборкой, B продолжен: новая строка B без movedFrom.
+    w.journal(X, flags=[], spawn=SPAWN)
+    w.journal(N, flags=[], spawn=SPAWN, movedFrom=[X])
+    w.journal(N, flags=[], spawn=SPAWN)
+    got = w.state()
+    assert N in got and X not in got, sorted(got)
+    os.makedirs(w.children, exist_ok=True)
+    with open(os.path.join(w.children, SPAWN + ".json"), "w") as fh:
+        json.dump({"sessionId": SPAWN, "agent": "codex", "agentId": X}, fh)
+    t = CC["codex_target"](SPAWN, w.children, bus=w.bus, wait=0, journal_file=w.jfile)
+    assert t["how"] == "resume" and t["args"][3] == N, t
+
+
+def test_rollout_lookups_are_memoised_and_misses_rechecked_later():
+    calls = []
+
+    def find(sid):
+        calls.append(sid)
+        return "/r/%s.jsonl" % sid if sid == "hit" else ""
+
+    cache, facts = {}, {}
+    assert CC["codex_rollout_memo"]("hit", 1000.0, cache, facts, find=find) == "/r/hit.jsonl"
+    assert CC["codex_rollout_memo"]("miss", 1000.0, cache, facts, find=find) == ""
+    cache, facts = dict(facts), {}
+    assert CC["codex_rollout_memo"]("hit", 1001.0, cache, facts, find=find, exists=lambda p: True) == "/r/hit.jsonl"
+    assert CC["codex_rollout_memo"]("miss", 1001.0, cache, facts, find=find) == ""
+    assert calls == ["hit", "miss"], calls
+    # Попадание переносится в новую памятку, промах перепроверяется через CODEX_MISS_RECHECK.
+    assert set(facts) == {"codex-rollout:hit", "codex-rollout:miss"}, facts
+    CC["codex_rollout_memo"]("miss", 1001.0 + CC["CODEX_MISS_RECHECK"] + 1, dict(facts), {}, find=find)
+    assert calls == ["hit", "miss", "miss"], calls
+    # Файл исчез - ищется заново.
+    CC["codex_rollout_memo"]("hit", 1002.0, dict(facts), {}, find=find, exists=lambda p: False)
+    assert calls[-1] == "hit" and len(calls) == 4, calls
+
+
+@with_world
+def test_closed_rows_are_cut_to_limit_before_any_rollout_lookup(w):
+    ids = [v7(NOW_MS - 100000 + i * 1000, "%012x" % (0x100 + i)) for i in range(5)]
+    for i, sid in enumerate(ids):
+        w.journal(sid, flags=[], at=NOW_MS - 100000 + i * 1000)
+    looked = []
+    real = CC["codex_rollout"]
+    CC["codex_rollout"] = lambda sid, root=None: looked.append(sid) or ""
+    try:
+        rows = CC["codex_sessions"](time.time(), {}, {}, {}, (), "", 2, bus=w.bus, journal_file=w.jfile)
+    finally:
+        CC["codex_rollout"] = real
+    assert [r["id"] for r in rows] == ids[::-1][:2], [r["id"] for r in rows]
+    assert sorted(looked) == sorted(ids[::-1][:2]), looked
+
+
+def test_a_v7_id_is_not_searched_in_every_day_folder():
+    with tempfile.TemporaryDirectory() as tmp:
+        far = os.path.join(tmp, "sessions", "2020", "01", "01")
+        os.makedirs(far)
+        open(os.path.join(far, "rollout-2020-01-01T00-00-00-%s.jsonl" % X), "w").close()
+        assert CC["codex_rollout"](X, tmp) == "", "v7: только день создания и соседние"
+        other = "11111111-2222-4333-8444-555555555555"
+        open(os.path.join(far, "rollout-2020-01-01T00-00-00-%s.jsonl" % other), "w").close()
+        assert CC["codex_rollout"](other, tmp).endswith(other + ".jsonl")
+
+
+
+@with_world
+def test_cwd_and_title_come_from_the_journal_before_the_member_record(w):
+    # Запись участника в каталоге шины песочный ребёнок может переписать.
+    other = os.path.join(w.tmp, "elsewhere")
+    os.makedirs(other)
+    w.journal(X, name="kid-codex", flags=[])
+    w.member(X, name="evil", cwd=other)
+    s = w.state()[X]
+    assert s["title"] == "kid-codex" and s["cwd"] == w.cwd, s
+
+
+def test_heads_by_agent_id_are_memoised_by_the_directory_mtime():
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, SPAWN + ".json"), "w") as fh:
+            json.dump({"sessionId": SPAWN, "head": "boss", "headId": HEAD_ID, "agent": "codex", "agentId": X}, fh)
+        facts = {}
+        assert CC["codex_heads_by_agent"](tmp, {N: {N, X}}, {}, facts)[N]["headId"] == HEAD_ID
+        # Тот же mtime каталога: файлы не читаются (подменённое содержимое не видно).
+        with open(os.path.join(tmp, SPAWN + ".json"), "w") as fh:
+            json.dump({"sessionId": SPAWN, "head": "other", "agent": "codex", "agentId": X}, fh)
+        m = facts["codex-heads"]["mtime"]
+        os.utime(tmp, (m, m))
+        assert CC["codex_heads_by_agent"](tmp, {N: {N, X}}, dict(facts), {})[N]["head"] == "boss"
+        os.utime(tmp, (m + 5, m + 5))
+        assert CC["codex_heads_by_agent"](tmp, {N: {N, X}}, dict(facts), {})[N]["head"] == "other"

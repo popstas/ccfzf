@@ -11,12 +11,12 @@ import fs, {
   existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import * as msg from '../../cli/lib/commands/msg.mjs';
 import {
   cleanEnv, codex, codexBinary, FIRST_PROMPT, SPAWN_ENV,
 } from '../../cli/lib/bus/adapters/codex.mjs';
-import { FLAGS_ENV, readCodexSessions } from '../../cli/lib/bus/adapters/codex-sessions.mjs';
+import { FLAGS_ENV, readCodexSessions, sessionsFile } from '../../cli/lib/bus/adapters/codex-sessions.mjs';
 import { claude, RETRY_PAUSES_MS } from '../../cli/lib/bus/adapters/claude.mjs';
 import { ADAPTERS, openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { caller } from '../../cli/lib/bus/identity.mjs';
@@ -1371,7 +1371,7 @@ test('agent --prompt-file: файла нет, не прочитать или о�
 
 const sessionsOf = (bus) => {
   try {
-    return readFileSync(join(bus.dir, 'codex-sessions.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    return readFileSync(sessionsFile(bus), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   } catch { return []; }
 };
 const FLAGS = ['--sandbox', 'workspace-write', '-a', 'never'];
@@ -1429,7 +1429,7 @@ test('journal: /clear (новая регистрация того же окна)
 
 test('journal: сбой записи - строка журнала шины codex-session-failed, регистрация успешна', async (t) => {
   const w = await world(t);
-  mkdirSync(join(w.bus.dir, 'codex-sessions.jsonl'));
+  mkdirSync(sessionsFile(w.bus), { recursive: true });
   assert.deepEqual(await done(w.hook(startEv(X, 'startup'), { env: { [FLAGS_ENV]: '[]' } })), { code: 0, text: '' });
   assert.equal(getMember(w.bus, X).pid, CX);
   assert.deepEqual(ev(w.bus, 'codex-session-failed').map((e) => [e.id, e.error]), [[X, 'EISDIR']]);
@@ -1467,7 +1467,8 @@ test('journal: запоздалый compact (ignored) записи не доба
 test('readCodexSessions: нет файла - пустая карта; битые строки и записи без id пропускаются', async (t) => {
   const w = await world(t);
   assert.equal(readCodexSessions(w.bus).size, 0);
-  writeFileSync(join(w.bus.dir, 'codex-sessions.jsonl'), `{"id":"${X}","name":"a","cwd":"/w","at":1}\nnot json\n{"name":"b"}\n{"id":"../x"}\n{"id":"${X}","name":"c","cwd":"/w","flags":[],"at":2}\n{"id":"${Y}","na`);
+  mkdirSync(dirname(sessionsFile(w.bus)), { recursive: true });
+  writeFileSync(sessionsFile(w.bus), `{"id":"${X}","name":"a","cwd":"/w","at":1}\nnot json\n{"name":"b"}\n{"id":"../x"}\n{"id":"${X}","name":"c","cwd":"/w","flags":[],"at":2}\n{"id":"${Y}","na`);
   const map = readCodexSessions(w.bus);
   assert.deepEqual([...map.keys()], [X]);
   assert.equal(map.get(X).name, 'c');
@@ -1482,10 +1483,11 @@ test('journal: файл больше 512 КБ - чистка оставляет 
   const old = { id: Y, name: 'old', cwd: '/w', flags: [], spawnId: null, at: T0 - 200 * 24 * 3600 * 1000 };
   const lines = [JSON.stringify(old)];
   for (let i = 0; i < 4000; i += 1) lines.push(JSON.stringify({ id: Z, name: `z${i}`, cwd: '/w'.padEnd(100, 'x'), flags: [], spawnId: null, at: T0 }));
-  writeFileSync(join(w.bus.dir, 'codex-sessions.jsonl'), `${lines.join('\n')}\n`);
+  mkdirSync(dirname(sessionsFile(w.bus)), { recursive: true });
+  writeFileSync(sessionsFile(w.bus), `${lines.join('\n')}\n`);
   await done(w.hook(startEv(X, 'startup'), { env: { [FLAGS_ENV]: '[]' } }));
   assert.deepEqual(sessionsOf(w.bus).map((r) => [r.id, r.name]), [[Z, 'z3999'], [X, 'proj-codex']]);
-  assert.deepEqual(ls(w.bus.dir).filter((n) => n.includes('codex-sessions')), ['codex-sessions.jsonl'], 'временный файл не остаётся');
+  assert.deepEqual(ls(dirname(sessionsFile(w.bus))).filter((n) => n.includes('codex-sessions')), ['codex-sessions.jsonl'], 'временный файл не остаётся');
 });
 
 // --- заголовок окна codex = имя в шине ---
@@ -1528,4 +1530,28 @@ test('agent codex: управляющие символы в имени не по
   const name = a.stub.calls().at(-1).env.CLAUDE_WT_AGENT_NAME;
   assert.equal(/[\x00-\x1f\x7f]/.test(name), false);
   assert.ok(r.out.startsWith(TITLE(name)), JSON.stringify(r.out));
+});
+
+test('journal: лежит вне каталога шины (~/.ccfzf/codex-sessions.jsonl или CCFZF_CODEX_SESSIONS_FILE), блокировка - рядом с ним', async (t) => {
+  const w = await world(t);
+  assert.equal(sessionsFile(w.bus), join(w.bus.env.HOME, '.ccfzf', 'codex-sessions.jsonl'));
+  assert.equal(sessionsFile({ env: { CCFZF_CODEX_SESSIONS_FILE: '/x/j.jsonl', HOME: '/h' } }), '/x/j.jsonl');
+  await done(w.hook(startEv(X, 'startup'), { env: { [FLAGS_ENV]: '[]' } }));
+  assert.equal(sessionsOf(w.bus).length, 1);
+  assert.equal(existsSync(join(w.bus.dir, 'codex-sessions.jsonl')), false, 'в каталоге шины журнала нет');
+  assert.equal(existsSync(join(w.bus.dir, 'locks', 'codex-sessions.lock')), false, 'и блокировки тоже');
+  assert.equal(existsSync(join(w.bus.env.HOME, '.ccfzf', 'locks', 'codex-sessions.lock')), true);
+});
+
+test('readCodexSessions: movedFrom - объединение по всем строкам id, чистка его сохраняет', async (t) => {
+  const w = await world(t);
+  mkdirSync(dirname(sessionsFile(w.bus)), { recursive: true });
+  writeFileSync(sessionsFile(w.bus), [
+    { id: X, name: 'a', cwd: '/w', flags: [], at: 1 },
+    { id: N, name: 'b', cwd: '/w', flags: [], at: 2, movedFrom: [X] },
+    { id: N, name: 'b', cwd: '/w', flags: [], at: 3 },
+    { id: N, name: 'b', cwd: '/w', flags: [], at: 4, movedFrom: 5 },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  assert.deepEqual(readCodexSessions(w.bus).get(N).movedFrom, [X]);
+  assert.equal(readCodexSessions(w.bus).get(N).at, 4);
 });

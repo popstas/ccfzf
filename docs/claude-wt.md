@@ -637,8 +637,10 @@ handed/<id>/<msgId>.json      when a letter was handed over, without its text
 waiters/<id>.json             the live receiver of a Claude member
 locks/<name>.lock             lock files: never deleted, one per member and per process
 journal.jsonl                 the journal, without letter text
-codex-sessions.jsonl          every registration of a codex window: {id, name, cwd, flags?, spawnId, at, movedFrom?}
 ```
+
+The codex journal is not here: it is `~/.ccfzf/codex-sessions.jsonl`, see
+[codex in ccfzf](#codex-in-ccfzf).
 
 Directories are 0700, files 0600. Limits: 64 KB (65536 bytes) per letter, 256
 letters and 1 MB per mailbox (a full mailbox refuses only its own recipient),
@@ -664,24 +666,35 @@ notice.
 
 `ccfzf --state` and the dump show every codex that joined the bus, open or
 closed, as a session with `vendor: "codex"`; a plain `codex` and `codex exec`
-are not shown. The list is `codex-sessions.jsonl` in the bus directory: the
-SessionStart hook of a codex window appends a line on every registration — its
+are not shown. The list is the codex journal, `~/.ccfzf/codex-sessions.jsonl`
+(`CCFZF_CODEX_SESSIONS_FILE`), deliberately outside the bus directory: a
+sandboxed codex child may write to the bus directory (`--add-dir`), and with
+the journal there it could choose the flags of its own next launch. The
+SessionStart hook runs outside the sandbox (checked 2026-12-03: the hook of a
+`workspace-write` child wrote its `agentId` into `~/.ccfzf/children`, outside
+the sandbox's writable roots). The hook appends a line on every registration — its
 id, final bus name, cwd, launch flags (`flags`, the flags after `--` of `agent
 codex`; no key when the hook didn't get them, for instance a codex started
 before this journal), the spawn id of a codex child (`spawnId`) and, after
-`/clear`, the ids it replaced (`movedFrom`). The last line of an id wins. Lines
-are appended under the `codex-sessions` lock; once the file passes 512 KB the
+`/clear`, the ids it replaced (`movedFrom`). The last line of an id wins, and
+`movedFrom` is the union over all its lines. Lines are appended under the
+`codex-sessions` lock (`~/.ccfzf/locks/`, not the bus's); once the file passes 512 KB the
 same lock rewrites it atomically with the last line of each id not older than
 180 days. A failed append is a `codex-session-failed` line in the bus journal,
 never a failed registration.
 
 - **Rows.** One per end of a `/clear` chain (member records with `movedTo` and
-  the journal's `movedFrom`): `title` is the bus name, `live` means the member's
+  the journal's `movedFrom`): `title` is the bus name and `cwd` its cwd, both from
+  the journal before the member record, `live` means the member's
   process is alive (same pid, start time and boot as `session close` checks),
   and then `pid` is that process. `head`/`headId` come from the child record of
-  its `spawnId`. Fields only Claude has (`tty`, `entrypoint`, `file`) are not
-  made up. A live codex member with no journal line (joined before the journal)
-  is shown too. Closed codex rows follow `--limit`, newest first.
+  its `spawnId`, or for a codex with no journal line, from the child record whose
+  `agentId` is an id of its chain. Fields only Claude has (`tty`, `entrypoint`,
+  `file`) are not made up. A live codex member with no journal line (joined
+  before the journal) is shown too. Closed codex rows follow `--limit`, newest
+  registration first, cut before any rollout is looked up; rollout paths are
+  memoised (a miss is looked up again after 10 minutes). A broken journal or
+  member record costs only the codex rows, never the answer.
 - **State.** Read from the tail of the rollout file
   (`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl`), memoised by mtime in
   the facts memo: `task_started` with no later end is `active`, `task_complete`
@@ -691,7 +704,16 @@ never a failed registration.
   missing or unreadable rollout leaves the row without `agent`. "Waits for
   permission" can't be seen without hooks.
 - **Resuming.** `ccfzf --session <id>` resumes a closed codex with its saved
-  flags, refuses a live one and one without saved flags — see the README.
+  flags, refuses a live one and one without saved flags — see the README. Its
+  chain, cwd, name and flags come from the journal only; the member record (in
+  the bus directory, writable by a sandboxed child) is read only to tell whether
+  the process is alive. Saved flags wider than the sandbox (`--dangerously-*`,
+  `--yolo`, `danger-full-access`) that the first line of the chain didn't have
+  are refused. `codex resume` does apply the flags it is given over the rights
+  of the codex config (checked 2026-12-03: a thread run with
+  `danger-full-access` resumed with `--sandbox read-only -a never` got a
+  read-only file system). Resuming by hand with other flags
+  (`claude-wt agent codex --resume <id> -- …`) makes them the saved ones.
   `ccfzf --codex-new <dir>` opens a new codex in a directory, with the codex
   config's rights.
 
