@@ -37,25 +37,30 @@ const codeOf = (e) => (typeof e?.code === 'string' && /^[A-Z0-9_]+$/.test(e.code
 
 // --- какой это процесс codex ---
 
-// Подкоманды codex, которые не окно. Список известных подкоманд, на настоящем codex не сверялся: вживую
-// подкоманду ближайшего codex читали только у exec (проба SessionEnd).
+// Списки ниже сверены с `codex --help` 0.172.0. Подкоманду ближайшего codex в SessionStart не читали: argv
+// окна выведен из процесса окна, запущенного claude-wt agent codex (хук codex в той пробе не ставился).
+// Подкоманды codex, которые не окно (resume и fork - окно). Несколько старых имён не из справки 0.172
+// оставлены: они ничего не портят.
 const NOT_WINDOW = new Set([
-  'exec', 'e', 'review', 'login', 'logout', 'mcp', 'mcp-server', 'app-server', 'completion', 'sandbox', 'debug',
-  'apply', 'a', 'cloud', 'features', 'queue', 'help', 'generate-ts', 'responses-api-proxy', 'stdio-to-uds',
+  'agents', 'exec', 'e', 'review', 'login', 'logout', 'mcp', 'plugin', 'app-server', 'remote-control', 'completion',
+  'update', 'doctor', 'sandbox', 'debug', 'apply', 'a', 'queue', 'archive', 'delete', 'migrate-rollouts',
+  'migrate-nfs-db', 'unarchive', 'cloud', 'exec-server', 'features', 'help',
+  'mcp-server', 'generate-ts', 'responses-api-proxy', 'stdio-to-uds',
 ]);
-// Глобальные флаги без значения. Остальные флаги без «=» могут взять следующее слово: что идёт за ними,
-// может быть и значением, и подкомандой.
+// Глобальные флаги без значения (--full-auto и --yolo в справке 0.172 нет, оставлены). Незнакомые флаги
+// без «=» могут взять следующее слово: что идёт за ними, может быть и значением, и подкомандой.
 const NO_VALUE = new Set([
-  '--no-daemon', '--search', '--oss', '--full-auto', '--dangerously-bypass-approvals-and-sandbox', '--yolo',
+  '--no-daemon', '--strict-config', '--oss', '--approve-for-me', '--dangerously-bypass-approvals-and-sandbox',
+  '--dangerously-bypass-hook-trust', '--worktree', '--search', '--no-alt-screen', '--full-auto', '--yolo',
   '-h', '--help', '-V', '--version',
 ]);
 // Глобальные флаги со значением: следующее слово (если это не флаг) - всегда значение, а не подкоманда.
-// --profile и --local-provider со значением видны в строках бинарника codex 0.172, остальные имена там
-// есть, а со значением ли они - сверить вживую. -i/--image принимает несколько значений; здесь - одно, а
-// следующие слова идут по общим правилам (через запятую codex их тоже принимает).
+// -i/--image принимает несколько значений; здесь - одно, а следующие слова идут по общим правилам (через
+// запятую codex их тоже принимает).
 const VALUE = new Set([
   '-c', '--config', '-m', '--model', '-p', '--profile', '-s', '--sandbox', '-a', '--ask-for-approval',
-  '-C', '--cd', '-i', '--image', '--add-dir', '--enable', '--disable', '--local-provider',
+  '-C', '--cd', '-i', '--image', '--add-dir', '--enable', '--disable', '--local-provider', '--remote',
+  '--remote-auth-token-env',
 ]);
 const WORD = /^[a-z][a-z0-9-]*$/;
 

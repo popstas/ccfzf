@@ -286,6 +286,9 @@ test('matchProcess: обычный, с промптом, -m x, resume ID - inter
     ['--no-daemon', '-c', 'exec'],
     ['--no-daemon', '-i', 'shot.png', FIRST_PROMPT],
     ['resume', X, '--no-daemon', '--profile', 'review', FIRST_PROMPT],
+    // Флаги со значением из codex --help 0.172.
+    ['--no-daemon', '--remote', 'review', 'hi there'],
+    ['--no-daemon', '--remote-auth-token-env', 'exec', 'x y'],
   ]) assert.equal(m(argv), 'interactive', argv.join(' '));
   for (const argv of [
     [],
@@ -313,11 +316,19 @@ test('matchProcess: обычный, с промптом, -m x, resume ID - inter
     ['--no-daemon', '--some-flag=v', 'some-new-subcommand'],
     // Незнакомый флаг мог взять v1.2 значением: exec за ним может быть подкомандой.
     ['--no-daemon', '--some-flag', 'v1.2', 'exec', 'do it'],
+    // Флаг без значения из codex --help 0.172: слово за ним - не значение, одно слово - подкоманда.
+    ['--no-daemon', '--worktree', 'hello'],
+    // Подкоманда из codex --help 0.172 после незнакомого флага.
+    ['--no-daemon', '--some-flag', 'doctor', 'x y'],
   ]) assert.equal(m(argv), 'other', argv.join(' ') || '(без аргументов)');
   // Не codex - не его дело; cmdline не прочитан (argv пуст) - не окно.
   assert.equal(m(WINDOW, 'claude'), null);
   assert.equal(m(WINDOW, 'node'), null);
   assert.equal(codex.matchProcess(fakeProc(9, { comm: 'codex', argv: [] })), 'other');
+  // argv окна, запущенного claude-wt agent codex (проба: нативный бинарник, без node).
+  for (const argv of [['/opt/codex/bin/codex', '--no-daemon', FIRST_PROMPT], ['/opt/codex/bin/codex', 'resume', X, '--no-daemon', FIRST_PROMPT]]) {
+    assert.equal(codex.matchProcess(fakeProc(9, { comm: 'codex', argv })), 'interactive', argv.join(' '));
+  }
 });
 
 test('switchedAt: UUIDv7 - точное время в мс; v4, битый и пустой id - null', () => {
