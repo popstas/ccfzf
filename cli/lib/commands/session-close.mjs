@@ -5,7 +5,7 @@
 // Только из head с живой меткой и только своих детей. Запись children остаётся (она нужна
 // истории пикера); копии промпта и боковые файлы (<sid>.md, .task.md, .mcp.json, .channels, .fork, .model, .effort) удаляются.
 // Вывод и коды — как у close.mjs скилла session-close: {ok, sessionId, name, closed, adopted, why}; 0 — закрыт, 1 — нет.
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
@@ -97,32 +97,11 @@ export default async function sessionClose(argv, env) {
 // Закрытая сессия уходит из шины, как по msg leave: запись участника, ящик, запись приёмника, свои сроки ответа
 // и записи handed, где она получатель или отправитель. Чужие ожидания ответа от неё остаются: их владелец сам
 // увидит срок. Каталога шины нет - ничего не создаём. Сбой шины закрытие не отменяет и вывод не меняет: процесс
-// уже вышел. О сбое - строка close-failed в журнале шины (код ошибки или короткая причина, без путей).
+// уже вышел. О сбое - строка close-failed в журнале шины (forgetSession в bus/forget.mjs).
 // Шина подгружается здесь, а не импортом сверху: её ошибка загрузки тоже не должна мешать закрытию.
 async function leaveBus(env, sessionId) {
-  let bus = null;
   try {
-    const { openBus } = await import('../bus/adapters/index.mjs');
-    bus = openBus(env);
-    if (!existsSync(bus.dir)) return;
-    // Ребёнок в шину не вступал (ни записи, ни ящика): без блокировок уходим. Иначе каждый close оставлял бы
-    // файлы блокировок, а голова закрывает сотни детей. Любой другой ответ lstat - удаление, как обычно.
-    // Вступил ровно в эту секунду - его уберёт чистка через 7 дней после закрытия процесса.
-    const { memberFile, mailDir } = await import('../bus/store.mjs');
-    if (absent(memberFile(bus, sessionId)) && absent(mailDir(bus, sessionId))) return;
-    const { removeMember } = await import('../bus/members.mjs');
-    await removeMember(bus, sessionId);
-  } catch (e) {
-    if (!bus) return;
-    try {
-      const { journal } = await import('../bus/store.mjs');
-      const { errorText } = await import('../bus/core.mjs');
-      journal(bus, { ev: 'close-failed', id: sessionId, error: typeof e?.code === 'string' ? e.code : errorText(e) });
-    } catch {}
-  }
-}
-
-// Пути точно нет (ENOENT). Любая другая ошибка - «не знаем», то есть не нет.
-function absent(path) {
-  try { lstatSync(path); return false; } catch (e) { return e.code === 'ENOENT'; }
+    const { forgetSession } = await import('../bus/forget.mjs');
+    await forgetSession(env, sessionId);
+  } catch {}
 }

@@ -3,7 +3,7 @@
 // процесс агента, иначе родитель CLI), readStdin, sleep; у hook ещё pauses, write, waitMs, waiter, runWaiter и
 // spawn (запуск отдельных процессов хука). Отказ - код 1 и ничего не изменено.
 import {
-  closeSync, constants, fstatSync, openSync, readSync,
+  closeSync, constants, fstatSync, openSync,
 } from 'node:fs';
 import { join as pathJoin } from 'node:path';
 import { EXIT } from '../out.mjs';
@@ -25,11 +25,10 @@ import { PROC_UNKNOWN, processState } from '../bus/proc.mjs';
 import { checkId, listDir } from '../bus/store.mjs';
 import { renderLetter } from '../bus/render.mjs';
 import { ALLOWED, MSG_FLAGS } from '../msg-flags.mjs';
+import { HOOK_INPUT_MAX, readCapped } from './msg-hook.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const POLL_MS = 1000;
-// Вход хука целиком: в Stop есть последний ответ модели, он бывает больше письма.
-const HOOK_INPUT_MAX = 64 * 1024 * 1024;
 const REVIEW_DOC = 'docs/agent-review.md';
 
 const refused = (error, extra = {}) => ({ code: EXIT.REFUSED, error, ...extra });
@@ -51,28 +50,6 @@ function setup(action, opts, env, ctx = {}, { caller = true, flags = true } = {}
 }
 
 // --- текст письма ---
-
-// Прочитать из fd не больше max + 1 байт: больше max - уже отказ. Неблокирующий вход ждём понемногу.
-function readCapped(fd, max) {
-  const chunks = [];
-  let total = 0;
-  const buf = Buffer.alloc(65536);
-  for (;;) {
-    let n;
-    try {
-      n = readSync(fd, buf, 0, Math.min(buf.length, max + 1 - total), null);
-    } catch (e) {
-      if (e.code === 'EAGAIN') { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); continue; }
-      if (e.code === 'EOF') break;
-      throw e;
-    }
-    if (n === 0) break;
-    chunks.push(Buffer.from(buf.subarray(0, n)));
-    total += n;
-    if (total > max) break;
-  }
-  return Buffer.concat(chunks);
-}
 
 // Файл письма: только обычный файл и не больше предела. O_NONBLOCK - чтобы FIFO не повесил открытие.
 function readBodyFile(path) {
@@ -336,14 +313,14 @@ function hookProc(bus, adapter, startPid) {
   return c.unreadable ? PROC_UNKNOWN : null;
 }
 
-// msg hook <tool>: вход хука агента (только для хуков). Время начала берём до чтения stdin. Дальше решает
-// адаптер. stdout пуст всегда, error в ответе не бывает: любая ошибка - код 0 (строку журнала пишет адаптер).
+// msg hook <tool>: вход хука агента (только для хуков). Время начала берём до чтения stdin (ctx.at - его уже
+// взял тонкий вход msg-hook.mjs, который и прочитал stdin). Дальше решает адаптер. stdout пуст всегда, error в ответе не бывает: любая ошибка - код 0 (строку журнала пишет адаптер).
 // Код 2 - только когда приёмник отдал письма (текст уже в stderr).
 export async function hook(rest, opts, env, ctx = {}) {
   const quiet = { code: EXIT.OK, text: '' };
   try {
     const bus = ctx.bus ?? openBus(env);
-    const at = bus.now();
+    const at = ctx.at ?? bus.now();
     const adapter = rest.length === 1 && Object.hasOwn(bus.adapters ?? {}, rest[0]) ? bus.adapters[rest[0]] : null;
     if (typeof adapter?.hook !== 'function') return quiet;
     let event = null;

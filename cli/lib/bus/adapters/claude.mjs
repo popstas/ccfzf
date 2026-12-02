@@ -5,7 +5,6 @@
 import {
   lstatSync, readFileSync, readdirSync, writeSync,
 } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   checkId, isObject, journal, memberFile, readJson, withLock,
@@ -26,7 +25,8 @@ import { readWait } from '../../commands/wait.mjs';
 // Тесты берут паузы отсюда.
 export { RETRY_PAUSES_MS };
 
-const sessionsDir = (env) => join(env?.HOME || homedir(), '.claude', 'sessions');
+// Без окружения (null или undefined) - как раньше: от домашнего каталога, без подмен.
+const sessionsDir = (env) => paths(env ?? {}).sessionsDir;
 
 // Запись реестра процесса {pid, started}: kind interactive, тот же procStart (на Linux - 22-е поле stat, строкой
 // или числом) и годный sessionId. Иначе null: файла нет, он битый, это фоновая сессия или другой запуск.

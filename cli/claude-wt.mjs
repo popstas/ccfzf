@@ -187,7 +187,7 @@ const COMMANDS = {
   'msg read': cmd('msg', 'read'),
   'msg ack': cmd('msg', 'ack'),
   'msg deliver': cmd('msg', 'deliver'),
-  'msg hook': cmd('msg', 'hook'),
+  'msg hook': cmd('msg-hook', 'hook'),
   agent: cmd('agent'),
 };
 

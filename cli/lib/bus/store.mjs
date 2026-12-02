@@ -5,15 +5,14 @@ import {
   readFileSync, existsSync, readdirSync, statSync,
 } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
-import { homedir } from 'node:os';
 import { join, dirname, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { readJson } from '../sources.mjs';
+import { paths, readJson } from '../sources.mjs';
 
 export { readJson };
 
 export function busDir(env = process.env) {
-  return env.CCFZF_BUS_DIR || join(env.HOME || homedir(), '.ccfzf', 'bus');
+  return paths(env).busDir;
 }
 
 // Объект JSON: не null и не массив.
