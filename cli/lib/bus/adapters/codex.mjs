@@ -8,7 +8,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkId, journal, writeJson } from '../store.mjs';
-import { currentMember, register } from '../members.mjs';
+import { FLAGS_ENV, parseFlags, recordCodexSession } from './codex-sessions.mjs';
+import { currentMember, listMembers, register } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
@@ -128,6 +129,7 @@ export function cleanEnv(env) {
   const out = { ...env };
   delete out[RETRY_ENV];
   delete out[SPAWN_ENV];
+  delete out[FLAGS_ENV];
   return out;
 }
 
@@ -185,12 +187,36 @@ function launch(bus, args, env, opts) {
   }
 }
 
-// После регистрации: запоздалый compact (ignored) - ничего. Иначе накопленное нынешнего id отдаёт отдельный
-// msg deliver, а после clear - ещё по одному для каждого предупреждённого отправителя с push (приёмник
-// waiter возьмёт предупреждение сам).
-function afterRegister(bus, r, reason, opts, spawnId = null) {
+// Строка журнала codex-сессий (codex-sessions.mjs): имя и cwd - итоговые из записи участника, флаги запуска -
+// от обёртки. Сбой - строка журнала шины, регистрация от него не срывается и не повторяется.
+// movedFrom - id, которые этот id сменил (/clear, compact с новым id): записи участников удаляются на выходе, а
+// ccfzf по журналу показывает только конец цепочки.
+function movedFrom(bus, id) {
+  try {
+    return listMembers(bus).filter((m) => m.movedTo === id).map((m) => m.id).sort();
+  } catch {
+    return [];
+  }
+}
+
+async function recordSession(bus, member, flags, spawnId, opts) {
+  try {
+    const from = movedFrom(bus, member.id);
+    await recordCodexSession(bus, {
+      id: member.id, name: member.name, cwd: member.cwd, flags, spawnId, at: member.registeredAt ?? bus.now(), movedFrom: from,
+    }, { waitMs: opts.waitMs });
+  } catch (e) {
+    journal(bus, { ev: 'codex-session-failed', id: member.id, error: errorCode(e) });
+  }
+}
+
+// После регистрации: запоздалый compact (ignored) - ничего. Иначе строка журнала codex-сессий, накопленное
+// нынешнего id отдаёт отдельный msg deliver, а после clear - ещё по одному для каждого предупреждённого
+// отправителя с push (приёмник waiter возьмёт предупреждение сам).
+async function afterRegister(bus, r, reason, opts, spawnId = null, flags = null) {
   if (r.ignored) return;
   linkSpawn(bus, spawnId, r.member.id);
+  await recordSession(bus, r.member, flags, spawnId, opts);
   const env = cleanEnv(bus.env);
   const ids = new Set([r.member.id]);
   launch(bus, ['msg', 'deliver', r.member.id], env, opts);
@@ -229,12 +255,17 @@ async function sessionStart(bus, { event, proc, at }, opts) {
     id, tool: TOOL, name: text(env[NAME_ENV]), cwd: text(event.cwd), reason, at: Number.isFinite(at) ? at : bus.now(),
   };
   const spawnId = text(env[SPAWN_ENV]);
+  const flags = parseFlags(env[FLAGS_ENV]);
   let error;
+  let r;
   try {
-    afterRegister(bus, await register(bus, { ...args, proc }, { waitMs: opts.waitMs }), reason, opts, spawnId);
-    return QUIET;
+    r = await register(bus, { ...args, proc }, { waitMs: opts.waitMs });
   } catch (e) {
     error = errorCode(e);
+  }
+  if (r) {
+    await afterRegister(bus, r, reason, opts, spawnId, flags);
+    return QUIET;
   }
   // Строка сразу: если отдельный процесс не запустится или его завершат, след сорвавшейся регистрации останется.
   journal(bus, {
@@ -249,7 +280,7 @@ async function sessionStart(bus, { event, proc, at }, opts) {
   };
   if (pauses.length === 0) return end('attempts');
   const input = {
-    ...args, pid: proc.pid, started: proc.started, boot: typeof proc.boot === 'string' ? proc.boot : '', pauses, error, spawnId,
+    ...args, pid: proc.pid, started: proc.started, boot: typeof proc.boot === 'string' ? proc.boot : '', pauses, error, spawnId, flags,
   };
   if (!launch(bus, ['msg', 'hook', TOOL], { ...cleanEnv(env), [RETRY_ENV]: JSON.stringify(input) }, opts)) return end('no retry');
   return QUIET;
@@ -266,6 +297,8 @@ function retryInput(raw) {
   const optional = (s) => s === null || typeof s === 'string';
   if (v.tool !== TOOL || !(SOURCES.has(v.reason) || v.reason === 'unknown') || !Number.isFinite(v.at)) return null;
   if (!optional(v.name) || !optional(v.cwd) || !optional(v.error ?? null) || !optional(v.spawnId ?? null)) return null;
+  const flags = v.flags ?? null;
+  if (flags !== null && !(Array.isArray(flags) && flags.every((f) => typeof f === 'string'))) return null;
   if (!Number.isInteger(v.pid) || v.pid <= 0 || !Number.isFinite(v.started) || typeof v.boot !== 'string') return null;
   if (!Array.isArray(v.pauses) || v.pauses.length > RETRY_PAUSES_MS.length || !v.pauses.every((ms) => Number.isFinite(ms) && ms >= 0)) return null;
   return {
@@ -276,6 +309,7 @@ function retryInput(raw) {
     pauses: v.pauses,
     error: v.error ?? null,
     spawnId: v.spawnId ?? null,
+    flags,
   };
 }
 
@@ -309,7 +343,9 @@ async function retry(bus, raw, opts) {
     journal(bus, { ev: 'hook-failed', error: 'bad retry input' });
     return QUIET;
   }
-  const { args, ref, pauses, spawnId } = input;
+  const {
+    args, ref, pauses, spawnId, flags,
+  } = input;
   const sleep = opts.sleep ?? realSleep;
   let { error } = input;
   const end = (attempts, why) => {
@@ -326,11 +362,15 @@ async function retry(bus, raw, opts) {
       error = 'process unreadable';
       continue;
     }
+    let r;
     try {
-      afterRegister(bus, await register(bus, { ...args, proc: seen.proc }, { waitMs: opts.waitMs }), args.reason, opts, spawnId);
-      return QUIET;
+      r = await register(bus, { ...args, proc: seen.proc }, { waitMs: opts.waitMs });
     } catch (e) {
       error = errorCode(e);
+    }
+    if (r) {
+      await afterRegister(bus, r, args.reason, opts, spawnId, flags);
+      return QUIET;
     }
   }
   return end(pauses.length + 1, 'attempts');

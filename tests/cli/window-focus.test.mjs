@@ -7,11 +7,11 @@ import { runCliAsync, world, mockManager, now } from './helpers.mjs';
 import { loadState, trackers, CHILDREN, HEADS, HEAD, CHILD1, CHILD2, OTHER } from './fixtures.mjs';
 
 // Мир с трекером box-a, указывающим на мок, и вызов CLI.
-async function focus(target, reply, { caller = HEAD, tracker, extra = [], env = {} } = {}) {
+async function focus(target, reply, { caller = HEAD, tracker, extra = [], env = {}, state = loadState(), children = CHILDREN } = {}) {
   const m = await mockManager(reply);
   const t = trackers(now(), { port: m.port });
   if (tracker) Object.assign(t['box-a'], tracker);
-  const w = world({ state: loadState(), trackers: t, children: CHILDREN, heads: HEADS, caller });
+  const w = world({ state, trackers: t, children, heads: HEADS, caller });
   try {
     const r = await runCliAsync(['window', 'focus', target, '--json', ...extra], { ...w.env, ...env });
     return { ...r, o: r.stdout ? JSON.parse(r.stdout) : null, requests: m.requests };
@@ -226,4 +226,19 @@ test('post: отказ соединения — не таймаут', async () =
   assert.equal(answer(r).code, 1);
   // Порт, который fetch не пускает вовсе, — запрос не ушёл.
   assert.equal(answer(await post('http://127.0.0.1:1', '/x', {}, { timeoutMs: 2000 })).code, 1);
+});
+
+test('codex-ребёнок по имени: окно (ключ - agentId) своё для его head', async () => {
+  const SPAWN = 'cccccccc-0000-4000-8000-000000000001';
+  const AID = '01a23923-3e2d-79b0-a200-10355b1f4629';
+  const state = loadState();
+  state.sessions.push({ id: AID, title: 'kid-codex', live: true, cwd: '/work/demo', headId: HEAD, vendor: 'codex',
+    window: { host: 'box-a', title: 'kid-codex', desktop: 2 } });
+  const children = [...CHILDREN, { sessionId: SPAWN, headId: HEAD, agent: 'codex', agentId: AID }];
+  const r = await focus('kid-codex', ok({ ok: true, action: 'focus', foreground: true }), { state, children });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.requests[0].body, { id: AID, raiseOnly: true });
+  const other = await focus('kid-codex', ok({ ok: true }), { state, children, caller: OTHER });
+  assert.match(other.o.error, /not your session/);
+  assert.equal(other.requests.length, 0);
 });

@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { runCliAsync, world, mockManager, now } from './helpers.mjs';
 import { loadState, trackers, CHILDREN, HEADS, HEAD, CHILD1, CHILD2, GRAND, OTHER } from './fixtures.mjs';
 
-async function layout(target, reply, { caller = HEAD, state = loadState() } = {}) {
+async function layout(target, reply, { caller = HEAD, state = loadState(), children = CHILDREN } = {}) {
   const m = await mockManager(reply);
-  const w = world({ state, trackers: trackers(now(), { port: m.port }), children: CHILDREN, heads: HEADS, caller });
+  const w = world({ state, trackers: trackers(now(), { port: m.port }), children, heads: HEADS, caller });
   try {
     const r = await runCliAsync(['window', 'layout', target, '--json'], w.env);
     return { ...r, o: r.stdout ? JSON.parse(r.stdout) : null, requests: m.requests };
@@ -94,4 +94,17 @@ test('ok:false раскладки — код 1 с reason', async () => {
   const r = await layout(HEAD, () => ({ status: 200, body: { ok: false, reason: 'no windows matched' } }));
   assert.equal(r.status, 1);
   assert.equal(r.o.error, 'no windows matched');
+});
+
+test('codex-ребёнок входит в группу окном agentId, по createdAt своей записи; spawn-id не в skipped', async () => {
+  const SPAWN = 'cccccccc-0000-4000-8000-000000000001';
+  const AID = '01a23923-3e2d-79b0-a200-10355b1f4629';
+  const st = loadState();
+  st.sessions.push({ id: AID, title: 'kid-codex', live: true, headId: HEAD, vendor: 'codex',
+    window: { host: 'box-a', title: 'kid-codex', desktop: 2 } });
+  const children = [...CHILDREN, { sessionId: SPAWN, headId: HEAD, agent: 'codex', agentId: AID, createdAt: 15 }];
+  const r = await layout(HEAD, placed(4), { state: st, children });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.o.group, [HEAD, CHILD1, AID, GRAND]);
+  assert.deepEqual(r.o.skipped, [{ id: CHILD2, why: 'no window' }]);
 });

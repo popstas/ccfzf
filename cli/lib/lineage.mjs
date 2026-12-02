@@ -28,7 +28,13 @@ export function kidsByParent(children) {
   return m;
 }
 
-// Все потомки вглубь, без самой сессии.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// id сессии codex-ребёнка: его строка и окно ключуются по agentId (id треда codex), а sessionId записи - spawn-id.
+export const codexAgentId = (c) => (c?.agent === 'codex' && typeof c.agentId === 'string' && UUID.test(c.agentId) ? c.agentId : null);
+
+// Все потомки вглубь, без самой сессии. У codex-ребёнка - и spawn-id, и agentId; вглубь - по sessionId
+// (своих детей у codex-детей нет).
 export function descendants(id, childrenDir, children = readChildren(childrenDir)) {
   const kids = kidsByParent(children);
   const out = new Set();
@@ -39,6 +45,7 @@ export function descendants(id, childrenDir, children = readChildren(childrenDir
       if (seen.has(c.sessionId)) continue;
       seen.add(c.sessionId);
       out.add(c.sessionId);
+      if (codexAgentId(c)) out.add(codexAgentId(c));
       queue.push(c.sessionId);
     }
   }

@@ -50,6 +50,15 @@ export function ensureDir(dir) {
 // fsync: true (только записи участников) - сбросить временный файл на диск до rename. Ошибка fsync - это
 // ошибка записи: rename не будет. Каталог после rename сбрасывает вызывающий (syncDir).
 export function writeJson(file, obj, { fsync = false } = {}) {
+  writeText(file, JSON.stringify(obj), { fsync });
+}
+
+// Строки текстом, по строке на элемент, той же атомарной записью.
+export function writeLines(file, lines) {
+  writeText(file, lines.map((l) => `${l}\n`).join(''));
+}
+
+function writeText(file, data, { fsync = false } = {}) {
   ensureDir(dirname(file));
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   let fd = null;
@@ -58,7 +67,7 @@ export function writeJson(file, obj, { fsync = false } = {}) {
     fchmodSync(fd, 0o600);
     // writeFileSync пишет до конца или бросает: одиночный writeSync мог записать часть
     // данных молча, и усечённый файл заменил бы целый.
-    writeFileSync(fd, JSON.stringify(obj));
+    writeFileSync(fd, data);
     if (fsync) fsyncSync(fd);
     // fd обнуляем до close: Linux освобождает номер даже при ошибке закрытия, и второй close
     // закрыл бы чужой файл. Ошибка закрытия остаётся ошибкой: данные могли не записаться.

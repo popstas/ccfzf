@@ -69,6 +69,13 @@ when the directory is missing or turned off. Both `--state` and `--dump` write
 it. The reader is windows11-manager: it builds the tree of sessions from it, to
 see whose descendants are working. The head's name (`head`) stays in `--state`.
 
+A codex row (`vendor: "codex"`, a codex member of the claude-wt bus, see
+[codex in ccfzf](claude-wt.md#codex-in-ccfzf)) has every field above — `title`
+is its bus name, `activityAt` and `mtime` the mtime of its rollout file, `shell`
+always `false` — and two more: `vendor` and `agent: {state, summary, turnAt,
+contextPct}`, since codex has no hook files the tracker could read its state
+from. Claude rows have neither key.
+
 `shell` is `true` while the session's turn is over but a background command it
 started — Bash with `run_in_background` (and, by the agent's code, a Monitor;
 not observed) — is still running: what

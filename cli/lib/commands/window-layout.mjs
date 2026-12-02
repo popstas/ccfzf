@@ -4,7 +4,7 @@
 // нужна раскладка своей группы, а не совпадение с горячей клавишей до порядка.
 import { EXIT } from '../out.mjs';
 import { context, ownTarget, manager } from '../act.mjs';
-import { descendants } from '../lineage.mjs';
+import { descendants, codexAgentId } from '../lineage.mjs';
 import { post, answer, timeoutMs } from '../manager.mjs';
 
 export default async function windowLayout(args, opts, env) {
@@ -18,12 +18,17 @@ export default async function windowLayout(args, opts, env) {
   if (!head.window) return { ...base, code: EXIT.NOT_FOUND, error: 'no window: the head has no window to lay out around' };
   const host = head.window.host;
   const created = new Map(pic.children.map((c) => [c.sessionId, Number(c.createdAt) || 0]));
+  // codex-ребёнок: окно - по agentId, место в порядке - от его записи, а spawn-id окна не имеет и в skipped не идёт.
+  const spawnOf = new Set();
+  for (const c of pic.children) {
+    if (codexAgentId(c)) { created.set(codexAgentId(c), Number(c.createdAt) || 0); spawnOf.add(c.sessionId); }
+  }
   const byId = new Map(pic.sessions.map((s) => [s.id, s]));
   // Кого не взяли и почему: агент должен видеть, что ребёнок выпал, а не гадать.
   const lc = (x) => String(x ?? '').toLowerCase();
   const kids = [];
   const skipped = [];
-  for (const id of [...descendants(head.id, pic.p.childrenDir, pic.children)].sort((a, b) => (created.get(a) ?? 0) - (created.get(b) ?? 0))) {
+  for (const id of [...descendants(head.id, pic.p.childrenDir, pic.children)].filter((x) => !spawnOf.has(x)).sort((a, b) => (created.get(a) ?? 0) - (created.get(b) ?? 0))) {
     const w = byId.get(id)?.window;
     if (!w) skipped.push({ id, why: 'no window' });
     else if (lc(w.host) !== lc(host)) skipped.push({ id, why: 'other machine' });
