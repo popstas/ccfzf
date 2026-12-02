@@ -45,7 +45,7 @@
 
 **Interfaces:**
 - Produces:
-  - `<busDir>/codex-sessions.jsonl`, строка `{id, name, cwd, flags: string[], spawnId: string|null, at}`, последняя строка по `id` главная;
+  - (coord 03.12, ревью C1: каталог шины открыт песочному codex через `--add-dir`, он мог бы подделать флаги) `~/.ccfzf/codex-sessions.jsonl` (тесты: `CCFZF_CODEX_SESSIONS_FILE`), вне каталога шины; `--session` берёт cwd, имя и флаги только из журнала, отказ при `--dangerously-*`/`danger-full-access`/`--yolo`, которых не было в первой записи цепочки. Строка `{id, name, cwd, flags: string[], spawnId: string|null, at}`, последняя строка по `id` главная;
   - `readCodexSessions(bus) -> Map<id, record>`;
   - переменная `CLAUDE_WT_AGENT_FLAGS` (JSON-массив флагов после `--`), которую `agent codex` передаёт codex.
 
