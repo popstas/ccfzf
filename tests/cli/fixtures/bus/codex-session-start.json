@@ -1,0 +1,9 @@
+{
+  "session_id": "00000000-0000-7000-8000-000000000001",
+  "transcript_path": "/work/codex/sessions/2026/12/01/rollout-2026-12-01T00-00-00-00000000-0000-7000-8000-000000000001.jsonl",
+  "cwd": "/work/probe",
+  "hook_event_name": "SessionStart",
+  "model": "example-model",
+  "permission_mode": "default",
+  "source": "startup"
+}

@@ -13,6 +13,7 @@ context fill. Most of that is written by Claude Code hooks into
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost and context %. Hooks get neither number; the status line gets both, together with the context window size. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
+| `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes only under `~/.ccfzf/bus/`, never the files above ([below](#bus-mail-hooks)) |
 
 `wt-progress.sh` folds the numbers from `status.json` into `state.json` on its
 next event, so a reader that only gets one file per session still has them.
@@ -190,8 +191,11 @@ replaced, anything else is moved to `<file>.bak-<date>` first. It links
 run from a git worktree, whose links would dangle once the worktree is removed.
 
 It does **not** edit `~/.claude/settings.json`. It prints the fragment to merge
-by hand instead — every event above, the `statusLine` entry, and the
-SessionStart dump hook. Keep your own hooks next to these ones;
+by hand instead — every event above, the `statusLine` entry, the
+SessionStart dump hook, and the bus mail hook on SessionStart and Stop
+([below](#bus-mail-hooks); leave those two entries out if you don't use bus
+mail). After it, it prints a TOML fragment for codex; it never edits
+`~/.codex/config.toml` or `~/.codex/hooks.json` either. Keep your own hooks next to these ones;
 `claude-wt-statusline.sh` replaces a `ccstatusline` status line, since it runs
 `ccstatusline` itself. The `--hook` entries are there for `ccstatusline`'s
 skills widget, which fills its cache only from `ccstatusline --hook`.
@@ -209,6 +213,9 @@ skills widget, which fills its cache only from `ccstatusline --hook`.
       { "hooks": [
         { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-agent-state.sh session" },
         { "type": "command", "command": "bash ~/.claude/hooks/ccfzf-dump.sh" }
+      ] },
+      { "hooks": [
+        { "type": "command", "command": "~/bin/claude-wt msg hook claude", "asyncRewake": true, "rewakeSummary": "mail received", "timeout": 2000000 }
       ] }
     ],
     "UserPromptSubmit": [
@@ -232,7 +239,10 @@ skills widget, which fills its cache only from `ccstatusline --hook`.
       { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh attention" } ] }
     ],
     "Stop": [
-      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh stop" } ] }
+      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh stop" } ] },
+      { "hooks": [
+        { "type": "command", "command": "~/bin/claude-wt msg hook claude", "asyncRewake": true, "rewakeSummary": "mail received", "timeout": 2000000 }
+      ] }
     ],
     "StopFailure": [
       { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh fail" } ] }
@@ -250,10 +260,75 @@ skills widget, which fills its cache only from `ccstatusline --hook`.
 }
 ```
 
+## Bus mail hooks
+
+Mail between agent sessions (`claude-wt msg`, see
+[claude-wt.md](claude-wt.md#bus-mail-between-agents)) needs one hook in each
+tool. Both call the CLI by its full link, `~/bin/claude-wt msg hook <tool>`:
+a hook may run with another `PATH`. Neither writes anything to stdout, and any
+error inside is exit code 0 plus a line in the bus journal
+(`~/.ccfzf/bus/journal.jsonl`): a bus failure never blocks a session.
+
+**Claude: SessionStart and Stop**, in the fragment above, with
+`"asyncRewake": true`, `"rewakeSummary": "mail received"` and
+`"timeout": 2000000`. The hook doesn't hold the session: it stays behind as the
+window's receiver and waits while the session is idle, hence the large
+timeout. When letters can be handed over it prints them on stderr and exits
+with code 2, and `asyncRewake` wakes Claude into a turn with them. On
+SessionStart it also registers the new id of a member after `/clear`,
+compaction or `/resume`. A session that never joined the bus gets no receiver
+process and leaves no trace; without a bus directory the hook creates nothing.
+
+**codex: SessionStart**, in `~/.codex/config.toml` rather than `hooks.json`
+(another tool's installer may overwrite `hooks.json`). The installer prints:
+
+```toml
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "~/bin/claude-wt msg hook codex"
+timeout = 30
+```
+
+It acts only in a codex window started by `claude-wt agent codex` (the
+`CLAUDE_WT_AGENT` mark in its environment): a plain `codex` or `codex exec`
+leaves no trace. codex runs SessionStart only after the first prompt, which is
+why `agent codex` starts it with one. After a registration the hook starts
+`claude-wt msg deliver <id>` in the background, so letters stored while codex
+was closed arrive. codex asks the human to trust a new hook: open `/hooks` in
+codex and trust it there. Never use `--dangerously-bypass-hook-trust`.
+
+The codex window must also be able to write the bus directory (`~/.ccfzf/bus`
+or `CCFZF_BUS_DIR`), or its replies with `msg send` fail. Codex in its sandbox
+is not supported, and this was not checked live. Start it with write access
+there, for example `claude-wt agent codex -- --sandbox=danger-full-access`
+(see [agent-review.md](agent-review.md#before-you-start)).
+
+**Install, in this order:**
+
+1. Update the clone the links point to (`git pull`).
+2. Back up `~/.claude/settings.json` and `~/.codex/config.toml`, then add both
+   fragments by hand. Keep your own hooks.
+3. Trust the codex hook in `/hooks`.
+4. Try it: `claude-wt agent codex` in a project directory, then
+   `claude-wt msg members` from a Claude session there. Check also a reply
+   from codex in its usual sandbox mode (a letter from Claude, codex answering
+   with `msg send`). If the reply fails or asks for an approval, start codex
+   with write access to the bus directory, as above.
+
+**Roll back:** remove the `claude-wt msg hook claude` entries from
+`settings.json` and the `[[hooks.SessionStart]]` block with
+`claude-wt msg hook codex` from `config.toml`, or restore the backups. The bus
+directory `~/.ccfzf/bus` can stay: only the `msg` commands, the hooks and
+`session close` (which removes a closed child from it) use it, and it affects
+nothing else.
+
 ## Requirements
 
 - Linux: `bash`, `jq`, GNU `stat` (`stat -c`), `/proc` (for the claude pid in
   `meta.json`)
+- bus mail: `flock` (util-linux) and Node 18 or newer for `claude-wt`
 - `git` — branch and origin for the PR field
 - `ccstatusline` on `PATH` for the status line, or `npx` as a slow fallback
 

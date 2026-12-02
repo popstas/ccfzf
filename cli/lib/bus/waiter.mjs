@@ -1,0 +1,312 @@
+// Приёмник: ждёт писем и наступивших сроков участника, пока сессия простаивает. Когда есть что отдать и
+// нечего удерживать, пишет текст через write и выходит с кодом 2: агент получит его новым ходом.
+// Код 0 - агент текста не увидит: ничего не отдано, или отдано, но ничего не подтверждено.
+// Порядок захвата: waiter-* -> members -> box-* -> expect. waiter-* (одна на процесс агента) держим всю жизнь
+// приёмника, до конца подтверждения. Во время hold и write держим только её: stderr может встать.
+import { unlinkSync } from 'node:fs';
+import {
+  checkId, journal, present, readJson, tryLock, withLock, writeJson, waiterFile, READ_ONCE,
+} from './store.mjs';
+import { processState } from './proc.mjs';
+import {
+  currentMember, isAlive, listMembers, MEMBERS_UNREADABLE, sameServed, visibleName,
+} from './members.mjs';
+import {
+  LIMITS, ackLetters, letterIds, peek,
+} from './mailbox.mjs';
+import { dropExpects, dueExpects } from './expect.mjs';
+import { cleanName, renderLetter, renderNotice } from './render.mjs';
+import {
+  aboutLetter, errorText, REASON_MAX, waiterAlive,
+} from './core.mjs';
+import { realSleep } from './adapters/common.mjs';
+
+// Весь текст одного выхода, вместе с разделителями. Одно письмо уходит целиком, даже если оно больше.
+const TEXT_MAX = LIMITS.body;
+const SEPARATOR = '\n\n';
+// Как часто новый приёмник пробует блокировку процесса, пока её держит прежний.
+const TAKEOVER_STEP_MS = 100;
+
+// Своя копия шины: те же поля (тесты меняют bus.now на ходу), но одинаковая ошибка чтения пишется
+// в журнал один раз за жизнь приёмника - опрос идёт раз в секунду.
+function quiet(bus) {
+  const copy = Object.create(bus);
+  copy[READ_ONCE] = new Set();
+  return copy;
+}
+
+// Строка журнала один раз за жизнь приёмника на каждое значение key.
+function once(w, key, entry) {
+  if (w.noted.has(key)) return;
+  w.noted.add(key);
+  journal(w.bus, entry);
+}
+
+const paused = (w, reason) => once(w, `paused\n${reason}`, { ev: 'waiter-paused', to: w.id, reason });
+const left = (w, reason) => journal(w.bus, { ev: 'waiter-exit', to: w.id, reason });
+const failed = (w, error) => journal(w.bus, { ev: 'waiter-failed', to: w.id, error });
+
+// Где сейчас участник для этого приёмника. Один список участников на всю проверку: он же общая проверка шины.
+// Итог: {member} - можно работать; {wait: причина} - ничего не печатать и ждать; {leave: причина} - выйти.
+// Процесс агента смотрим и тогда, когда записи не прочитать: закрыт - выходим. Неизвестно, жив ли он, -
+// ждём (печатать нельзя, уходить не из-за чего). Своей записи нет - выходим, нечитаема (как и любая другая
+// или сам список) - ждём: listMembers отличает одно от другого.
+const CHECKS = [
+  ['id changed', (m) => m.movedTo != null],
+  ['process changed', (m, w) => !sameServed(m, w.me.tool, w.proc)],
+  ['process serves another id', (m, w, all) => all.some((x) => x !== m && x.movedTo == null && sameServed(x, w.me.tool, w.proc))],
+];
+function standing(w) {
+  const state = processState(w.me, w.bus.procOf);
+  if (state === 'gone') return { leave: 'process gone' };
+  let all;
+  try { all = listMembers(w.bus); } catch { return { wait: MEMBERS_UNREADABLE }; }
+  const member = all.find((m) => m.id === w.id);
+  if (!member) return { leave: 'not a member' };
+  for (const [reason, fails] of CHECKS) if (fails(member, w, all)) return { leave: reason };
+  if (state !== 'alive') return { wait: 'process unknown' };
+  return { member };
+}
+
+// Причина не начинать ход или null. Исключение - тоже причина: ход вслепую хуже задержки.
+async function holdReason(w, member) {
+  let r;
+  try {
+    r = await w.bus.adapters?.[member.tool]?.hold(member, w.bus.env);
+  } catch (e) {
+    return cleanName(`hold failed: ${errorText(e)}`, REASON_MAX);
+  }
+  if (r == null) return null;
+  return cleanName(r, REASON_MAX) || 'held';
+}
+
+const holdLine = (w, reason, msgIds) => once(w, `hold\n${reason}`, {
+  ev: 'hold', to: w.id, reason, msgIds,
+});
+
+// Кто не ответил: нынешний участник по id записи, самый новый id первым. Никого нет - короткий id и gone.
+function recipientsOf(bus, expect) {
+  return expect.waiting.map(({ ids }) => {
+    for (const id of [...ids].reverse()) {
+      const m = currentMember(bus, id);
+      if (m) return { name: visibleName(bus, m), alive: isAlive(bus, m) };
+    }
+    return { name: (ids.at(-1) ?? '').slice(0, 8), alive: false };
+  });
+}
+
+// Сначала сроки, потом письма, по порядку и без пропусков: не больше 32 частей и TEXT_MAX байт вместе
+// с разделителями, но хотя бы одна.
+function fit(items) {
+  const out = [];
+  let bytes = 0;
+  for (const item of items) {
+    const size = Buffer.byteLength(item.text, 'utf8') + (out.length > 0 ? SEPARATOR.length : 0);
+    if (out.length > 0 && (out.length === LIMITS.batch || bytes + size > TEXT_MAX)) break;
+    out.push(item);
+    bytes += size;
+  }
+  return out;
+}
+
+// Под members, один раз перед write: та же проверка, что при опросе, joinedAt и registeredAt записи,
+// и всё, что уйдёт. После write это не пересчитывается.
+function prepare(w) {
+  const s = standing(w);
+  if (!s.member) return s;
+  const notices = dueExpects(w.bus, w.id).map((expect) => ({ expect, text: renderNotice(expect, recipientsOf(w.bus, expect)) }));
+  const letters = peek(w.bus, w.id, LIMITS.batch, { strict: true }).letters.map((letter) => ({ letter, text: renderLetter(letter) }));
+  return {
+    member: s.member,
+    before: { joinedAt: s.member.joinedAt, registeredAt: s.member.registeredAt },
+    items: fit([...notices, ...letters]),
+  };
+}
+
+// Текст писем из ошибки write вырезаем: она идёт в журнал.
+function writeError(e, text, items) {
+  let msg = String(e?.message ?? e);
+  const parts = [text, ...items.map((i) => i.text), ...items.map((i) => i.letter?.body)];
+  for (const part of parts.filter((p) => typeof p === 'string' && p !== '').sort((a, b) => b.length - a.length)) {
+    msg = msg.replaceAll(part, '[letter]');
+  }
+  return cleanName(msg, REASON_MAX) || 'write failed';
+}
+
+// После write, под той же members, что и удаление: всё ли как перед write. null - да, иначе причина.
+function stillSame(w, before) {
+  const s = standing(w);
+  if (!s.member) return s.leave ?? s.wait;
+  const now = s.member;
+  if (now.joinedAt !== before.joinedAt || now.registeredAt !== before.registeredAt) return 'registration changed';
+  return null;
+}
+
+// Один вызов подтверждения (ackLetters или dropExpects): w.confirmed - по тому, что он удалил, и строка ev на каждую
+// ошибку из ответа. Сам вызов бросил - строка ev на каждый id из failedIds, а при null - одна строка без msgId.
+async function settle(w, ev, call, failedIds) {
+  try {
+    const r = await call();
+    w.confirmed += r.deleted.length;
+    for (const { msgId, error } of r.errors) {
+      journal(w.bus, {
+        ev, msgId, to: w.id, error: errorText(error),
+      });
+    }
+  } catch (e) {
+    if (failedIds === null) {
+      journal(w.bus, { ev, to: w.id, error: errorText(e) });
+    } else {
+      for (const msgId of failedIds) {
+        journal(w.bus, {
+          ev, msgId, to: w.id, error: errorText(e),
+        });
+      }
+    }
+  }
+}
+
+// Подтверждение под одной members: проверка, затем письма (один захват box-<id>), затем сроки (один захват
+// expect) - даже после сбоя с письмами. w.confirmed растёт только по тому, что функции удалили на самом деле.
+async function confirm(w, { before, items }) {
+  const letters = items.filter((i) => i.letter).map((i) => i.letter);
+  const expects = items.filter((i) => i.expect).map((i) => i.expect);
+  let why;
+  try {
+    why = await withLock(w.bus, 'members', async () => {
+      const changed = stillSame(w, before);
+      if (changed) return changed;
+      if (letters.length > 0) {
+        await settle(w, 'ack-failed', () => ackLetters(w.bus, w.id, letters, { waitMs: w.waitMs }), letters.map((l) => l.id));
+      }
+      if (expects.length > 0) {
+        const keys = () => expects.map(({ msgId, owner, dueAt }) => ({ msgId, owner, dueAt }));
+        await settle(w, 'deadline-failed', () => dropExpects(w.bus, keys(), { waitMs: w.waitMs }), null);
+      }
+      return null;
+    }, { waitMs: w.waitMs });
+  } catch (e) {
+    why = errorText(e);
+  }
+  if (w.confirmed === 0) {
+    failed(w, why ?? 'nothing confirmed');
+    return;
+  }
+  for (const letter of letters) {
+    journal(w.bus, {
+      ev: 'hand', ...aboutLetter(letter), to: w.id, result: 'ok',
+    });
+  }
+  for (const { msgId, owner, waiting } of expects) {
+    journal(w.bus, {
+      ev: 'deadline', msgId, owner, recipients: waiting.flatMap(({ ids }) => ids),
+    });
+  }
+}
+
+// Опрос: сначала только имена писем и сроки, hold - только если есть что отдать, тела писем - только
+// если hold ничего не удерживает. Не чаще раза в pollMs.
+async function serve(w, mine) {
+  for (let first = true; ; first = false) {
+    if (!first) await w.sleep(w.pollMs);
+    const s = standing(w);
+    if (s.leave) { left(w, s.leave); return; }
+    if (s.wait) { paused(w, s.wait); continue; }
+    // Запись приёмника пропала (leave и новое вступление), а участник есть: пишем снова.
+    if (!present(waiterFile(w.bus, w.id))) writeJson(waiterFile(w.bus, w.id), mine);
+    const due = dueExpects(w.bus, w.id).map((e) => e.msgId);
+    const ids = letterIds(w.bus, w.id);
+    if (due.length === 0 && ids.length === 0) continue;
+    const msgIds = [...due, ...ids].slice(0, LIMITS.batch);
+    const reason = await holdReason(w, s.member);
+    if (reason) { holdLine(w, reason, msgIds); continue; }
+    const batch = await withLock(w.bus, 'members', () => prepare(w), { waitMs: w.waitMs });
+    if (batch.leave) { left(w, batch.leave); return; }
+    if (batch.wait) { paused(w, batch.wait); continue; }
+    if (batch.items.length === 0) continue;
+    const again = await holdReason(w, batch.member);
+    if (again) { holdLine(w, again, msgIds); continue; }
+    const text = batch.items.map((i) => i.text).join(SEPARATOR);
+    try {
+      await w.write(text);
+    } catch (e) {
+      journal(w.bus, { ev: 'write-failed', to: w.id, error: writeError(e, text, batch.items) });
+      return;
+    }
+    await confirm(w, batch);
+    return;
+  }
+}
+
+// Блокировка процесса агента. Занята, а приёмник того же id жив - выходим сразу. Иначе ждём прежнего до
+// takeoverMs (время - сумма пауз), проверяя запись приёмника на каждой попытке: прежний берёт блокировку
+// раньше, чем пишет запись. После последней паузы блокировку пробуем ещё раз. Итог - снятие или null.
+async function takeLock(w) {
+  const name = `waiter-${w.me.tool}-${w.me.pid}-${w.me.pidStarted}`;
+  for (let waited = 0; ; ) {
+    const release = tryLock(w.bus, name);
+    if (release) return release;
+    if (waiterAlive(w.bus, { id: w.id })) { left(w, 'receiver already running'); return null; }
+    if (waited >= w.takeoverMs) { failed(w, 'takeover timeout'); return null; }
+    const step = Math.min(TAKEOVER_STEP_MS, w.takeoverMs - waited);
+    await w.sleep(step);
+    waited += step;
+  }
+}
+
+// Запись приёмника о себе: pid, время запуска и загрузка процесса самого приёмника.
+function selfRecord(bus, pid) {
+  const p = bus.procOf(pid);
+  if (!p || typeof p.boot !== 'string' || p.boot === '') throw new Error('waiter process unreadable');
+  return { pid, pidStarted: p.started, boot: p.boot };
+}
+
+// Удаляет запись приёмника только её владелец: тот же pid, время запуска и загрузка.
+function dropOwn(w, mine) {
+  const file = waiterFile(w.bus, w.id);
+  const cur = readJson(file);
+  if (cur && cur.pid === mine.pid && cur.pidStarted === mine.pidStarted && cur.boot === mine.boot) unlinkSync(file);
+}
+
+// Приёмник участника member (запись, которую обслуживает процесс агента). write(text) может быть async и
+// бросает, если текст записан не целиком. waiterPid - процесс самого приёмника, waitMs - ожидание members,
+// box-* и expect (меняют только тесты). Итог {code: 0 | 2}; никогда не бросает.
+// Код 2 - этот приёмник удалил хотя бы одно письмо или срок из тех, что написал; что бы ни случилось потом.
+export async function runWaiter(bus, member, {
+  write, pollMs = 1000, takeoverMs = 5000, sleep = realSleep, waiterPid = process.pid, waitMs,
+} = {}) {
+  const w = {
+    bus: quiet(bus),
+    id: typeof member?.id === 'string' ? cleanName(member.id, REASON_MAX) : null,
+    me: {
+      tool: member?.tool, pid: member?.pid, pidStarted: member?.pidStarted, boot: member?.boot,
+    },
+    proc: { pid: member?.pid, started: member?.pidStarted, boot: member?.boot },
+    write,
+    pollMs,
+    takeoverMs,
+    sleep,
+    waitMs,
+    noted: new Set(),
+    confirmed: 0,
+  };
+  let release = null;
+  let mine = null;
+  try {
+    checkId(member?.id);
+    release = await takeLock(w);
+    if (release) {
+      mine = selfRecord(w.bus, waiterPid);
+      writeJson(waiterFile(w.bus, w.id), mine);
+      await serve(w, mine);
+    }
+  } catch (e) {
+    failed(w, errorText(e));
+  } finally {
+    if (release) {
+      if (mine) { try { dropOwn(w, mine); } catch { /* запись останется, её сверят по процессу */ } }
+      try { release(); } catch { /* снятие и так не бросает */ }
+    }
+  }
+  return { code: w.confirmed > 0 ? 2 : 0 };
+}

@@ -90,5 +90,18 @@ export default async function sessionClose(argv, env) {
     writeFileSync(join(stateDir, `${sessionId}.closed.json`),
       `${JSON.stringify({ sessionId, closedAt: Math.floor(Date.now() / 1000), by: me })}\n`);
   } catch {}
+  await leaveBus(env, sessionId);
   outC(true, { sessionId, name, pid, closed: true, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM' });
+}
+
+// Закрытая сессия уходит из шины, как по msg leave: запись участника, ящик, запись приёмника, свои сроки ответа
+// и записи handed, где она получатель или отправитель. Чужие ожидания ответа от неё остаются: их владелец сам
+// увидит срок. Каталога шины нет - ничего не создаём. Сбой шины закрытие не отменяет и вывод не меняет: процесс
+// уже вышел. О сбое - строка close-failed в журнале шины (forgetSession в bus/forget.mjs).
+// Шина подгружается здесь, а не импортом сверху: её ошибка загрузки тоже не должна мешать закрытию.
+async function leaveBus(env, sessionId) {
+  try {
+    const { forgetSession } = await import('../bus/forget.mjs');
+    await forgetSession(env, sessionId);
+  } catch {}
 }

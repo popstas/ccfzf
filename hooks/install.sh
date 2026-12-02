@@ -12,6 +12,8 @@
 #
 # settings.json не правит: печатает фрагмент, который туда надо влить руками.
 # Слить его с чужими хуками и statusLine надёжно может только человек.
+# Хуки шины писем (claude-wt msg hook) - в том же фрагменте; для codex отдельный
+# фрагмент TOML, ~/.codex/config.toml и hooks.json установщик тоже не трогает.
 #
 # Из git worktree ставить отказывается: worktree удаляют после мержа, и
 # симлинки повисли бы. Ставить надо из основного клона.
@@ -25,7 +27,7 @@ dry=0
 case "${1:-}" in
   "") ;;
   --dry-run|-n) dry=1 ;;
-  -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "install.sh: unknown argument: $1" >&2; exit 2 ;;
 esac
 
@@ -94,7 +96,9 @@ cat <<'EOF'
 
 settings.json is not edited. Merge this into ~/.claude/settings.json by hand
 (keep your own hooks; claude-wt-statusline.sh runs ccstatusline itself, so it
-replaces an existing ccstatusline statusLine):
+replaces an existing ccstatusline statusLine). The "claude-wt msg hook claude"
+entries on SessionStart and Stop are the bus mail hooks; leave them out if you
+don't use bus mail:
 
 {
   "statusLine": {
@@ -108,6 +112,9 @@ replaces an existing ccstatusline statusLine):
       { "hooks": [
         { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-agent-state.sh session" },
         { "type": "command", "command": "bash ~/.claude/hooks/ccfzf-dump.sh" }
+      ] },
+      { "hooks": [
+        { "type": "command", "command": "~/bin/claude-wt msg hook claude", "asyncRewake": true, "rewakeSummary": "mail received", "timeout": 2000000 }
       ] }
     ],
     "UserPromptSubmit": [
@@ -131,7 +138,10 @@ replaces an existing ccstatusline statusLine):
       { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh attention" } ] }
     ],
     "Stop": [
-      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh stop" } ] }
+      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh stop" } ] },
+      { "hooks": [
+        { "type": "command", "command": "~/bin/claude-wt msg hook claude", "asyncRewake": true, "rewakeSummary": "mail received", "timeout": 2000000 }
+      ] }
     ],
     "StopFailure": [
       { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh fail" } ] }
@@ -147,4 +157,17 @@ replaces an existing ccstatusline statusLine):
     ]
   }
 }
+
+codex bus hook: ~/.codex/config.toml and ~/.codex/hooks.json are not edited
+either. Only for bus mail with codex: back up config.toml, add this to it by
+hand (keep your own hooks), then trust the hook in codex with /hooks. It acts
+only in a codex started by "claude-wt agent codex". To roll back, remove the
+block, or restore the backup:
+
+[[hooks.SessionStart]]
+
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "~/bin/claude-wt msg hook codex"
+timeout = 30
 EOF

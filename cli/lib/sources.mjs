@@ -18,6 +18,9 @@ export function paths(env = process.env) {
     childrenDir: env.CCFZF_CHILDREN_DIR || join(home, '.ccfzf', 'children'),
     headsDir: env.CCFZF_HEADS_DIR || join(home, '.ccfzf', 'heads'),
     stateDir: env.CLAUDE_WT_STATE_DIR || join(home, '.claude', 'claude-wt'),
+    // Реестр процессов Claude Code (<pid>.json); подмена - то же правило, что у session type.
+    sessionsDir: env.CLAUDE_WT_SESSIONS_DIR || join(home, '.claude', 'sessions'),
+    busDir: env.CCFZF_BUS_DIR || join(home, '.ccfzf', 'bus'),
   };
 }
 

@@ -648,6 +648,88 @@ def test_install_refuses_from_a_worktree():
         h.close()
 
 
+BUS_CLAUDE = "~/bin/claude-wt msg hook claude"
+BUS_CODEX = "~/bin/claude-wt msg hook codex"
+
+
+def printed_fragment(stdout):
+    """Фрагмент settings.json из вывода установщика: от первой { до последней }."""
+    return json.loads(stdout[stdout.index("{"):stdout.rindex("}") + 1])
+
+
+def test_install_prints_bus_hooks():
+    """Хуки шины: Claude на SessionStart и Stop с asyncRewake, codex отдельным фрагментом TOML."""
+    import tomllib
+    h = Home()
+    try:
+        res = install(h, plain_clone(h.root), "--dry-run")
+        assert res.returncode == 0, res.stderr
+        fragment = printed_fragment(res.stdout)
+        for event in ("SessionStart", "Stop"):
+            bus = [c for g in fragment["hooks"][event] for c in g["hooks"]
+                   if c["command"] == BUS_CLAUDE]
+            assert bus == [{"type": "command", "command": BUS_CLAUDE, "asyncRewake": True,
+                            "rewakeSummary": "mail received", "timeout": 2000000}], event
+        others = [e for e, groups in fragment["hooks"].items() if e not in ("SessionStart", "Stop")
+                  and any(c["command"] == BUS_CLAUDE for g in groups for c in g["hooks"])]
+        assert others == [], "хук шины только на SessionStart и Stop"
+        # TOML codex - после JSON: строки [[hooks.SessionStart]] до конца вывода.
+        tail = res.stdout[res.stdout.rindex("}") + 1:]
+        toml = tail[tail.index("[[hooks.SessionStart]]"):]
+        assert tomllib.loads(toml) == {"hooks": {"SessionStart": [{"hooks": [
+            {"type": "command", "command": BUS_CODEX, "timeout": 30}]}]}}
+    finally:
+        h.close()
+
+
+def snapshot(root):
+    """Всё под каталогом: путь -> содержимое файла, цель симлинка или None у каталога."""
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            p = pathlib.Path(dirpath) / name
+            rel = str(p.relative_to(root))
+            if p.is_symlink():
+                out[rel] = "-> " + os.readlink(p)
+            elif p.is_dir():
+                out[rel] = None
+            else:
+                out[rel] = p.read_bytes()
+    return out
+
+
+def test_install_does_not_write_settings_or_codex_config():
+    """Установщик печатает хуки шины, но не пишет ни settings.json, ни config.toml, ни hooks.json."""
+    h = Home()
+    try:
+        clone = plain_clone(h.root)
+        # Без настроек: ни ~/.codex, ни settings.json не появляются.
+        assert install(h, clone).returncode == 0
+        assert not (h.home / ".codex").exists()
+        assert not (h.home / ".claude" / "settings.json").exists()
+        # С настройками: байты те же; меняются только симлинки установщика.
+        files = {
+            ".claude/settings.json": b'{"hooks": {"Stop": []}}\n',
+            ".codex/config.toml": b'model = "x"\n',
+            ".codex/hooks.json": b'{"hooks": {}}\n',
+        }
+        for rel, data in files.items():
+            (h.home / rel).parent.mkdir(parents=True, exist_ok=True)
+            (h.home / rel).write_bytes(data)
+        for f in HOOK_FILES:
+            (h.home / ".claude" / "hooks" / f).unlink()
+        before = snapshot(h.root)
+        res = install(h, clone)
+        assert res.returncode == 0, res.stderr
+        after = snapshot(h.root)
+        for rel, data in files.items():
+            assert (h.home / rel).read_bytes() == data, rel
+        changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+        assert changed == sorted("home/.claude/hooks/" + f for f in HOOK_FILES), changed
+    finally:
+        h.close()
+
+
 def test_docs_fragment_matches_installer():
     """Фрагмент settings.json в docs/hooks.md — тот же, что печатает установщик."""
     h = Home()
