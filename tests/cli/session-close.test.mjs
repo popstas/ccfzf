@@ -277,3 +277,27 @@ test('отказ в закрытии не трогает ящик', async () => 
     proc.kill();
   }
 });
+
+// Голова закрывает сотни детей, и почти никто из них не вступал в шину: close такого ребёнка не создаёт в
+// каталоге шины ни одного файла (и блокировок тоже). Вступившего - удаляет, как раньше.
+test('close ребёнка вне шины не создаёт файлов в каталоге шины; вступившего удаляет', async () => {
+  const joined = liveChild();
+  const bus = await busWith(joined);
+  proc.kill();
+  const all = () => readdirSync(bus.dir, { recursive: true }).sort();
+  const sid = liveChild();
+  const before = all();
+  let r = await runAsync(CLOSE, ['--session-id', sid, '--wait', '5'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.deepEqual(answer(r), CLOSED(sid));
+  assert.deepEqual(all(), before, 'ни блокировок, ни журнала, ни каталогов');
+  proc.kill();
+  proc = liveProcess();
+  e.write(`.claude/sessions/${proc.pid}.json`, { pid: proc.pid, sessionId: joined, name: 'kid', procStart: proc.procStart });
+  e.agents([e.meAgent, { pid: proc.pid, cwd: '/p/x', kind: 'interactive', sessionId: joined, name: 'kid', status: 'idle' }]);
+  e.write(`.ccfzf/children/${joined}.json`, { sessionId: joined, name: 'kid', head: 'boss', headId: e.me.sessionId, cwd: '/p/x', createdAt: 1 });
+  r = await runAsync(CLOSE, ['--session-id', joined, '--wait', '5'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(existsSync(at(bus, 'members', `${joined}.json`)), false, 'вступивший удалён');
+  assert.equal(existsSync(at(bus, 'mail', joined)), false);
+});

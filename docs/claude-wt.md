@@ -660,12 +660,15 @@ notice.
 
 - **Claude without the bus hooks.** A Claude session can join with `msg join`
   without the hooks installed, but then letters never come by themselves (it
-  has to `msg read`), and after `/clear` or `/resume` every `msg` command
-  refuses with `this window is still registered as <Y>…`, even when nothing
-  failed. After a change of conversation such a Claude has to be started again.
-- **A letter turn looks like a human turn in the picker.** Until the turn
-  state learns about mail, a letter delivered to Claude looks like a human
-  turn in the picker: nothing on its row tells the two apart.
+  has to `msg read`), and after `/clear` or `/resume` every `msg` command that
+  acts as this session (`join`, `leave`, `send`, `read`, `ack`) refuses with
+  `this window is still registered as <Y>…`, even when nothing failed. After a change of conversation such a Claude has to be started again.
+- **The picker doesn't show a letter turn as mail.** Until the turn state
+  learns about mail, a letter turn is recorded like a subagent report
+  (`turnFrom: wrapper`). The turn timer isn't restarted, an earlier wait isn't
+  cleared, and with an old `external` wait the end of the turn is quiet. In a
+  probe, the row's prompt showed Claude's `Stop hook blocking error…` text
+  instead of the letter.
 - **A failed registration** (a `members` timeout, a stopped bus,
   `process unreadable`, a write error) is retried by the hook: up to 10
   attempts with pauses of 1, 2, 4, 8, 15, 30, 60, 60 and 120 s. It writes two
