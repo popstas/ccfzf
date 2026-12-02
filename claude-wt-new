@@ -65,9 +65,26 @@
 #                         file that cannot be read, is a wrong argument. It
 #                         holds for this launch only: a session closed and
 #                         resumed later may be back on the default.
-# This is how a child gets a channel server, a fork, a model or an effort: the
-# caller writes the files, the window manager that sends the launch over ssh does
-# not have to know about them.
+#   <sessionId>.agent     the child is another agent instead of Claude Code:
+#                         exactly `codex` (trailing newlines dropped). The
+#                         wrapper then runs `claude-wt agent codex --name <name>
+#                         -- --sandbox workspace-write -a never` with
+#                         CLAUDE_WT_SPAWN_ID=<sessionId> in the environment, so
+#                         codex joins the bus by itself and its SessionStart hook
+#                         links its own id to the record. The prompt and the
+#                         permission mode are not passed: claude-wt agent sets
+#                         the first prompt, and codex's rights are its sandbox
+#                         (workspace-write: it writes only under its cwd; full
+#                         access is never given to a child). Claude's side files
+#                         (.mcp.json, .channels, .fork, .model, .effort) next to
+#                         it are a wrong argument, even a model that Claude would
+#                         skip: codex would start without what was asked for.
+#                         Anything else in the file, or a file that cannot be
+#                         read, is a wrong argument too. The record gets
+#                         `"agent": "codex"`.
+# This is how a child gets a channel server, a fork, a model, an effort or
+# another agent: the caller writes the files, the window manager that sends the
+# launch over ssh does not have to know about them.
 #
 # Variables of a parent Claude Code session (CLAUDE_CODE_* and a few more) are
 # unset first. claude runs as `claude -n <name> --session-id <id>
@@ -85,6 +102,7 @@
 # ten minutes): the window would otherwise close before anyone read it, and the
 # caller has long had its answer.
 #   CCFZF_CLAUDE_COMMAND  the claude binary itself (default: claude)
+#   CCFZF_CLAUDE_WT_COMMAND  claude-wt for an agent child (default: claude-wt)
 #   CCFZF_CHILDREN_DIR    where records go (default: ~/.ccfzf/children)
 #   CCFZF_HEADS_DIR       head marks (default: ~/.ccfzf/heads)
 #   CCFZF_CHILD_CWD_ROOT  children start only under it (default: no check)
@@ -148,9 +166,25 @@ channels=()
 fork=""
 model=""
 effort=""
+agent=""
 # Physical, because claude starts after `cd` into the child's cwd, where a
 # relative path would point elsewhere. No directory means no files.
 if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
+  # First, so that Claude's side files are refused by their presence, whatever
+  # is in them.
+  f=$side_dir/$sid.agent
+  if [[ -e $f || -L $f ]]; then
+    [[ -f $f && -r $f ]] || die "cannot read agent file: $f"
+    line=$(<"$f") || die "cannot read agent file: $f"
+    case $line in
+      codex) agent=$line ;;
+      *) die "bad agent in $f: '$line'" ;;
+    esac
+    for ext in mcp.json channels fork model effort; do
+      g=$side_dir/$sid.$ext
+      [[ ! -e $g && ! -L $g ]] || die "agent $agent does not take Claude's side file: $g"
+    done
+  fi
   f=$side_dir/$sid.mcp.json
   if [[ -e $f || -L $f ]]; then
     [[ -f $f && -r $f ]] || die "cannot read MCP config: $f"
@@ -304,15 +338,17 @@ mkdir -p -- "$children"
 # Through a temporary file: a reader polling --state every second must never
 # see half a record.
 tmp=$(mktemp "$children/.$sid.XXXXXX")
-python3 - "$tmp" "$sid" "$name" "$head" "$head_id" "$cwd" <<'PY'
+python3 - "$tmp" "$sid" "$name" "$head" "$head_id" "$cwd" "$agent" <<'PY'
 import json, sys, time
-path, sid, name, head, head_id, cwd = sys.argv[1:]
+path, sid, name, head, head_id, cwd, agent = sys.argv[1:]
 rec = {"sessionId": sid, "name": name}
 if head != "-":
     rec["head"] = head
 rec["headId"] = head_id
 rec["cwd"] = cwd
 rec["createdAt"] = int(time.time())
+if agent:
+    rec["agent"] = agent
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(rec, fh, ensure_ascii=False)
     fh.write("\n")
@@ -332,6 +368,12 @@ args=(-n "$name" --session-id "$sid")
 # A shell string, like ccfzf's own launches: CCFZF_CLAUDE_COMMAND may carry
 # arguments, and an alias or function from the rc file has to keep working.
 cmd="${CCFZF_CLAUDE_COMMAND:-claude} $(printf '%q ' "${args[@]}")"
+# An agent child: claude-wt starts codex in the bus. The spawn id is exported
+# after the rc file has run (it could not unset it) and not as a prefix
+# assignment, which would stop an alias from expanding.
+if [[ -n $agent ]]; then
+  cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && ${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' agent "$agent" --name "$name" -- --sandbox workspace-write -a never)"
+fi
 #
 # Not `exec`: the exit code is read first. A session closed by a signal — the
 # head killing it (TERM), the window or the ssh link going away (HUP), Ctrl+C

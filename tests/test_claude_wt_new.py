@@ -816,3 +816,133 @@ if __name__ == "__main__":
             fn()
             print("ok", name)
     sys.exit(0)
+
+
+# --- codex-ребёнок: <sid>.agent ---------------------------------------------------
+
+FAKE_WT = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_WT_OUT"], "w", encoding="utf-8") as fh:
+    json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(),
+               "spawnId": os.environ.get("CLAUDE_WT_SPAWN_ID"),
+               "env": sorted(k for k in os.environ if k.startswith("CLAUDE_CODE"))}, fh)
+sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+"""
+
+CODEX_ARGV = ["agent", "codex", "--name", "t-codex", "--",
+              "--sandbox", "workspace-write", "-a", "never"]
+
+
+def codex_env(e):
+    fake = e.root / "fake-claude-wt"
+    fake.write_text(FAKE_WT, encoding="utf-8")
+    fake.chmod(0o755)
+    out = e.root / "fake-wt.json"
+    return out, {"CCFZF_CLAUDE_WT_COMMAND": str(fake), "FAKE_WT_OUT": str(out)}
+
+
+def agent_file(e, text="codex\n", where=None):
+    d = pathlib.Path(where or e.prompt.parent)
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / (SID + ".agent")
+    f.write_text(text, encoding="utf-8")
+    return f
+
+
+def wt_called(out):
+    return json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
+
+
+def test_agent_codex_runs_claude_wt_agent():
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    r = e.run(*e.good(name="t-codex"), extra_env=dict(extra, CLAUDE_CODE_SESSION_ID=OTHER))
+    assert r.returncode == 0, r.stderr
+    c = wt_called(out)
+    assert c["argv"] == CODEX_ARGV, c
+    assert c["cwd"] == str(e.proj.resolve()), c
+    assert c["spawnId"] == SID, c
+    assert c["env"] == [], "переменные родительской сессии не протекают"
+    assert e.called() is None, "claude не запускался"
+
+
+def test_agent_codex_ignores_the_prompt_and_the_mode():
+    """Первый промпт ставит claude-wt agent; права codex - sandbox, не режим Claude."""
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e, where=e.root / ".ccfzf" / "prompts")
+    r = e.run(*e.good(name="t-codex", prompt="-", mode="plan"), extra_env=extra)
+    assert r.returncode == 0, r.stderr
+    assert wt_called(out)["argv"] == CODEX_ARGV
+    r = e.run(*e.good(name="t-codex", mode="bypassPermissions"), extra_env=extra)
+    assert r.returncode == 2, "bypassPermissions по-прежнему ошибка аргумента"
+
+
+def test_agent_codex_record_has_agent():
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    r = e.run(*e.good(name="t-codex"), extra_env=extra)
+    assert r.returncode == 0, r.stderr
+    rec = e.record()
+    rec.pop("createdAt")
+    assert rec == {"sessionId": SID, "name": "t-codex", "head": "head-x",
+                   "headId": HEAD_ID, "cwd": str(e.proj.resolve()), "agent": "codex"}, rec
+
+
+def test_agent_codex_exit_code_and_signals_are_shared():
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    assert e.run(*e.good(name="t-codex"), extra_env=dict(extra, FAKE_EXIT="7")).returncode == 7
+    assert e.run(*e.good(name="t-codex"), extra_env=dict(extra, FAKE_EXIT="143")).returncode == 0
+
+
+def test_agent_bad_value():
+    for text in ("gemini\n", "Codex\n", "codex extra\n", "", "codex\nmore\n"):
+        e = Env()
+        out, extra = codex_env(e)
+        agent_file(e, text)
+        r = e.run(*e.good(name="t-codex"), extra_env=extra)
+        assert r.returncode == 2, (text, r.stderr)
+        assert "agent" in r.stderr, r.stderr
+        assert wt_called(out) is None, text
+        e.nothing_happened(repr(text))
+
+
+def test_agent_file_that_cannot_be_read():
+    e = Env()
+    out, extra = codex_env(e)
+    (e.prompt.parent / (SID + ".agent")).symlink_to(e.root / "missing")
+    r = e.run(*e.good(name="t-codex"), extra_env=extra)
+    assert r.returncode == 2, r.stderr
+    e.nothing_happened("dangling .agent")
+
+
+def test_agent_with_claude_sidecars():
+    """Флаги Claude codex не поймёт: и плохой .model (его Claude-ветка пропускает) - тоже отказ."""
+    cases = {"model": dict(model="sonnet\n"), "bad model": dict(model="Bad Model\n"),
+             "effort": dict(effort="medium\n"), "fork": dict(fork=""),
+             "mcp": dict(mcp="{}"), "channels": dict(channels="server:x\n")}
+    for label, kw in cases.items():
+        e = Env()
+        out, extra = codex_env(e)
+        agent_file(e)
+        side(e, **kw)
+        r = e.run(*e.good(name="t-codex"), extra_env=extra)
+        assert r.returncode == 2, (label, r.stderr)
+        assert "agent" in r.stderr, (label, r.stderr)
+        assert wt_called(out) is None, label
+        e.nothing_happened(label)
+
+
+def test_agent_head_check_still_applies():
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    (e.heads / (HEAD_ID + ".json")).unlink()
+    r = e.run(*e.good(name="t-codex"), extra_env=extra)
+    assert r.returncode == 3, r.stderr
+    assert wt_called(out) is None
+    e.nothing_happened("no head mark")
