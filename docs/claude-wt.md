@@ -453,7 +453,7 @@ only your own sessions: that is the one exception to the ownership rule
 
 | Command | What it does |
 |---|---|
-| `agent codex [--name <n>] [--resume <id>] [--prompt-file <f>] [-- <codex flags>]` | Starts codex in this terminal as a bus member: `codex [resume <id>] --no-daemon <flags> "Answer with the single word READY."`. codex runs its SessionStart hook only after the first prompt, hence the prompt. The name is `--name`, else for `--resume` the bus name of that id, else `<dir>-codex`; a name taken by a live member gets a number. The binary is `CODEX_BIN`, else `codex` from `PATH`. The exit code is codex's (128 + signal number after a signal); codex didn't start, or the flags after `--` would turn the window into a subcommand, is code 1 (write such a flag as `--flag=value`). Ctrl-C and Ctrl-\ go to codex, not to the wrapper. `--prompt-file <f>` puts the text of that file in place of the READY prompt (`session spawn --agent codex` uses it for its intro); it must itself ask for a one-word answer so that the first turn ends and SessionStart comes; a missing, unreadable or empty file is code 1 and codex does not start |
+| `agent codex [--name <n>] [--resume <id>] [--prompt-file <f>] [-- <codex flags>]` | Starts codex in this terminal as a bus member: `codex [resume <id>] --no-daemon <flags> "Answer with the single word READY."`. codex runs its SessionStart hook only after the first prompt, hence the prompt. The name is `--name`, else for `--resume` the bus name of that id, else `<dir>-codex`; a name taken by a live member gets a number. The binary is `CODEX_BIN`, else `codex` from `PATH`. The exit code is codex's (128 + signal number after a signal); codex didn't start, or the flags after `--` would turn the window into a subcommand, is code 1 (write such a flag as `--flag=value`). Ctrl-C and Ctrl-\ go to codex, not to the wrapper. The window is titled with the bus name (OSC 0 before codex starts; a number added for a name taken by a live member is worked out beforehand, by the same rule as the registration) and codex's own title is off (`-c tui.terminal_title=[]`; with codex 0.172 it then writes no title at start, during a turn or after `/clear`), so the manager binds the window to the session by its title. The flags after `--` go to codex's SessionStart hook in `CLAUDE_WT_AGENT_FLAGS` and into the codex journal ([codex in ccfzf](#codex-in-ccfzf)), so a closed codex is resumed with them. `--prompt-file <f>` puts the text of that file in place of the READY prompt (`session spawn --agent codex` uses it for its intro); it must itself ask for a one-word answer so that the first turn ends and SessionStart comes; a missing, unreadable or empty file is code 1 and codex does not start |
 | `msg join [--name <n>]` | Claude only. Joins, or does nothing if this window already serves this id (`--name` still renames). A record whose process is proven gone or released is taken over like a resume, mailbox kept. JSON `{id, name, joined}` |
 | `msg leave` | Leaves the bus: your record, mailbox and reply deadlines are deleted, and the handed records where you are the recipient or the sender. Deadlines others set on a reply from you stay. JSON `{left}` |
 | `msg members [--json]` | Works outside a session too, changes nothing, takes no lock. Each member: `id`, `name`, `tool`, `cwd`, `state` (`alive`, `gone`, `unknown`: the process can't be read) and `movedTo` for an old id. `gone` also shows for a record whose process was released (a `/resume` into a conversation that isn't a member, or a later registration of another id) while that process is still alive. JSON `{members, unreadable}`. When some record can't be read: the readable ones, `unreadable: [{id, reason}]`, a stderr line that the bus is stopped, exit 1 ([agent-review.md](agent-review.md#an-unreadable-member-record)) |
@@ -637,6 +637,7 @@ handed/<id>/<msgId>.json      when a letter was handed over, without its text
 waiters/<id>.json             the live receiver of a Claude member
 locks/<name>.lock             lock files: never deleted, one per member and per process
 journal.jsonl                 the journal, without letter text
+codex-sessions.jsonl          every registration of a codex window: {id, name, cwd, flags?, spawnId, at, movedFrom?}
 ```
 
 Directories are 0700, files 0600. Limits: 64 KB (65536 bytes) per letter, 256
@@ -658,6 +659,41 @@ notice.
   human repairs it ([agent-review.md](agent-review.md#an-unreadable-member-record)).
   Every command but `msg members` then answers `members unreadable` and changes
   nothing; `session close` still closes the session.
+
+### Codex in ccfzf
+
+`ccfzf --state` and the dump show every codex that joined the bus, open or
+closed, as a session with `vendor: "codex"`; a plain `codex` and `codex exec`
+are not shown. The list is `codex-sessions.jsonl` in the bus directory: the
+SessionStart hook of a codex window appends a line on every registration — its
+id, final bus name, cwd, launch flags (`flags`, the flags after `--` of `agent
+codex`; no key when the hook didn't get them, for instance a codex started
+before this journal), the spawn id of a codex child (`spawnId`) and, after
+`/clear`, the ids it replaced (`movedFrom`). The last line of an id wins. Lines
+are appended under the `codex-sessions` lock; once the file passes 512 KB the
+same lock rewrites it atomically with the last line of each id not older than
+180 days. A failed append is a `codex-session-failed` line in the bus journal,
+never a failed registration.
+
+- **Rows.** One per end of a `/clear` chain (member records with `movedTo` and
+  the journal's `movedFrom`): `title` is the bus name, `live` means the member's
+  process is alive (same pid, start time and boot as `session close` checks),
+  and then `pid` is that process. `head`/`headId` come from the child record of
+  its `spawnId`. Fields only Claude has (`tty`, `entrypoint`, `file`) are not
+  made up. A live codex member with no journal line (joined before the journal)
+  is shown too. Closed codex rows follow `--limit`, newest first.
+- **State.** Read from the tail of the rollout file
+  (`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl`), memoised by mtime in
+  the facts memo: `task_started` with no later end is `active`, `task_complete`
+  is `review` (with `summary`, the first line of the last answer),
+  `turn_aborted` is `idle`; `contextPct` is the last `token_count` against the
+  model's window; `updated` is the rollout's mtime, `source` is `codex`. A
+  missing or unreadable rollout leaves the row without `agent`. "Waits for
+  permission" can't be seen without hooks.
+- **Resuming.** `ccfzf --session <id>` resumes a closed codex with its saved
+  flags, refuses a live one and one without saved flags — see the README.
+  `ccfzf --codex-new <dir>` opens a new codex in a directory, with the codex
+  config's rights.
 
 ### Known limitations
 

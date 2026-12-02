@@ -84,6 +84,7 @@ ccfzf webapp --model opus   trailing arguments are passed on to claude
 ccfzf --kiosk               run everything inside, return to the list on exit
 ccfzf --print               print the command instead of running it
 ccfzf --session <id|name>   go straight into a session by id or name, no picker
+ccfzf --codex-new <dir>     open a new codex (claude-wt agent codex) in <dir>
 ccfzf --limit <n>           how many newest sessions to look at at all (500)
 ```
 
@@ -98,6 +99,8 @@ A session that is still running is joined, not resumed a second time:
 | running inside tmux or zellij | `tmux attach -t <pane>` (`switch-client` from inside tmux) / `zellij attach <name>` |
 | running with no multiplexer — its window was closed, but the process survived on a pty nobody reads (sshd keeping a dead connection) | takes it over with `reptyr -T <pid>`; if that fails, says so and falls back to `claude --resume` |
 | not running | `claude --resume <id>`, as always |
+
+**codex sessions.** A codex that joined the [claude-wt bus](docs/claude-wt.md#bus-mail-between-agents) (started by `claude-wt agent codex` or `session spawn --agent codex`) is a session of its own here: `--state` and the dump list it with `vendor: "codex"` ([codex in ccfzf](docs/claude-wt.md#codex-in-ccfzf)). `--session` takes its id, any id of its `/clear` chain, or the spawn id of a codex child, and resumes it in its cwd with `claude-wt agent codex --resume <id> --name <name> -- <launch flags>` — the flags it was first started with, from the bus's codex journal, so a sandboxed child comes back sandboxed. There is no attach or takeover for codex: a codex whose process is still alive is refused (`codex <name> уже запущен, второй процесс не поднимаю`) after up to 3 s of waiting for it to exit (a codex losing its ssh connection dies of SIGHUP, but not at once), and a codex with no saved flags is refused rather than resumed with the rights of the codex config. `--codex-new <dir>` opens a new codex there (no flags: the codex config's rights); both compose with `--kiosk` and `--print`.
 
 A running session that has not had a single prompt yet has no transcript; its directory comes from the agent's own registry (`~/.claude/sessions/<pid>.json`), so it opens rather than failing with "not found".
 
@@ -129,6 +132,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_PROJECT_COMMAND3` | — | command 3 |
 | `CCFZF_PROJECT_COMMAND_NAME[2,3]` | first word of the command | label shown in the list |
 | `CCFZF_CLAUDE_COMMAND` | `claude` | the claude binary itself — a wrapper or extra flags |
+| `CCFZF_CLAUDE_WT_COMMAND` | `claude-wt` | `claude-wt`, for `--session` of a codex and `--codex-new` |
 | `CCFZF_SESSIONS_FILE` | `~/.ccfzf.sessions.json` | dump for a window tracker on another machine, `--limit` newest sessions; empty turns it off |
 | `CCFZF_FACTS_FILE` | `$XDG_CACHE_HOME/ccfzf/facts.json` | memo of per-transcript facts, so a fresh `--state` process does not recompute them; empty turns it off |
 | `CCFZF_PROJECTS_FILE` | `~/.ccfzf.projects.json` | dump of the project list; empty turns it off |
