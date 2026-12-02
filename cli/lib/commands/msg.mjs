@@ -8,6 +8,7 @@ import {
 import { join as pathJoin } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
+import { realSleep } from '../bus/adapters/common.mjs';
 import {
   asSelf, caller, joinSelf, leaveSelf, standing, whoAmI,
 } from '../bus/identity.mjs';
@@ -42,7 +43,6 @@ const ALLOWED = {
 const MSG_FLAGS = ['to', 'name', 'file', 'reply-to', 'reply-within', 'timeout', 'stdin', 'wait', 'ack'];
 
 const refused = (error, extra = {}) => ({ code: EXIT.REFUSED, error, ...extra });
-const realSleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 function badFlag(action, opts) {
   const extra = MSG_FLAGS.find((k) => opts[k] !== undefined && !ALLOWED[action].includes(k));

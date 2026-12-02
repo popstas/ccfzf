@@ -15,14 +15,15 @@ import {
 } from './mailbox.mjs';
 import { expectReply, moveExpect, replied } from './expect.mjs';
 import { markStarted, markHanded } from './handed.mjs';
-import { cleanName, renderLetter } from './render.mjs';
+import {
+  cleanName, errorText, REASON_MAX, renderLetter,
+} from './render.mjs';
 
 // Один вызов адаптера длится до 60 с, поэтому чужую доставку ждём дольше.
 const DELIVER_WAIT_MS = 120000;
 // Сколько блокировок доставки может взять один вызов. Каждая следующая нужна, только если
 // участника тем временем стал обслуживать другой процесс.
 const MAX_LOCKS = 5;
-export const REASON_MAX = 200;
 
 // Общие поля строк send, hand и reject. Текста письма здесь нет, только размер.
 // У уведомления шины отправителя нет: from остаётся в строке и равно null.
@@ -33,7 +34,8 @@ export const aboutLetter = (letter) => ({
   size: Buffer.byteLength(letter.body, 'utf8'),
 });
 
-export const errorText = (e) => cleanName(String(e?.message ?? e), REASON_MAX) || 'unknown error';
+// Текст ошибки и предел причины живут в render.mjs; отсюда их берут прежние импортёры.
+export { errorText, REASON_MAX };
 
 // Процесс участника, если это тот же процесс, что при записи. Проверка и снимок - одно чтение.
 function liveProc(bus, m) {

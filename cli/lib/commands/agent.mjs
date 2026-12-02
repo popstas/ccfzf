@@ -7,7 +7,7 @@ import { basename } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import {
-  AGENT_ENV, codex, FIRST_PROMPT, NAME_ENV, RETRY_ENV,
+  AGENT_ENV, cleanEnv, codex, codexBinary, FIRST_PROMPT, NAME_ENV,
 } from '../bus/adapters/codex.mjs';
 import { getMember } from '../bus/members.mjs';
 import { checkId } from '../bus/store.mjs';
@@ -37,9 +37,9 @@ export default async function agent(rest, opts, env, ctx = {}) {
   const name = opts.name ?? (opts.resume === undefined ? null : resumedName(env, opts.resume))
     ?? `${basename(ctx.cwd ?? process.cwd()) || 'codex'}-codex`;
   // Имя и метка ставятся всегда: унаследованные от внешней сессии в codex не пройдут.
-  const runEnv = { ...env, [AGENT_ENV]: 'codex', [NAME_ENV]: name };
-  delete runEnv[RETRY_ENV];
-  const bin = typeof env.CODEX_BIN === 'string' && env.CODEX_BIN !== '' ? env.CODEX_BIN : 'codex';
+  // Без входных данных повтора хука (cleanEnv); бинарник - CODEX_BIN, иначе codex (процесса codex ещё нет).
+  const runEnv = { ...cleanEnv(env), [AGENT_ENV]: 'codex', [NAME_ENV]: name };
+  const bin = codexBinary(null, env);
   const args = [...(opts.resume === undefined ? [] : ['resume', opts.resume]), '--no-daemon', ...flags, FIRST_PROMPT];
   // Окно, которое хук не признает окном (флаги сделали из него подкоманду), в шину не вступило бы молча.
   if (codex.matchProcess({ comm: 'codex', argv: ['codex', ...args] }) !== 'interactive') {

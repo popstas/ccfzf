@@ -20,6 +20,16 @@ export function cleanName(s, max = NAME_MAX) {
   return cutName(s.replace(CONTROL, ' ').trim(), max);
 }
 
+// Предел причины и текста ошибки в журнале и ответах.
+export const REASON_MAX = 200;
+
+// Текст ошибки: её сообщение одной строкой до REASON_MAX знаков.
+export const errorText = (e) => cleanName(String(e?.message ?? e), REASON_MAX) || 'unknown error';
+// Ошибка для журнала: у ошибки файловой системы - только код (в её сообщении путь или аргумент), у остальных - текст.
+export const errorCode = (e) => (typeof e?.code === 'string' && e.code !== '' ? e.code : errorText(e));
+// Сообщение ошибки как есть, без чистки и обрезки.
+export const errorMessage = (e) => String(e?.message ?? e);
+
 // Уведомление шины уходит как есть: заголовок письма и команда ответа выдали бы его за письмо участника.
 // Имя чистим и здесь: файл письма мог записать не send, а строка из имени подделала бы заголовок.
 export function renderLetter(letter) {

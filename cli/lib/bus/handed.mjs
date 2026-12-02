@@ -5,8 +5,9 @@ import { createHash } from 'node:crypto';
 import { rmSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  checkId, writeJson, journal, readChecked, listDir, HELD,
+  checkId, writeJson, journal, readChecked, listDir, HELD, isObject,
 } from './store.mjs';
+import { errorMessage } from './render.mjs';
 
 // Запас к времени нового id: tool начинает ход не сразу после того, как принял письмо.
 export const SLACK_MS = 30000;
@@ -22,7 +23,7 @@ const isTime = (v) => Number.isFinite(v) && Math.abs(v) <= DATE_MAX;
 
 // Форма записи. msgId обязан совпасть с именем файла, иначе отправителю назвали бы чужое письмо.
 function isHanded(v, msgId) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v) && v.msgId === msgId
+  return isObject(v) && v.msgId === msgId
     && typeof v.from === 'string' && isTime(v.startedAt) && (v.handedAt === undefined || isTime(v.handedAt));
 }
 
@@ -68,7 +69,7 @@ function sweep(bus, to, match) {
     try {
       rmSync(fileOf(bus, to, rec.msgId), { force: true });
     } catch (e) {
-      journal(bus, { ev: 'handed-failed', id: to, error: String(e?.message ?? e) });
+      journal(bus, { ev: 'handed-failed', id: to, error: errorMessage(e) });
     }
   }
   try { rmdirSync(dirOf(bus, to)); } catch { /* не пуст или уже удалён */ }

@@ -10,6 +10,7 @@ import { join, dirname, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {
   checkId, ensureDir, writeJson, journal, journalOnce, withLock, memberFile, mailDir, readChecked, readOnce, listDir, present, HELD,
+  isObject,
 } from './store.mjs';
 
 export const LIMITS = {
@@ -44,8 +45,6 @@ function damagedId(name) {
 
 // Годится ли число как ts письма: имя файла и поле внутри письма должны записать его точно.
 const safeTs = (n) => Number.isSafeInteger(n) && n >= 0;
-
-const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // Форма письма: одна на запись и на чтение, чтобы put не принял то, что читатель отвергнет.
 // id обязан совпасть с именем файла: подмена имени не должна дать два письма с одним id.

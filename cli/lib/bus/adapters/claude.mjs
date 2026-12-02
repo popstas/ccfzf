@@ -8,17 +8,23 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
-  checkId, journal, memberFile, readJson, withLock,
+  checkId, isObject, journal, memberFile, readJson, withLock,
 } from '../store.mjs';
 import {
   arrive, getMember, MEMBERS_UNREADABLE, sameServed,
 } from '../members.mjs';
-import { errorText } from '../core.mjs';
+import { SESSION_CHANGED, UNKNOWN_SESSION } from '../identity.mjs';
+import { isFullProc } from '../proc.mjs';
+import { errorCode } from '../render.mjs';
 import { runWaiter } from '../waiter.mjs';
+import {
+  RETRY_PAUSES_MS, realSleep, SOURCES, text,
+} from './common.mjs';
 import { paths } from '../../sources.mjs';
 import { readWait } from '../../commands/wait.mjs';
 
-const UNKNOWN = 'cannot tell which session this is';
+// Тесты берут паузы отсюда.
+export { RETRY_PAUSES_MS };
 
 const sessionsDir = (env) => join(env?.HOME || homedir(), '.claude', 'sessions');
 
@@ -28,32 +34,15 @@ function sessionRecord(env, pid, started) {
   if (!Number.isInteger(pid) || pid <= 0 || started == null) return null;
   let rec;
   try { rec = JSON.parse(readFileSync(join(sessionsDir(env), `${pid}.json`), 'utf8')); } catch { return null; }
-  if (rec === null || typeof rec !== 'object' || Array.isArray(rec)) return null;
+  if (!isObject(rec)) return null;
   if (rec.kind !== 'interactive') return null;
   if ((typeof rec.procStart !== 'string' && typeof rec.procStart !== 'number') || String(rec.procStart) !== String(started)) return null;
   try { checkId(rec.sessionId); } catch { return null; }
   return rec;
 }
 
-const text = (v) => (typeof v === 'string' && v !== '' ? v : null);
-
 const TOOL = 'claude';
-// Причины SessionStart, которые знает шина; любое другое значение source - 'unknown'.
-const SOURCES = new Set(['startup', 'resume', 'clear', 'compact']);
-// Паузы между попытками регистрации на SessionStart: попыток на одну больше (10), всего 5 минут пауз.
-// Короткие паузы в начале - для таймаута members и временной ошибки чтения /proc (секунды), длинные в конце -
-// для нечитаемой записи: её исправляет человек, это минуты. Хук идёт с asyncRewake и сессию не держит,
-// блокировок между попытками не держит тоже. Попытка сама может ждать members до 10 с.
-export const RETRY_PAUSES_MS = [1000, 2000, 4000, 8000, 15000, 30000, 60000, 60000, 120000];
 const EAGAIN_PAUSE_MS = 10;
-
-const realSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-// Ошибка для журнала: у ошибки файловой системы - только код (в её сообщении путь), у остальных - текст.
-const errorOf = (e) => (typeof e?.code === 'string' && e.code !== '' ? e.code : errorText(e));
-
-// Процесс прочитан целиком: pid, время запуска и непустая загрузка без пробелов по краям (как у checkProc шины).
-const isFull = (p) => Boolean(p) && Number.isInteger(p.pid) && Number.isFinite(p.started)
-  && typeof p.boot === 'string' && p.boot !== '' && p.boot === p.boot.trim();
 
 // Записать всё до последнего байта: stderr бывает неблокирующим (EAGAIN - подождать и повторить) и принимает
 // не всё сразу. Другая ошибка (EPIPE: читатель закрыл канал) - исключение: приёмник тогда ничего не удаляет.
@@ -98,17 +87,17 @@ function precheck(bus, id, proc) {
     let rec;
     try { rec = getMember(bus, name.slice(0, -5)); } catch { unreadable = MEMBERS_UNREADABLE; continue; }
     if (!rec) continue;
-    if (isFull(proc) && sameServed(rec, TOOL, proc)) return { go: true };
+    if (isFullProc(proc) && sameServed(rec, TOOL, proc)) return { go: true };
     if (rec.tool === TOOL && Number.isInteger(rec.pid)) candidates = true;
   }
   if (unreadable) return { go: false, unreadable };
-  return !isFull(proc) && candidates ? { go: false, unreadable: 'process unreadable' } : { go: false };
+  return !isFullProc(proc) && candidates ? { go: false, unreadable: 'process unreadable' } : { go: false };
 }
 
 // Имя для новой записи: из записи реестра этого процесса, если она уже про этот id. Иначе null (запись
 // сохранит прежнее имя или получит имя по умолчанию).
 function sessionName(env, proc, id) {
-  if (!isFull(proc)) return null;
+  if (!isFullProc(proc)) return null;
   const rec = sessionRecord(env, proc.pid, proc.started);
   return rec && rec.sessionId === id ? text(rec.name) : null;
 }
@@ -138,7 +127,7 @@ async function sessionStart(bus, { event, id, proc, at }, opts) {
     return { code: 0 };
   };
   let cur = proc;
-  let first = isFull(proc) ? proc : null;
+  let first = isFullProc(proc) ? proc : null;
   let error = null;
   for (let attempt = 1; ; attempt += 1) {
     const pre = precheck(bus, id, cur);
@@ -151,7 +140,7 @@ async function sessionStart(bus, { event, id, proc, at }, opts) {
     try {
       r = await arrive(bus, { ...args, proc: cur }, { waitMs: opts.waitMs });
     } catch (e) {
-      error = errorOf(e);
+      error = errorCode(e);
       // Строка сразу: если хук завершат во время пауз, след сорвавшейся регистрации останется.
       if (attempt === 1) journal(bus, { ev: 'arrive-retry', id, reason, error });
     }
@@ -164,7 +153,7 @@ async function sessionStart(bus, { event, id, proc, at }, opts) {
     if (first && again && Number.isInteger(again.pid) && (again.pid !== first.pid || again.started !== first.started)) {
       return end(attempt, error, 'process changed');
     }
-    if (!first && isFull(again)) first = again;
+    if (!first && isFullProc(again)) first = again;
     cur = again;
   }
 }
@@ -176,7 +165,7 @@ async function stop(bus, { id, proc }, opts) {
   let rec;
   try { rec = getMember(bus, id); } catch { rec = undefined; }
   if (rec === null) return { code: 0 };
-  if (rec === undefined || !isFull(proc)) {
+  if (rec === undefined || !isFullProc(proc)) {
     journal(bus, { ev: 'hook-failed', to: id, error: rec === undefined ? MEMBERS_UNREADABLE : 'process unreadable' });
     return { code: 0 };
   }
@@ -186,7 +175,7 @@ async function stop(bus, { id, proc }, opts) {
   try {
     member = await withLock(bus, 'members', () => { const m = getMember(bus, id); return mine(m) ? m : null; }, { waitMs: opts.waitMs });
   } catch (e) {
-    journal(bus, { ev: 'hook-failed', to: id, error: errorOf(e) });
+    journal(bus, { ev: 'hook-failed', to: id, error: errorCode(e) });
     return { code: 0 };
   }
   return member ? startWaiter(bus, member, opts) : { code: 0 };
@@ -212,9 +201,9 @@ export const claude = {
   // её нет - не отказ (тогда смену разговора она не ловит).
   session({ env = process.env, proc } = {}) {
     const rec = sessionRecord(env, proc?.pid, proc?.started);
-    if (!rec) return { error: UNKNOWN };
+    if (!rec) return { error: UNKNOWN_SESSION };
     const fromEnv = env.CLAUDE_CODE_SESSION_ID;
-    if (fromEnv !== undefined && fromEnv !== rec.sessionId) return { error: 'session changed, run the command again' };
+    if (fromEnv !== undefined && fromEnv !== rec.sessionId) return { error: SESSION_CHANGED };
     return { id: rec.sessionId, name: text(rec.name), cwd: text(rec.cwd) };
   },
 
@@ -229,7 +218,7 @@ export const claude = {
   // хуже задержки. review и idle без вариантов и без такого ожидания (external не держит) - null.
   hold(member, env = process.env) {
     const st = readJson(join(paths(env).stateDir, `${checkId(member?.id)}.state.json`));
-    if (st === null || typeof st !== 'object' || Array.isArray(st) || typeof st.state !== 'string') return 'no state';
+    if (!isObject(st) || typeof st.state !== 'string') return 'no state';
     if (st.state === 'active' || st.state === 'question') return st.state;
     if (st.choices != null) return 'choices';
     const wait = readWait(env, member.id);
@@ -257,7 +246,7 @@ export const claude = {
         event, id, proc, at: Number.isFinite(at) ? at : bus.now(),
       }, opts);
     } catch (e) {
-      journal(bus, { ev: 'hook-failed', error: errorOf(e) });
+      journal(bus, { ev: 'hook-failed', error: errorCode(e) });
       return { code: 0 };
     }
   },

@@ -10,6 +10,13 @@ const read = (p) => { try { return readFileSync(p, 'utf8'); } catch { return nul
 // нельзя, иначе processState примет ошибку чтения за конец процесса.
 export const PROC_UNKNOWN = false;
 
+// Загрузка прочитана целиком: непустая строка без пробелов по краям. procOf её обрезает, поэтому иная
+// не совпала бы ни с одним чтением.
+export const isFullBoot = (boot) => typeof boot === 'string' && boot !== '' && boot === boot.trim();
+
+// Процесс прочитан целиком: pid, время запуска и загрузка (isFullBoot).
+export const isFullProc = (p) => Boolean(p) && Number.isInteger(p.pid) && Number.isFinite(p.started) && isFullBoot(p.boot);
+
 // Ответы procOf, времени запуска в которых верить нельзя: stat обрезан (ядро заканчивает его переводом строки)
 // или время - не целое число. Обрезанное время похоже на другое. Это знает только processState:
 // сам объект и остальные вызовы прежние.

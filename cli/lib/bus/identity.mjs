@@ -7,6 +7,7 @@ import { checkId, withLock } from './store.mjs';
 import {
   joinBus, listMembers, MEMBERS_UNREADABLE, removeMember, sameServed,
 } from './members.mjs';
+import { errorMessage } from './render.mjs';
 
 export const UNKNOWN_SESSION = 'cannot tell which session this is';
 export const SESSION_CHANGED = 'session changed, run the command again';
@@ -112,15 +113,13 @@ function chainEnd(all, rec) {
   return null;
 }
 
-// Ошибка действия - текст: отказ как есть, остальное (таймаут блокировки, сбой чтения) - его сообщение.
-const errorOf = (e) => (e instanceof Refusal ? e.message : String(e?.message ?? e));
-
-// fn(member) под той же members, что и проверка. {value} или {error}.
+// fn(member) под той же members, что и проверка. {value} или {error}. Ошибка действия - текст (errorMessage): отказ
+// как есть (его сообщение - уже строка), остальное (таймаут блокировки, сбой чтения) - его сообщение.
 export async function asSelf(bus, who, fn) {
   try {
     return { value: await withLock(bus, 'members', async () => fn(standing(bus, who))) };
   } catch (e) {
-    return { error: errorOf(e) };
+    return { error: errorMessage(e) };
   }
 }
 
@@ -130,7 +129,7 @@ export async function leaveSelf(bus, who) {
     await removeMember(bus, who.id, { check: () => standing(bus, who) });
     return { value: who.id };
   } catch (e) {
-    return { error: errorOf(e) };
+    return { error: errorMessage(e) };
   }
 }
 
@@ -155,7 +154,7 @@ export async function joinSelf(bus, who, { name } = {}) {
       check: () => sameSession(bus, who),
     });
   } catch (e) {
-    return { error: errorOf(e) };
+    return { error: errorMessage(e) };
   }
   if (r.refused === 'stopped') return { error: MEMBERS_UNREADABLE, stopped: true };
   if (r.refused === 'other') return { error: servesOther(who, r.other) };

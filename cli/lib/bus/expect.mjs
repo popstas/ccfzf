@@ -4,13 +4,11 @@
 import { rmSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  checkId, writeJson, withLock, readChecked, listDir, HELD,
+  checkId, writeJson, withLock, readChecked, listDir, HELD, isObject,
 } from './store.mjs';
 
 const dirOf = (bus) => join(bus.dir, 'expect');
 const fileOf = (bus, msgId) => join(dirOf(bus), `${checkId(msgId)}.json`);
-
-const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // Форма записи. msgId обязан совпасть с именем файла.
 function isExpect(v, msgId) {

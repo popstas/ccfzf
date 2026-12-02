@@ -3,7 +3,7 @@
 // публичные функции только берут её, а работают внутренние (без блокировки).
 import { readFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { processState, sameProcess } from './proc.mjs';
+import { isFullBoot, processState, sameProcess } from './proc.mjs';
 import {
   checkId, writeJson, syncDir, journal, withLock, memberFile, mailDir, waiterFile, listDir,
 } from './store.mjs';
@@ -12,11 +12,14 @@ import { moveExpect, removeOwned } from './expect.mjs';
 import {
   dropHanded, pruneHanded, uncertain, windowStart, handedTime, noticeId,
 } from './handed.mjs';
-import { cleanName, cutName, renderUncertain } from './render.mjs';
+import {
+  cleanName, cutName, errorMessage, renderUncertain,
+} from './render.mjs';
+// Тот же порог префикса id, что у session-команд.
+import { MIN_PREFIX } from '../resolve.mjs';
 
 const WEEK = 7 * 24 * 3600 * 1000;
 const NAME_MAX = 80;
-const MIN_PREFIX = 6;
 // Писем в одном предупреждении: так оно заведомо меньше предела письма.
 const NOTICE_LETTERS = 500;
 // Только при этих причинах новый id наследует ящик: при других письмо не должно
@@ -227,8 +230,6 @@ function lateCompact(bus, tool, id, existing, proc) {
   return servedBy(bus, tool, proc);
 }
 
-const errorText = (e) => String(e?.message ?? e);
-
 // Письма по участнику, который сейчас отвечает за отправителя; '' - его в шине нет, null - его запись
 // не прочитать. Сам старый id и другие записи этого процесса сейчас перейдут к новому id, поэтому
 // считаем их новым.
@@ -284,7 +285,7 @@ async function warnSenders(bus, {
   try {
     groups = bySender(bus, uncertain(bus, old.id, since), member, giving);
   } catch (e) {
-    journal(bus, { ev: 'uncertain-failed', id: old.id, error: errorText(e) });
+    journal(bus, { ev: 'uncertain-failed', id: old.id, error: errorMessage(e) });
     return false;
   }
   for (const [sender, records] of groups) {
@@ -315,7 +316,7 @@ function dropMoved(bus, id) {
   try {
     dropHanded(bus, id, { sender: false });
   } catch (e) {
-    journal(bus, { ev: 'handed-failed', id, error: errorText(e) });
+    journal(bus, { ev: 'handed-failed', id, error: errorMessage(e) });
   }
 }
 
@@ -388,7 +389,7 @@ async function registerLocked(bus, {
   }
   // Уборка строго после записи: вернувшийся участник уже без deadSince и не попадёт под неё.
   // Сбой уборки не отменяет регистрацию.
-  try { await pruneLocked(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorText(e) }); }
+  try { await pruneLocked(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorMessage(e) }); }
   return { member, notified: [...notified], ignored: false };
 }
 
@@ -398,8 +399,7 @@ async function registerLocked(bus, {
 // procOf загрузку обрезает, поэтому с пробелами она не совпала бы ни с одним чтением. null - без процесса, как раньше.
 function checkProc(proc) {
   if (proc == null) return;
-  const boot = proc?.boot;
-  if (typeof boot !== 'string' || boot === '' || boot !== boot.trim()) throw new Error('process unreadable');
+  if (!isFullBoot(proc?.boot)) throw new Error('process unreadable');
 }
 
 // waitMs - ожидание members (меняют только тесты хука; по умолчанию как у withLock).
@@ -568,10 +568,10 @@ async function pruneLocked(bus) {
         removed.push(m.id);
       }
     } catch (e) {
-      journal(bus, { ev: 'prune-failed', error: errorText(e) });
+      journal(bus, { ev: 'prune-failed', error: errorMessage(e) });
     }
   }
-  try { pruneHanded(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorText(e) }); }
+  try { pruneHanded(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorMessage(e) }); }
   return removed;
 }
 

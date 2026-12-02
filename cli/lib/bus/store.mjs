@@ -16,6 +16,9 @@ export function busDir(env = process.env) {
   return env.CCFZF_BUS_DIR || join(env.HOME || homedir(), '.ccfzf', 'bus');
 }
 
+// Объект JSON: не null и не массив.
+export const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
 // id попадает в пути файлов, поэтому только безопасный алфавит (и без `$`-сюрпризов с \n).
 export function checkId(id) {
   if (typeof id !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z_-]{5,127}$/.test(id)) throw new Error('bad id');

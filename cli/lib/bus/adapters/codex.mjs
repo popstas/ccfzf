@@ -7,9 +7,12 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { checkId, journal } from '../store.mjs';
 import { currentMember, register } from '../members.mjs';
-import { PROC_UNKNOWN, processState } from '../proc.mjs';
-import { errorText } from '../core.mjs';
-import { RETRY_PAUSES_MS } from './claude.mjs';
+import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
+import { UNKNOWN_SESSION } from '../identity.mjs';
+import { errorCode } from '../render.mjs';
+import {
+  RETRY_PAUSES_MS, realSleep, SOURCES, text,
+} from './common.mjs';
 
 // Первый промпт без задачи: SessionStart codex приходит только после первого промпта (проба 1).
 export const FIRST_PROMPT = 'Answer with the single word READY.';
@@ -23,16 +26,10 @@ const QUEUE_TIMEOUT_MS = 60000;
 const TIMEOUT_ENV = 'CLAUDE_WT_CODEX_TIMEOUT_MS';
 
 const TOOL = 'codex';
-const UNKNOWN = 'cannot tell which session this is';
-const SOURCES = new Set(['startup', 'resume', 'clear', 'compact']);
 const QUIET = { code: 0 };
 const DELETED = ' (deleted)';
 const CLI = fileURLToPath(new URL('../../../claude-wt.mjs', import.meta.url));
 
-const text = (v) => (typeof v === 'string' && v !== '' ? v : null);
-const realSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-// Ошибка для журнала и причины: у системной ошибки - только код (в её сообщении путь или аргумент), у остальных - текст.
-const errorOf = (e) => (typeof e?.code === 'string' && e.code !== '' ? e.code : errorText(e));
 const codeOf = (e) => (typeof e?.code === 'string' && /^[A-Z0-9_]+$/.test(e.code) ? e.code : 'error');
 
 // --- какой это процесс codex ---
@@ -120,7 +117,7 @@ const timeoutOf = (env) => {
 };
 
 // Окружение отдельных процессов: без входных данных повтора, иначе доставка решила бы, что она - повтор.
-function cleanEnv(env) {
+export function cleanEnv(env) {
   const out = { ...env };
   delete out[RETRY_ENV];
   return out;
@@ -142,7 +139,7 @@ function launch(bus, args, env, opts) {
     return true;
   } catch (e) {
     journal(bus, {
-      ev: 'spawn-failed', what: args.slice(0, 2).join(' '), error: errorOf(e),
+      ev: 'spawn-failed', what: args.slice(0, 2).join(' '), error: errorCode(e),
     });
     return false;
   }
@@ -195,7 +192,7 @@ async function sessionStart(bus, { event, proc, at }, opts) {
     afterRegister(bus, await register(bus, { ...args, proc }, { waitMs: opts.waitMs }), reason, opts);
     return QUIET;
   } catch (e) {
-    error = errorOf(e);
+    error = errorCode(e);
   }
   // Строка сразу: если отдельный процесс не запустится или его завершат, след сорвавшейся регистрации останется.
   journal(bus, {
@@ -256,7 +253,7 @@ function windowProcess(bus, ref) {
   if (p === null || p === undefined) return { gone: true };
   if (p === PROC_UNKNOWN) return {};
   if (p.pid !== ref.pid || p.started !== ref.started) return { gone: true };
-  if (typeof p.boot === 'string' && p.boot !== '' && p.boot === p.boot.trim()) ref.boot = p.boot;
+  if (isFullBoot(p.boot)) ref.boot = p.boot;
   return { proc: p };
 }
 
@@ -290,7 +287,7 @@ async function retry(bus, raw, opts) {
       afterRegister(bus, await register(bus, { ...args, proc: seen.proc }, { waitMs: opts.waitMs }), args.reason, opts);
       return QUIET;
     } catch (e) {
-      error = errorOf(e);
+      error = errorCode(e);
     }
   }
   return end(pauses.length + 1, 'attempts');
@@ -342,7 +339,7 @@ export const codex = {
   // Команды msg: id - только CODEX_THREAD_ID. Нет его - отказ (команда ничего не сделает от чужого имени).
   session({ env = process.env } = {}) {
     const id = text(env?.CODEX_THREAD_ID);
-    return id === null ? { error: UNKNOWN } : { id, name: null, cwd: null };
+    return id === null ? { error: UNKNOWN_SESSION } : { id, name: null, cwd: null };
   },
 
   // Когда codex создал этот id: первые 48 бит UUIDv7, миллисекунды. Другой id - null. Проверки времени - в ядре.
@@ -365,7 +362,7 @@ export const codex = {
       if (typeof raw === 'string' && raw !== '') return await retry(bus, raw, opts);
       return await sessionStart(bus, { event, proc, at }, opts);
     } catch (e) {
-      journal(bus, { ev: 'hook-failed', error: errorOf(e) });
+      journal(bus, { ev: 'hook-failed', error: errorCode(e) });
       return QUIET;
     }
   },

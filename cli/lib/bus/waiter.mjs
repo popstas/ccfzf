@@ -19,14 +19,13 @@ import { cleanName, renderLetter, renderNotice } from './render.mjs';
 import {
   aboutLetter, errorText, REASON_MAX, waiterAlive,
 } from './core.mjs';
+import { realSleep } from './adapters/common.mjs';
 
 // Весь текст одного выхода, вместе с разделителями. Одно письмо уходит целиком, даже если оно больше.
 const TEXT_MAX = LIMITS.body;
 const SEPARATOR = '\n\n';
 // Как часто новый приёмник пробует блокировку процесса, пока её держит прежний.
 const TAKEOVER_STEP_MS = 100;
-
-const realSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 // Своя копия шины: те же поля (тесты меняют bus.now на ходу), но одинаковая ошибка чтения пишется
 // в журнал один раз за жизнь приёмника - опрос идёт раз в секунду.
