@@ -169,7 +169,8 @@ export function resolveMember(bus, arg) {
     const r = choose(finals(all.filter((m) => m.id.startsWith(arg))));
     if (r) return r;
   }
-  // Закрытый имя не занимает: сначала смотрим остальных с таким видимым именем, без movedTo.
+  // Закрытый имя не занимает: сначала смотрим остальных с таким видимым именем, без перехода по movedTo.
+  // Запись с movedTo сюда не попадает только потому, что у неё pid: null (её процесс перешёл к новому id).
   const named = all.filter((m) => visibleName(bus, m) === arg);
   const live = choose(named.filter((m) => mayBeAlive(bus, m)));
   if (live && (live.error || isAlive(bus, live.member))) return live;

@@ -469,9 +469,21 @@ for (const [how, spoil] of Object.entries(FORMS)) {
           if (mark === undefined) assert.deepEqual(about(bus), before, label);
         } else {
           p.gone(20);
-          const old = mark === T0 - 8 * DAY; // оставшийся случай 41: срок считается от прежней отметки
-          assert.deepEqual(await prune(bus), old ? [O, U] : [], label);
-          if (!old) for (const id of [O, U]) assert.equal(readRec(bus, id).deadSince, mark ?? T0, label);
+          // Файлы и каталоги, кроме относящихся к O и U (как в about): ничего не удалено и не появилось. Содержимое
+          // может меняться законно: живой L, которого не узнали в прошлом проходе, теперь снимает отметку.
+          const others = () => Object.keys(treeOf(bus))
+            .filter((path) => !path.includes(U) && !path.includes(O) && !path.startsWith('expect')).sort();
+          const rest = others();
+          const removed = await prune(bus);
+          if (mark === T0 - 8 * DAY) {
+            // Старая отметка: это оставшийся случай 41, известное ограничение. Что станет с O и U, здесь не
+            // проверяем, только то, что больше никого не задело.
+            assert.deepEqual(removed.filter((id) => ![O, U].includes(id)), [], label);
+          } else {
+            assert.deepEqual(removed, [], label);
+            for (const id of [O, U]) assert.equal(readRec(bus, id).deadSince, mark ?? T0, label);
+          }
+          assert.deepEqual(others(), rest, label);
         }
       }
     }
