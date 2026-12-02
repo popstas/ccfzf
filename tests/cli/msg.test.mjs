@@ -159,6 +159,8 @@ test('msg send: текст, --stdin и --file - ровно один; --file не
   writeFileSync(big, 'x'.repeat(65537));
   const fine = join(w.dir, 'fine.txt');
   writeFileSync(fine, 'y'.repeat(65536));
+  const ff = join(w.dir, 'ff.bin');
+  writeFileSync(ff, Buffer.alloc(65536, 0xff)); // 65536 байт, но после разбора UTF-8 - втрое больше
   const link = join(w.dir, 'link');
   symlinkSync('/dev/null', link);
   for (const [args, input, why] of [
@@ -170,6 +172,7 @@ test('msg send: текст, --stdin и --file - ровно один; --file не
     [['--to', SB, '--file', w.dir], undefined, /not a regular file/],
     [['--to', SB, '--file', link], undefined, /not a regular file/],
     [['--to', SB, '--file', big], undefined, /over 65536 bytes/],
+    [['--to', SB, '--file', ff], undefined, /over 65536 bytes/],
     [['--to', SB, '--file', join(w.dir, 'none')], undefined, /cannot read --file: ENOENT/],
     [['--to', SB, '--stdin'], 'z'.repeat(65537), /over 65536 bytes/],
     [['--to', SB, '--stdin'], '', /empty/],
@@ -200,6 +203,7 @@ test('--reply-to не UUID, --reply-within 0, -1, x - отказ до запис
     ['--reply-within', '-1', /positive number of minutes/],
     ['--reply-within', 'x', /positive number of minutes/],
     ['--reply-within', 'Infinity', /positive number of minutes/],
+    ['--reply-within', '1e305', /positive number of minutes/], // в миллисекундах уже не конечное
   ]) {
     const r = w.run(['msg', 'send', '--to', SB, `${flag}=${v}`, 'text']);
     assert.equal(r.code, 1, `${flag} ${v}`);

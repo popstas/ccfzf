@@ -116,7 +116,10 @@ function letterBody(pos, opts, ctx) {
   }
   if (bytes.length > LIMITS.body) return { error: `the letter is over ${LIMITS.body} bytes` };
   if (bytes.length === 0) return { error: 'the letter is empty' };
-  return { body: bytes.toString('utf8') };
+  // Неверный UTF-8 становится U+FFFD (3 байта): предел - у текста, который уйдёт в письмо.
+  const body = bytes.toString('utf8');
+  if (Buffer.byteLength(body, 'utf8') > LIMITS.body) return { error: `the letter is over ${LIMITS.body} bytes` };
+  return { body };
 }
 
 // Всё, что можно проверить до вступления и записи.
@@ -130,7 +133,8 @@ function sendInput(pos, opts, ctx) {
   let replyWithin;
   if (opts['reply-within'] !== undefined) {
     replyWithin = Number(opts['reply-within']);
-    if (opts['reply-within'].trim() === '' || !Number.isFinite(replyWithin) || replyWithin <= 0) {
+    // Срок хранится в миллисекундах и тоже должен остаться конечным (как в core).
+    if (opts['reply-within'].trim() === '' || !Number.isFinite(replyWithin) || replyWithin <= 0 || !Number.isFinite(replyWithin * 60000)) {
       return { error: '--reply-within must be a positive number of minutes' };
     }
   }

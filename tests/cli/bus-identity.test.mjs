@@ -487,6 +487,15 @@ test('msg join: процесс записи закрыт или снят - ре�
   }
 });
 
+test('у записи movedTo через два шага: и join, и остальные команды называют конец цепочки', async (t) => {
+  const w = await world(t);
+  w.procs.set(57, claudeProc(57));
+  await w.enrol(X, 57);
+  await w.enrol(Y, 57, { reason: 'clear' });
+  await w.enrol(Z, 57, { reason: 'clear' });
+  for (const cmd of ['join', 'read']) assert.equal((await w.run(cmd)).error, `session ${X} has moved to ${Z}`, cmd);
+});
+
 test('msg join: у записи movedTo - отказ с нынешним id', async (t) => {
   const w = await world(t);
   w.procs.set(57, claudeProc(57));
