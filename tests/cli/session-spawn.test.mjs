@@ -1279,3 +1279,25 @@ test('trust и bus rule: читает, проверяет и дописывае�
     assert.equal(readFileSync(rulesFile(), 'utf8'), 'prefix_rule(pattern=["git", "status"], decision="allow")\nprefix_rule(pattern=["claude-wt", "msg", "send"], decision="allow")\n');
   } finally { m.close(); }
 });
+
+test('trust и bus rule: блокировку codex-config не взять - код 1, config.toml и default.rules не тронуты, спутников и запроса нет', async () => {
+  wtNew();
+  const w = trustWorld();
+  writeConfig('model = "o3"\n');
+  const env = { ...e.env, CCFZF_BUS_LOCK_WAIT_MS: '200' };
+  const bus = openBus(env);
+  const taken = gate();
+  const release = gate();
+  const held = withLock(bus, 'codex-config', async () => { taken.open(); await release.opened; });
+  await soon(taken.opened);
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, codexIn(m.url, w.plain), env, { timeout: 20000 });
+    assert.equal(r.code, 1, r.stdout);
+    assert.match(r.json.error, /cannot lock the codex config/);
+    assert.equal(readConfig(), 'model = "o3"\n');
+    assert.equal(existsSync(rulesFile()), false);
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); release.open(); await held; }
+});

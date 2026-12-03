@@ -34,6 +34,11 @@ const TAKEOVER_STEP_MS = 100;
 export const SAFETY_MS = 15000;
 // Таймер срока ставим чуть позже dueAt: проход раньше срока ничего не отдаст.
 const DUE_SLACK_MS = 5;
+// Пока какой-то каталог не удаётся смотреть (не ENOENT: лимит inotify, права), проход не реже этого: иначе
+// новый приёмник после clear ждал бы прежнего до страховки, дольше takeoverMs.
+const UNWATCHED_MS = 1000;
+// Каталога ещё нет - это не сбой наблюдения: его появление увидит наблюдатель родителя.
+const NOT_THERE = new Set(['ENOENT', 'ENOTDIR']);
 
 // Своя копия шины: те же поля (тесты меняют bus.now на ходу), но одинаковая ошибка чтения пишется
 // в журнал один раз за жизнь приёмника - проходов за его жизнь много.
@@ -341,13 +346,15 @@ async function serve(w, mine) {
 // пропажа mail, expect, members), mail/ (появление и пропажа ящика), mail/<id>, expect/, members/ и, пока
 // письмо держит hold, файлы hold с фильтром по началу имени. Каталога нет - его увидит наблюдатель родителя, и
 // следующий arm начнёт смотреть его самого. Ошибка наблюдателя - закрыть его и сделать проход. Событие во время
-// прохода не теряется: следующий wait вернётся сразу.
+// прохода не теряется: следующий wait вернётся сразу. Каталог есть, а смотреть его не вышло - строка журнала
+// watch-failed (одна на код) и паузы не дольше UNWATCHED_MS, пока следующий arm не взведёт его.
 const BUS_SUBDIRS = new Set(['mail', 'expect', 'members']);
 function busWatcher(w) {
   const open = new Map();
   let dirty = false;
   let wake = null;
   let holdKeys = new Set();
+  const unwatched = new Set();
   const poke = () => {
     if (!wake) { dirty = true; return; }
     const f = wake;
@@ -363,7 +370,16 @@ function busWatcher(w) {
   const add = (key, dir, accept = () => true, after = () => {}) => {
     if (open.has(key)) return;
     let fw;
-    try { fw = watch(dir, { persistent: true }); } catch { return; }
+    try {
+      fw = watch(dir, { persistent: true });
+    } catch (e) {
+      if (NOT_THERE.has(e?.code)) return;
+      const code = typeof e?.code === 'string' ? e.code : 'unknown';
+      unwatched.add(key);
+      once(w, `watch\n${code}`, { ev: 'watch-failed', to: w.id, error: code });
+      return;
+    }
+    unwatched.delete(key);
     fw.on('change', (type, name) => {
       const n = name == null ? null : String(name);
       if (n !== null && !accept(n)) return;
@@ -377,6 +393,7 @@ function busWatcher(w) {
     // hold: список {dir, prefix} - смотреть только его из файлов hold; не задан - как было.
     arm(hold) {
       const { dir } = w.bus;
+      unwatched.clear();
       add('bus', dir, (n) => BUS_SUBDIRS.has(n), (n) => {
         for (const sub of n === null ? BUS_SUBDIRS : [n]) drop(sub);
         if (n === null || n === 'mail') drop('box');
@@ -398,6 +415,7 @@ function busWatcher(w) {
     },
     wait(ms) {
       if (dirty) { dirty = false; return Promise.resolve(); }
+      if (unwatched.size > 0) ms = Math.min(ms, UNWATCHED_MS);
       return new Promise((resolve) => {
         const timer = setTimeout(() => { wake = null; resolve(); }, ms);
         wake = () => { clearTimeout(timer); resolve(); };
