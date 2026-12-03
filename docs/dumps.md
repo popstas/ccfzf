@@ -57,7 +57,7 @@ never did — the reader ranks same-titled candidates by it, and computing it he
 saves it a network `stat` per candidate. `kind` is `interactive` or `background`,
 and `parent` names the session a background agent was forked from.
 
-`projectCwd`, `worktree` and `headId` are present only when set, exactly as in
+`projectCwd`, `worktree`, `headId` and `task` are present only when set, exactly as in
 [`--state`](state.md): `projectCwd` is the owning project when it is not `cwd`
 itself (a subdirectory of a project, or a git worktree — then the main
 project), so the tracker can find the icon, badges and terminal profile by it;
@@ -68,6 +68,12 @@ id of the session that opened or adopted this one, taken from its record in
 when the directory is missing or turned off. Both `--state` and `--dump` write
 it. The reader is windows11-manager: it builds the tree of sessions from it, to
 see whose descendants are working. The head's name (`head`) stays in `--state`.
+
+`task` is the vault task the session was recorded under by `sess2task`, the
+same `{text, done, vault, more?}` as in [`--state`](state.md), and likewise
+present only when there is one. Both modes write it; `--dump` reads the vaults
+from `CCFZF_VAULTS_CONFIG` (default `~/.claude/vaults-config.md`) the same way.
+windows11-manager hides the board's sess2task key by it.
 
 A codex row (`vendor: "codex"`, a codex member of the claude-wt bus, see
 [codex in ccfzf](claude-wt.md#codex-in-ccfzf)) has every field above — `title`

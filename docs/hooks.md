@@ -9,9 +9,9 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost and context %. Hooks get neither number; the status line gets both, together with the context window size. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
-| [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md) |
+| [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
 | `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes only under `~/.ccfzf/bus/`, never the files above ([below](#bus-mail-hooks)) |
 
@@ -54,6 +54,134 @@ stayed unanswered on the screen. The kept record has the same `id`, so the
 reader goes on from the same step; it finds the answer on the screen by
 `marks`, so questions pushed off the screen are not typed. No text or a failed
 parser still gives `null`: whether there were new questions is unknown.
+
+## Board fields
+
+Three booleans in `state.json` for the StreamDock board of windows11-manager. A
+record without them (an older hook) reads as `false` for all three.
+
+`freeQuestion` — the answer that ended the turn asks a question without
+options: `choices` is `null`, and its last paragraph ends with `?` once
+trailing whitespace and `*`, `_`, `` ` `` are dropped. `choices.py --free`
+decides it in the same run that finds `choices` (a second output line,
+`true`/`false`). A wrong `true` would let the board answer "yes" to an answer
+that asked nothing, so doubtful cases are `false`: a question that starts with
+a wh-word ("какой", "что", "где", "как", "куда", "what", "which", …, where
+"yes" is no answer), a paragraph quoted with `>`, a bold or quoted paragraph
+after a line ending in `:` (a draft message to someone else), an answer ending
+in a code block. On all transcripts (2026-12-03, 343 answers without numbered
+questions that got a bare "да"): it catches 233; most misses ask before a
+closing line ("Годится? Если да — пишу спеку"). In a random sample of 300
+other answers it fired on 42, each one a real question. It follows `choices`:
+`stop` of a human or head turn sets it from its own answer, a turn from
+outside keeps it unless its answer has a new one, a human or head `start`
+and `fail` clear it, everything else carries it. It is always `false` while
+`choices` is set.
+
+`apiError` — the turn ended on an API error. Claude Code fires StopFailure
+(`fail`) exactly then: overload (529), a connection lost mid-response, a
+session or weekly limit, an expired login. The transcript marks such an answer
+`isApiErrorMessage: true` (model `<synthetic>`), but on `fail` it may not be
+written yet, so the event decides. `fail` sets it, any `start` and `stop`
+clear it, everything else carries it.
+
+`fresh` — a clean session: since its start, `/clear` or a hand-typed
+`/compact`, neither the human nor its own head has sent a prompt. It is set
+by:
+
+- SessionStart with `source` `startup` or `clear` (`/clear` gives the session
+  a new id, so it has no `state.json` until then). `claude-wt-agent-state.sh`
+  is already on SessionStart and passes its stdin to `wt-progress.sh session`,
+  so settings.json needs no new entry; it runs only if `wt-progress.sh` lies
+  next to its real file, under a 3 s timeout, its output and errors dropped.
+  The record is written only if the session has none yet: `state: idle`,
+  `event: session`, `updated: 0` ("nothing new said", so a new session neither
+  flashes nor turns unseen), `fresh: true`. `resume` and `compact` write
+  nothing here.
+- PostCompact of a hand-typed `/compact` (`trigger: manual`) over a finished
+  session (`.precompact` exists). An automatic compaction (`trigger: auto`) and
+  the picker's auto-compact ([below](#auto-compact)) do not: work went or goes
+  on, and the board's "done" keys must not go away before they are pressed.
+
+A `start` whose final `turnFrom` is `human` or `head` clears it. A turn from
+outside (`notice`, `peer`, `child`, `wrapper`, `subagent`), tool events and
+the end of a turn carry it: a notice or a subagent report does not make the
+session busy.
+
+## Learned skill lists
+
+The board also shows the skills the human actually uses in a project: one list
+for a clean session (`start`, see `fresh` above) and one for a session at work
+(`done`). They are learned, not configured.
+
+**Logging.** On `start` of a turn whose origin is `human`, `wt-progress.sh`
+appends one line per slash command found anywhere in the prompt to
+`~/.ccfzf/dock-skills.jsonl` (`CCFZF_DOCK_SKILLS_LOG`; empty turns it off):
+
+```
+{"at": <unix sec>, "sid": "<session>", "cwd": "<raw cwd>", "cmd": "new-task", "phase": "start"}
+```
+
+A command is `/name` at the start of a line or after whitespace, followed by
+whitespace, punctuation or the end: `/home/x` and `a/b` are not commands. The
+phase is `start` when the session was `fresh` before this prompt, `done`
+otherwise. Prompts typed by hotkeys or the board's keys arrive the same way,
+as plain `UserPromptSubmit` text. The journal line is one append; then the
+hook starts `ccfzf --dock-skills` detached (`setsid`, `CCFZF_BIN` overrides
+the path) and does not wait for it. A prompt with a command costs the hook
+about 11–16 ms more (one `jq` and a fork); the recount itself takes about
+0.1 s in the background.
+
+**Recount.** `ccfzf --dock-skills` folds the journal into
+`~/.claude/claude-wt/dock-skills.json` (`CCFZF_DOCK_SKILLS_FILE`), written
+atomically, which windows11-manager reads from `V:` by TTL:
+
+```
+{"version": 1, "generated": <unix sec>, "projects": {"<project>": {
+  "start": [{"text": "/new-task", "label": "new-task", "score": 3.2}], "done": [...]}}}
+```
+
+- The project is the session's owner, `project_owner` — the same value as
+  `projectCwd || cwd` in the dump: the nearest ancestor among the tracker's
+  projects, else a mark, else the cwd itself.
+- Only lines from the last 60 days count. Each one weighs
+  `0.5 ** (age / 14 days)`: frequency with a two-week half-life, so a single
+  call does not reshuffle the row.
+- A command counts only if the project can run it: `<project>/.claude/skills`
+  and `commands` (also those of the raw cwd), `~/.claude/skills` and
+  `commands`, and the skills and commands of the plugins in
+  `~/.claude/plugins/installed_plugins.json`. A plugin skill is typed as
+  `/plugin:skill` or, when no other plugin has that name, as `/skill`. Typos
+  and built-in commands (`/mcp`, `/plugin`) drop out.
+- Not counted: the `ignore` list (default `compact`, `clear` — the board has
+  its own rule for `/compact`) and whole sessions whose first command is in
+  `inbox` (default `telegram-message-analyze`, `planfix-inbox-analyze`,
+  `morning-time`). Such sessions are opened by automation for one message or
+  the morning plan, and what the human types in them is about that item, not
+  the project. The same command in the middle of an ordinary session counts.
+  `~/.ccfzf/dock-skills-config.json` (`CCFZF_DOCK_SKILLS_CONFIG`) replaces
+  either list: `{"ignore": [...], "inbox": [...]}`.
+- Up to 10 items per phase, by score. `label` is the skill name (the part
+  after `:` for a plugin), `text` is the form the human types most often.
+
+**Seed.** `ccfzf --dock-skills-seed` (once, on rollout) rebuilds
+`~/.ccfzf/dock-skills-seed.jsonl` (`CCFZF_DOCK_SKILLS_SEED`) from the last 60
+days of `~/.claude/projects/*/*.jsonl` and then recounts. A transcript record
+counts as a human prompt by the same rules as `turnFrom: human`; a slash
+command is read from `<command-name>` and `<command-args>`. The phase follows
+the same logic: `start` until the first human prompt or cross-session message
+after the start of the file (startup, or `/clear` — it opens a new file) or
+after a `compact_boundary` with `trigger: manual` that the picker's
+auto-compact did not send (no `typed.jsonl` line within 120 s). A record whose
+`uuid` was already seen (a fork or resume copies history) gives no line but
+still ends freshness, so the first new command of a fork is `done`. Seed lines
+carry `via`: `command` (typed at the start of the prompt, a `<command-name>`
+record) or `text` (in the middle of the text). On the history of 2026-12-03,
+1154 valid lines are `command` and 447 `text`; about one `text` line in five
+mentions a skill rather than calls it ("как в /claude-wt"), some 5% of all.
+The live hook cannot tell them apart either. The
+seed only counts before the first line of the live journal, so seeding again
+or after rollout does not double anything. About 14 s for 60 days of history.
 
 ## Declared wait
 

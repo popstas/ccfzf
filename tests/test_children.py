@@ -178,7 +178,8 @@ def test_every_dump_call_passes_the_children_directory():
     assert len(calls) == 2, calls
     for call in calls:
         args = call.split(">", 1)[0].split()
-        assert args[-1] == '"$CHILDREN_DIR"', call
-        # Режим читает каталог как sys.argv[8]. `py` здесь на месте argv[0],
-        # поэтому номера совпадают; пропавший сосед сдвинул бы каталог молча.
+        # Режим читает каталог как sys.argv[8], а конфиг вольтов (`task`) —
+        # как sys.argv[9]. `py` здесь на месте argv[0], поэтому номера
+        # совпадают; пропавший сосед сдвинул бы каталог молча.
         assert args.index('"$CHILDREN_DIR"') == 8, call
+        assert args[-1] == '"$VAULTS_CONFIG"' and args.index('"$VAULTS_CONFIG"') == 9, call

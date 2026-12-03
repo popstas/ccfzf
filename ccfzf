@@ -13,6 +13,10 @@
 #                               its saved launch flags
 #   ccfzf --codex-new <dir>     open a new codex (claude-wt agent codex) in <dir>
 #   ccfzf --dump                rewrite the sessions/projects json dumps and exit
+#   ccfzf --dock-skills         recount the board's learned skill lists
+#                               (dock-skills.json) from the hook's journal
+#   ccfzf --dock-skills-seed    the same, seeding the journal from 60 days of
+#                               history first (once, on rollout)
 #   ccfzf --state               print the whole picture as json on stdout, for a
 #                               picker on another machine; no picker, no fzf
 #   ccfzf --limit <n>           how many newest sessions to look at at all
@@ -102,6 +106,14 @@ AUTOCOMPACT_FILE="${CCFZF_AUTOCOMPACT_FILE-$HOME/.ccfzf.autocompact.json}"
 # sess2task. Нет файла — поля нет; пустая строка выключает чтение.
 VAULTS_CONFIG="${CCFZF_VAULTS_CONFIG-$HOME/.claude/vaults-config.md}"
 
+# Выученные списки скиллов для доски StreamDock (`--dock-skills`): журнал
+# slash-команд, который дописывает хук wt-progress.sh, засев из истории
+# (`--dock-skills-seed`), конфиг исключений и результат для windows11-manager.
+DOCK_SKILLS_FILE="${CCFZF_DOCK_SKILLS_FILE-${CLAUDE_WT_STATE_DIR:-$HOME/.claude/claude-wt}/dock-skills.json}"
+DOCK_SKILLS_LOG="${CCFZF_DOCK_SKILLS_LOG-$HOME/.ccfzf/dock-skills.jsonl}"
+DOCK_SKILLS_SEED="${CCFZF_DOCK_SKILLS_SEED-$HOME/.ccfzf/dock-skills-seed.jsonl}"
+DOCK_SKILLS_CONFIG="${CCFZF_DOCK_SKILLS_CONFIG-$HOME/.ccfzf/dock-skills-config.json}"
+
 # Записи claude-wt-new о дочерних сессиях, по файлу на сессию: из них --state
 # ставит строке `head`/`headId` — кто её открыл, а в дамп уезжает `headId`.
 # Пустая строка выключает чтение.
@@ -126,6 +138,7 @@ print_mode=0
 kiosk=0
 dump_only=0
 state_only=0
+dock_skills=""
 comment_id=""
 comment_host=""
 autocompact_id=""
@@ -152,6 +165,8 @@ while (($#)); do
     --print) print_mode=1; shift ;;
     -k|--kiosk) kiosk=1; shift ;;
     --dump) dump_only=1; shift ;;
+    --dock-skills) dock_skills=run; shift ;;
+    --dock-skills-seed) dock_skills=seed; shift ;;
     --state) state_only=1; shift ;;
     --if-changed) if_changed="${2-}"
       [[ -n $if_changed && $if_changed != -* ]] || { echo "ccfzf: --if-changed requires a fingerprint" >&2; exit 2; }
@@ -4821,8 +4836,11 @@ DUMP_KEEP = ("id", "title", "cwd", "live", "mtime", "kind", "parent", "activityA
 # `headId` — id сессии-руководителя (read_children): менеджер строит по нему
 # дерево и видит, чьи потомки работают. Стоит он около 50 байт и есть только
 # у дочерних сессий; имя головы (`head`) дереву не нужно и сюда не едет.
-# Ключа нет, когда значения нет: у почти всех сессий все три поля пусты.
-DUMP_OPTIONAL = ("projectCwd", "worktree", "headId")
+# `task` — задача вольта, под которой сессию записал sess2task (pick_task,
+# то же значение, что в `--state`): менеджер по нему прячет кнопку sess2task
+# на доске. Разбор вольтов — 2 мс на ответ (vault_task_index).
+# Ключа нет, когда значения нет: у почти всех сессий все поля пусты.
+DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task")
 # Строка codex (codex_sessions) несёт ещё `vendor` и компактное `agent`: файлов
 # хуков состояния у codex нет, и менеджеру показать его состояние больше нечем.
 # Только у строк codex — у Claude дамп прежний, байт в байт.
@@ -5416,6 +5434,362 @@ if len(sys.argv) > 1 and sys.argv[1] == "--state":
                 + [_opts.get("--if-changed", ""), vaults_config_default(),
                    autocompact_default()])
 
+# ── Выученные списки скиллов для доски (dock-skills.json) ───────────────────
+#
+# Доска StreamDock (windows11-manager) показывает на клавишах скиллы, которыми
+# человек пользуется в этом проекте: в чистой сессии (фаза `start`) — одни,
+# посреди работы (`done`) — другие. Списки не задаются руками, а учатся по
+# журналу: хук wt-progress.sh на каждый промпт человека дописывает строку на
+# каждую slash-команду из него, с фазой по `fresh` сессии до этого промпта.
+# Здесь журнал сворачивается в `~/.claude/claude-wt/dock-skills.json`, его
+# читает менеджер с V: по TTL.
+#
+# Проект — владелец сессии (project_owner: ближайший предок среди проектов
+# трекера, иначе закладка, иначе сам cwd), тот же, что `projectCwd || cwd` в
+# дампе. Хук пишет сырой cwd: определять проект на каждый submit дорого, а
+# здесь он считается один раз на каталог.
+DOCK_SKILLS_DAYS = 60
+DOCK_SKILLS_HALF_LIFE = 14 * 86400
+DOCK_SKILLS_TOP = 10
+# Чего не учитывать. `ignore` — команды-шум: у /compact своё правило на доске
+# (порог контекста, в менеджере), /clear — то же начало новой задачи.
+# `inbox` — первая команда сессий входящих: такие сессии открывает автоматика
+# (наблюдатель папки входящих, кнопка утреннего плана), их работа — разбор
+# одного письма или сообщения, а не работа над проектом. Выпадает вся сессия,
+# а не только эта команда: дальше в ней человек отвечает на разбор, и его
+# команды там тоже про входящее. Та же команда посреди обычной сессии
+# считается как любая другая.
+DOCK_SKILLS_DEFAULTS = {
+    "ignore": ["compact", "clear"],
+    "inbox": ["telegram-message-analyze", "planfix-inbox-analyze", "morning-time"],
+}
+# `/имя` в начале строки или после пробела, и за ним пробел или конец: путь
+# `/home/x` (за именем `/`) и `a/b` (перед `/` буква) командами не считаются.
+# Хвостовая точка или двоеточие — пунктуация фразы, а не имени.
+DOCK_COMMAND_RE = re.compile(r"(?:^|(?<=\s))/([A-Za-z][\w.:-]*)(?=[\s,;!?)]|$)")
+
+
+def dock_commands(text):
+    """Имена slash-команд промпта по порядку, без `/`: `["do", "worklog"]`."""
+    out = []
+    for m in DOCK_COMMAND_RE.finditer(text or ""):
+        name = m.group(1).rstrip(".:-")
+        if name:
+            out.append(name)
+    return out
+
+
+def dock_config(path):
+    """Списки `ignore` и `inbox`: из файла, где он есть, иначе умолчания."""
+    cfg = {k: list(v) for k, v in DOCK_SKILLS_DEFAULTS.items()}
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return cfg
+    if isinstance(raw, dict):
+        for k in cfg:
+            v = raw.get(k)
+            if isinstance(v, list) and all(isinstance(x, str) for x in v):
+                cfg[k] = [x.lstrip("/") for x in v]
+    return cfg
+
+
+def _skill_names(root):
+    """Имена скиллов и команд в каталоге `.claude`-подобного вида.
+
+    `skills/<имя>/SKILL.md` — по имени каталога (так его и набирают),
+    `commands/**/<имя>.md` — по имени файла.
+    """
+    names = set()
+    skills = os.path.join(root, "skills")
+    try:
+        for entry in os.scandir(skills):
+            if os.path.isfile(os.path.join(entry.path, "SKILL.md")):
+                names.add(entry.name)
+    except OSError:
+        pass
+    commands = os.path.join(root, "commands")
+    for dirpath, _, files in os.walk(commands):
+        for f in files:
+            if f.endswith(".md"):
+                names.add(f[:-3])
+    return names
+
+
+def dock_plugin_skills(plugins_file):
+    """{`плагин:скилл`} установленных плагинов (installed_plugins.json)."""
+    try:
+        with open(os.path.expanduser(plugins_file), encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return set()
+    out = set()
+    plugins = raw.get("plugins") if isinstance(raw, dict) else None
+    for key, installs in (plugins or {}).items():
+        name = key.split("@", 1)[0]
+        for inst in installs if isinstance(installs, list) else []:
+            path = inst.get("installPath") if isinstance(inst, dict) else None
+            if isinstance(path, str):
+                out |= {"%s:%s" % (name, s) for s in _skill_names(path)}
+    return out
+
+
+class DockCandidates:
+    """Что можно набрать в проекте: его `.claude`, глобальные и плагины.
+
+    `canon(name, project)` — каноническое имя набранной команды или None
+    (опечатка, встроенная команда вроде /mcp, чужой скилл). Плагинный скилл
+    набирают и полностью (`/superpowers:brainstorming`), и коротко
+    (`/brainstorming`), если короткое имя ничем другим не занято.
+    """
+
+    def __init__(self, home, plugins_file):
+        self.glob = _skill_names(os.path.join(home, ".claude"))
+        self.plugins = dock_plugin_skills(plugins_file)
+        self.short = {}
+        for full in self.plugins:
+            self.short.setdefault(full.split(":", 1)[1], set()).add(full)
+        self.by_project = {}
+
+    def own(self, project):
+        if project not in self.by_project:
+            self.by_project[project] = _skill_names(os.path.join(project, ".claude"))
+        return self.by_project[project]
+
+    def canon(self, name, *dirs):
+        if name in self.plugins:
+            return name
+        if name in self.glob or any(name in self.own(d) for d in dirs if d):
+            return name
+        full = self.short.get(name, ())
+        return next(iter(full)) if len(full) == 1 else None
+
+
+def read_dock_journal(path):
+    out = []
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(r, dict) and isinstance(r.get("at"), (int, float))
+                        and isinstance(r.get("cmd"), str) and isinstance(r.get("cwd"), str)
+                        and r.get("phase") in ("start", "done")):
+                    out.append(r)
+    except OSError:
+        pass
+    return out
+
+
+def dock_entries(log_path, seed_path):
+    """Журнал хука и засев из истории, без повторов.
+
+    Засев идёт только до первой строки журнала: дальше то же самое уже
+    записал хук, и повторный засев (или засев после выкатки) не удваивает.
+    """
+    live = read_dock_journal(log_path)
+    first = min((r["at"] for r in live), default=float("inf"))
+    seed = [r for r in read_dock_journal(seed_path) if r["at"] < first]
+    return seed + live
+
+
+def dock_rank(entries, owner_of, cands, cfg, now):
+    """{проект: {start: [...], done: [...]}} — до DOCK_SKILLS_TOP на фазу.
+
+    Счёт — частота с затуханием: каждый вызов весит 0.5 ** (возраст /
+    полураспад 14 дней). Разовый вызов не перекраивает ряд, как перекроил бы
+    его чистый LRU, а привычка месячной давности уступает нынешней.
+    """
+    ignore, inbox = set(cfg["ignore"]), set(cfg["inbox"])
+    oldest = now - DOCK_SKILLS_DAYS * 86400
+    entries = sorted((r for r in entries if r["at"] >= oldest), key=lambda r: r["at"])
+    first = {}
+    for r in entries:
+        first.setdefault(r.get("sid") or "", r)
+    skip = {sid for sid, r in first.items()
+            if sid and r["phase"] == "start" and r["cmd"] in inbox}
+    score, typed = {}, {}
+    for r in entries:
+        if r["cmd"] in ignore or (r.get("sid") or "") in skip:
+            continue
+        project = owner_of(r["cwd"])
+        name = cands.canon(r["cmd"], project, r["cwd"])
+        if not name:
+            continue
+        key = (project, r["phase"], name)
+        score[key] = score.get(key, 0.0) + 0.5 ** ((now - r["at"]) / DOCK_SKILLS_HALF_LIFE)
+        typed.setdefault(name, {}).setdefault(r["cmd"], 0)
+        typed[name][r["cmd"]] += 1
+    out = {}
+    for (project, phase, name), s in score.items():
+        out.setdefault(project, {"start": [], "done": []})[phase].append((s, name))
+    for project, phases in out.items():
+        for phase, items in phases.items():
+            items.sort(key=lambda x: (-x[0], x[1]))
+            phases[phase] = [{
+                "text": "/" + max(sorted(typed[name]), key=lambda t: typed[name][t]),
+                "label": name.split(":", 1)[-1],
+                "score": round(s, 2),
+            } for s, name in items[:DOCK_SKILLS_TOP]]
+    return out
+
+
+def _iso_sec(ts):
+    try:
+        return datetime.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").replace(
+            tzinfo=datetime.timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _autocompact_marks(typed_log):
+    """{sid: [atSec]} намерений автокомпакта пикера (журнал session compact)."""
+    out = {}
+    try:
+        with open(os.path.expanduser(typed_log), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(r, dict) and r.get("command") == "compact"
+                        and r.get("result") == "sending" and r.get("step") == "enter"
+                        and isinstance(r.get("atSec"), (int, float))):
+                    out.setdefault(r.get("id"), []).append(r["atSec"])
+    except OSError:
+        pass
+    return out
+
+
+DOCK_NOT_HUMAN = ("<task-notification", "<teammate-message", "<local-command",
+                  "[Cross-session", "[SYSTEM NOTIFICATION", "Caveat:",
+                  "This session is being continued", "[Request interrupted")
+
+
+def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c):
+    """Строки журнала из одного транскрипта — той же логикой, что у хука.
+
+    Фаза `start`, если после начала файла (старт или /clear — у /clear свой
+    файл), ручного /compact или до этой команды не было хода человека или
+    head; иначе `done`. Ход — промпт человека (текст или его slash-команда,
+    кроме встроенных вроде /mcp: их хук не видит вовсе) и сообщение другой
+    сессии (head, по истории его не отличить от прочих — почти всегда это он).
+    Автосжатие и автокомпакт пикера (его строка в typed.jsonl в пределах 120 с)
+    чистой сессию не делают. Записи с уже виденным uuid (resume и fork
+    копируют историю в новый файл) строк не дают, но чистоту двигают.
+    `via` — откуда команда: `command` (набрана в начале промпта, запись
+    `<command-name>`) или `text` (посреди текста) — для разбора засева.
+    """
+    sid = os.path.basename(path)[:-len(".jsonl")]
+    fresh, out = True, []
+    try:
+        fh = open(path, encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    with fh:
+        for line in fh:
+            if '"user"' not in line and "compact_boundary" not in line:
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(r, dict) or r.get("isSidechain"):
+                continue
+            # Копия уже виденной записи строк не даёт, но чистоту сессии
+            # двигает: иначе первая новая команда форка получила бы `start`.
+            uid = r.get("uuid")
+            copy = uid in seen
+            if uid:
+                seen.add(uid)
+            at = _iso_sec(r.get("timestamp"))
+            if r.get("subtype") == "compact_boundary":
+                meta = r.get("compactMetadata") or {}
+                picker = at is not None and any(
+                    abs(at - a) <= 120 for a in autocompact.get(sid, ()))
+                if meta.get("trigger") == "manual" and not picker:
+                    fresh = True
+                continue
+            if r.get("type") != "user" or r.get("isMeta") or at is None:
+                continue
+            content = (r.get("message") or {}).get("content")
+            if isinstance(content, list):
+                if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                    continue
+                content = "\n".join(b.get("text", "") for b in content
+                                    if isinstance(b, dict) and b.get("type") == "text")
+            if not isinstance(content, str):
+                continue
+            text = content.strip()
+            cwd = r.get("cwd") or ""
+            m = re.search(r"<command-name>/?([^<\s]+)</command-name>", text)
+            if m:
+                args = re.search(r"<command-args>([\s\S]*?)</command-args>", text)
+                name = m.group(1)
+                if name in ("compact", "clear"):
+                    continue
+                if not cands.canon(name, owner_of(cwd), cwd):
+                    continue  # встроенная: хук её не видит, хода нет
+                text = "/" + name + (" " + args.group(1) if args else "")
+            elif text.startswith("<cross-session-message"):
+                fresh = False
+                continue
+            elif not text or text.startswith(DOCK_NOT_HUMAN) or (
+                    text.startswith("<") and re.match(r"<([a-z][\w-]*)[\s>][\s\S]*</\1>\s*$", text)):
+                continue
+            phase = "start" if fresh else "done"
+            for cmd in [] if copy else dock_commands(text):
+                out.append({"at": int(at), "sid": sid, "cwd": cwd, "cmd": cmd, "phase": phase,
+                            "via": "command" if m else "text"})
+            fresh = False
+    return out
+
+
+def dock_seed(projects_dir, cands, typed_log, now, days=DOCK_SKILLS_DAYS, owner_of=lambda c: c):
+    """Журнал из истории `~/.claude/projects` за `days` дней."""
+    oldest = now - days * 86400
+    autocompact = _autocompact_marks(typed_log)
+    files = []
+    try:
+        for d in os.scandir(projects_dir):
+            if not d.is_dir():
+                continue
+            for f in os.scandir(d.path):
+                if f.name.endswith(".jsonl"):
+                    try:
+                        mt = f.stat().st_mtime
+                    except OSError:
+                        continue
+                    if mt >= oldest:
+                        files.append((mt, f.path))
+    except OSError:
+        pass
+    seen, out = set(), []
+    # Старые файлы первыми: копия истории в форке узнаётся по uuid оригинала.
+    for _, path in sorted(files):
+        out += [r for r in dock_seed_file(path, cands, autocompact, seen, owner_of) if r["at"] >= oldest]
+    return out
+
+
+def write_jsonl(path, rows):
+    path = os.path.expanduser(path)
+    tmp_path = path + ".%d.tmp" % os.getpid()
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        os.replace(tmp_path, path)
+    except OSError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
 mode = sys.argv[1] if len(sys.argv) > 1 else ""
 
 if mode == "projects":
@@ -5532,6 +5906,9 @@ elif mode == "dump":
     windows_path = sys.argv[5] if len(sys.argv) > 5 else ""
     limit = int(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] else DUMP_SESSIONS
     children_dir = sys.argv[8] if len(sys.argv) > 8 else ""
+    # Задачи вольтов — как в `state`: дамп пишут оба режима, и поле, которое
+    # знает один, пропадало бы после другого.
+    vault_tasks = vault_task_index(sys.argv[9] if len(sys.argv) > 9 else "")
     now = time.time()
 
     dirs = scan_dirs()
@@ -5617,6 +5994,7 @@ elif mode == "dump":
                 "projectCwd": owner if owner != cwd else "",
                 "worktree": worktree_field(cwd),
                 "headId": heads.get(sid, {}).get("headId", ""),
+                "task": pick_task(vault_tasks.get(f.get("title") or "")) or "",
             }))
         # Codex-участники шины - после Claude: их строки свои, и строки Claude
         # от них не меняются.
@@ -6027,6 +6405,29 @@ elif mode == "target":
     t["sid"] = sid
     print("\n".join(str(t[k] or "") for k in ("how", "pid", "tmux", "zellij", "cwd", "sid")))
 
+elif mode == "dock-skills":
+    # Списки скиллов для доски (dock-skills.json): пересчёт по журналу хука, а
+    # с `seed` — сперва засев журнала из истории. argv: закладки, файл и
+    # каталог трекера окон (проекты для project_owner), куда писать, журнал,
+    # засев, конфиг, installed_plugins.json, typed.jsonl, [seed].
+    marks = read_marks(sys.argv[2])
+    now = time.time()
+    _, _, _, _, window_projects, _ = read_window_sources(sys.argv[3], sys.argv[4], now)
+    out_path, log_path, seed_path, cfg_path, plugins_path, typed_log = sys.argv[5:11]
+    owners = {}
+
+    def owner_of(cwd):
+        if cwd not in owners:
+            owners[cwd] = project_owner(cwd.rstrip("/") or cwd, window_projects, marks)
+        return owners[cwd]
+
+    cands = DockCandidates(os.path.expanduser("~"), plugins_path)
+    if len(sys.argv) > 11 and sys.argv[11] == "seed":
+        write_jsonl(seed_path, dock_seed(PROJECTS_DIR, cands, typed_log, now, owner_of=owner_of))
+    ranked = dock_rank(dock_entries(log_path, seed_path), owner_of, cands,
+                       dock_config(cfg_path), now)
+    write_json(out_path, {"version": 1, "generated": int(now), "projects": ranked}, indent=None)
+
 elif mode == "newname":
     # Занятыми считаются заголовки живых сессий: имя сессии — это заголовок её
     # окна, по нему оконный трекер привязывает сессию к слоту, и мешают друг
@@ -6079,6 +6480,17 @@ if [[ -n $comment_id ]]; then
   exit $?
 fi
 
+# Списки скиллов доски — тоже до всего остального: хук зовёт это в фоне после
+# записи в журнал, засев — один раз при выкатке.
+if [[ -n $dock_skills ]]; then
+  [[ -n $DOCK_SKILLS_FILE ]] || exit 0
+  mkdir -p "$(dirname "$DOCK_SKILLS_FILE")" 2>/dev/null || true
+  py dock-skills "$MARKS" "$WINDOWS_FILE" "$WINDOWS_DIR" "$DOCK_SKILLS_FILE" "$DOCK_SKILLS_LOG" \
+    "$DOCK_SKILLS_SEED" "$DOCK_SKILLS_CONFIG" "$HOME/.claude/plugins/installed_plugins.json" \
+    "${CLAUDE_WT_TYPED_LOG:-$HOME/.ccfzf/typed.jsonl}" "$( [[ $dock_skills == seed ]] && echo seed )"
+  exit $?
+fi
+
 # Флаг автокомпакта — так же, до всего остального: пикер ставит его по ssh
 # отдельным вызовом, список ему не нужен.
 if [[ -n $autocompact_id ]]; then
@@ -6092,7 +6504,7 @@ fi
 if ((dump_only)); then
   [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] || exit 0
   py dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR" \
-    "$CHILDREN_DIR"
+    "$CHILDREN_DIR" "$VAULTS_CONFIG"
   exit 0
 fi
 
@@ -6136,7 +6548,7 @@ build_srows() {
 dump_state() {
   [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] || return 0
   py dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR" \
-    "$CHILDREN_DIR" >/dev/null 2>&1 &
+    "$CHILDREN_DIR" "$VAULTS_CONFIG" >/dev/null 2>&1 &
 }
 
 row_index() { awk -F'\t' -v p="$1" '$1 == p { print NR; exit }' <<<"$all_rows"; }

@@ -510,12 +510,16 @@ pr_map_put() {
 #
 # choices.py лежит рядом с настоящим файлом хука: сам хук запускают через
 # симлинк из ~/.claude/hooks.
+#
+# Тем же запуском (`--free`) — второй строкой `true`/`false`: вопрос без
+# вариантов (`freeQuestion`). Строк не две — разбор старый или упал, и
+# вопроса без вариантов нет.
 choices_from_answer() {
   local text="$in_answer" script out
   [ -n "$text" ] || return 0
   script="${CHOICES_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/choices.py}"
   # Вывод упавшего или прерванного разбора не берём, даже если он похож на целый.
-  out="$(printf '%s' "$text" | timeout 2 python3 -I "$script" 2>/dev/null)" || return 0
+  out="$(printf '%s' "$text" | timeout 2 python3 -I "$script" --free 2>/dev/null)" || return 0
   printf '%s' "$out"
 }
 
@@ -537,6 +541,10 @@ save_state() {
   # /compact — и через минуту оба снова мигали непросмотренными.
   stamp="$now"
   case "${KEEP_UPDATED:-}" in '' | *[!0-9]*) ;; *) [ "$KEEP_UPDATED" -gt 0 ] && stamp="$KEEP_UPDATED" ;; esac
+  # Новая сессия без хода (событие `session`): нового агент не сказал ничего,
+  # и `updated` 0 — «хук не писал», как без записи вовсе. Иначе свежая отметка
+  # делала бы её непросмотренной до первого взгляда.
+  [ "$event" = "session" ] && stamp=0
 
   session_id="$in_session_id"
   [ -n "$session_id" ] || return 0
@@ -554,6 +562,7 @@ save_state() {
   # остаются при своих начальных значениях, как и раньше без файла.
   local snap="" s_summary_at s_last_summary s_prompt s_question s_turn_at s_branch
   local s_pr_url s_turn_from s_quiet s_state s_choices s_turn_asked s_loud_at
+  local s_free_question s_api_error s_fresh
   local s_choices_fast=0
   load_snap() {
     [ -z "$snap" ] || return 0
@@ -573,7 +582,10 @@ save_state() {
       s_state r '.state // empty' '' \
       s_choices c '.choices // empty' '' \
       s_turn_asked r 'if .turnAsked == true then "true" else "false" end' false \
-      s_loud_at r '.loudAt // 0' 0
+      s_loud_at r '.loudAt // 0' 0 \
+      s_free_question r 'if .freeQuestion == true then "true" else "false" end' false \
+      s_api_error r 'if .apiError == true then "true" else "false" end' false \
+      s_fresh r 'if .fresh == true then "true" else "false" end' false
     case " $JF_SLOW " in *" s_choices "*) s_choices_fast=0 ;; *) s_choices_fast=1 ;; esac
   }
 
@@ -821,6 +833,7 @@ save_state() {
   # Снимок (jq_fields) уже отдал `.choices` одним компактным значением, и
   # объект в нём узнаётся по первой `{`; повторный jq дал бы ту же строку.
   local choices="" external=false prev_choices="" prev_checked=0 checked=0
+  local parsed="" new_free=false
   case "$turn_from" in notice | peer | child | wrapper | subagent) external=true ;; esac
   if [ "$snap" = 1 ]; then
     prev_choices="$s_choices"
@@ -828,7 +841,14 @@ save_state() {
   fi
   case "$event" in
     stop)
-      choices="$(choices_from_answer)"
+      # Вторая строка `true`/`false` — от --free; без неё вывод весь — choices,
+      # и кривой (два значения и прочее) отсеивается ниже, как раньше.
+      parsed="$(choices_from_answer)"
+      case "$parsed" in
+        *$'\n'true) choices="${parsed%$'\n'true}"; new_free=true ;;
+        *$'\n'false) choices="${parsed%$'\n'false}" ;;
+        *) choices="$parsed" ;;
+      esac
       if [ "$choices" = "null" ] && [ "$external" = true ]; then
         choices="$prev_choices"; checked="$prev_checked"
       fi
@@ -847,6 +867,61 @@ save_state() {
     esac
   fi
   [ -n "$choices" ] && [ "${#choices}" -le 32768 ] || choices=null
+
+  # `freeQuestion` — ответ, которым кончился ход, спрашивает без вариантов:
+  # `choices` нет, а последний абзац кончается вопросом (free_question в
+  # choices.py, правило и цифры по истории — там). Живёт по правилам
+  # `choices`: stop человека или head ставит его по своему ответу, ход извне
+  # вопрос не снимает (ответ «принял» на уведомление вопроса на экране не
+  # отменяет), start человека и head и fail снимают, прочее переносит. При
+  # `choices` всегда false: вопросы с вариантами — их кнопки.
+  local free_question=false prev_free=false
+  [ "$snap" = 1 ] && prev_free="$s_free_question"
+  case "$event" in
+    stop)
+      if [ "$new_free" = true ]; then free_question=true
+      elif [ "$external" = true ]; then free_question="$prev_free"; fi
+      ;;
+    start) [ "$external" = true ] && free_question="$prev_free" ;;
+    fail) ;;
+    *) free_question="$prev_free" ;;
+  esac
+  [ "$choices" = null ] && [ "$free_question" = true ] || free_question=false
+
+  # `apiError` — ход оборвался ошибкой API: StopFailure (`fail`) приходит
+  # ровно на неё — перегрузка, обрыв связи, исчерпанный лимит, истёкший вход.
+  # В транскрипте такой ответ помечен `isApiErrorMessage: true` (модель
+  # `<synthetic>`), но на fail его в файле может ещё не быть, а событие уже
+  # всё сказало. Снимают новый промпт (start любого происхождения) и
+  # нормальный конец хода (stop); остальное переносит.
+  local api_error=false
+  case "$event" in
+    fail) api_error=true ;;
+    start | stop) ;;
+    *) [ "$snap" = 1 ] && api_error="$s_api_error" ;;
+  esac
+  [ "$api_error" = true ] || api_error=false
+
+  # `fresh` — чистая сессия: после старта, /clear или ручного /compact не было
+  # ни одного хода человека или своего head. Ставят его вызывающие через
+  # FRESH: SessionStart новой сессии (событие `session`) и PostCompact
+  # ручного /compact над законченной сессией. Снимает start с итоговым
+  # turnFrom human или head (вставка в идущий ход его не понижает, см. выше);
+  # ходы извне, инструменты и конец хода переносят: уведомление или отчёт
+  # субагента не делают сессию занятой. Автосжатие посреди хода и автокомпакт
+  # пикера чистой сессию не делают — их PostCompact FRESH не передаёт.
+  local fresh=false
+  if [ -n "${FRESH:-}" ]; then
+    fresh="$FRESH"
+  elif [ "$event" = "start" ] && { [ "$turn_from" = human ] || [ "$turn_from" = head ]; }; then
+    fresh=false
+  elif [ "$snap" = 1 ]; then
+    fresh="$s_fresh"
+  fi
+  [ "$fresh" = true ] || fresh=false
+  # Фаза учёта slash-команд (dock-skills) — чистота до этого промпта.
+  FRESH_BEFORE=false
+  [ "$snap" = 1 ] && [ "$s_fresh" = true ] && FRESH_BEFORE=true
 
   # `turnAsked` — в этом ходе был вопрос человеку: запрос разрешения или
   # вопрос (attention, кроме простоя) либо вызов AskUserQuestion. Ставится
@@ -898,11 +973,15 @@ save_state() {
       --argjson loud_at "$loud_at" \
       --argjson turn_asked "$turn_asked" \
       --argjson choices "$choices" \
+      --argjson free_question "$free_question" \
+      --argjson api_error "$api_error" \
+      --argjson fresh "$fresh" \
       '{sessionId: $id, state: $state, event: $event, message: $message,
         summary: $summary, lastSummary: $last_summary, summaryAt: $summary_at,
         turnAt: $turn_at, turnFrom: $turn_from, quiet: $quiet,
         loudAt: $loud_at, turnAsked: $turn_asked,
         prompt: $prompt, question: $question, choices: $choices,
+        freeQuestion: $free_question, apiError: $api_error, fresh: $fresh,
         branch: $branch, pr_url: $pr_url,
         costUsd: $cost_usd, contextPct: $context_pct,
         transcript: $transcript, cwd: $cwd, updated: $updated}' \
@@ -918,7 +997,8 @@ save_state() {
 # висит на start: событие редкое (одно на промпт), в отличие от tool-*.
 prune_state() {
   [ -d "$state_dir" ] || return 0
-  # Карта «ветка → PR» из чистки исключена: это не состояние закрытой сессии, а
+  # Карта «ветка → PR» и списки скиллов доски (dock-skills.json) из чистки
+  # исключены. Про карту: это не состояние закрытой сессии, а
   # общий кэш, и его возраст ни о чём не говорит. Ветка, чей PR не называли
   # неделю, теряла бы метку молча, и вернуть её было бы некому: агент второй раз
   # ту же ссылку не произносит.
@@ -938,10 +1018,10 @@ prune_state() {
   # `-mtime +7`, а не `-mtime -7`: между ними сутки, за которые файлы не
   # попадают ни туда, ни сюда, и тройка снова разъехалась бы на день.
   local alive
-  alive="$(find "$state_dir" -maxdepth 1 -name '*.json' ! -name 'prs.json' \
+  alive="$(find "$state_dir" -maxdepth 1 -name '*.json' ! -name 'prs.json' ! -name 'dock-skills.json' \
              ! -mtime +7 2>/dev/null | sed -e 's#.*/##' -e 's#\.[^.]*\.json$##' \
            | sort -u)" || true
-  find "$state_dir" -maxdepth 1 -name '*.json' ! -name 'prs.json' \
+  find "$state_dir" -maxdepth 1 -name '*.json' ! -name 'prs.json' ! -name 'dock-skills.json' \
        -mtime +7 2>/dev/null | while IFS= read -r f; do
     sid="${f##*/}"
     sid="${sid%.*.json}"
@@ -963,6 +1043,35 @@ wait_clear_on_prompt() {
   case "${TURN_ORIGIN:-$(turn_origin)}" in
     human | head) rm -f -- "$file" 2>/dev/null || true ;;
   esac
+  return 0
+}
+
+# Учёт slash-команд для выученных списков доски (dock-skills.json, см.
+# `ccfzf --dock-skills`): каждая команда промпта человека — строкой в журнал,
+# с сырым cwd (проект считает ccfzf) и фазой: `start`, если сессия до этого
+# промпта была чистой (`fresh`), иначе `done`. Только ход человека: head,
+# соседи и харнесс скиллы за человека не выбирают. Команды ищутся по всему
+# тексту, а не только в начале: «…\n/worklog» набирают хоткеем в конец поля.
+# Тот же разбор, что dock_commands в ccfzf: `/home/x` и `a/b` — не команды.
+#
+# Строки дописываются одной записью (`>>`, меньше PIPE_BUF), пересчёт — в
+# фоне, отвязанным от хука: submit его не ждёт.
+dock_skills_log() {
+  local log="${CCFZF_DOCK_SKILLS_LOG-$HOME/.ccfzf/dock-skills.jsonl}" lines phase=done ccfzf
+  [ -n "$log" ] && [ "${TURN_ORIGIN:-}" = human ] && [ -n "$in_session_id" ] || return 0
+  case "$in_prompt" in */*) ;; *) return 0 ;; esac
+  [ "${FRESH_BEFORE:-false}" = true ] && phase=start
+  lines="$(printf '%s' "$in_prompt" | jq -Rsc --arg sid "$in_session_id" --arg cwd "$in_cwd" \
+      --arg phase "$phase" --argjson at "$(date +%s)" '
+    [scan("(?:^|(?<=\\s))/([A-Za-z][\\w.:-]*)(?=[\\s,;!?)]|$)")] | .[] | .[0]
+    | sub("[.:-]+$"; "") | select(length > 0)
+    | {at: $at, sid: $sid, cwd: $cwd, cmd: ., phase: $phase}' 2>/dev/null || true)"
+  [ -n "$lines" ] || return 0
+  mkdir -p "$(dirname "$log")" 2>/dev/null || true
+  printf '%s\n' "$lines" >>"$log" 2>/dev/null || return 0
+  ccfzf="${CCFZF_BIN:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../ccfzf}"
+  [ -f "$ccfzf" ] || return 0
+  (setsid bash "$ccfzf" --dock-skills </dev/null >/dev/null 2>&1 &) 2>/dev/null || true
   return 0
 }
 
@@ -1239,7 +1348,13 @@ case "$event" in
       if [ "$trigger" = "autocompact" ]; then
         case "$prev" in review | idle) quiet_keep=true ;; esac
       fi
-      QUIET="$quiet_keep" KEEP_UPDATED="${prev_updated:-}" save_state "$prev" || true
+      # Ручной /compact над законченной сессией — начало новой задачи (Стас
+      # часто сжимает и стартует следующую): сессия снова чистая (`fresh`).
+      # Автосжатие (`auto`) и автокомпакт пикера — нет: работа шла или идёт
+      # дальше, а кнопки «сделано» не должны пропадать раньше, чем их нажали.
+      fresh_keep=""
+      [ "$trigger" = "manual" ] && fresh_keep=true
+      FRESH="$fresh_keep" QUIET="$quiet_keep" KEEP_UPDATED="${prev_updated:-}" save_state "$prev" || true
       # Уведомление о простое после сжатия перевело бы review в idle и
       # пересчитало бы quiet по ходу человека (громко, со звонком). Метка
       # велит первому такому уведомлению запись не трогать; снимает её и
@@ -1269,8 +1384,28 @@ case "$event" in
       [ -n "$sid" ] && rm -f -- "$state_dir/$sid.autocompact" 2>/dev/null || true
     fi
     save_state active || true
-    if [ "$event" = "start" ]; then prune_state || true; wait_clear_on_prompt || true; fi
+    if [ "$event" = "start" ]; then
+      prune_state || true; wait_clear_on_prompt || true; dock_skills_log || true
+    fi
     emit "$(printf '\033]9;4;1;100\007')"
+    ;;
+
+  session)
+    # SessionStart, переданный из claude-wt-agent-state.sh (он уже стоит на
+    # этом событии): новая сессия — запуск или /clear, у которого свой новый
+    # id, — получает запись сразу, а не на первом промпте, чтобы доска знала,
+    # что сессия чистая (`fresh`). Только если записи ещё нет: первый промпт,
+    # успевший раньше, не перетирается. resume и compact здесь не пишут ничего
+    # (сжатие ведёт PostCompact). Состояние idle с `updated` 0 — «ждёт ввода,
+    # нового не сказано»: не мигает и непросмотренной не становится.
+    sid="$in_session_id"
+    source_kind="$(jq -r '.source // empty' <<<"$input" 2>/dev/null || true)"
+    if [ -n "$sid" ] && [ "$in_hook" = "SessionStart" ] && [ ! -f "$state_dir/$sid.state.json" ]; then
+      case "$source_kind" in
+        startup | clear) FRESH=true QUIET=false save_state idle || true ;;
+      esac
+    fi
+    exit 0
     ;;
 
   attention)

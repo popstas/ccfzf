@@ -109,4 +109,23 @@ else
   rm -f "$tmp" 2>/dev/null || true
 fi
 
+# Новая сессия (запуск или /clear) — ещё и запись состояния с `fresh: true`:
+# её пишет wt-progress.sh (событие `session`), а не этот хук, но на
+# SessionStart в settings стоит только этот. Передаётся тот же stdin, только
+# на SessionStart (на PostCompact сжатие ведёт сам wt-progress.sh) и только
+# если wt-progress.sh лежит рядом с настоящим файлом этого хука: на машине
+# без него всё как раньше. Синхронно, а не в фоне: запись не должна
+# опоздать за первым промптом. Зависший или упавший — не наша беда: таймаут,
+# вывод в никуда, ошибка глушится.
+if [ "$(jq -r '.hook_event_name // empty' <<<"$input" 2>/dev/null || true)" = "SessionStart" ]; then
+  case "$source_kind" in
+    startup | clear)
+      progress="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/wt-progress.sh"
+      if [ -f "$progress" ]; then
+        printf '%s' "$input" | timeout 3 bash "$progress" session >/dev/null 2>&1 || true
+      fi
+      ;;
+  esac
+fi
+
 exit 0
