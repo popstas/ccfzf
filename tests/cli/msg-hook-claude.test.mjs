@@ -18,6 +18,7 @@ import {
   register, getMember, resolveMember,
 } from '../../cli/lib/bus/members.mjs';
 import { put as putLetter } from '../../cli/lib/bus/mailbox.mjs';
+import { expectReply } from '../../cli/lib/bus/expect.mjs';
 import { PROC_UNKNOWN } from '../../cli/lib/bus/proc.mjs';
 import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import { runWaiter } from '../../cli/lib/bus/waiter.mjs';
@@ -64,7 +65,7 @@ const stopEv = (id) => ({
   hook_event_name: 'Stop', session_id: id, cwd: '/work', transcript_path: '/work/t.jsonl', stop_hook_active: false,
 });
 const claudeProc = (pid, over = {}) => fakeProc(pid, { comm: 'claude', argv: ['claude'], ppid: 1, ...over });
-// Приёмник без писем не должен опрашивать вечно: пауза опроса - ошибка, приёмник выходит с кодом 0.
+// Приёмник без писем не должен ждать вечно: ожидание между проходами - ошибка, приёмник выходит с кодом 0.
 const noPolls = async () => { throw new Error('опрос без писем'); };
 
 // Держит блокировку, пока проверка не отпустит.
@@ -140,7 +141,7 @@ async function world(t) {
     write: (text) => { w.writes.push(text); },
     sleep: async (ms) => { w.pauses.push(ms); await w.onPause?.(w.pauses.length); },
     waitMs: LOCK_WAIT,
-    waiter: { waiterPid: W, pollMs: 1, sleep: noPolls },
+    waiter: { waiterPid: W, wait: noPolls },
     ...ctx,
   });
   return w;
@@ -186,6 +187,11 @@ test('hold: review или idle, choices null, без wait или с external - n
   }
   h.wait('external');
   assert.equal(claude.hold(m, h.env), null);
+});
+
+test('holdWatch: каталог состояний хуков, только файлы этой сессии', (t) => {
+  const h = holdEnv(t);
+  assert.deepEqual(claude.holdWatch({ id: X, tool: 'claude' }, h.env), [{ dir: h.env.CLAUDE_WT_STATE_DIR, prefix: `${X}.` }]);
 });
 
 test('hold: нет state.json или он битый - "no state"', (t) => {
@@ -429,8 +435,7 @@ test('запоздалый SessionStart compact: код 0, stdout и stderr пу
   const live = runWaiter(w.bus, moved, {
     write: (text) => { writes.push(text); },
     waiterPid: W2,
-    pollMs: 1,
-    sleep: async () => { paused.open(); await resume.opened; },
+    wait: async () => { paused.open(); await resume.opened; },
   });
   await done(paused.opened);
   const l = await w.put(mid(1), N);
@@ -600,8 +605,7 @@ function oldWaiter(w, member) {
   const run = runWaiter(w.bus, member, {
     write: (text) => { writes.push(text); },
     waiterPid: W2,
-    pollMs: 1,
-    sleep: async () => { paused.open(); await go.opened; },
+    wait: async () => { paused.open(); await go.opened; },
   });
   return {
     paused: paused.opened, go: () => { go.open(); return run; }, run, writes,
@@ -623,7 +627,7 @@ for (const kind of Object.keys(STOPS)) {
     try {
       r = await done(w.hook(startEv(N, 'clear'), {
         waiter: {
-          waiterPid: W, pollMs: 1, sleep: async () => { await old.go(); },
+          waiterPid: W, sleep: async () => { await old.go(); }, wait: noPolls,
         },
       }));
     } finally { await free(); }
@@ -942,6 +946,95 @@ test('Stop: чужая запись нечитаема (шина стоит) - �
     assert.deepEqual(await done(w.hook(stopEv(X), { runWaiter: async (bus, m) => { calls.push(m.id); return { code: 0 }; } })), { code: 0, text: '' });
   } finally { restore(); }
   assert.deepEqual(calls, [x.id]);
+});
+
+// --- запуск по условию (лёгкий приёмник): срок, письмо или живой не-Claude участник ---
+
+// Мир без условий: отправитель fake (процесс 10) закрыт, X вступил. spy считает запуски приёмника.
+async function quietWorld(t) {
+  const w = await world(t);
+  w.procs.delete(10);
+  w.x = await w.enrol(X);
+  w.calls = [];
+  w.spy = async (bus, m) => { w.calls.push(m.id); return { code: 0 }; };
+  return w;
+}
+
+test('Stop без сроков, писем и живого не-Claude: код 0, приёмник не запущен, вывода нет', async (t) => {
+  const w = await quietWorld(t);
+  assert.deepEqual(await done(w.hook(stopEv(X), { runWaiter: w.spy })), { code: 0, text: '' });
+  assert.deepEqual([w.calls, w.writes], [[], []]);
+});
+
+test('SessionStart без сроков, писем и живого не-Claude: запись есть, приёмник не запущен', async (t) => {
+  const w = await quietWorld(t);
+  for (const [id, source] of [[X, 'resume'], [N, 'clear']]) {
+    w.session(CL, id);
+    assert.deepEqual(await done(w.hook(startEv(id, source), { runWaiter: w.spy })), { code: 0, text: '' }, source);
+    assert.equal(getMember(w.bus, id)?.pid, CL, source);
+  }
+  assert.deepEqual(w.calls, []);
+});
+
+test('Stop: срок (ещё не наступил), письмо или живой codex - каждое запускает приёмник', async (t) => {
+  const cases = {
+    срок: async (w) => { await expectReply(w.bus, { msgId: mid(1), owner: X, recipients: [A], minutes: 60 }); },
+    письмо: async (w) => { await w.put(mid(2), X); },
+    'живой codex': async (w) => {
+      w.procs.set(58, fakeProc(58));
+      await register(w.bus, { id: 'c0dec0de-0000', tool: 'codex', name: 'cx', cwd: '/w', reason: 'startup', proc: w.procs.get(58) });
+    },
+  };
+  for (const [what, make] of Object.entries(cases)) {
+    const w = await quietWorld(t);
+    await make(w);
+    assert.deepEqual(await done(w.hook(stopEv(X), { runWaiter: w.spy })), { code: 0, text: '' }, what);
+    assert.deepEqual(w.calls, [X], what);
+  }
+});
+
+test('Stop: закрытый codex, codex с movedTo и другой Claude - не условие', async (t) => {
+  const w = await quietWorld(t);
+  w.procs.set(58, fakeProc(58));
+  await register(w.bus, { id: 'c0dec0de-0000', tool: 'codex', name: 'cx', cwd: '/w', reason: 'startup', proc: w.procs.get(58) });
+  w.procs.delete(58);
+  w.procs.set(59, fakeProc(59));
+  await register(w.bus, { id: 'c0dec0de-0001', tool: 'codex', name: 'cy', cwd: '/w', reason: 'startup', proc: w.procs.get(59) });
+  const file = memberPath(w.bus, 'c0dec0de-0001');
+  writeJson(file, { ...JSON.parse(readFileSync(file, 'utf8')), movedTo: 'c0dec0de-0002' });
+  await w.enrol(U, 55);
+  assert.deepEqual(await done(w.hook(stopEv(X), { runWaiter: w.spy })), { code: 0, text: '' });
+  assert.deepEqual(w.calls, []);
+});
+
+test('Stop: не прочитать участников, ящик или сроки - приёмник запускается', async (t) => {
+  const cases = {
+    'чужая запись участника': (w) => breakFile(memberPath(w.bus, U), 'dir'),
+    'ящик не перечислить': (w) => { mkdirSync(join(w.bus.dir, 'mail'), { recursive: true }); writeFileSync(join(w.bus.dir, 'mail', X), ''); return () => fs.rmSync(join(w.bus.dir, 'mail', X)); },
+    'сроки не перечислить': (w) => { writeFileSync(join(w.bus.dir, 'expect'), ''); return () => fs.rmSync(join(w.bus.dir, 'expect')); },
+  };
+  for (const [what, breakIt] of Object.entries(cases)) {
+    const w = await quietWorld(t);
+    await w.enrol(U, 55);
+    w.procs.delete(55);
+    const restore = breakIt(w);
+    try {
+      assert.deepEqual(await done(w.hook(stopEv(X), { runWaiter: w.spy })), { code: 0, text: '' }, what);
+    } finally { restore(); }
+    assert.deepEqual(w.calls, [X], what);
+  }
+});
+
+test('CLI: Stop вступившей сессии без условий - код 0 быстрее 5 с, stdout и stderr пусты', async () => {
+  const c = cliWorld();
+  const bus = c.ownBus();
+  await register(bus, {
+    id: SA, tool: 'claude', name: null, cwd: '/work', reason: 'startup', proc: bus.procOf(CA),
+  });
+  const r = await done(c.runHook(stopEv(SA)));
+  assert.deepEqual([r.code, r.out, r.err], [0, '', '']);
+  assert.ok(r.ms < 5000, `${r.ms} мс`);
+  assert.deepEqual(ls(join(c.bus, 'waiters')), []);
 });
 
 // --- запись в stderr ---

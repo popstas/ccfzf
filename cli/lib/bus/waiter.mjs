@@ -1,11 +1,14 @@
 // Приёмник: ждёт писем и наступивших сроков участника, пока сессия простаивает. Когда есть что отдать и
 // нечего удерживать, пишет текст через write и выходит с кодом 2: агент получит его новым ходом.
 // Код 0 - агент текста не увидит: ничего не отдано, или отдано, но ничего не подтверждено.
+// Между проходами не опрашивает, а ждёт: события каталогов шины (fs.watch), таймер ближайшего своего срока или
+// страховку раз в SAFETY_MS. Ждать стало нечего (worthWaiting) - уходит с кодом 0.
 // Порядок захвата: waiter-* -> members -> box-* -> expect. waiter-* (одна на процесс агента) держим всю жизнь
 // приёмника, до конца подтверждения. Во время hold и write держим только её: stderr может встать.
-import { unlinkSync } from 'node:fs';
+import { readFileSync, unlinkSync, watch } from 'node:fs';
+import { join } from 'node:path';
 import {
-  checkId, journal, present, readJson, tryLock, withLock, writeJson, waiterFile, READ_ONCE,
+  checkId, isObject, journal, listDir, mailDir, present, readJson, tryLock, withLock, writeJson, waiterFile, READ_ONCE,
 } from './store.mjs';
 import { processState } from './proc.mjs';
 import {
@@ -26,9 +29,19 @@ const TEXT_MAX = LIMITS.body;
 const SEPARATOR = '\n\n';
 // Как часто новый приёмник пробует блокировку процесса, пока её держит прежний.
 const TAKEOVER_STEP_MS = 100;
+// Страховочный проход без события: смерть процесса агента или участника, пропущенное событие fs.watch.
+// Срок ответа приходит по своему таймеру, но и без него - не позже SAFETY_MS.
+export const SAFETY_MS = 15000;
+// Таймер срока ставим чуть позже dueAt: проход раньше срока ничего не отдаст.
+const DUE_SLACK_MS = 5;
+// Пока какой-то каталог не удаётся смотреть (не ENOENT: лимит inotify, права), проход не реже этого: иначе
+// новый приёмник после clear ждал бы прежнего до страховки, дольше takeoverMs.
+const UNWATCHED_MS = 1000;
+// Каталога ещё нет - это не сбой наблюдения: его появление увидит наблюдатель родителя.
+const NOT_THERE = new Set(['ENOENT', 'ENOTDIR']);
 
 // Своя копия шины: те же поля (тесты меняют bus.now на ходу), но одинаковая ошибка чтения пишется
-// в журнал один раз за жизнь приёмника - опрос идёт раз в секунду.
+// в журнал один раз за жизнь приёмника - проходов за его жизнь много.
 function quiet(bus) {
   const copy = Object.create(bus);
   copy[READ_ONCE] = new Set();
@@ -66,6 +79,57 @@ function standing(w) {
   for (const [reason, fails] of CHECKS) if (fails(member, w, all)) return { leave: reason };
   if (state !== 'alive') return { wait: 'process unknown' };
   return { member };
+}
+
+// Свои сроки ответа (owner === id) с любым dueAt: только их сроки, по именам expect/<msgId>.json. Без блокировки,
+// без карантина и без журнала. Каталог не перечислить или файл не прочитать - исключение: чей он, неизвестно.
+// Битый JSON сроком не считается: его разбирает и переименует dueExpects приёмника.
+function ownDues(bus, id) {
+  const dir = join(bus.dir, 'expect');
+  const dues = [];
+  for (const name of listDir(bus, dir, { strict: true })) {
+    if (!name.endsWith('.json')) continue;
+    let text;
+    try {
+      text = readFileSync(join(dir, name), 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') continue; // срок сняли или удалили между списком и чтением
+      throw e;
+    }
+    let v;
+    try { v = JSON.parse(text); } catch { continue; } // битый файл - не срок; его переименует dueExpects
+    if (isObject(v) && v.owner === id && Number.isFinite(v.dueAt)) dues.push(v.dueAt);
+  }
+  return dues;
+}
+
+// Самый ранний срок позже now или null: наступившие сроки ждут hold, а не таймер.
+function earliestAfter(dues, now) {
+  const later = dues.filter((d) => d > now);
+  return later.length > 0 ? Math.min(...later) : null;
+}
+
+// Есть ли участнику id чего ждать: свой срок (любой dueAt), письма в ящике или живой участник, у которого нет
+// своего канала между агентами (nativePeer): он пишет только через шину и может ответить в любой момент. Участник
+// без movedTo, процесс не доказанно закрыт; адаптера нет - тоже такой участник. Не прочитали что-то из этого - есть: лишний процесс дешевле потерянного
+// письма. Без блокировок, ничего не пишет и не бросает. nextDue - самый ранний свой dueAt позже bus.now() или null.
+export function worthWaiting(bus, id) {
+  let go = false;
+  let nextDue = null;
+  try {
+    const dues = ownDues(bus, id);
+    go = dues.length > 0;
+    nextDue = earliestAfter(dues, bus.now());
+  } catch { return { go: true, nextDue }; }
+  if (go) return { go, nextDue };
+  try {
+    if (letterIds(bus, id).length > 0) return { go: true, nextDue };
+    const other = listMembers(bus).some((m) => m.id !== id && !bus.adapters?.[m.tool]?.nativePeer && m.movedTo == null
+      && processState(m, bus.procOf) !== 'gone');
+    return { go: other, nextDue };
+  } catch {
+    return { go: true, nextDue };
+  }
 }
 
 // Причина не начинать ход или null. Исключение - тоже причина: ход вслепую хуже задержки.
@@ -204,11 +268,43 @@ async function confirm(w, { before, items }) {
   }
 }
 
-// Опрос: сначала только имена писем и сроки, hold - только если есть что отдать, тела писем - только
-// если hold ничего не удерживает. Не чаще раза в pollMs.
+// Сколько ждать до следующего прохода: до ближайшего своего срока (таймер), но не дольше страховки.
+function pauseFor(w) {
+  let next = null;
+  try { next = earliestAfter(ownDues(w.bus, w.id), w.bus.now()); } catch { /* не прочитали - страховка */ }
+  if (next === null) return w.safetyMs;
+  return Math.max(0, Math.min(w.safetyMs, next - w.bus.now() + DUE_SLACK_MS));
+}
+
+// Чего ждать, пока hold держит письмо: файлы, которые читает hold адаптера (например, состояние сессии).
+function holdTargets(w, member) {
+  try {
+    const list = w.bus.adapters?.[member.tool]?.holdWatch?.(member, w.bus.env);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+// Уход, когда ждать нечего. Запись приёмника снимаем до второй проверки: отправитель, который положил письмо
+// после неё, уже не увидит живого приёмника и честно скажет stored, а письмо до неё увидит эта проверка.
+// 'wait' - есть чего ждать; 'left' - ушли; 'again' - между проверками стало чего ждать: запись возвращена, нужен
+// проход сразу.
+function leaveIfIdle(w, mine) {
+  if (worthWaiting(w.bus, w.id).go) return 'wait';
+  dropOwn(w, mine);
+  if (!worthWaiting(w.bus, w.id).go) { left(w, 'nothing to wait'); return 'left'; }
+  writeJson(waiterFile(w.bus, w.id), mine);
+  return 'again';
+}
+
+// Проходы: сначала только имена писем и сроки, hold - только если есть что отдать, тела писем - только
+// если hold ничего не удерживает. Между проходами - w.wait: событие, таймер срока или страховка.
 async function serve(w, mine) {
-  for (let first = true; ; first = false) {
-    if (!first) await w.sleep(w.pollMs);
+  for (let pause = null; ; ) {
+    if (pause !== null) await w.wait(pause);
+    pause = w.safetyMs;
+    w.watch?.arm();
     const s = standing(w);
     if (s.leave) { left(w, s.leave); return; }
     if (s.wait) { paused(w, s.wait); continue; }
@@ -216,16 +312,24 @@ async function serve(w, mine) {
     if (!present(waiterFile(w.bus, w.id))) writeJson(waiterFile(w.bus, w.id), mine);
     const due = dueExpects(w.bus, w.id).map((e) => e.msgId);
     const ids = letterIds(w.bus, w.id);
-    if (due.length === 0 && ids.length === 0) continue;
+    if (due.length === 0 && ids.length === 0) {
+      w.watch?.arm([]);
+      const idle = leaveIfIdle(w, mine);
+      if (idle === 'left') return;
+      pause = idle === 'again' ? null : pauseFor(w);
+      continue;
+    }
+    // Файлы hold смотрим до его чтения: смена между чтением и началом наблюдения не потеряется.
+    w.watch?.arm(holdTargets(w, s.member));
     const msgIds = [...due, ...ids].slice(0, LIMITS.batch);
     const reason = await holdReason(w, s.member);
-    if (reason) { holdLine(w, reason, msgIds); continue; }
+    if (reason) { holdLine(w, reason, msgIds); pause = pauseFor(w); continue; }
     const batch = await withLock(w.bus, 'members', () => prepare(w), { waitMs: w.waitMs });
     if (batch.leave) { left(w, batch.leave); return; }
     if (batch.wait) { paused(w, batch.wait); continue; }
-    if (batch.items.length === 0) continue;
+    if (batch.items.length === 0) { pause = pauseFor(w); continue; }
     const again = await holdReason(w, batch.member);
-    if (again) { holdLine(w, again, msgIds); continue; }
+    if (again) { holdLine(w, again, msgIds); pause = pauseFor(w); continue; }
     const text = batch.items.map((i) => i.text).join(SEPARATOR);
     try {
       await w.write(text);
@@ -236,6 +340,93 @@ async function serve(w, mine) {
     await confirm(w, batch);
     return;
   }
+}
+
+// Наблюдатель шины для w.wait. Смотрит каталоги, а не файлы (запись идёт через rename): bus.dir (появление и
+// пропажа mail, expect, members), mail/ (появление и пропажа ящика), mail/<id>, expect/, members/ и, пока
+// письмо держит hold, файлы hold с фильтром по началу имени. Каталога нет - его увидит наблюдатель родителя, и
+// следующий arm начнёт смотреть его самого. Ошибка наблюдателя - закрыть его и сделать проход. Событие во время
+// прохода не теряется: следующий wait вернётся сразу. Каталог есть, а смотреть его не вышло - строка журнала
+// watch-failed (одна на код) и паузы не дольше UNWATCHED_MS, пока следующий arm не взведёт его.
+const BUS_SUBDIRS = new Set(['mail', 'expect', 'members']);
+function busWatcher(w) {
+  const open = new Map();
+  let dirty = false;
+  let wake = null;
+  let holdKeys = new Set();
+  const unwatched = new Set();
+  const poke = () => {
+    if (!wake) { dirty = true; return; }
+    const f = wake;
+    wake = null;
+    f();
+  };
+  const drop = (key) => {
+    const fw = open.get(key);
+    if (!fw) return;
+    open.delete(key);
+    try { fw.close(); } catch { /* уже закрыт */ }
+  };
+  const add = (key, dir, accept = () => true, after = () => {}) => {
+    if (open.has(key)) return;
+    let fw;
+    try {
+      fw = watch(dir, { persistent: true });
+    } catch (e) {
+      if (NOT_THERE.has(e?.code)) return;
+      const code = typeof e?.code === 'string' ? e.code : 'unknown';
+      unwatched.add(key);
+      once(w, `watch\n${code}`, { ev: 'watch-failed', to: w.id, error: code });
+      return;
+    }
+    unwatched.delete(key);
+    fw.on('change', (type, name) => {
+      const n = name == null ? null : String(name);
+      if (n !== null && !accept(n)) return;
+      after(n);
+      poke();
+    });
+    fw.on('error', () => { drop(key); poke(); });
+    open.set(key, fw);
+  };
+  return {
+    // hold: список {dir, prefix} - смотреть только его из файлов hold; не задан - как было.
+    arm(hold) {
+      const { dir } = w.bus;
+      unwatched.clear();
+      add('bus', dir, (n) => BUS_SUBDIRS.has(n), (n) => {
+        for (const sub of n === null ? BUS_SUBDIRS : [n]) drop(sub);
+        if (n === null || n === 'mail') drop('box');
+      });
+      add('mail', join(dir, 'mail'), (n) => n === w.id, () => drop('box'));
+      add('box', mailDir(w.bus, w.id));
+      add('expect', join(dir, 'expect'));
+      add('members', join(dir, 'members'));
+      if (hold === undefined) return;
+      const keys = new Set();
+      for (const t of hold) {
+        if (typeof t?.dir !== 'string' || typeof t.prefix !== 'string') continue;
+        const key = `hold\n${t.dir}\n${t.prefix}`;
+        keys.add(key);
+        add(key, t.dir, (n) => n.startsWith(t.prefix));
+      }
+      for (const key of holdKeys) if (!keys.has(key)) drop(key);
+      holdKeys = keys;
+    },
+    wait(ms) {
+      if (dirty) { dirty = false; return Promise.resolve(); }
+      if (unwatched.size > 0) ms = Math.min(ms, UNWATCHED_MS);
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => { wake = null; resolve(); }, ms);
+        wake = () => { clearTimeout(timer); resolve(); };
+      });
+    },
+    close() {
+      for (const key of [...open.keys()]) drop(key);
+      poke();
+      dirty = false;
+    },
+  };
 }
 
 // Блокировка процесса агента. Занята, а приёмник того же id жив - выходим сразу. Иначе ждём прежнего до
@@ -270,10 +461,11 @@ function dropOwn(w, mine) {
 
 // Приёмник участника member (запись, которую обслуживает процесс агента). write(text) может быть async и
 // бросает, если текст записан не целиком. waiterPid - процесс самого приёмника, waitMs - ожидание members,
-// box-* и expect (меняют только тесты). Итог {code: 0 | 2}; никогда не бросает.
+// box-* и expect (меняют только тесты). wait(ms) - ожидание между проходами (по умолчанию наблюдатель шины,
+// тесты подменяют), safetyMs - страховка, sleep - только паузы takeover. Итог {code: 0 | 2}; никогда не бросает.
 // Код 2 - этот приёмник удалил хотя бы одно письмо или срок из тех, что написал; что бы ни случилось потом.
 export async function runWaiter(bus, member, {
-  write, pollMs = 1000, takeoverMs = 5000, sleep = realSleep, waiterPid = process.pid, waitMs,
+  write, wait, safetyMs = SAFETY_MS, takeoverMs = 5000, sleep = realSleep, waiterPid = process.pid, waitMs,
 } = {}) {
   const w = {
     bus: quiet(bus),
@@ -283,7 +475,9 @@ export async function runWaiter(bus, member, {
     },
     proc: { pid: member?.pid, started: member?.pidStarted, boot: member?.boot },
     write,
-    pollMs,
+    wait,
+    watch: null,
+    safetyMs,
     takeoverMs,
     sleep,
     waitMs,
@@ -297,12 +491,17 @@ export async function runWaiter(bus, member, {
     release = await takeLock(w);
     if (release) {
       mine = selfRecord(w.bus, waiterPid);
+      if (typeof w.wait !== 'function') {
+        w.watch = busWatcher(w);
+        w.wait = (ms) => w.watch.wait(ms);
+      }
       writeJson(waiterFile(w.bus, w.id), mine);
       await serve(w, mine);
     }
   } catch (e) {
     failed(w, errorText(e));
   } finally {
+    w.watch?.close();
     if (release) {
       if (mine) { try { dropOwn(w, mine); } catch { /* запись останется, её сверят по процессу */ } }
       try { release(); } catch { /* снятие и так не бросает */ }

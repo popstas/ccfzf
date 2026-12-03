@@ -15,7 +15,7 @@ import {
 import { SESSION_CHANGED, UNKNOWN_SESSION } from '../identity.mjs';
 import { isFullProc } from '../proc.mjs';
 import { errorCode } from '../render.mjs';
-import { runWaiter } from '../waiter.mjs';
+import { runWaiter, worthWaiting } from '../waiter.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, SOURCES, text,
 } from './common.mjs';
@@ -103,8 +103,9 @@ function sessionName(env, proc, id) {
 }
 
 // Приёмник в этом же процессе хука. member - запись, которую вернули под members (arrive или проверка Stop),
-// а не снимок без блокировки.
+// а не снимок без блокировки. Ждать нечего (worthWaiting) - кода 0 без процесса приёмника и без журнала.
 function startWaiter(bus, member, opts) {
+  if (!worthWaiting(bus, member.id).go) return { code: 0 };
   const write = opts.write ?? ((value) => writeAll(2, value));
   return (opts.runWaiter ?? runWaiter)(bus, member, { ...opts.waiter, write });
 }
@@ -171,6 +172,8 @@ async function stop(bus, { id, proc }, opts) {
   }
   const mine = (m) => Boolean(m) && m.movedTo == null && sameServed(m, TOOL, proc);
   if (!mine(rec)) return { code: 0 };
+  // Ждать нечего - и members не берём. Под ней проверяется только запись; условие снова смотрит startWaiter.
+  if (!worthWaiting(bus, id).go) return { code: 0 };
   let member;
   try {
     member = await withLock(bus, 'members', () => { const m = getMember(bus, id); return mine(m) ? m : null; }, { waitMs: opts.waitMs });
@@ -224,6 +227,12 @@ export const claude = {
     const wait = readWait(env, member.id);
     if (wait?.kind === 'decision' || wait?.kind === 'review') return `wait ${wait.kind}`;
     return null;
+  },
+
+  // Что смотреть приёмнику, пока hold держит письмо: каталог состояний хуков, только файлы этой сессии
+  // (<id>.state.json и <id>.wait.json; запись через rename, поэтому каталог, а не файл).
+  holdWatch(member, env = process.env) {
+    return [{ dir: paths(env).stateDir, prefix: `${checkId(member?.id)}.` }];
   },
 
   // Хук SessionStart и Stop (claude-wt msg hook claude). proc - ответ findProc: процесс окна Claude, PROC_UNKNOWN

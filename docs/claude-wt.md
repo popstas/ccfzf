@@ -539,7 +539,17 @@ review between agents uses 30 minutes.
 
 - **Claude: a receiver.** The bus hook on SessionStart and Stop runs with
   `asyncRewake` and stays as the receiver of that window while the session is
-  idle (one per Claude process). It looks at the mailbox once a second. When
+  idle (one per Claude process), but only when there is something to wait for:
+  a reply deadline of this member (due or not), letters in its mailbox, or a
+  live member without its own channel between agents (codex). Nothing of that -
+  the hook exits with code 0 at once, without a receiver. Something can't be
+  read - the receiver starts anyway. The receiver does not poll: it watches the
+  bus directories (`fs.watch`), sets a timer for its nearest deadline, and
+  checks again every 15 s for what a watch can't see (a process that ended, a
+  missed event). While a letter is held it also watches the session's
+  `<id>.state.json` and `<id>.wait.json`. When nothing is left to wait for
+  (codex closed, no deadlines, empty mailbox) it leaves with code 0; the next
+  Stop or SessionStart decides again. When
   there is something to hand over and nothing holds it, it writes the letters
   (32 at most, 65536 bytes of text together, at least one) to stderr and exits
   with code 2: Claude wakes up and starts a turn with them. Letters are
@@ -635,7 +645,10 @@ mail/<id>/<ts>-<msgId>.json   a letter not yet taken
 expect/<msgId>.json           a reply deadline
 handed/<id>/<msgId>.json      when a letter was handed over, without its text
 waiters/<id>.json             the live receiver of a Claude member
-locks/<name>.lock             lock files: never deleted, one per member and per process
+locks/<name>.lock             lock files: never deleted, one per member and per process, plus
+                              children (codex writes agentId into its child record) and
+                              codex-config (session spawn --agent codex writes config.toml
+                              and rules/default.rules)
 journal.jsonl                 the journal, without letter text
 ```
 
@@ -756,6 +769,11 @@ never a failed registration.
   receiver takes over, `msg send` can answer `stored` with `no receiver` for
   about a second. The letter is handed over right after. Never resend
   `stored`.
+- **`stored` with `no receiver` for an idle Claude session.** A session with no
+  deadline, no letters and no live codex has no receiver. A letter sent to it
+  then is `stored` with `no receiver` and is handed over on the session's next
+  Stop or SessionStart. Claude sessions talk through SendMessage; the bus is
+  for codex, and a live codex keeps the receiver.
 - **A slow send.** `msg send` can wait for locks, delivery and `codex queue`
   for longer than 10 s. A send killed meanwhile has already stored its
   letters: check before you send them again.
