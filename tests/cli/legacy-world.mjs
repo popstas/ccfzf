@@ -67,9 +67,9 @@ export function run(cmd, args, env, { timeout = 10000 } = {}) {
 }
 
 // То же асинхронно: для тестов с мок-сервером и живыми процессами в этом же процессе.
-export function runAsync(cmd, args, env, { timeout = 10000, bin = CLI } = {}) {
+export function runAsync(cmd, args, env, { timeout = 10000 } = {}) {
   return new Promise((resolve) => {
-    const c = spawn(process.execPath, [bin, ...cmd, ...args], { env });
+    const c = spawn(process.execPath, [CLI, ...cmd, ...args], { env });
     let stdout = '';
     let stderr = '';
     c.stdout.on('data', (d) => (stdout += d));
@@ -80,20 +80,6 @@ export function runAsync(cmd, args, env, { timeout = 10000, bin = CLI } = {}) {
       resolve({ code, stdout, stderr, json: parse(stdout) });
     });
   });
-}
-
-// Старый скрипт скилла (снимок для сравнения): каталог — WT_LEGACY_SKILLS,
-// без него сравнительные тесты пропускаются. rel — 'session-find/find.mjs'.
-export const LEGACY = process.env.WT_LEGACY_SKILLS || null;
-export function runOld(rel, args, env, opts) {
-  return runAsync([], args, env, { ...opts, bin: join(LEGACY, rel) });
-}
-
-// Для сравнения: домашний каталог стенда → <HOME>, затем отброс полей,
-// которые по природе разные между прогонами (время, случайные id).
-export function normalize(o, home, drop = []) {
-  const s = JSON.stringify(o ?? null).replaceAll(home, '<HOME>');
-  return JSON.parse(s, (k, v) => (drop.includes(k) ? undefined : v));
 }
 
 // Настоящий процесс, которому close может слать сигналы: `sleep 60` с procStart из /proc.
