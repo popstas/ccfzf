@@ -90,6 +90,21 @@ def test_no_race_wait_without_live_descendants():
             w.close()
 
 
+def age(w, seconds=2):
+    """Сдвинуть `updated` и `loudAt` записи SID в прошлое.
+
+    Хук ставит отметки с точностью до секунды (`date +%s`), и проверка «тихий
+    конец не сдвинул loudAt» в ту же секунду ничего не ловит: сдвинутый loudAt
+    равен прежнему. Вместо ожидания новой секунды прежние отметки уходят назад.
+    """
+    p = w.state_dir / (SID + ".state.json")
+    st = json.loads(p.read_text(encoding="utf-8"))
+    for key in ("updated", "loudAt"):
+        st[key] -= seconds
+    p.write_text(json.dumps(st, ensure_ascii=False), encoding="utf-8")
+    return st
+
+
 def test_loud_at_marks_the_last_loud_end_and_survives_quiet_ones():
     w = World()
     try:
@@ -97,18 +112,18 @@ def test_loud_at_marks_the_last_loud_end_and_survives_quiet_ones():
         loud = w.stop()
         assert loud["quiet"] is False and loud["loudAt"] == loud["updated"], loud
         w.set_state(CHILD, "active")
-        time.sleep(1.1)  # новая секунда: тихий конец обязан не сдвинуть loudAt
+        was = age(w)["loudAt"]  # тихий конец в новой секунде обязан не сдвинуть loudAt
         q = w.turn(peer(CHILD_PID))
-        assert q["quiet"] is True and q["loudAt"] == loud["loudAt"] and q["updated"] > q["loudAt"], q
+        assert q["quiet"] is True and q["loudAt"] == was and q["updated"] > q["loudAt"], q
         idle = w.hook("attention", hook_event_name="Notification", message="Claude is waiting for your input")
-        assert idle["quiet"] is True and idle["loudAt"] == loud["loudAt"], idle
+        assert idle["quiet"] is True and idle["loudAt"] == was, idle
         w.hook("compact", hook_event_name="PreCompact", trigger="auto")
         c = w.hook("compact", hook_event_name="PostCompact", trigger="auto")
-        assert c["loudAt"] == loud["loudAt"], c
+        assert c["loudAt"] == was, c
         w.set_state(CHILD, "idle")
-        time.sleep(1.1)
+        was = age(w)["loudAt"]
         final = w.turn(peer(CHILD_PID))
-        assert final["quiet"] is False and final["loudAt"] == final["updated"] > loud["loudAt"], final
+        assert final["quiet"] is False and final["loudAt"] == final["updated"] > was, final
     finally:
         w.close()
 
