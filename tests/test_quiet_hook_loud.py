@@ -1,0 +1,178 @@
+"""wt-progress.sh: окно перепроверки quiet, `loudAt` и `turnAsked`.
+
+Вторая половина test_quiet_hook.py (там `turnFrom` и сам вердикт quiet):
+отдельным файлом, чтобы под `pytest -n auto --dist loadfile` эти два файла шли
+в разных воркерах. Запуск: python3 tests/test_quiet_hook_loud.py
+"""
+import json
+import os
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_hooks import SID, SUPPORTED
+from test_quiet_hook import CHILD, CHILD_PID, IDLE_NOTICE, World, peer
+
+try:
+    import pytest
+    pytestmark = pytest.mark.skipif(not SUPPORTED, reason="hooks need Linux with jq in /usr/bin")
+except ImportError:
+    pytest = None
+
+
+def test_race_a_child_that_starts_late_is_still_seen():
+    """Head отправил задачу последним шагом хода: start ребёнка позже stop head."""
+    w = World()
+    try:
+        w.set_state(CHILD, "idle")
+        w.start(IDLE_NOTICE)
+        t = threading.Timer(0.4, w.set_state, (CHILD, "active"))
+        t.start()
+        try:
+            s = w.stop(env={"QUIET_RECHECK_MS": "3000", "QUIET_POLL_MS": "100"})
+        finally:
+            t.join()
+        assert s["quiet"] is True, s
+    finally:
+        w.close()
+
+
+def test_race_window_ends_with_a_call():
+    w = World()
+    try:
+        w.set_state(CHILD, "idle")
+        w.start(IDLE_NOTICE)
+        t0 = time.monotonic()
+        s = w.stop(env={"QUIET_RECHECK_MS": "600", "QUIET_POLL_MS": "100"})
+        took = time.monotonic() - t0
+        assert s["quiet"] is False and took >= 0.5, (s, took)
+    finally:
+        w.close()
+
+
+def test_a_human_turn_does_not_wait_for_the_race_window():
+    w = World()
+    try:
+        w.start("сделай X")
+        t0 = time.monotonic()
+        w.stop(env={"QUIET_RECHECK_MS": "5000"})
+        assert time.monotonic() - t0 < 2.5
+    finally:
+        w.close()
+
+
+def test_a_child_on_a_question_is_not_work():
+    w = World()
+    try:
+        p = w.state_dir / (CHILD + ".state.json")
+        p.write_text(json.dumps({"sessionId": CHILD, "state": "active", "question": "A или B?"}))
+        assert w.turn(peer(CHILD_PID))["quiet"] is False
+    finally:
+        w.close()
+
+
+def test_no_race_wait_without_live_descendants():
+    """Отчёт фонового субагента у сессии без живых детей кончается сразу."""
+    for alive in (True, False):
+        w = World(child_alive=alive)
+        try:
+            if alive:  # живых потомков нет: записи children убраны
+                for f in w.kids.glob("*.json"):
+                    f.unlink()
+            else:
+                w.set_state(CHILD, "active")  # мёртвый и залипший
+            w.start("<task-notification>\n<task-id>x</task-id>\n</task-notification>")
+            t0 = time.monotonic()
+            s = w.stop(env={"QUIET_RECHECK_MS": "5000"})
+            assert s["quiet"] is False and time.monotonic() - t0 < 2.5, alive
+        finally:
+            w.close()
+
+
+def test_loud_at_marks_the_last_loud_end_and_survives_quiet_ones():
+    w = World()
+    try:
+        assert w.start("сделай X").get("loudAt", 0) == 0
+        loud = w.stop()
+        assert loud["quiet"] is False and loud["loudAt"] == loud["updated"], loud
+        w.set_state(CHILD, "active")
+        time.sleep(1.1)  # новая секунда: тихий конец обязан не сдвинуть loudAt
+        q = w.turn(peer(CHILD_PID))
+        assert q["quiet"] is True and q["loudAt"] == loud["loudAt"] and q["updated"] > q["loudAt"], q
+        idle = w.hook("attention", hook_event_name="Notification", message="Claude is waiting for your input")
+        assert idle["quiet"] is True and idle["loudAt"] == loud["loudAt"], idle
+        w.hook("compact", hook_event_name="PreCompact", trigger="auto")
+        c = w.hook("compact", hook_event_name="PostCompact", trigger="auto")
+        assert c["loudAt"] == loud["loudAt"], c
+        w.set_state(CHILD, "idle")
+        time.sleep(1.1)
+        final = w.turn(peer(CHILD_PID))
+        assert final["quiet"] is False and final["loudAt"] == final["updated"] > loud["loudAt"], final
+    finally:
+        w.close()
+
+
+def test_loud_at_on_failure_and_on_a_loud_idle_notice():
+    w = World()
+    try:
+        w.start(IDLE_NOTICE)
+        f = w.hook("fail", hook_event_name="StopFailure")
+        assert f["loudAt"] == f["updated"] > 0, f
+        w.set_state(f"{SID}", "review")  # сброс файла: без loudAt
+        s = w.hook("attention", hook_event_name="Notification", message="Claude is waiting for your input")
+        assert s["state"] == "idle" and s["quiet"] is False and s["loudAt"] == s["updated"] > 0, s
+    finally:
+        w.close()
+
+
+def test_an_answered_permission_question_does_not_make_the_turn_loud():
+    w = World()
+    try:
+        w.set_state(CHILD, "active")
+        w.start(peer(CHILD_PID))
+        q = w.hook("attention", hook_event_name="Notification", message="Claude needs your permission to use Bash")
+        assert q["turnAsked"] is True, q
+        w.hook("tool-done", hook_event_name="PostToolUse", tool_name="Bash")
+        s = w.stop()
+        assert s["quiet"] is True and s["turnAsked"] is True, s
+        assert w.start(IDLE_NOTICE)["turnAsked"] is False, "start сбрасывает"
+    finally:
+        w.close()
+
+
+def test_an_answered_ask_user_question_keeps_the_turn_quiet_across_compact():
+    w = World()
+    try:
+        w.wait("external")
+        w.start(IDLE_NOTICE)
+        w.hook("tool-start", hook_event_name="PreToolUse", tool_name="AskUserQuestion",
+               tool_input={"questions": [{"question": "A или B?"}]})
+        w.hook("tool-done", hook_event_name="PostToolUse", tool_name="AskUserQuestion")
+        w.hook("compact", hook_event_name="PreCompact", trigger="auto")
+        c = w.hook("compact", hook_event_name="PostCompact", trigger="auto")
+        assert c["turnAsked"] is True, c
+        s = w.stop()
+        assert s["quiet"] is True, s
+    finally:
+        w.close()
+
+
+def test_state_dir_override():
+    w = World()
+    try:
+        alt = w.root / "alt"
+        res = w.run("wt-progress.sh", "start", stdin=w.stdin(hook_event_name="UserPromptSubmit", prompt="hi"),
+                    env={"CLAUDE_WT_STATE_DIR": str(alt)})
+        assert res.returncode == 0, res.stderr
+        assert json.loads((alt / (SID + ".state.json")).read_text())["turnFrom"] == "human"
+        assert not (w.state_dir / (SID + ".state.json")).exists()
+    finally:
+        w.close()
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+    print("ok")
