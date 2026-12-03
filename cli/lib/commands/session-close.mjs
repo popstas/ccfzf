@@ -4,7 +4,7 @@
 //     --kill   SIGKILL, если SIGTERM не помог (только по явной просьбе пользователя)
 // Только из head с живой меткой и только своих детей. Запись children остаётся (она нужна
 // истории пикера); копии промпта и боковые файлы (<sid>.md, .task.md, .mcp.json, .channels, .fork, .model, .effort,
-// .agent) удаляются.
+// .no-advisor, .agent) удаляются.
 // Вывод и коды — как у close.mjs скилла session-close: {ok, sessionId, name, closed, adopted, why}; 0 — закрыт, 1 — нет.
 // codex-ребёнок (session spawn --agent codex, в записи agent: codex): Claude Code о нём не знает, процесс - по
 // agentId из записи ребёнка через запись участника шины. Вывод {ok, sessionId, name, agent, agentId, closed, busy:
@@ -19,7 +19,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_HEAD = 'session-close только из head-сессии: вызови /head-session';
 const out = (ok, o) => exit(ok ? 0 : 1, { ok, ...o });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const SIDE = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'agent'];
+const SIDE = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'no-advisor', 'agent'];
 const NOT_RUNNING = 'session is not running: nothing to close';
 
 const alive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };

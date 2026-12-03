@@ -110,6 +110,20 @@ have to know about them. The files are looked up in the directory of
   exit 2, as below. The flag holds for this launch only: a child that is closed
   and opened again with `claude --resume` may be back on the default effort,
   because nothing reads the file then.
+- `<sessionId>.no-advisor` starts the child without the advisor tool
+  (`claude-wt session spawn --no-advisor` writes it): claude runs with
+  `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, exported in the launch string after the
+  rc file has run, so the rc file cannot undo it, and not as a prefix
+  assignment, so an alias for `claude` still expands. Only the presence counts,
+  the content is not read; argv stays the same. Like the effort it is a
+  condition of the launch: a directory, a broken link or an unreadable file is
+  exit 2. The variable rather than `--settings '{"advisorModel":""}'`, because
+  claude takes one `--settings` and `CCFZF_CLAUDE_COMMAND` or an alias may carry
+  its own. Everything the child runs inherits the variable (a `claude -p` from
+  its Bash has no advisor either); a grandchild opened through this wrapper does
+  not, since the variable is unset with the rest of the parent's environment
+  (below). It holds for this launch only: a child closed and opened again with
+  `claude --resume` has the advisor again.
 - `<sessionId>.agent` makes the child another agent instead of Claude Code
   (`claude-wt session spawn --agent codex` writes it): exactly `codex`,
   trailing newlines dropped. The wrapper then runs
@@ -129,7 +143,7 @@ have to know about them. The files are looked up in the directory of
   codex runs would fail, `msg send` included), codex starts with
   `--sandbox danger-full-access -a never` instead and the window says so on
   stderr. Any of Claude's side files next to it (`.mcp.json`, `.channels`,
-  `.fork`, `.model`, `.effort`) is a wrong argument by its mere presence, even a
+  `.fork`, `.model`, `.effort`, `.no-advisor`) is a wrong argument by its mere presence, even a
   model Claude would skip: codex would start without what was asked for. A
   file with anything else, or one that cannot be read, is exit 2 too.
 
@@ -153,10 +167,10 @@ In this order:
    `createdAt` is unix seconds. If claude then fails to start, the record stays: nothing cleans the
    directory up, and nothing has to, since only the ids `--state` or `--dump`
    lists are ever looked up.
-2. `claude -n <name> --session-id <id> [--permission-mode <m>] [--model <name>]
+2. `[export CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 &&] claude -n <name> --session-id <id> [--permission-mode <m>] [--model <name>]
    [--effort <level>] [--mcp-config <file>]
    [--dangerously-load-development-channels <server:name>...]
-   [-- <prompt>]` (`--model`, `--effort` and the two after them from
+   [-- <prompt>]` (the variable, `--model`, `--effort` and the two after them from
    [files next to the prompt](#files-next-to-the-prompt))
    runs in an interactive `$SHELL` after `cd` into `cwd`, the same way ccfzf
    starts its own commands, so the rc file is read and `chpwd` hooks fire. The

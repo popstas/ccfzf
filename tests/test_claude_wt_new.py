@@ -37,6 +37,7 @@ record = bool(sid) and os.path.isfile(
     os.path.join(os.environ.get("CCFZF_CHILDREN_DIR", ""), sid + ".json"))
 with open(os.environ["FAKE_OUT"], "w", encoding="utf-8") as fh:
     json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "record": record,
+               "noAdvisor": os.environ.get("CLAUDE_CODE_DISABLE_ADVISOR_TOOL"),
                "env": sorted(k for k in os.environ
                              if "CLAUDE" in k or k == "CCFZF_CHILD_CWD_ROOT")}, fh)
 if os.environ.get("FAKE_SLEEP"):
@@ -461,10 +462,13 @@ CHANNELS = "--dangerously-load-development-channels"
 
 
 def side(e, sid=SID, mcp=None, channels=None, fork=None, model=None, effort=None,
-         where=None):
+         no_advisor=None, where=None):
     d = pathlib.Path(where or e.prompt.parent)
     d.mkdir(parents=True, exist_ok=True)
     paths = {}
+    if no_advisor is not None:
+        paths["no_advisor"] = d / (sid + ".no-advisor")
+        paths["no_advisor"].write_text(no_advisor, encoding="utf-8")
     if model is not None:
         paths["model"] = d / (sid + ".model")
         paths["model"].write_text(model, encoding="utf-8")
@@ -575,7 +579,7 @@ def test_bad_channel_line_starts_nothing():
 
 
 def test_a_side_file_that_is_not_a_file_starts_nothing():
-    for which in ("mcp.json", "channels", "fork", "effort"):
+    for which in ("mcp.json", "channels", "fork", "effort", "no-advisor"):
         e = Env()
         (e.prompt.parent / (SID + "." + which)).mkdir()
         r = e.run(*e.good())
@@ -589,14 +593,16 @@ def test_no_side_files_no_flags():
     e = Env()
     head_transcript(e)
     side(e, sid=OTHER, mcp="{}", channels="server:telegram-delegate\n", fork="",
-         model="sonnet\n", effort="medium\n")
+         model="sonnet\n", effort="medium\n", no_advisor="")
     side(e, sid=OTHER, mcp="{}", channels="server:telegram-delegate\n", fork="",
-         model="sonnet\n", effort="medium\n", where=e.root / ".ccfzf" / "prompts")
+         model="sonnet\n", effort="medium\n", no_advisor="",
+         where=e.root / ".ccfzf" / "prompts")
     for prompt, tail in ((e.prompt, ["--", "скажи ок"]), ("-", [])):
         r = e.run(*e.good(prompt=prompt, mode="plan"))
         assert r.returncode == 0, r.stderr
         assert e.called()["argv"] == ["-n", "t", "--session-id", SID,
                                       "--permission-mode", "plan", *tail], e.called()
+        assert e.called()["noAdvisor"] is None, e.called()
 
 
 # --- форк: ребёнок стартует копией разговора head --------------------------------
@@ -810,6 +816,76 @@ def test_an_effort_file_that_cannot_be_read_starts_nothing():
         e.nothing_happened("no permission")
 
 
+# --- ребёнок без advisor: <sid>.no-advisor ------------------------------------------
+
+
+def test_a_no_advisor_file_turns_the_advisor_off():
+    """Только наличие: argv тот же, claude получает CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1."""
+    for text in ("", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1\n", "anything\n"):
+        e = Env()
+        f = side(e, mcp="{}", model="sonnet\n", effort="medium\n", no_advisor=text)
+        r = e.run(*e.good(mode="plan"))
+        assert r.returncode == 0, (text, r.stderr)
+        c = e.called()
+        assert c["argv"] == [
+            "-n", "t", "--session-id", SID, "--permission-mode", "plan",
+            "--model", "sonnet", "--effort", "medium",
+            "--mcp-config", str(f["mcp"].resolve()), "--", "скажи ок"], (text, c)
+        assert c["noAdvisor"] == "1", (text, c)
+        assert c["cwd"] == str(e.proj.resolve()), c
+
+
+def test_no_advisor_with_a_fork_and_without_a_prompt():
+    e = Env()
+    head_transcript(e)
+    side(e, fork="", no_advisor="")
+    assert e.run(*e.good()).returncode == 0
+    assert e.called()["argv"] == ["-n", "t", "--session-id", SID, *FORK,
+                                  "--", "скажи ок"], e.called()
+    assert e.called()["noAdvisor"] == "1", e.called()
+    e = Env()
+    side(e, no_advisor="", where=e.root / ".ccfzf" / "prompts")
+    assert e.run(*e.good(prompt="-")).returncode == 0
+    assert e.called()["argv"] == ["-n", "t", "--session-id", SID], e.called()
+    assert e.called()["noAdvisor"] == "1", e.called()
+
+
+def test_no_advisor_survives_the_rc_file():
+    """Переменная ставится после rc-файла: rc, который её снимает, ничего не меняет."""
+    e = Env()
+    # HOME подставной: интерактивный bash читает этот ~/.bashrc.
+    (e.root / ".bashrc").write_text("unset CLAUDE_CODE_DISABLE_ADVISOR_TOOL\n", encoding="utf-8")
+    side(e, no_advisor="")
+    r = e.run(*e.good())
+    assert r.returncode == 0, r.stderr
+    assert e.called()["noAdvisor"] == "1", e.called()
+
+
+def test_a_parent_without_advisor_does_not_pass_it_on():
+    """Без файла ребёнок с advisor, даже если родитель его выключил."""
+    e = Env()
+    r = e.run(*e.good(), extra_env={"CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1"})
+    assert r.returncode == 0, r.stderr
+    assert e.called()["noAdvisor"] is None, e.called()
+    assert e.called()["env"] == ["CCFZF_CLAUDE_COMMAND"], e.called()
+
+
+def test_a_no_advisor_file_that_cannot_be_read_starts_nothing():
+    """Условие запуска, как effort: ребёнок не стартует с advisor молча."""
+    e = Env()
+    (e.prompt.parent / (SID + ".no-advisor")).symlink_to(e.root / "missing")
+    r = e.run(*e.good())
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert "advisor" in r.stderr, r.stderr
+    e.nothing_happened("broken symlink")
+    if os.geteuid() != 0:  # root читает и файл без прав
+        e = Env()
+        side(e, no_advisor="")["no_advisor"].chmod(0)
+        r = e.run(*e.good())
+        assert r.returncode == 2, (r.returncode, r.stderr)
+        e.nothing_happened("no permission")
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):
@@ -950,6 +1026,7 @@ def test_agent_with_claude_sidecars():
     """Флаги Claude codex не поймёт: и плохой .model (его Claude-ветка пропускает) - тоже отказ."""
     cases = {"model": dict(model="sonnet\n"), "bad model": dict(model="Bad Model\n"),
              "effort": dict(effort="medium\n"), "fork": dict(fork=""),
+             "no-advisor": dict(no_advisor=""),
              "mcp": dict(mcp="{}"), "channels": dict(channels="server:x\n")}
     for label, kw in cases.items():
         e = Env()
