@@ -2,14 +2,16 @@
 
 Дизайн: `docs/superpowers/specs/2026-12-03-wt-progress-jq-design.md`.
 
-## Замер до (03.12, jq 1.7, счётчик-обёртка jq в PATH, 10 прогонов)
+## Замер до (03.12, jq 1.7, хук cbbfe50, счётчик-обёртка jq в PATH, status.json есть)
 
-| событие | запусков jq | среднее, мс |
-|---|---|---|
-| start | 22 | 114 |
-| tool-start | 20 | 105 |
-| tool-done | 21 | 105 |
-| stop | 23 | 170 |
+| событие | запусков jq |
+|---|---|
+| start | 24 |
+| tool-start | 22 |
+| tool-done | 23 |
+| stop | 25 |
+
+Время на событие меряется парой «до/после» подряд в конце (машина под нагрузкой).
 
 pytest -n auto: 812 passed, 5 failed (test_session_open, вне зоны: тест цепляет
 живой `reptyr` машины), 21,8 с. Тесты хука (94): 21,0 с.
@@ -47,3 +49,18 @@ pytest -n auto: 812 passed, 5 failed (test_session_open, вне зоны: тес
    нового хука на наборе сценариев (stdout и state.json без отметок времени);
    замер после; 5 прогонов pytest.
 5. Пуш, PR с чек-листом живой проверки.
+
+## Продолжение после compact
+
+Ты исполнитель coord-сессии co-ccfzf-backlog (отвечать только SendMessage на её
+`from`, uds-сокет из её сообщения). Worktree ~/projects/shell/ccfzf-wt-progress-jq,
+ветка perf/wt-progress-jq; главный каталог ccfzf и ccfzf-spawn-intro не трогать.
+Задача: склеить вызовы jq в hooks/wt-progress.sh по дизайну
+docs/superpowers/specs/2026-12-03-wt-progress-jq-design.md и этому плану.
+Смотри `git log --oneline main..` - какие задачи уже сделаны. Бенч:
+/tmp/claude-1000/s/302070807828/scratchpad/bench/jqcount.sh <hook> [runs],
+старый хук - `git show cbbfe50:hooks/wt-progress.sh`. pytest:
+~/projects/shell/ccfzf/.venv/bin/python -m pytest -n auto tests/ (5 падений в
+test_session_open - были до правок, head спрошен). Итог head: PR, коммиты,
+тесты было/стало, jq до/после, 5 прогонов pytest; потом
+`claude-wt wait set --kind external --ask "..."`. Мерж не делать.
