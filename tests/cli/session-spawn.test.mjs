@@ -838,7 +838,15 @@ test('вступление ребёнку зовёт CLI: claude-wt session find
 // --- --agent codex: ребёнок - codex в окне claude-wt (спека 2026-12-02) ---
 
 const codexArgs = (url, ...extra) => ['--task', 'review-x', '--agent', 'codex', '--url', url, '--session-id', SID, ...extra];
-const NEXT_CODEX = /claude-wt msg members --json.*review-x-codex.*tool codex.*state alive.*claude-wt msg send --to review-x-codex/;
+// Имя в шине не гарантировано (freeName даёт -2, -3): ждать по agentId из записи ребёнка, писать по нему же.
+const NEXT_CODEX = /agentId.*claude-wt msg members --json.*id.*tool codex.*state alive.*claude-wt msg send --to <agentId>/;
+function assertCodexNext(json) {
+  assert.equal(json.childRecord, join(e.home, `.ccfzf/children/${SID}.json`));
+  assert.match(json.next, NEXT_CODEX);
+  assert.ok(json.next.includes(json.childRecord), json.next);
+  assert.ok(!json.next.includes('--to review-x-codex'), `имя не обещаем: ${json.next}`);
+  assert.match(json.next, /not guaranteed to be review-x-codex/, json.next);
+}
 
 test('agent codex: dry-run - имя "<slug>-codex" без точки, agent в выводе, без --prompt-file', () => {
   wtNew();
@@ -901,6 +909,8 @@ test('agent codex: старая обёртка без $sid.agent - отказ, �
   const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run'], { ...e.env, PATH: join(e.home, 'bin') + ':/usr/bin:/bin' });
   assert.equal(r.code, 1, r.stdout);
   assert.match(r.json.error, /--agent.*PATH/);
+  // скилл head-session узнаёт отказ по этой фразе в обоих случаях
+  assert.ok(r.json.error.includes('не умеет `--agent`'), r.json.error);
 });
 
 test('agent codex: успех с --prompt-file - спутник "codex\\n" 600, taskFile, next про шину, тело без режима', async () => {
@@ -920,7 +930,7 @@ test('agent codex: успех с --prompt-file - спутник "codex\\n" 600, 
     assert.equal(r.json.agent, 'codex');
     assert.equal(r.json.agentFile, join(e.home, `.ccfzf/prompts/${SID}.agent`));
     assert.equal(r.json.taskFile, join(e.home, `.ccfzf/prompts/${SID}.task.md`));
-    assert.match(r.json.next, NEXT_CODEX);
+    assertCodexNext(r.json);
     assert.ok(r.json.next.includes(`--file ${r.json.taskFile}`), r.json.next);
   } finally { m.close(); }
 });
@@ -933,7 +943,7 @@ test('agent codex: успех без --prompt-file - taskFile нет, next пр�
     assert.equal(r.code, 0, r.stdout);
     assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`]);
     assert.ok(!('taskFile' in r.json));
-    assert.match(r.json.next, NEXT_CODEX);
+    assertCodexNext(r.json);
     assert.match(r.json.next, /--stdin/);
   } finally { m.close(); }
 });
