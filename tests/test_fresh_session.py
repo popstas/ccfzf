@@ -12,8 +12,10 @@
 
 Запуск: python3 tests/test_fresh_session.py
 """
+import atexit
 import json
 import os
+import shutil
 import sys
 import tempfile
 
@@ -27,8 +29,13 @@ UUID_B = "bbbbbbbb-1111-2222-3333-444444444444"
 
 
 def _dir(records):
-    """Каталог реестра из списка (имя файла, запись)."""
+    """Каталог реестра из списка (имя файла, запись).
+
+    Каталог убирается при выходе из процесса: тесты отдают путь прямо в
+    вызов и сами его не закрывают, а `mkdtemp` без уборки копился в /tmp.
+    """
     d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, True)
     for name, body in records:
         with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
             fh.write(body if isinstance(body, str) else json.dumps(body))
