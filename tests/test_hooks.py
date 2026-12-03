@@ -191,6 +191,105 @@ def test_statusline_hook_mode_keeps_numbers():
     finally:
         h.close()
 
+def compacted_transcript(path, tail="boundary"):
+    """Транскрипт: первый ответ 50k (постоянная часть), ответ 180k, затем
+    граница сжатия с postTokens 30k — либо, при tail="reply", ещё ответ 70k
+    после неё (возобновлённая сессия)."""
+    def reply(total, **extra):
+        return dict({"type": "assistant", "message": {"role": "assistant", "usage": {
+            "input_tokens": 10, "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": total - 10, "output_tokens": 0}}}, **extra)
+    rows = [{"type": "user", "message": {"role": "user", "content": "q"}},
+            reply(50000), reply(999999, isSidechain=True), reply(180000),
+            {"type": "system", "subtype": "compact_boundary",
+             "compactMetadata": {"trigger": "manual", "preTokens": 180000, "postTokens": 30000}},
+            {"type": "user", "isCompactSummary": True, "message": {"role": "user", "content": "s"}}]
+    if tail == "reply":
+        rows.append(reply(70000))
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def statusline(h, **context_window):
+    stub = h.root / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "ccstatusline").write_text("#!/bin/sh\ncat >/dev/null\necho STATUS-LINE\n")
+    (stub / "ccstatusline").chmod(0o755)
+    status = h.state_dir / (SID + ".status.json")
+    if status.exists():  # MIN_AGE: свежий файл статуслайн не переписывает
+        old = time.time() - 60
+        os.utime(str(status), (old, old))
+    res = h.run("claude-wt-statusline.sh", env={"PATH": "%s:%s" % (stub, PATH)},
+                stdin=h.stdin(cost={"total_cost_usd": 2}, context_window=context_window))
+    assert res.returncode == 0, res.stderr
+    return json.loads(status.read_text())
+
+
+def test_statusline_estimates_context_after_compact():
+    """Нули после /compact: процент по транскрипту — postTokens + первый запрос."""
+    h = Home()
+    try:
+        compacted_transcript(h.transcript)
+        st = statusline(h, context_window_size=1000000, total_input_tokens=0,
+                        total_output_tokens=0, used_percentage=0)
+        assert st["contextPct"] == 8 and st["contextSize"] == 1000000, st  # 30k + 50k
+        compacted_transcript(h.transcript, tail="reply")
+        assert statusline(h, context_window_size=1000000, total_input_tokens=0,
+                          total_output_tokens=0)["contextPct"] == 7  # 70k, как есть
+        st = statusline(h, context_window_size=1000000, total_input_tokens=108900,
+                        total_output_tokens=0, used_percentage=27)
+        assert st["contextPct"] == 11, "от окна, а не от окна автосжатия"
+        h.transcript.write_text("", encoding="utf-8")
+        assert statusline(h, context_window_size=1000000, total_input_tokens=0,
+                          total_output_tokens=0)["contextPct"] == 0, "новая сессия"
+    finally:
+        h.close()
+
+
+def test_postcompact_puts_estimate_into_state():
+    """PostCompact пересчитывает status.json, и state.json не держит процент до сжатия."""
+    h = Home()
+    try:
+        compacted_transcript(h.transcript)
+        h.state_dir.mkdir(parents=True)
+        status = h.state_dir / (SID + ".status.json")
+        status.write_text(json.dumps({"sessionId": SID, "costUsd": 5, "contextPct": 18,
+                                      "contextSize": 1000000, "updated": 1}))
+        for hook in ("PreCompact", "PostCompact"):
+            res = h.run("wt-progress.sh", "compact",
+                        stdin=h.stdin(hook_event_name=hook, trigger="manual"))
+            assert res.returncode == 0 and res.stderr == "", res.stderr
+        assert json.loads(status.read_text())["contextPct"] == 8
+        st = h.state()
+        assert st["contextPct"] == 8 and st["costUsd"] == 5, st
+    finally:
+        h.close()
+
+
+def test_postcompact_without_boundary_keeps_status():
+    """Границы сжатия в хвосте нет (или окно неизвестно) — status.json не трогается."""
+    h = Home()
+    try:
+        compacted_transcript(h.transcript, tail="reply")
+        h.state_dir.mkdir(parents=True)
+        status = h.state_dir / (SID + ".status.json")
+        before = json.dumps({"sessionId": SID, "costUsd": 5, "contextPct": 18,
+                             "contextSize": 1000000, "updated": 1})
+        status.write_text(before)
+        res = h.run("wt-progress.sh", "compact",
+                    stdin=h.stdin(hook_event_name="PostCompact", trigger="auto"))
+        assert res.returncode == 0, res.stderr
+        assert status.read_text() == before
+        compacted_transcript(h.transcript)
+        old = json.dumps({"sessionId": SID, "costUsd": 5, "contextPct": 18, "updated": 1})
+        status.write_text(old)
+        res = h.run("wt-progress.sh", "compact",
+                    stdin=h.stdin(hook_event_name="PostCompact", trigger="auto"))
+        assert res.returncode == 0, res.stderr
+        assert status.read_text() == old, "без contextSize процент не посчитать"
+    finally:
+        h.close()
+
+
 def test_agent_state_writes_meta():
     """SessionStart: meta.json с id, каталогом, транскриптом и источником."""
     h = Home()

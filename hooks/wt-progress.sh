@@ -1213,6 +1213,15 @@ case "$event" in
     #
     # Файл — «состояние updated trigger» одной строкой; прежний формат (одно
     # слово) читается тоже: остальные поля тогда пустые.
+    # Счётчики контекста после сжатия обнулены до следующего запроса к API, а
+    # status.json ещё держит процент до сжатия: пересчитать по транскрипту до
+    # save_state, который перенесёт его в state.json (claude-wt-statusline.sh,
+    # context_estimate).
+    if [ "$hook" = "PostCompact" ] && [ -n "$sid" ]; then
+      CLAUDE_WT_STATE_DIR="$state_dir" bash \
+        "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/claude-wt-statusline.sh" \
+        --compact "$sid" "$in_transcript" </dev/null >/dev/null 2>&1 || true
+    fi
     keep="$state_dir/$sid.precompact"
     if [ "$hook" = "PreCompact" ] && [ -n "$sid" ]; then
       prev="$(jq -r '"\(.state // "") \(.updated // 0)"' "$state_dir/$sid.state.json" 2>/dev/null || true)"
