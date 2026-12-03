@@ -1,4 +1,4 @@
-"""Тип проекта и проект-владелец сессии. Запуск: python3 tests/test_project_type.py
+"""Тип проекта и проект-владелец сессии.
 
 Тип живёт в `claudeWt.projects` у windows11-manager и приезжает файлом трекера
 (`projects[].type`). Здесь он клеится к строке проекта и к каждой сессии —
@@ -224,17 +224,3 @@ def test_the_fingerprint_sees_the_owners_flag_and_it_is_stable():
     fp = CC["state_fingerprint"]
     assert fp(with_flag) != fp(base)
     assert fp(with_flag) == fp(dict(with_flag, generated=2))
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except (AssertionError, KeyError) as e:
-            fails += 1
-            print("FAIL " + name + ": " + repr(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

@@ -1,8 +1,6 @@
 """Дочерние сессии: `head`/`headId` в строке --state и `headId` в дампе.
 
 Источник у обоих один — записи claude-wt-new.
-
-Запуск: python3 tests/test_children.py
 """
 import json
 import os
@@ -184,10 +182,3 @@ def test_every_dump_call_passes_the_children_directory():
         # Режим читает каталог как sys.argv[8]. `py` здесь на месте argv[0],
         # поэтому номера совпадают; пропавший сосед сдвинул бы каталог молча.
         assert args.index('"$CHILDREN_DIR"') == 8, call
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)

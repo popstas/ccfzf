@@ -6,7 +6,6 @@
 `id`, менеджер продолжает серию с того же шага), пока ответ не принесёт новые
 вопросы. Человек и свой head сами отвечают на вопросы — после их хода старые
 не держим. Ход извне по каждому происхождению — в test_choices_hook_external.py.
-Запуск: python3 tests/test_choices_hook.py
 """
 import os
 import sys
@@ -123,13 +122,3 @@ def test_fail_drops_choices_in_external_turn():
         assert w.hook("fail", hook_event_name="StopFailure")["choices"] is None
     finally:
         w.close()
-
-
-if __name__ == "__main__":
-    if not SUPPORTED:
-        print("skip: hooks need Linux with jq in /usr/bin")
-        sys.exit(0)
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print("ok", name)

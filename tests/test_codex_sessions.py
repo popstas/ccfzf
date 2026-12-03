@@ -3,8 +3,6 @@
 Список - журнал codex-сессий (~/.ccfzf/codex-sessions.jsonl, пишет SessionStart-хук codex) и записи
 участников (<bus>/members/<id>.json). Состояние, сводка и контекст - хвост rollout-файла
 ($CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl).
-
-Запуск: python3 -m pytest tests/test_codex_sessions.py -q
 """
 import datetime
 import json

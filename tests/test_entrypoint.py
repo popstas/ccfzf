@@ -4,8 +4,6 @@
 клиента, `claude-desktop` у приложения. Другого признака нет вовсе — файл,
 каталог и формат у обеих сессий одинаковые, — а читателю он нужен, чтобы
 вернуть человека туда, откуда он ушёл.
-
-Запуск: python3 tests/test_entrypoint.py
 """
 import json
 import os
@@ -121,10 +119,3 @@ def test_a_note_that_knows_the_client_stays_a_hit():
                           size_of=lambda p: 10)
     assert calls == [], calls
     assert got["entrypoint"] == "cli", got
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-    print("ok")

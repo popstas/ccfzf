@@ -4,7 +4,6 @@
 единый тест перебирал 5 происхождений × 2 ответа подряд и шёл ~9 с, а под
 `pytest -n auto --dist loadfile` самый долгий файл задаёт время всего прогона.
 Теперь по тесту на происхождение, оба ответа в каждом.
-Запуск: python3 tests/test_choices_hook_external.py
 """
 import os
 import sys
@@ -63,13 +62,3 @@ def test_every_external_origin_has_its_test():
     have = {name[len("test_a_"):-len("_turn_keeps_choices")] for name in globals()
             if name.startswith("test_a_") and name.endswith("_turn_keeps_choices")}
     assert have == set(EXTERNAL), (have, set(EXTERNAL))
-
-
-if __name__ == "__main__":
-    if not SUPPORTED:
-        print("skip: hooks need Linux with jq in /usr/bin")
-        sys.exit(0)
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print("ok", name)

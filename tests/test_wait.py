@@ -1,6 +1,4 @@
 """Объявленное ожидание (`claude-wt wait set`) в ответе --state.
-
-Запуск: python3 tests/test_wait.py
 """
 import json
 import os
@@ -66,10 +64,3 @@ def test_a_new_or_dropped_wait_moves_the_fingerprint():
         after = run_state(tmp, dump)["fingerprint"]
         assert before != during, (before, during)
         assert after == before, (before, after)
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-    print("ok")

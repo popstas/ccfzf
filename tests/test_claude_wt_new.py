@@ -12,7 +12,6 @@ import pathlib
 import pty
 import select
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -884,14 +883,6 @@ def test_a_no_advisor_file_that_cannot_be_read_starts_nothing():
         r = e.run(*e.good())
         assert r.returncode == 2, (r.returncode, r.stderr)
         e.nothing_happened("no permission")
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)
-    sys.exit(0)
 
 
 # --- codex-ребёнок: <sid>.agent ---------------------------------------------------

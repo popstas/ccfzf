@@ -1,4 +1,4 @@
-"""Свободное имя новой сессии. Запуск: python3 tests/test_session_name.py"""
+"""Свободное имя новой сессии."""
 import os
 import sys
 
@@ -21,17 +21,3 @@ def test_taken_name_gets_a_suffix():
 def test_the_gap_is_filled_not_skipped():
     # Номер — это первое свободное имя, а не счётчик сессий.
     assert CC["free_session_name"]("api", {"api", "api-3"}) == "api-2"
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

@@ -1,4 +1,4 @@
-"""Граница сжатия контекста. Запуск: python3 tests/test_compact_boundary.py
+"""Граница сжатия контекста.
 
 После `/compact` в транскрипте ложится запись `compact_boundary`, за ней
 сводка (`isCompactSummary`), сама команда `/compact` и её вывод
@@ -256,19 +256,3 @@ def test_памятка_поднята():
     # Ключ памятки — mtime, а у сжатой и простаивающей сессии он больше не
     # сдвинется: без новой версии старый ответ остался бы в памятке навсегда.
     assert CC["FACTS_VERSION"] >= 11, CC["FACTS_VERSION"]
-
-
-TESTS = [v for k, v in list(globals().items()) if k.startswith("test_")]
-
-
-if __name__ == "__main__":
-    failed = 0
-    for t in TESTS:
-        try:
-            t()
-            print("ok   %s" % t.__name__)
-        except Exception as e:
-            failed += 1
-            print("FAIL %s: %r" % (t.__name__, e))
-    print("%d/%d passed" % (len(TESTS) - failed, len(TESTS)))
-    sys.exit(1 if failed else 0)

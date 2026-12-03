@@ -1,4 +1,4 @@
-"""Метка кеша промпта. Запуск: python3 tests/test_cache_at.py
+"""Метка кеша промпта.
 
 Кеш промпта живёт час от последнего вызова API, и пикер показывает, сколько
 от этого часа осталось. От ccfzf нужна только сама метка, `cacheAt`: время
@@ -171,19 +171,3 @@ def test_обе_дороги_без_метки_без_ключа():
     tail = {"state": "review", "question": ""}
     assert "cacheAt" not in _agent_of(tail, hook=True)
     assert "cacheAt" not in _agent_of(tail, hook=False)
-
-
-TESTS = [v for k, v in list(globals().items()) if k.startswith("test_")]
-
-
-if __name__ == "__main__":
-    failed = 0
-    for t in TESTS:
-        try:
-            t()
-            print("ok   %s" % t.__name__)
-        except Exception as e:
-            failed += 1
-            print("FAIL %s: %r" % (t.__name__, e))
-    print("%d/%d passed" % (len(TESTS) - failed, len(TESTS)))
-    sys.exit(1 if failed else 0)

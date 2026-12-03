@@ -1,6 +1,4 @@
 """Комментарии к сессиям — общий список на машине агрегатора.
-
-Запуск: python3 tests/test_comments.py
 """
 import json
 import os
@@ -111,17 +109,3 @@ def test_a_comment_does_not_need_fzf():
                            input="без fzf", capture_output=True, text=True, env=env)
         assert r.returncode == 0, (r.returncode, r.stderr)
         assert CC["read_comments"](p)[SID]["text"] == "без fzf", CC["read_comments"](p)
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

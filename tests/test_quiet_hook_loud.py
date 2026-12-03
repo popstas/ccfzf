@@ -2,7 +2,7 @@
 
 Вторая половина test_quiet_hook.py (там `turnFrom` и сам вердикт quiet):
 отдельным файлом, чтобы под `pytest -n auto --dist loadfile` эти два файла шли
-в разных воркерах. Запуск: python3 tests/test_quiet_hook_loud.py
+в разных воркерах.
 """
 import json
 import os
@@ -184,10 +184,3 @@ def test_state_dir_override():
         assert not (w.state_dir / (SID + ".state.json")).exists()
     finally:
         w.close()
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-    print("ok")

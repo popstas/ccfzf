@@ -2,8 +2,6 @@
 
 Связь пишет скилл sess2task: подпункт `- Сессия <имя>` в блок задачи. Имена
 сессий и задачи здесь выдуманные — репозиторий публичный.
-
-Запуск: python3 tests/test_vault_tasks.py
 """
 import json
 import os
@@ -242,17 +240,3 @@ def test_the_python_block_finds_the_default_config_itself():
         assert r.returncode == 0, r.stderr
         task = json.loads(r.stdout)["sessions"][0]["task"]
         assert task == {"text": "Закрытая", "done": True, "vault": "vault"}, task
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except Exception as e:  # noqa: BLE001 — падение любого рода и есть провал
-            fails += 1
-            print("FAIL " + name + ": " + repr(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

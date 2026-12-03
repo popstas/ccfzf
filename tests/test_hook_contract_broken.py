@@ -4,8 +4,6 @@
 состояния (где она должна быть) не теряется. Отдельным файлом от
 test_hook_contract.py: прогонов тут много, а `--dist loadfile` держит файл на
 одном воркере.
-
-Запуск: python3 tests/test_hook_contract_broken.py
 """
 import os
 import sys
@@ -66,10 +64,3 @@ def test_broken_neighbour_files_do_not_lose_the_record():
                     assert keys(h) == KEYS, (body, event)
         finally:
             h.close()
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)

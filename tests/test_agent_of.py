@@ -1,4 +1,4 @@
-"""Тесты записи агента. Запуск: python3 tests/test_agent_of.py"""
+"""Тесты записи агента."""
 import datetime
 import json
 import os
@@ -263,19 +263,3 @@ def test_a_spoiled_transcript_stamp_falls_back_to_the_hook():
                {"state": "active", "updated": NOW, "turnAt": TURN})
         assert _agent_of(d, UUID_A, turn_at="позавчера")["turnAt"] == TURN
         assert _agent_of(d, UUID_A, turn_at=-5)["turnAt"] == TURN
-
-
-if __name__ == "__main__":
-    fails = 0
-    for name, fn in sorted(globals().items()):
-        if not name.startswith("test_") or not callable(fn):
-            continue
-        try:
-            fn()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    total = len([n for n in globals() if n.startswith("test_")])
-    print("%d/%d passed" % (total - fails, total))
-    sys.exit(1 if fails else 0)

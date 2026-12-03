@@ -1,4 +1,4 @@
-"""Тесты файла оконного трекера. Запуск: python3 tests/test_windows_file.py"""
+"""Тесты файла оконного трекера."""
 import json
 import os
 import sys
@@ -425,19 +425,3 @@ def test_head_icon_missing_or_junk_is_empty():
     assert _read_head_icon(payload) == ""
     # Протухший файл — пустота целиком, и корона тоже.
     assert _read_head_icon({"generated": 0, "host": "pc", "windows": {}, "headIcon": "x"}) == ""
-
-
-if __name__ == "__main__":
-    fails = 0
-    for name, fn in sorted(globals().items()):
-        if not name.startswith("test_") or not callable(fn):
-            continue
-        try:
-            fn()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    total = len([n for n in globals() if n.startswith("test_")])
-    print("%d/%d passed" % (total - fails, total))
-    sys.exit(1 if fails else 0)

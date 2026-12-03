@@ -1,5 +1,4 @@
 """Исчезнувшие и временные каталоги в списке проектов.
-Запуск: python3 tests/test_missing_projects.py
 
 Строка проекта нужна, чтобы его открыть, а в каталог, которого нет, не зайти.
 Каталог из `/tmp` открыть можно, но это не проект. Такие строки не выводятся,
@@ -257,17 +256,3 @@ def test_sessions_of_a_hidden_project_stay_as_they_were():
         with open(os.path.join(tmp, "sessions.json"), encoding="utf-8") as fh:
             ids = {s["id"] for s in json.load(fh)["sessions"]}
         assert {SID % KINDS.index(k) for k in ("gone", "tmp")} <= ids, ids
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except Exception as e:  # noqa: BLE001 — отчёт о любом падении
-            fails += 1
-            print("FAIL " + name + ": " + repr(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

@@ -5,8 +5,6 @@
 проверяется короткий ответ «без изменений»: отпечаток в полном ответе,
 совпадение и промах, что в отпечаток не входит, и что дамп для трекера
 пишется по-прежнему.
-
-Запуск: python3 tests/test_state_if_changed.py
 """
 import json
 import os
@@ -222,17 +220,3 @@ def test_help_shows_the_key_and_the_whole_header():
     assert "--if-changed" in r.stdout, r.stdout
     assert "CCFZF_STATE_DUMP_MAX_AGE" in r.stdout, r.stdout
     assert "set -euo" not in r.stdout and "MARKS=" not in r.stdout, r.stdout
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

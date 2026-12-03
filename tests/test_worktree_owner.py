@@ -1,6 +1,5 @@
 """Сессии из git worktree принадлежат основному проекту.
 
-Запуск: python3 tests/test_worktree_owner.py
 
 Worktree рядом с клоном (`<repo>.<feat>`) — не потомок проекта, и по одним
 предкам `cwd` владелец у его сессий был бы сам worktree: без типа, своей
@@ -14,7 +13,6 @@ Worktree рядом с клоном (`<repo>.<feat>`) — не потомок п
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -387,20 +385,3 @@ def test_state_keeps_a_removed_worktree_under_its_main_project():
         w = {s["id"]: s for s in out["sessions"]}[SID]
         assert w["projectCwd"] == main and w["worktree"]["branch"] == "feat/x", w
         assert wt not in [p["path"] for p in out["projects"]]
-
-
-if __name__ == "__main__":
-    if not shutil.which("git"):
-        print("git not found")
-        sys.exit(1)
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except (AssertionError, KeyError) as e:
-            fails += 1
-            print("FAIL " + name + ": " + repr(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

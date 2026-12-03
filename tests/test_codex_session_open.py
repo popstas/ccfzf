@@ -7,8 +7,6 @@ codex (там danger-full-access). Живой codex - отказ: второй �
 разговора не поднимается. `--codex-new` открывает новый codex в каталоге.
 
 claude-wt и claude - заглушки в PATH, пишущие argv и cwd в журнал.
-
-Запуск: python3 -m pytest tests/test_codex_session_open.py -q
 """
 import json
 import os

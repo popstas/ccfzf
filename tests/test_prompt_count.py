@@ -1,4 +1,4 @@
-"""Число реплик человека у сессии. Запуск: python3 tests/test_prompt_count.py"""
+"""Число реплик человека у сессии."""
 import json
 import os
 import sys
@@ -121,17 +121,3 @@ def test_dump_counts_too_so_the_memo_stays_whole():
         got = CC["facts_for"](p, 2.0, {}, tail=lambda q: ("t", "d", 0, {}, "cli", NO_STATE),
                               head=lambda q: "g", want_gist=False)
         assert got["prompts"] == 2, got
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

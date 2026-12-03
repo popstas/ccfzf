@@ -1,4 +1,4 @@
-"""Строки интерактивного списка сессий. Запуск: python3 tests/test_sessions_rows.py
+"""Строки интерактивного списка сессий.
 
 Режим `sessions` — единственный, чей ответ читает не программа, а fzf, и
 единственный, который до сих пор не был ничем накрыт. Стоило это дорого:
@@ -76,17 +76,3 @@ def test_every_row_gets_a_preview_file():
         for row in out.splitlines():
             sid = row.split("\t")[0]
             assert os.path.exists(os.path.join(preview, sid + ".txt")), sid
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

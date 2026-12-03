@@ -1,4 +1,4 @@
-"""Переменная CCFZF_STATE_DUMP_MAX_AGE. Запуск: python3 tests/test_state_dump_age.py"""
+"""Переменная CCFZF_STATE_DUMP_MAX_AGE."""
 import os
 import sys
 import tempfile
@@ -64,10 +64,3 @@ def test_the_header_documents_the_variable():
     """Переменная описана в шапке рядом с остальными."""
     src = open(SRC, encoding="utf-8").read()
     assert "CCFZF_STATE_DUMP_MAX_AGE" in src.split("PYEOF")[0]
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print("ok", name)

@@ -1,4 +1,4 @@
-"""Начало хода по транскрипту. Запуск: python3 tests/test_turn_from_transcript.py
+"""Начало хода по транскрипту.
 
 Ход начинает сообщение человека, а не отметка хука: хук молчащий, перестал
 писать — и ход застыл, тогда как сессия по-прежнему числится работающей.
@@ -289,21 +289,3 @@ def test_a_human_message_past_the_wide_tail_says_zero():
         _write(path, records)
         assert os.path.getsize(path) > CC["TURN_TAIL"]
         assert CC["tail_facts"](path)[2] == 0
-
-
-# Тот же хвост, что у остальных файлов в tests/. Без него запуск, обещанный
-# первой строкой этого файла, молча ничего не проверяет и выходит с нулём — и
-# ровно так уведомление субагента дожило до живого пикера.
-TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-
-if __name__ == "__main__":
-    failed = 0
-    for t in TESTS:
-        try:
-            t()
-            print("ok   %s" % t.__name__)
-        except AssertionError as e:
-            failed += 1
-            print("FAIL %s: %s" % (t.__name__, e))
-    print("%d/%d passed" % (len(TESTS) - failed, len(TESTS)))
-    sys.exit(1 if failed else 0)
