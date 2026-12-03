@@ -3,8 +3,6 @@
 Единственный тест, который проверяет саму проводку веток режимов: harness
 исполняет python-блок с argv из одного элемента, и ни одна ветка там не
 срабатывает — значит соединение функций между собой ловится только так.
-
-Запуск: python3 tests/test_state_mode.py
 """
 import json
 import os
@@ -591,17 +589,3 @@ def test_the_cache_stamp_reaches_the_row_and_survives_the_memo():
         second = run_state(tmp, dump)["sessions"][0]["agent"]
         assert first.get("cacheAt") == at, first
         assert second.get("cacheAt") == at, second
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

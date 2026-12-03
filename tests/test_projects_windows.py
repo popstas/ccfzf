@@ -1,4 +1,4 @@
-"""Файл оконного трекера в интерактивном списке. Запуск: python3 tests/test_projects_windows.py
+"""Файл оконного трекера в интерактивном списке.
 
 Режимы `--state` и `--dump` считали живой сессию с открытым окном, а режим
 `projects` — нет: он судил по одному `running_sessions()`. Его индекс читают
@@ -61,18 +61,3 @@ def test_a_stale_windows_file_revives_nobody():
                        "windows": {UUID_W: {"title": "w"}}}, fh)
         index = _run_projects(home, "", wdir)
         assert UUID_W not in index["live"], index["live"]
-
-
-TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-
-if __name__ == "__main__":
-    failed = 0
-    for t in TESTS:
-        try:
-            t()
-            print("ok  ", t.__name__)
-        except Exception as e:  # noqa: BLE001 — отчёт о любом падении
-            failed += 1
-            print("FAIL", t.__name__, repr(e))
-    print("%d/%d passed" % (len(TESTS) - failed, len(TESTS)))
-    sys.exit(1 if failed else 0)

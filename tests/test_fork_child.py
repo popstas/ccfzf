@@ -87,10 +87,3 @@ def test_a_background_agent_is_still_recognised_by_its_host():
     assert agents.get(BG) == {"kind": "background", "parent": HEAD}, agents
     assert CHILD not in agents, agents
     assert procs[HEAD]["pid"] == 100 and procs[CHILD]["pid"] == 201, procs
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)

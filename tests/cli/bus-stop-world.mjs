@@ -52,10 +52,18 @@ export const breakRecord = (bus, id, how = 'dir') => once(breakFile(memberPath(b
 // Все способы остановить шину: [имя, (bus, id) => починка]. Сломанному списку id не важен.
 export const RECORD_STOPS = RECORD_BREAKS.map((how) => [`запись: ${how}`, (bus, id) => breakRecord(bus, id, how)]);
 export const LIST_STOPS = Object.entries(LIST_BREAKS).map(([what, spoil]) => [`список: ${what}`, (bus) => once(spoil(join(bus.dir, 'members')))]);
-export const STOPS = [...RECORD_STOPS, ...LIST_STOPS];
-// То же для каждой из записей targets ({описание: id}); сломанный список - по одному разу.
+// Посторонняя запись (U) - два вида поломки. Шина её только читает: readMember на любой вид даёт одну и ту же ошибку
+// unreadable с разной причиной, а «вид -> ошибка» держат bus-members (dir и mode, BROKEN). Остаются dir (работает
+// и под root) и битый JSON (испорченное содержимое: breakFile поймает, если шина его заменит или удалит).
+export const STRANGER_BREAKS = ['dir', 'битый JSON'];
+const strangerKind = (how) => STRANGER_BREAKS.some((b) => how === `запись: ${b}`);
+// Все способы остановить шину посторонней записью или списком: [имя, (bus, id) => починка].
+export const STRANGER_STOPS = [...RECORD_STOPS.filter(([how]) => strangerKind(how)), ...LIST_STOPS];
+// То же для каждой из записей targets ({описание: id}); сломанный список - по одному разу, посторонняя - STRANGER_BREAKS.
 export const each = (targets) => [
-  ...RECORD_STOPS.flatMap(([how, stop]) => Object.entries(targets).map(([who, id]) => [`${who}, ${how}`, (bus) => stop(bus, id), id])),
+  ...RECORD_STOPS.flatMap(([how, stop]) => Object.entries(targets)
+    .filter(([, id]) => id !== U || strangerKind(how))
+    .map(([who, id]) => [`${who}, ${how}`, (bus) => stop(bus, id), id])),
   ...LIST_STOPS.map(([how, stop]) => [how, stop, null]),
 ];
 

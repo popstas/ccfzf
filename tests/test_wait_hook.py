@@ -1,7 +1,7 @@
 """wt-progress.sh start снимает объявленное ожидание (`<id>.wait.json`).
 
 Снимает промпт человека и сообщение своего head; отчёт субагента, сообщение
-чужой сессии и пустой prompt — нет. Запуск: python3 tests/test_wait_hook.py
+чужой сессии и пустой prompt — нет.
 """
 import json
 import os
@@ -141,10 +141,3 @@ def test_tool_events_do_not_clear():
         assert wait.exists()
     finally:
         h.close()
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-    print("ok")

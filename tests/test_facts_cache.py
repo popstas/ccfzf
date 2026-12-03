@@ -1,4 +1,4 @@
-"""Памятка фактов о транскриптах. Запуск: python3 tests/test_facts_cache.py"""
+"""Памятка фактов о транскриптах."""
 import json
 import os
 import sys
@@ -303,17 +303,3 @@ def test_версия_памятки_поднята_ради_метки():
     # Иначе памятка прошлой версии отдавала бы записи без метки как полные, и
     # у простаивающей сессии таймер не появился бы никогда.
     assert CC["FACTS_VERSION"] >= 10, CC["FACTS_VERSION"]
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

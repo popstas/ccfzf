@@ -3,7 +3,7 @@
 turnFrom ставится на start и держится до следующего start; quiet считается на
 stop и на idle-уведомлении — по положительным признакам «работа идёт без
 человека», без них сессия зовёт, как раньше. Окно перепроверки, `loudAt` и
-`turnAsked` — в test_quiet_hook_loud.py. Запуск: python3 tests/test_quiet_hook.py
+`turnAsked` — в test_quiet_hook_loud.py.
 """
 import json
 import os
@@ -286,10 +286,3 @@ def test_quiet_survives_a_compaction():
         assert s["state"] == "review" and s["quiet"] is True, s
     finally:
         w.close()
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-    print("ok")

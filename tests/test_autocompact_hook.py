@@ -8,8 +8,6 @@
 Ручной — как раньше: review кладётся в idle. Автокомпакт не меняет состояние
 просмотра ни в какую сторону, `updated` и `loudAt` прежние, `quiet: true`
 (менеджер глушит звонок WezTerm), wait.json не трогается.
-
-Запуск: python3 tests/test_autocompact_hook.py
 """
 import json
 import os
@@ -199,17 +197,3 @@ def test_the_journal_path_comes_from_the_environment():
         assert s["state"] == "review" and s["quiet"] is True, s
     finally:
         w.close()
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

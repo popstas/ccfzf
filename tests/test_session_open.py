@@ -1,4 +1,4 @@
-"""`ccfzf --session <id>`: чем открывается живая сессия. Запуск: python3 tests/test_session_open.py
+"""`ccfzf --session <id>`: чем открывается живая сессия.
 
 Раньше ветка знала только транскрипт и всегда делала `claude --resume`.
 Живой сессии в tmux это поднимало второй процесс рядом с первым, а живая без
@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
@@ -262,6 +263,9 @@ class Env:
 
     def __init__(self, tmp, live=False, tmux=False, transcript=True, registry=True):
         self.tmp = tmp
+        # Свой id на тест: живую заглушку ищут обходом /proc, и с общим id её видели бы тесты соседних
+        # воркеров xdist и параллельные запуски pytest на той же машине (и уходили бы в ветку reptyr).
+        self.sid = str(uuid.uuid4())
         self.home = os.path.join(tmp, "home")
         self.cwd = os.path.join(tmp, "proj")
         self.bin = os.path.join(tmp, "bin")
@@ -282,10 +286,10 @@ class Env:
         if transcript:
             d = os.path.join(self.home, ".claude", "projects", CC["mangle"](self.cwd))
             os.makedirs(d)
-            with open(os.path.join(d, SID + ".jsonl"), "w") as fh:
+            with open(os.path.join(d, self.sid + ".jsonl"), "w") as fh:
                 fh.write(json.dumps({"type": "user", "cwd": self.cwd}) + "\n")
                 fh.write(json.dumps({"type": "custom-title", "customTitle": NAME,
-                                     "sessionId": SID}, ensure_ascii=False) + "\n")
+                                     "sessionId": self.sid}, ensure_ascii=False) + "\n")
         self.proc = None
         if live:
             env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"])
@@ -296,7 +300,7 @@ class Env:
             # argv[0] = claude — по нему обход /proc узнаёт агента; `; :` не
             # даёт bash заменить себя на sleep.
             self.proc = subprocess.Popen(
-                ["bash", "-c", "exec -a claude bash -c 'sleep 60; :' --session-id " + SID],
+                ["bash", "-c", "exec -a claude bash -c 'sleep 60; :' --session-id " + self.sid],
                 cwd=self.cwd, env=env)
             deadline = time.time() + 5
             while time.time() < deadline and not self._found():
@@ -305,7 +309,7 @@ class Env:
                 d = os.path.join(self.home, ".claude", "sessions")
                 os.makedirs(d, exist_ok=True)
                 with open(os.path.join(d, "%d.json" % self.agent_pid()), "w") as fh:
-                    json.dump({"pid": self.agent_pid(), "sessionId": SID, "cwd": self.cwd,
+                    json.dump({"pid": self.agent_pid(), "sessionId": self.sid, "cwd": self.cwd,
                                "procStart": "1", "kind": "interactive"}, fh)
 
     def _found(self):
@@ -323,18 +327,18 @@ class Env:
                     args = fh.read().split(b"\0")
             except OSError:
                 continue
-            if args[0] == b"claude" and SID.encode() in args:
+            if args[0] == b"claude" and self.sid.encode() in args:
                 return int(pid)
         return 0
 
-    def run(self, *args, sid=SID, **extra):
+    def run(self, *args, sid=None, **extra):
         env = {
             "HOME": self.home, "PATH": self.bin + os.pathsep + os.environ["PATH"],
             "SHELL": "/bin/bash", "STUB_LOG": self.log, "FZF_MARKS_FILE": self.marks,
             "TERM": "dumb",
         }
         env.update({k: str(v) for k, v in extra.items()})
-        return subprocess.run(["bash", SRC, "--session", sid, *args], env=env,
+        return subprocess.run(["bash", SRC, "--session", sid or self.sid, *args], env=env,
                               capture_output=True, text=True, timeout=30)
 
     def calls(self):
@@ -417,7 +421,7 @@ def test_failed_steal_falls_back_to_resume_and_says_so():
     def check(e):
         r = e.run(REPTYR_T_RC=1)
         assert "resuming instead" in r.stderr, r.stderr
-        assert "claude --resume " + SID in e.calls(), e.calls()
+        assert "claude --resume " + e.sid in e.calls(), e.calls()
     with_env(check, live=True)
 
 
@@ -435,7 +439,7 @@ def test_dead_session_resumes_as_before():
     def check(e):
         r = e.run()
         assert r.returncode == 0, r.stderr
-        assert e.calls() == ["claude --resume " + SID], e.calls()
+        assert e.calls() == ["claude --resume " + e.sid], e.calls()
     with_env(check)
 
 
@@ -450,7 +454,7 @@ def test_session_by_name_resumes_by_id():
     def check(e):
         r = e.run("--print", sid=NAME)
         assert r.returncode == 0, r.stderr
-        assert r.stdout.strip() == "cd %s && claude --resume %s" % (e.cwd, SID), r.stdout
+        assert r.stdout.strip() == "cd %s && claude --resume %s" % (e.cwd, e.sid), r.stdout
     with_env(check)
 
 
@@ -469,17 +473,3 @@ def test_unknown_name_is_an_error_naming_it():
         assert "session no-such-session not found" in r.stderr, r.stderr
         assert e.calls() == [], e.calls()
     with_env(check)
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

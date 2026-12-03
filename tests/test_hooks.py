@@ -5,8 +5,6 @@
 от того, что стоит у неё в ~/bin. Транскрипт — маленький jsonl во временном
 каталоге; финальный ответ в нём помечен `end_turn`, иначе stop выстаивал бы
 всё ожидание дописи (STOP_WAIT_MS).
-
-Запуск: python3 tests/test_hooks.py
 """
 import json
 import os
@@ -720,13 +718,3 @@ def test_docs_fragment_matches_installer():
         assert json.loads(block) == printed
     finally:
         h.close()
-
-
-if __name__ == "__main__":
-    if not SUPPORTED:
-        print("skip: hooks need Linux with jq in /usr/bin")
-        sys.exit(0)
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print("ok", name)

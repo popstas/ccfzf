@@ -1,6 +1,4 @@
 """Обход ~/.claude/projects: какие каталоги вообще доезжают до списка.
-
-Запуск: python3 tests/test_scan_dirs.py
 """
 import json
 import os
@@ -64,17 +62,3 @@ def test_a_directory_without_any_cwd_is_still_dropped():
         finally:
             CC["PROJECTS_DIR"] = saved
         assert got == [], got
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

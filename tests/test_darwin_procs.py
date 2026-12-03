@@ -4,8 +4,6 @@
 Проверить это на Linux можно только так: настоящего маковского `ps` здесь не
 завести, поэтому разбор отделён от вызова, а ветки проверяются с подставной
 таблицей.
-
-Запуск: python3 tests/test_darwin_procs.py
 """
 import os
 import sys
@@ -179,17 +177,3 @@ def test_the_environment_is_scanned_by_prefix():
     tail = ["claude", "PATH=/usr/bin", "ZELLIJ_SESSION_NAME=work", "TMUX_PANE=%3"]
     assert CC["zellij_env_name"](tail) == "work"
     assert CC["zellij_env_name"](["claude", "ZELLIJ_SESSION_NAME_X=no"]) == ""
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

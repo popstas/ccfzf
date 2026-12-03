@@ -7,8 +7,6 @@ codex (там danger-full-access). Живой codex - отказ: второй �
 разговора не поднимается. `--codex-new` открывает новый codex в каталоге.
 
 claude-wt и claude - заглушки в PATH, пишущие argv и cwd в журнал.
-
-Запуск: python3 -m pytest tests/test_codex_session_open.py -q
 """
 import json
 import os
@@ -25,9 +23,10 @@ CC = harness.load()
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ccfzf")
 X = v7(NOW_MS - 60000, "0000000000a1")
 N = v7(NOW_MS - 30000, "0000000000b1")
-# Не тот же id, что у живой заглушки `claude --session-id` в test_session_open:
-# под pytest-xdist она работает в соседнем воркере, обход /proc находит её, и
-# `--session` пробует забрать чужой процесс через `reptyr -T`.
+# Свой постоянный id, не общий с живыми заглушками `claude --session-id` других
+# файлов: под pytest-xdist такая заглушка работает в соседнем воркере, обход /proc
+# находит её, и `--session` пробует забрать чужой процесс через `reptyr -T`.
+# В test_session_open у каждой заглушки свой случайный id.
 CLAUDE = "acacacac-1111-2222-3333-444444444444"
 FLAGS = ["--sandbox", "workspace-write", "--add-dir", "/b u s", "-a", "never"]
 

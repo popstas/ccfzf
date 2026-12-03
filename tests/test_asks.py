@@ -1,4 +1,4 @@
-"""Признак вопросов в последнем ответе (`agent.asks`). Запуск: python3 tests/test_asks.py
+"""Признак вопросов в последнем ответе (`agent.asks`).
 
 Состояние и проверка вопросов те же, что у кнопок ответов на доске
 (windows11-manager): canAnswer и normalizeChoices в progress-helpers.js.
@@ -179,17 +179,3 @@ def test_the_fingerprint_sees_asks():
     base = {"sessions": [{"id": SID, "agent": {"updated": NOW}}]}
     with_asks = {"sessions": [{"id": SID, "agent": {"updated": NOW, "asks": True}}]}
     assert fp(base) != fp(with_asks)
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except Exception as e:  # noqa: BLE001 — отчёт о любом падении
-            fails += 1
-            print("FAIL " + name + ": " + repr(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

@@ -3,8 +3,6 @@
 Разбора процессов там нет вовсе: рабочего каталога `Win32_Process` не отдаёт,
 а без него `fresh_ids` кормить нечем. Зато Claude Code сам пишет
 `~/.claude/sessions/<pid>.json`, и в нём лежит всё нужное.
-
-Запуск: python3 tests/test_windows_registry.py
 """
 import atexit
 import json
@@ -121,10 +119,3 @@ def test_a_reused_pid_does_not_revive_yesterdays_session():
     времени старта чужой процесс оживил бы вчерашнюю сессию."""
     live, _ = CC["windows_sessions"](_records(), lambda pid: "999")
     assert live == set(), live
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-    print("ok")

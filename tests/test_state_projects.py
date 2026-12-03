@@ -1,4 +1,4 @@
-"""Проекты в ответе --state. Запуск: python3 tests/test_state_projects.py"""
+"""Проекты в ответе --state."""
 import os
 import sys
 
@@ -177,17 +177,3 @@ def test_synthetic_hotkey_row_carries_its_icon():
     out = CC["merge_project_hotkeys"]([], [{"cwd": "/p/cold", "name": "cold",
                                             "hotkey": "Ctrl+F12", "icon": "C:\\i\\cold.ico"}])
     assert out[0]["hotkey"] == "Ctrl+F12" and out[0]["icon"] == "C:\\i\\cold.ico", out
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

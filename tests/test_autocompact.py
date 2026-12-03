@@ -3,8 +3,6 @@
 Таймер автокомпакта живёт в пикере на nb (решение Стаса 27.11, 1a), а флаг —
 здесь, на машине агрегатора, по образцу комментария: пикеры всех машин читают
 его из `--state` и ставят по ssh (`ccfzf --auto-compact <id> on|off`).
-
-Запуск: python3 tests/test_autocompact.py
 """
 import datetime
 import json
@@ -205,17 +203,3 @@ def test_state_record_keeps_false_auto_compact_only():
                               "comment": ""})
     assert rec["autoCompact"] is False, rec
     assert "comment" not in rec, rec
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

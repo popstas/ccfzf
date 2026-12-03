@@ -1,4 +1,4 @@
-"""Тесты живости сессий. Запуск: python3 tests/test_liveness.py"""
+"""Тесты живости сессий."""
 import json
 import os
 import sys
@@ -522,18 +522,3 @@ def test_boot_time_reads_btime():
     text = "cpu  1 2 3\nintr 5\nbtime 1795300000\nprocesses 42\n"
     assert CC["boot_time"](text) == 1795300000
     assert CC["boot_time"]("cpu 1 2 3\n") == 0
-
-
-TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-
-if __name__ == "__main__":
-    failed = 0
-    for t in TESTS:
-        try:
-            t()
-            print("ok   %s" % t.__name__)
-        except AssertionError as e:
-            failed += 1
-            print("FAIL %s: %s" % (t.__name__, e))
-    print("%d/%d passed" % (len(TESTS) - failed, len(TESTS)))
-    sys.exit(1 if failed else 0)

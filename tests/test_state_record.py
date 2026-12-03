@@ -1,4 +1,4 @@
-"""Проекция сессии для ответа --state. Запуск: python3 tests/test_state_record.py"""
+"""Проекция сессии для ответа --state."""
 import os
 import sys
 
@@ -87,10 +87,3 @@ def test_disconnected_only_when_true():
     row = dict(HISTORY, live=True, pid=7)
     assert "disconnected" not in CC["state_record"](dict(row, disconnected=False))
     assert CC["state_record"](dict(row, disconnected=True))["disconnected"] is True
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_"):
-            fn()
-    print("ok")

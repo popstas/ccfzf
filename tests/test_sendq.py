@@ -3,8 +3,6 @@
 Строки /proc/net/tcp{,6} — по форме настоящих (сверено с живой машиной),
 адреса и очереди подставлены: документационные 192.0.2.0/24 (RFC 5737), —
 репозиторий публичный. Настоящая строка застрявшего сокета — в test_tcp_queues_counts_zero_window_probes.
-
-Запуск: python3 tests/test_sendq.py
 """
 import os
 import sys
@@ -335,10 +333,3 @@ def test_state_branch_emits_field():
     state = src.split('elif mode == "state"', 1)[1].split("\nelif mode", 1)[0]
     assert "disconnected_ids(procs)" in state
     assert '"disconnected": sid in disconnected' in state
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)

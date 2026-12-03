@@ -1,4 +1,4 @@
-"""Тесты разбора zellij. Запуск: python3 tests/test_zellij.py"""
+"""Тесты разбора zellij."""
 import os
 import sys
 
@@ -51,19 +51,3 @@ def test_a_similar_variable_is_not_the_name():
 
 def test_proc_zellij_answers_none_for_a_pid_that_is_gone():
     assert CC["proc_zellij"]("999999999") is None
-
-
-if __name__ == "__main__":
-    fails = 0
-    for name, fn in sorted(globals().items()):
-        if not name.startswith("test_") or not callable(fn):
-            continue
-        try:
-            fn()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    total = len([n for n in globals() if n.startswith("test_")])
-    print("%d/%d passed" % (total - fails, total))
-    sys.exit(1 if fails else 0)

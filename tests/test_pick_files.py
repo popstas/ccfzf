@@ -1,4 +1,4 @@
-"""Срез сессий для дампа. Запуск: python3 tests/test_pick_files.py"""
+"""Срез сессий для дампа."""
 import os
 import sys
 
@@ -44,17 +44,3 @@ def test_order_stays_by_falling_mtime():
     # порядок разъедется молча.
     got = CC["pick_files"](files(A, B, C), 2, {C})
     assert [f[1] for f in got] == [1000.0, 999.0, 998.0], got
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

@@ -6,8 +6,6 @@ OSC 9;4), набор и порядок ключей state.json - пикер и w
 как его отдаёт `$(jq -r ...)`: хвостовые переводы строк срезаны, нестроки
 печатаются JSON-ом (`.prompt // empty`) или отсекаются (`| strings`). Кривой
 вход и кривые файлы рядом хук не роняют и в stderr не пишут.
-
-Запуск: python3 tests/test_hook_contract.py
 """
 import json
 import os
@@ -212,10 +210,3 @@ def test_question_of_ask_user_question_survives_odd_tool_input():
             assert st["turnAsked"] is True and keys(h) == KEYS
         finally:
             h.close()
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-            print("ok", name)

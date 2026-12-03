@@ -1,4 +1,4 @@
-"""Счётчики docs/TODO.md у строки проекта. Запуск: python3 tests/test_todo_counts.py"""
+"""Счётчики docs/TODO.md у строки проекта."""
 import os
 import sys
 import tempfile
@@ -180,17 +180,3 @@ def test_a_named_file_that_is_missing_is_not_the_default_either():
         settings(d, "tasks.md")
         write(os.path.join(d, "docs", "TODO.md"), "# next\n\n- [ ] a\n")
         assert CC["project_todo"](d) == []
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

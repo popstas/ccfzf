@@ -1,4 +1,4 @@
-"""Слияние нескольких файлов трекеров. Запуск: python3 tests/test_windows_merge.py"""
+"""Слияние нескольких файлов трекеров."""
 import json
 import os
 import sys
@@ -266,10 +266,3 @@ def test_head_icon_lives_in_the_host_record():
     )
     assert hosts[0]["headIcon"] == "C:\\r\\crown.ico", hosts
     assert "headIcon" not in hosts[1], hosts
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(list(globals().items())):
-        if name.startswith("test_"):
-            fn()
-            print("ok", name)

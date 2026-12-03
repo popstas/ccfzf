@@ -9,8 +9,6 @@
 
 Обе дыры закрывает реестр `~/.claude/sessions/<pid>.json`: его пишет сам агент
 в момент старта, и в нём назван и id, и каталог, и имя.
-
-Запуск: python3 tests/test_fresh_session.py
 """
 import atexit
 import json
@@ -157,10 +155,3 @@ def test_a_record_the_process_was_not_attributed_to_gets_no_row():
     rows = CC["fileless_sessions"](_by_pid(), _procs(UUID_B), set(),
                                    created_of=lambda pid: 1700)
     assert rows == [], rows
-
-
-if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-    print("ok")

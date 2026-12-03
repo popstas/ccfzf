@@ -1,4 +1,4 @@
-"""Ключ --limit. Запуск: python3 tests/test_limit.py"""
+"""Ключ --limit."""
 import os
 import re
 import subprocess
@@ -65,17 +65,3 @@ def test_the_default_is_500_everywhere_it_is_written_down():
         assert re.search(r"^limit=500$", fh.read(), re.M), "limit=500 в разборе argv"
     r = run("--help")
     assert "default 500" in r.stdout, r.stdout
-
-
-if __name__ == "__main__":
-    fails = 0
-    names = [n for n in globals() if n.startswith("test_")]
-    for name in sorted(names):
-        try:
-            globals()[name]()
-            print("ok   " + name)
-        except AssertionError as e:
-            fails += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(names) - fails, len(names)))
-    sys.exit(1 if fails else 0)

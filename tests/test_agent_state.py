@@ -5,8 +5,6 @@
 строка вечно показывала серый кружок — «простаивает» вместо «спросить не у
 кого». Отвечает на это тот же обратный проход по хвосту, каким считаются
 заголовок, начало хода и `entrypoint`.
-
-Запуск: python3 tests/test_agent_state.py
 """
 import json
 import os
@@ -256,18 +254,3 @@ def test_a_changed_file_recomputes_the_state():
                           tail=_tail("active"), head=lambda p: "g",
                           size_of=lambda p: 10)
     assert got["agentState"] == "active", got
-
-
-if __name__ == "__main__":
-    tests = [(n, f) for n, f in sorted(globals().items())
-             if n.startswith("test_") and callable(f)]
-    bad = 0
-    for name, fn in tests:
-        try:
-            fn()
-            print("ok   " + name)
-        except AssertionError as e:
-            bad += 1
-            print("FAIL " + name + ": " + str(e))
-    print("%d/%d passed" % (len(tests) - bad, len(tests)))
-    sys.exit(1 if bad else 0)

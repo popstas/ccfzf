@@ -1,4 +1,4 @@
-"""Окно трекера держит сессию в дампе за пределом среза. Запуск: python3 tests/test_window_keeps_dump.py
+"""Окно трекера держит сессию в дампе за пределом среза.
 
 Сессия с мёртвым процессом и открытым терминалом (`kitty --hold`) за пределом
 `--limit` живёт в ответе `--state` и в дампе только потому, что трекер держит
@@ -103,18 +103,3 @@ def test_without_a_window_the_session_past_the_limit_is_gone_from_both():
         assert _row(state["sessions"], OLD) is None, state["sessions"]
         assert _row(dump["sessions"], OLD) is None, dump["sessions"]
         assert {s["id"] for s in dump["sessions"]} == {NEW_A, NEW_B}
-
-
-TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
-
-if __name__ == "__main__":
-    failed = 0
-    for t in TESTS:
-        try:
-            t()
-            print("ok  ", t.__name__)
-        except Exception as e:  # noqa: BLE001 — отчёт о любом падении
-            failed += 1
-            print("FAIL", t.__name__, repr(e))
-    print("%d/%d passed" % (len(TESTS) - failed, len(TESTS)))
-    sys.exit(1 if failed else 0)

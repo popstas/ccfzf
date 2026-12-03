@@ -1,6 +1,4 @@
 """Фоновая команда при законченном ходе — статус `shell` агента.
-
-Запуск: python3 tests/test_background_shell.py
 """
 import os
 import subprocess
@@ -134,16 +132,3 @@ def test_children_on_a_mac_come_from_the_ps_table():
         assert len(got) == 1 and got[0].startswith("until ! pgrep"), got
     finally:
         CC["DARWIN"], CC["ps_table"], CC["proc_args"] = saved
-
-
-if __name__ == "__main__":
-    fails = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print("ok  ", name)
-            except Exception as exc:  # noqa: BLE001
-                fails += 1
-                print("FAIL", name, exc)
-    sys.exit(1 if fails else 0)

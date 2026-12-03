@@ -1,8 +1,6 @@
 """hooks/choices.py: вопросы с вариантами и метки строк из последнего ответа.
 
 Весь текст здесь придуман: отрывков из настоящих ответов в тестах нет.
-
-Запуск: python3 tests/test_choices.py
 """
 import json
 import pathlib
@@ -246,10 +244,3 @@ def test_script_without_questions_prints_null():
     assert run(b"").stdout == b"null\n"
     res = run(b"\xff\xfe" + ASK.encode("utf-8")[:20])
     assert res.returncode == 0 and res.stdout == b"null\n", res
-
-
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            fn()
-    print("ok")
