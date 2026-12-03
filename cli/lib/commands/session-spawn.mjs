@@ -643,9 +643,9 @@ async function spawnChild(argv, env) {
     const sid = data.sessionId ?? sessionId;
     // codex не пишет «готов»: он вступает в шину SessionStart-хуком после первого хода, и хук пишет id участника
     // в запись ребёнка (agentId). Имя в шине может стать другим (freeName: -2, -3), поэтому ждём и пишем по id.
-    const childRecord = side.agent ? join(p.childrenDir, `${sid}.json`) : undefined;
+    const childRecordFile = side.agent ? join(p.childrenDir, `${sid}.json`) : undefined;
     const next = side.agent
-      ? `wait until ${childRecord} has agentId (codex writes it when it joins the bus); the bus name is not guaranteed to be ${opened}. `
+      ? `wait until ${childRecordFile} has agentId (codex writes it when it joins the bus); the bus name is not guaranteed to be ${opened}. `
         + 'Then claude-wt msg members --json: wait for the member with that id, tool codex, state alive; then claude-wt msg send --to <agentId> '
         + (taskFile ? `--file ${taskFile}` : '--stdin (or --file <path>) with the task')
       : 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true';
@@ -653,7 +653,7 @@ async function spawnChild(argv, env) {
       code: 0,
       out: {
         ok: true, sessionId: sid, name: opened, head: me.name, headId: me.headId, url, promptFile, ...(taskFile && { taskFile }), ...sideOut, ...trustOut,
-        ...(childRecord && { childRecord }),
+        ...(childRecordFile && { childRecordFile }),
         next,
       },
     };

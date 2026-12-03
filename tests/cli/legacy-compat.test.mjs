@@ -87,6 +87,8 @@ const closeWorld = (record, status = 'idle') => (w) => {
 
 test('session close: отказы как у close.mjs', { skip }, async () => {
   const C = ['session', 'close'];
+  // sideRemoved - новое поле отказа «не запущен» (стёрты ли спутники), у close.mjs его нет; остальное сверяется.
+  const both = (setup, rel, cmd, args, drop = []) => bothRaw(setup, rel, cmd, args, [...drop, 'sideRemoved']);
   await both(closeWorld({ headId: 'O', head: 'other' }), CLOSE_OLD, C, () => ['--session-id', X]);
   await both(closeWorld({ adopted: true }, 'busy'), CLOSE_OLD, C, () => ['--session-id', X]);
   await both(closeWorld({}), CLOSE_OLD, C, () => ['--session-id', X]); // pid 4242 без записи реестра

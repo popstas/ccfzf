@@ -841,9 +841,9 @@ const codexArgs = (url, ...extra) => ['--task', 'review-x', '--agent', 'codex', 
 // Имя в шине не гарантировано (freeName даёт -2, -3): ждать по agentId из записи ребёнка, писать по нему же.
 const NEXT_CODEX = /agentId.*claude-wt msg members --json.*id.*tool codex.*state alive.*claude-wt msg send --to <agentId>/;
 function assertCodexNext(json) {
-  assert.equal(json.childRecord, join(e.home, `.ccfzf/children/${SID}.json`));
+  assert.equal(json.childRecordFile, join(e.home, `.ccfzf/children/${SID}.json`));
   assert.match(json.next, NEXT_CODEX);
-  assert.ok(json.next.includes(json.childRecord), json.next);
+  assert.ok(json.next.includes(json.childRecordFile), json.next);
   assert.ok(!json.next.includes('--to review-x-codex'), `имя не обещаем: ${json.next}`);
   assert.match(json.next, /not guaranteed to be review-x-codex/, json.next);
 }
