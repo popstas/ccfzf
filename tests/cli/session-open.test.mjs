@@ -107,7 +107,8 @@ test('--url на машину без openSession — отказ; на неизв
     const r = await open(CHILD2, ok({ ok: true }), { extra: ['--url', 'http://box-m.lan:1'], edit: (t) => { t['box-m'].http = { port: 1, host: 'box-m.lan' }; } });
     assert.equal(r.status, 1);
     assert.match(r.o.error, /openSession/);
-    const u = await open(CHILD2, ok({ ok: true }), { extra: ['--url', m.url] });
+    // Адрес не знает ни один трекер: у box-a свой http.host, а не 127.0.0.1 мока.
+    const u = await open(CHILD2, ok({ ok: true }), { extra: ['--url', m.url], edit: (t) => { t['box-a'].http.host = 'box-a.lan'; } });
     assert.equal(u.status, 0, u.stderr);
     assert.equal(m.requests.length, 1);
   } finally { await m.close(); }
