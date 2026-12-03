@@ -9,9 +9,9 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost and context %. Hooks get neither number; the status line gets both, together with the context window size. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
-| [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md) |
+| [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
 | `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes only under `~/.ccfzf/bus/`, never the files above ([below](#bus-mail-hooks)) |
 
@@ -54,6 +54,59 @@ stayed unanswered on the screen. The kept record has the same `id`, so the
 reader goes on from the same step; it finds the answer on the screen by
 `marks`, so questions pushed off the screen are not typed. No text or a failed
 parser still gives `null`: whether there were new questions is unknown.
+
+## Board fields
+
+Three booleans in `state.json` for the StreamDock board of windows11-manager. A
+record without them (an older hook) reads as `false` for all three.
+
+`freeQuestion` — the answer that ended the turn asks a question without
+options: `choices` is `null`, and its last paragraph ends with `?` once
+trailing whitespace and `*`, `_`, `` ` `` are dropped. `choices.py --free`
+decides it in the same run that finds `choices` (a second output line,
+`true`/`false`). A wrong `true` would let the board answer "yes" to an answer
+that asked nothing, so doubtful cases are `false`: a question that starts with
+a wh-word ("какой", "что", "где", "как", "куда", "what", "which", …, where
+"yes" is no answer), a paragraph quoted with `>`, a bold or quoted paragraph
+after a line ending in `:` (a draft message to someone else), an answer ending
+in a code block. On all transcripts (2026-12-03, 343 answers without numbered
+questions that got a bare "да"): it catches 233; most misses ask before a
+closing line ("Годится? Если да — пишу спеку"). In a random sample of 300
+other answers it fired on 42, each one a real question. It follows `choices`:
+`stop` of a human or head turn sets it from its own answer, a turn from
+outside keeps it unless its answer has a new one, a human or head `start`
+and `fail` clear it, everything else carries it. It is always `false` while
+`choices` is set.
+
+`apiError` — the turn ended on an API error. Claude Code fires StopFailure
+(`fail`) exactly then: overload (529), a connection lost mid-response, a
+session or weekly limit, an expired login. The transcript marks such an answer
+`isApiErrorMessage: true` (model `<synthetic>`), but on `fail` it may not be
+written yet, so the event decides. `fail` sets it, any `start` and `stop`
+clear it, everything else carries it.
+
+`fresh` — a clean session: since its start, `/clear` or a hand-typed
+`/compact`, neither the human nor its own head has sent a prompt. It is set
+by:
+
+- SessionStart with `source` `startup` or `clear` (`/clear` gives the session
+  a new id, so it has no `state.json` until then). `claude-wt-agent-state.sh`
+  is already on SessionStart and passes its stdin to `wt-progress.sh session`,
+  so settings.json needs no new entry; it runs only if `wt-progress.sh` lies
+  next to its real file, under a 3 s timeout, its output and errors dropped.
+  The record is written only if the session has none yet: `state: idle`,
+  `event: session`, `updated: 0` ("nothing new said", so a new session neither
+  flashes nor turns unseen), `fresh: true`. `resume` and `compact` write
+  nothing here.
+- PostCompact of a hand-typed `/compact` (`trigger: manual`) over a finished
+  session (`.precompact` exists). An automatic compaction (`trigger: auto`) and
+  the picker's auto-compact ([below](#auto-compact)) do not: work went or goes
+  on, and the board's "done" keys must not go away before they are pressed.
+
+A `start` whose final `turnFrom` is `human` or `head` clears it. A turn from
+outside (`notice`, `peer`, `child`, `wrapper`, `subagent`), tool events and
+the end of a turn carry it: a notice or a subagent report does not make the
+session busy.
 
 ## Declared wait
 

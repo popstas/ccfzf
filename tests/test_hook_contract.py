@@ -36,7 +36,7 @@ IDLE = "Claude is waiting for your input"
 
 KEYS = ["sessionId", "state", "event", "message", "summary", "lastSummary", "summaryAt",
         "turnAt", "turnFrom", "quiet", "loudAt", "turnAsked", "prompt", "question",
-        "choices", "branch", "pr_url", "costUsd", "contextPct", "transcript", "cwd",
+        "choices", "freeQuestion", "apiError", "fresh", "branch", "pr_url", "costUsd", "contextPct", "transcript", "cwd",
         "updated"]
 
 

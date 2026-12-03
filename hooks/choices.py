@@ -9,6 +9,9 @@
 Экран он чистит так же, до букв и цифр.
 
 Запускает wt-progress.sh на stop: текст в stdin, в stdout — строка JSON или null.
+С `--free` второй строкой идёт `true`/`false` — вопрос без вариантов
+(`freeQuestion`, см. free_question): тем же запуском, второй python на stop
+не нужен.
 """
 import json
 import re
@@ -270,6 +273,55 @@ def marks(text):
     return list(out)[-MARK_MAX:]
 
 
+# Вопрос без вариантов: последний абзац ответа кончается знаком вопроса.
+#
+# Правило проверено на истории (03.12, все транскрипты): человек ответил «да»
+# на 343 ответа без нумерованных вопросов, правило ловит 233. Почти все
+# промахи — вопрос не в конце («Годится? Если да — пишу спеку»): ловить их
+# шире значило бы ловить и «?» посреди строки. Ложное «да» на ответе без
+# вопроса — худший исход, поэтому сомнительное — не вопрос:
+#   - вопрос со слова «какой/что/где/как/куда…» — на него «да» не ответ;
+#   - абзац — цитата (`>`), или после строки с двоеточием он целиком жирный
+#     или в кавычках: это черновик сообщения кому-то («Сообщение для Бояны:»
+#     и ниже «**… Koja je tačna adresa?**»), а не вопрос нам. Жирный вопрос
+#     без такого вступления («**Одобряете — начинаю?**») — вопрос;
+#   - ответ кончается блоком кода.
+TRAILING = re.compile(r"[\s*_`]+$")
+WH_WORD = re.compile(
+    r"^[\s*_«\"(]*(?:как(?:ой|ая|ое|ие|ую|им|ого)?|что|чем|где|куда|когда|сколько|"
+    r"почему|зачем|кто|кому|кого|чей|откуда|what|which|how|where|when|why|who)\b",
+    re.I)
+QUOTED = re.compile(r"^\s*(?:\*\*.*\*\*|[«\"„“].*[»\"“”])\s*$")
+SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+
+
+def free_question(text):
+    if FENCE_END.match(text.rstrip().rsplit("\n", 1)[-1] or ""):
+        return False
+    # Последний абзац: непустые строки после последней пустой.
+    last, before, blank = [], "", False
+    for line in visible_lines(text):
+        if not line.strip():
+            blank = True
+            continue
+        if blank:
+            before = last[-1] if last else before
+            last, blank = [], False
+        last.append(line.rstrip())
+    if not last:
+        return False
+    para = "\n".join(last)
+    if para.lstrip().startswith(">"):
+        return False
+    if TRAILING.sub("", before).endswith(":") and all(QUOTED.match(l) for l in last):
+        return False
+    tail = TRAILING.sub("", para)
+    if not tail.endswith("?"):
+        return False
+    sentence = SENTENCE_END.split(tail.replace("\n", " "))[-1]
+    return not WH_WORD.match(sentence)
+
+
 def choices(text, id):
     questions = parse_questions(text)
     found = marks(text) if questions else []
@@ -281,4 +333,7 @@ def choices(text, id):
 if __name__ == "__main__":
     # Локаль у хука бывает любая, поэтому байты и ASCII в JSON.
     source = sys.stdin.buffer.read().decode("utf-8", "replace")
-    print(json.dumps(choices(source, uuid.uuid4().hex)))
+    found = choices(source, uuid.uuid4().hex)
+    print(json.dumps(found))
+    if "--free" in sys.argv[1:]:
+        print("true" if found is None and free_question(source) else "false")
