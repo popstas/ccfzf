@@ -279,10 +279,12 @@ test('no new flags: no side files, body unchanged', async () => {
 
 // --- --fork: ребёнок стартует копией разговора head (Стас 2026-11-21) ---
 
-// claude-wt-new в подставном PATH раньше настоящего: с поддержкой форка, модели и effort или без.
-const wtNew = (fork = true, model = true, effort = true, agent = true) => {
+// claude-wt-new в подставном PATH раньше настоящего: с поддержкой форка, модели, effort, агента и
+// запуска без advisor или без.
+const wtNew = (fork = true, model = true, effort = true, agent = true, noAdvisor = true) => {
   const lines = [fork && 'f=$side_dir/$sid.fork', model && 'f=$side_dir/$sid.model',
-    effort && 'f=$side_dir/$sid.effort', agent && 'f=$side_dir/$sid.agent'].filter(Boolean).map((l) => `${l}\n`).join('');
+    effort && 'f=$side_dir/$sid.effort', agent && 'f=$side_dir/$sid.agent',
+    noAdvisor && 'f=$side_dir/$sid.no-advisor'].filter(Boolean).map((l) => `${l}\n`).join('');
   e.write('bin/claude-wt-new', `#!/bin/sh\n${lines}exit 0\n`);
   chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
 };
@@ -571,6 +573,107 @@ test('effort with model and fork: all three files', async () => {
   } finally { m.close(); }
 });
 
+// --- --no-advisor: ребёнок без инструмента advisor; условие запуска, как effort ---
+
+const NA_FILE = () => join(e.home, `.ccfzf/prompts/${SID}.no-advisor`);
+
+test('no-advisor: same body, file 600, in the output', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    const plain = await runAsync(SPAWN, spawnArgs(m.url), e.env);
+    assert.equal(plain.code, 0, plain.stdout);
+    assert.ok(!('noAdvisor' in plain.json) && !('noAdvisorFile' in plain.json));
+    rmSync(join(e.home, '.ccfzf/prompts'), { recursive: true, force: true });
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--no-advisor'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual(m.bodies[1], m.bodies[0], 'тело session-new от --no-advisor не меняется');
+    assert.deepEqual(prompts(), [`${SID}.md`, `${SID}.no-advisor`, `${SID}.task.md`]);
+    assert.equal(mode(`.ccfzf/prompts/${SID}.no-advisor`), 0o600);
+    assert.equal(readFileSync(NA_FILE(), 'utf8'), 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1\n');
+    assert.equal(r.json.noAdvisor, true);
+    assert.equal(r.json.noAdvisorFile, NA_FILE());
+  } finally { m.close(); }
+});
+
+test('no-advisor: dry-run shows it and writes nothing', () => {
+  wtNew();
+  const r = dry('--session-id', SID, '--no-advisor');
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.noAdvisor, true);
+  assert.equal(r.json.noAdvisorFile, NA_FILE());
+  assert.ok(!('noAdvisor' in r.json.body));
+  assert.deepEqual(prompts(), []);
+});
+
+test('no-advisor: a value or a glued spelling fails before any write or request', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    for (const extra of [['--no-advisor', 'yes'], ['--no-advisor', '1'], ['--no-advisor=1'], ['--no-advisor=true'],
+      ['-no-advisor'], ['--no-advisor --model sonnet'], [' --no-advisor'], ['--model sonnet --no-advisor']]) {
+      const r = await runAsync(SPAWN, spawnArgs(m.url, ...extra), e.env);
+      assert.equal(r.code, 1, `${JSON.stringify(extra)}: ${r.stdout}`);
+      assert.match(r.json.error, /--no-advisor/);
+    }
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); }
+});
+
+test('no-advisor: the text of another flag may mention --no-advisor', () => {
+  wtNew();
+  const r = run(SPAWN, ['--name', 'try --no-advisor', '--prompt-file', promptFile, '--dry-run'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.body.name, 'try --no-advisor');
+  assert.ok(!('noAdvisor' in r.json));
+});
+
+test('no-advisor: an older or missing claude-wt-new is refused before any write or request', async () => {
+  wtNew(true, true, true, true, false);
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--no-advisor'), e.env);
+    assert.equal(r.code, 1, r.stdout);
+    assert.match(r.json.error, /--no-advisor.*claude-wt-new/);
+    assert.match(r.json.error, /advisor/);
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+    assert.equal(dry('--no-advisor').code, 1, 'dry-run тоже отказывает');
+    assert.equal(dry('--effort', 'medium').code, 0, 'effort от проверки advisor не зависит');
+    assert.equal(dry().code, 0, 'без --no-advisor проверки нет');
+  } finally { m.close(); }
+  rmSync(join(e.home, 'bin/claude-wt-new'));
+  const r = run(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--dry-run', '--no-advisor'],
+    { ...e.env, PATH: join(e.home, 'bin') + ':/usr/bin:/bin' });
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.error, /--no-advisor.*PATH/);
+});
+
+test('no-advisor file removed on refusal and when the manager is unreachable', async () => {
+  wtNew();
+  const m = await mockManager(403);
+  try {
+    assert.equal((await runAsync(SPAWN, spawnArgs(m.url, '--no-advisor'), e.env)).code, 1);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); }
+  const gone = await mockManager();
+  gone.close();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await runAsync(SPAWN, spawnArgs(gone.url, '--no-advisor'), e.env)).code, 1);
+  assert.deepEqual(prompts(), []);
+});
+
+test('no-advisor with model, effort and fork: all four files', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--fork', '--model', 'sonnet', '--effort', 'medium', '--no-advisor'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual(prompts(), [`${SID}.effort`, `${SID}.fork`, `${SID}.md`, `${SID}.model`, `${SID}.no-advisor`, `${SID}.task.md`]);
+  } finally { m.close(); }
+});
+
 // --- права и исход неизвестен (Review Focus 5) ---
 
 test('таймаут менеджера: код 3, sessionId и запрет повтора, копии остаются', async () => {
@@ -601,6 +704,21 @@ test('effort: таймаут оставляет файл и показывает
     assert.equal(r.json.effort, 'medium');
     assert.equal(r.json.effortFile, join(e.home, `.ccfzf/prompts/${r.json.sessionId}.effort`));
     assert.ok(prompts().includes(`${r.json.sessionId}.effort`), 'окно ещё может открыться и прочитать файл');
+  } finally { srv.closeAllConnections(); srv.close(); }
+});
+
+test('no-advisor: таймаут оставляет файл и показывает его в ответе', async () => {
+  wtNew();
+  const srv = http.createServer(() => {}); // запрос принят, ответа нет
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    const r = await runAsync(SPAWN, spawnArgs(url, '--no-advisor', '--timeout', '1'), e.env);
+    assert.equal(r.code, 3, r.stdout);
+    assert.equal(r.json.ok, 'unknown');
+    assert.equal(r.json.noAdvisor, true);
+    assert.equal(r.json.noAdvisorFile, join(e.home, `.ccfzf/prompts/${r.json.sessionId}.no-advisor`));
+    assert.ok(prompts().includes(`${r.json.sessionId}.no-advisor`), 'окно ещё может открыться и прочитать файл');
   } finally { srv.closeAllConnections(); srv.close(); }
 });
 
@@ -761,7 +879,7 @@ test('agent codex несовместим с флагами Claude: отказ д
   wtNew();
   const m = await mockManager();
   try {
-    for (const extra of [['--fork'], ['--model', 'sonnet'], ['--effort', 'medium'], ['--mcp-config', mcpFile()],
+    for (const extra of [['--fork'], ['--model', 'sonnet'], ['--effort', 'medium'], ['--no-advisor'], ['--mcp-config', mcpFile()],
       ['--dev-channels', 'server:x'], ['--permission-mode', 'auto']]) {
       const r = await runAsync(SPAWN, codexArgs(m.url, ...extra), e.env);
       assert.equal(r.code, 1, `${extra}: ${r.stdout}`);

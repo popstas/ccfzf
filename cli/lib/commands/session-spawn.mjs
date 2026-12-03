@@ -16,11 +16,15 @@
 //                                                 claude-wt-new передаёт --effort <level>; неверный файл останавливает
 //                                                 запуск. Только на этот запуск: после закрытия и claude --resume
 //                                                 может вернуться умолчание
+//                 [--no-advisor]                  ребёнок без инструмента advisor: ~/.ccfzf/prompts/<sid>.no-advisor,
+//                                                 claude-wt-new запускает claude с CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1;
+//                                                 неверный файл останавливает запуск. Только на этот запуск: после
+//                                                 claude --resume advisor вернётся
 //                 [--agent codex]                 ребёнок - codex, а не Claude: ~/.ccfzf/prompts/<sid>.agent, claude-wt-new
 //                                                 запускает claude-wt agent codex (--sandbox workspace-write -a never),
 //                                                 codex сам вступает в шину. Имя по умолчанию <slug>-codex, без точки.
-//                                                 Флаги Claude (--fork, --model, --effort, --mcp-config, --dev-channels,
-//                                                 --permission-mode) с ним - отказ. --prompt-file необязателен: задачу
+//                                                 Флаги Claude (--fork, --model, --effort, --no-advisor, --mcp-config,
+//                                                 --dev-channels, --permission-mode) с ним - отказ. --prompt-file необязателен: задачу
 //                                                 head шлёт письмом (claude-wt msg send), вступления Claude у codex нет.
 //                                                 Каталог (git-корень cwd) делается доверенным для codex: блок
 //                                                 [projects."<путь>"] trust_level = "trusted" в конец
@@ -61,7 +65,7 @@ const NOT_HEAD = 'session-spawn только из head-сессии: вызов�
 // Агенты, которых claude-wt-new умеет запускать вместо claude (тот же список у него).
 const AGENTS = ['codex'];
 // Флаги Claude: codex их не поймёт, молча проглотить - открыть не того ребёнка, что просили.
-const CLAUDE_ONLY = ['fork', 'model', 'effort', 'mcp-config', 'dev-channels', 'permission-mode'];
+const CLAUDE_ONLY = ['fork', 'model', 'effort', 'no-advisor', 'mcp-config', 'dev-channels', 'permission-mode'];
 
 const fail = (msg, extra = {}) => exit(1, { ok: false, error: msg, ...extra });
 
@@ -202,7 +206,8 @@ function intro(me, cwd, fork) {
   ].join('\n');
 }
 
-// --agent / --session-id / --mcp-config / --dev-channels / --fork / --model / --effort: проверка до всякой записи и запроса.
+// --agent / --session-id / --mcp-config / --dev-channels / --fork / --model / --effort / --no-advisor: проверка до всякой
+// записи и запроса.
 function sideArgs(args, positional) {
   let agent;
   if (args.agent !== undefined) {
@@ -252,7 +257,13 @@ function sideArgs(args, positional) {
     if (!EFFORTS.includes(args.effort)) fail(`--effort: "${args.effort}" is not one of ${levels}`);
     effort = args.effort;
   }
-  return { agent, sessionId, mcpText, channels, fork: args.fork === true, model, effort };
+  // Флаг, как --fork: разбор съел бы следующее слово значением. --no-advisor=1, -no-advisor и флаг, склеенный
+  // с другим в одно слово, разбор молча пропустил бы, и ребёнок стартовал бы с advisor.
+  if (args['no-advisor'] !== undefined && args['no-advisor'] !== true) fail(`--no-advisor takes no value, got: ${args['no-advisor']}`);
+  const glued = [...Object.keys(args).filter((k) => k !== 'no-advisor').map((k) => `--${k}`), ...positional]
+    .find((w) => /(^|\s)--?no-advisor\b/.test(w));
+  if (glued !== undefined) fail(`--no-advisor must be a word of its own, got: "${glued}"`);
+  return { agent, sessionId, mcpText, channels, fork: args.fork === true, model, effort, noAdvisor: args['no-advisor'] === true };
 }
 
 // claude-wt-new работает на этой машине: менеджер запускает его сюда по ssh, и он читает файлы промпта,
@@ -295,6 +306,17 @@ function requireEffortSupport(env) {
   if (!w.text.includes('$sid.effort')) {
     fail('--effort: this claude-wt-new does not pass an effort on, the child would start on the default one', {
       why: `${w.path} does not read <sid>.effort: update claude-wt-new from popstas/ccfzf`,
+    });
+  }
+}
+
+// Без <sid>.no-advisor ребёнок молча стартовал бы с advisor.
+function requireNoAdvisorSupport(env) {
+  const w = wrapperText(env, '--no-advisor');
+  if (w.missing) fail('--no-advisor: claude-wt-new is not in PATH, cannot check that it turns the advisor off');
+  if (!w.text.includes('$sid.no-advisor')) {
+    fail('--no-advisor: this claude-wt-new does not turn the advisor off, the child would start with it', {
+      why: `${w.path} does not read <sid>.no-advisor: update claude-wt-new from popstas/ccfzf`,
     });
   }
 }
@@ -459,6 +481,7 @@ async function spawnChild(argv, env) {
   if (side.fork) requireForkSupport(env);
   if (side.model) requireModelSupport(env);
   if (side.effort) requireEffortSupport(env);
+  if (side.noAdvisor) requireNoAdvisorSupport(env);
   if (side.agent) requireAgentSupport(env);
   requireHead(p, env);
   const cwd = resolve(typeof args.cwd === 'string' ? args.cwd : process.cwd());
@@ -492,11 +515,13 @@ async function spawnChild(argv, env) {
   const forkFile = side.fork ? join(p.promptsDir, `${sessionId}.fork`) : undefined;
   const modelFile = side.model ? join(p.promptsDir, `${sessionId}.model`) : undefined;
   const effortFile = side.effort ? join(p.promptsDir, `${sessionId}.effort`) : undefined;
+  const noAdvisorFile = side.noAdvisor ? join(p.promptsDir, `${sessionId}.no-advisor`) : undefined;
   const agentFile = side.agent ? join(p.promptsDir, `${sessionId}.agent`) : undefined;
   const sideOut = {
     ...(agentFile && { agent: side.agent, agentFile }),
     ...(mcpConfig && { mcpConfig }), ...(side.channels && { devChannels: side.channels }), ...(forkFile && { fork: true, forkFile }),
     ...(modelFile && { model: side.model, modelFile }), ...(effortFile && { effort: side.effort, effortFile }),
+    ...(noAdvisorFile && { noAdvisor: true, noAdvisorFile }),
   };
   const introText = side.agent ? codexIntro(me) : intro(me, cwd, side.fork);
   // SPAWN_TEST_HEAD_MODE: только для тестов, подменяет режим head из его транскрипта.
@@ -567,8 +592,10 @@ async function spawnChild(argv, env) {
   if (forkFile) writeFileSync(forkFile, `${me.headId}\n`, { mode: 0o600 });
   if (modelFile) writeFileSync(modelFile, `${side.model}\n`, { mode: 0o600 });
   if (effortFile) writeFileSync(effortFile, `${side.effort}\n`, { mode: 0o600 });
+  // claude-wt-new смотрит только на наличие; строка внутри — для человека, читающего каталог.
+  if (noAdvisorFile) writeFileSync(noAdvisorFile, 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1\n', { mode: 0o600 });
   if (agentFile) writeFileSync(agentFile, `${side.agent}\n`, { mode: 0o600 });
-  const dropCopies = () => { for (const f of [promptFile, taskFile, mcpConfig, channelsFile, forkFile, modelFile, effortFile, agentFile]) if (f) rmSync(f, { force: true }); };
+  const dropCopies = () => { for (const f of [promptFile, taskFile, mcpConfig, channelsFile, forkFile, modelFile, effortFile, noAdvisorFile, agentFile]) if (f) rmSync(f, { force: true }); };
   const unknown = (code) => ({
     code: 3,
     out: {

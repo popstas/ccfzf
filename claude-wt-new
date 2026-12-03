@@ -65,6 +65,21 @@
 #                         file that cannot be read, is a wrong argument. It
 #                         holds for this launch only: a session closed and
 #                         resumed later may be back on the default.
+#   <sessionId>.no-advisor  the child starts without the advisor tool: claude
+#                         runs with CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1, exported
+#                         in the launch string after the rc file has run (the
+#                         variable inherited from the parent is unset with the
+#                         other CLAUDE_CODE_* below, so only this file turns it
+#                         on). Only the presence counts, the content is not
+#                         read. Like the effort it is a condition of the launch:
+#                         a directory, a broken link or a file that cannot be
+#                         read is a wrong argument. Not `--settings
+#                         '{"advisorModel":""}'`: claude keeps only the last
+#                         --settings (2.1.335), and CCFZF_CLAUDE_COMMAND or an
+#                         alias may carry its own. Everything the child runs inherits the variable;
+#                         a grandchild opened through this wrapper does not. It
+#                         holds for this launch only: a session resumed later
+#                         has the advisor again.
 #   <sessionId>.agent     the child is another agent instead of Claude Code:
 #                         exactly `codex` (trailing newlines dropped). The
 #                         wrapper then runs `claude-wt agent codex --name <name>
@@ -85,18 +100,20 @@
 #                         (workspace-write: it writes only under its cwd and the
 #                         bus directory; full
 #                         access is never given to a child). Claude's side files
-#                         (.mcp.json, .channels, .fork, .model, .effort) next to
+#                         (.mcp.json, .channels, .fork, .model, .effort,
+#                         .no-advisor) next to
 #                         it are a wrong argument, even a model that Claude would
 #                         skip: codex would start without what was asked for.
 #                         Anything else in the file, or a file that cannot be
 #                         read, is a wrong argument too. The record gets
 #                         `"agent": "codex"`.
-# This is how a child gets a channel server, a fork, a model, an effort or
-# another agent: the caller writes the files, the window manager that sends the
+# This is how a child gets a channel server, a fork, a model, an effort, no
+# advisor or another agent: the caller writes the files, the window manager that sends the
 # launch over ssh does not have to know about them.
 #
 # Variables of a parent Claude Code session (CLAUDE_CODE_* and a few more) are
-# unset first. claude runs as `claude -n <name> --session-id <id>
+# unset first. claude runs as `[export CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 &&]
+# claude -n <name> --session-id <id>
 # [--resume <headId> --fork-session] [--permission-mode <m>] [--model <name>]
 # [--effort <level>] [--mcp-config <file>]
 # [--dangerously-load-development-channels <s>...] [-- <prompt>]` in an interactive $SHELL, so the rc file is read and `cd` fires
@@ -175,6 +192,7 @@ channels=()
 fork=""
 model=""
 effort=""
+no_advisor=""
 agent=""
 # Physical, because claude starts after `cd` into the child's cwd, where a
 # relative path would point elsewhere. No directory means no files.
@@ -189,7 +207,7 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
       codex) agent=$line ;;
       *) die "bad agent in $f: '$line'" ;;
     esac
-    for ext in mcp.json channels fork model effort; do
+    for ext in mcp.json channels fork model effort no-advisor; do
       g=$side_dir/$sid.$ext
       [[ ! -e $g && ! -L $g ]] || die "agent $agent does not take Claude's side file: $g"
     done
@@ -239,6 +257,11 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
       low | medium | high | xhigh | max) effort=$line ;;
       *) die "bad effort in $f: '$line'" ;;
     esac
+  fi
+  f=$side_dir/$sid.no-advisor
+  if [[ -e $f || -L $f ]]; then
+    [[ -f $f && -r $f ]] || die "cannot read no-advisor file: $f"
+    no_advisor=1
   fi
 fi
 
@@ -377,6 +400,9 @@ args=(-n "$name" --session-id "$sid")
 # A shell string, like ccfzf's own launches: CCFZF_CLAUDE_COMMAND may carry
 # arguments, and an alias or function from the rc file has to keep working.
 cmd="${CCFZF_CLAUDE_COMMAND:-claude} $(printf '%q ' "${args[@]}")"
+# Exported after the rc file, which could otherwise unset it, and not as a
+# prefix assignment, which would stop an alias from expanding.
+[[ -z $no_advisor ]] || cmd="export CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 && $cmd"
 # An agent child: claude-wt starts codex in the bus. The spawn id is exported
 # after the rc file has run (it could not unset it) and not as a prefix
 # assignment, which would stop an alias from expanding.
