@@ -4821,8 +4821,11 @@ DUMP_KEEP = ("id", "title", "cwd", "live", "mtime", "kind", "parent", "activityA
 # `headId` — id сессии-руководителя (read_children): менеджер строит по нему
 # дерево и видит, чьи потомки работают. Стоит он около 50 байт и есть только
 # у дочерних сессий; имя головы (`head`) дереву не нужно и сюда не едет.
-# Ключа нет, когда значения нет: у почти всех сессий все три поля пусты.
-DUMP_OPTIONAL = ("projectCwd", "worktree", "headId")
+# `task` — задача вольта, под которой сессию записал sess2task (pick_task,
+# то же значение, что в `--state`): менеджер по нему прячет кнопку sess2task
+# на доске. Разбор вольтов — 2 мс на ответ (vault_task_index).
+# Ключа нет, когда значения нет: у почти всех сессий все поля пусты.
+DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task")
 # Строка codex (codex_sessions) несёт ещё `vendor` и компактное `agent`: файлов
 # хуков состояния у codex нет, и менеджеру показать его состояние больше нечем.
 # Только у строк codex — у Claude дамп прежний, байт в байт.
@@ -5532,6 +5535,9 @@ elif mode == "dump":
     windows_path = sys.argv[5] if len(sys.argv) > 5 else ""
     limit = int(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] else DUMP_SESSIONS
     children_dir = sys.argv[8] if len(sys.argv) > 8 else ""
+    # Задачи вольтов — как в `state`: дамп пишут оба режима, и поле, которое
+    # знает один, пропадало бы после другого.
+    vault_tasks = vault_task_index(sys.argv[9] if len(sys.argv) > 9 else "")
     now = time.time()
 
     dirs = scan_dirs()
@@ -5617,6 +5623,7 @@ elif mode == "dump":
                 "projectCwd": owner if owner != cwd else "",
                 "worktree": worktree_field(cwd),
                 "headId": heads.get(sid, {}).get("headId", ""),
+                "task": pick_task(vault_tasks.get(f.get("title") or "")) or "",
             }))
         # Codex-участники шины - после Claude: их строки свои, и строки Claude
         # от них не меняются.
@@ -6092,7 +6099,7 @@ fi
 if ((dump_only)); then
   [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] || exit 0
   py dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR" \
-    "$CHILDREN_DIR"
+    "$CHILDREN_DIR" "$VAULTS_CONFIG"
   exit 0
 fi
 
@@ -6136,7 +6143,7 @@ build_srows() {
 dump_state() {
   [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] || return 0
   py dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR" \
-    "$CHILDREN_DIR" >/dev/null 2>&1 &
+    "$CHILDREN_DIR" "$VAULTS_CONFIG" >/dev/null 2>&1 &
 }
 
 row_index() { awk -F'\t' -v p="$1" '$1 == p { print NR; exit }' <<<"$all_rows"; }

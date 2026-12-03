@@ -11,7 +11,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
-from test_state_mode import A, B, _facts_env, build_home, run_state
+from test_state_mode import A, B, _facts_env, build_home, run_dump, run_state
 
 CC = harness.load()
 
@@ -196,6 +196,26 @@ def test_state_carries_the_task():
                                   "vault": "vault"}, got[A]
         # Имя без задачи — ключа нет вовсе.
         assert "task" not in got[B], got[B]
+
+
+def test_dump_carries_the_task():
+    """Менеджер читает дамп, а не --state: по `task` он прячет кнопку sess2task."""
+    with tempfile.TemporaryDirectory() as tmp:
+        build_home(tmp, [A, B])
+        vault = os.path.join(tmp, "vault")
+        write(os.path.join(vault, "tasks.md"),
+              "- [ ] Открытая задача ➕ 2026-01-01\n\t- Сессия t0\n")
+        write(os.path.join(tmp, ".claude", "vaults-config.md"), config_text(("x", vault)))
+        dump = os.path.join(tmp, "sessions.json")
+        run_dump(tmp, dump)
+        with open(dump, encoding="utf-8") as fh:
+            got = {s["id"]: s for s in json.load(fh)["sessions"]}
+        assert got[A]["task"] == {"text": "Открытая задача", "done": False,
+                                  "vault": "vault"}, got[A]
+        assert "task" not in got[B], got[B]
+        # Тот же ключ, что в --state: дамп пишут оба режима.
+        state = {s["id"]: s for s in run_state(tmp, "")["sessions"]}
+        assert state[A]["task"] == got[A]["task"]
 
 
 def test_a_renamed_session_gets_no_task():

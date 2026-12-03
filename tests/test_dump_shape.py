@@ -57,3 +57,10 @@ def test_dump_record_shouts_when_a_field_is_missing():
     except KeyError:
         return
     raise AssertionError("ожидался KeyError на неполной записи")
+
+
+def test_dump_record_keeps_the_task_only_when_there_is_one():
+    task = {"text": "Задача", "done": False, "vault": "v"}
+    assert CC["dump_record"]({**FULL, "task": task})["task"] == task
+    assert "task" not in CC["dump_record"]({**FULL, "task": None})
+    assert "task" not in CC["dump_record"](FULL)
