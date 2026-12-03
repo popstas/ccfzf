@@ -6,14 +6,16 @@
 // истории пикера); копии промпта и боковые файлы (<sid>.md, .task.md, .mcp.json, .channels, .fork, .model, .effort,
 // .no-advisor, .agent) удаляются.
 // Вывод и коды — как у close.mjs скилла session-close: {ok, sessionId, name, closed, adopted, why}; 0 — закрыт, 1 — нет.
+// Отказ «не запущен» несёт sideRemoved: стёрты ли спутники (у Claude - только старой своей записи, см. dropStaleSide).
 // codex-ребёнок (session spawn --agent codex, в записи agent: codex): Claude Code о нём не знает, процесс - по
 // agentId из записи ребёнка через запись участника шины. Вывод {ok, sessionId, name, agent, agentId, closed, busy:
 // 'unknown', pid, signal, why}: признака «занят» у codex нет, --force ему не нужен.
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
+import { createdAtMs, ISSUED_NAME_TTL_MS } from './session-spawn.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_HEAD = 'session-close только из head-сессии: вызови /head-session';
@@ -51,6 +53,20 @@ async function stop(pid, args) {
   return { closed, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM' };
 }
 const dropSide = (p, sessionId) => { for (const ext of SIDE) rmSync(join(p.promptsDir, `${sessionId}.${ext}`), { force: true }); };
+// Claude-ребёнок не запущен: его нет в claude agents и пока он стартует. claude-wt-new читает <sid>.md и прочие
+// спутники до записи children/<sid>.json, но <sid>.mcp.json claude читает уже после неё. Поэтому стираем, только
+// если запись есть, она этого head (отказ «не запущен» - до проверки «свой ли») и ей больше ISSUED_NAME_TTL_MS:
+// время - createdAt записи, без него - mtime. Иначе ничего не трогаем. true - стёрли.
+function dropStaleSide(p, sessionId, me) {
+  const file = join(p.childrenDir, `${sessionId}.json`);
+  const rec = readJson(file);
+  if (rec?.headId !== me) return false;
+  let at = createdAtMs(rec);
+  if (!at) { try { at = statSync(file).mtimeMs; } catch { return false; } }
+  if (Date.now() - at <= ISSUED_NAME_TTL_MS) return false;
+  dropSide(p, sessionId);
+  return true;
+}
 
 export default async function sessionClose(argv, env) {
   const args = parseLegacyArgs(argv).flags;
@@ -76,7 +92,7 @@ export default async function sessionClose(argv, env) {
   // --- цель: живая, своя, свободная ---
   const live = liveAgents(p, env);
   const target = live.find((s) => s.sessionId === sessionId);
-  if (!target) out(false, { sessionId, closed: false, why: 'session is not running: nothing to close' });
+  if (!target) out(false, { sessionId, closed: false, why: NOT_RUNNING, sideRemoved: dropStaleSide(p, sessionId, me) });
   const name = target.name;
   const child = readJson(join(p.childrenDir, `${sessionId}.json`));
   // adopted: сессию взял head adopt, head её не открывал. Его несут все ответы отсюда;
@@ -149,7 +165,11 @@ async function closeCodex(p, env, args, me, sessionId, record) {
   if (state === 'gone' && member?.tool === 'codex' && member.pid === null && member.movedTo == null) {
     no(`codex member ${member.id} is no longer served by a process: the window may still be open (it resumed another thread) - the user closes it`);
   }
-  if (state === 'gone') no(NOT_RUNNING);
+  // agentId есть - codex вступал в шину, значит, свои спутники уже прочёл: процесса нет - их больше никто не прочтёт.
+  if (state === 'gone') {
+    dropSide(p, sessionId);
+    no(NOT_RUNNING, { sideRemoved: true });
+  }
   if (state !== 'alive') no(`cannot tell whether codex process ${member.pid} is still the same: not signalling`);
   const pid = member.pid;
   const { closed, signal, why } = await stop(pid, args);
