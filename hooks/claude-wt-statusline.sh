@@ -18,17 +18,60 @@
 set -uo pipefail
 
 input="$(cat 2>/dev/null || true)"
-state_dir="$HOME/.claude/claude-wt"
+state_dir="${CLAUDE_WT_STATE_DIR:-$HOME/.claude/claude-wt}"
 
 # Статуслайн вызывается на каждое событие сессии и вдобавок по таймеру
 # refreshInterval — много чаще, чем меняется целый процент или целый доллар.
 MIN_AGE=5
 
+# Токены контекста по транскрипту — для времени, когда статуслайну их не дают.
+# После /compact и --resume Claude Code обнуляет счётчики в context_window до
+# следующего запроса к API, и процент падал в ноль: пикер показывал 0% у сессии,
+# где /context насчитывал 91.8k. В хвосте транскрипта (последний мегабайт) ищется
+# самое позднее из двух:
+#   - ответ основной ветки с usage (возобновлённая сессия) — его счёт и есть
+#     настоящий;
+#   - граница сжатия (compact_boundary) — тогда compactMetadata.postTokens
+#     (сводка и сохранённые сообщения) плюс постоянная часть: системный промпт,
+#     инструменты, память, скиллы. Её в транскрипте нет, но она входит в первый
+#     запрос сессии, а он — в первом мегабайте файла.
+# Это оценка: /context считает сам, и расхождение — несколько процентов (сессия
+# 07b8e0: 95.4k против 91.8k). Та же логика — в claude-statusline-todo
+# (transcriptContextTokens), откуда пришла.
+#
+# $2 = boundary — годится только граница сжатия: на PostCompact последний ответ
+# с usage — ещё досжатый, и вместо оценки уехало бы прежнее число.
+context_estimate() {
+  local tp="$1" need="${2:-}"
+  [ -n "$tp" ] && [ -f "$tp" ] || return 0
+  { head -c 1048576 "$tp"; printf '\n\036\n'; tail -c 1048576 "$tp"; } 2>/dev/null \
+    | jq -Rsr --arg need "$need" '
+      def rows: [split("\n")[] | fromjson? | objects];
+      def reply: .type == "assistant" and (.isSidechain | not)
+                 and (.message.usage | type) == "object";
+      def toks: (.input_tokens // 0) + (.cache_creation_input_tokens // 0)
+                + (.cache_read_input_tokens // 0);
+      split("\n\u001e\n") as [$head, $tail]
+      | last(($tail | rows)[]
+             | select(reply or (.type == "system" and .subtype == "compact_boundary"))) as $x
+      | if $x == null then empty
+        elif $x.type == "assistant" then
+          if $need == "boundary" then empty
+          else $x.message.usage | toks + (.output_tokens // 0) end
+        else ($x.compactMetadata.postTokens | numbers)
+             + (first(($head | rows)[] | select(reply) | .message.usage | toks) // 0)
+        end' 2>/dev/null || true
+}
+
 save_status() {
   command -v jq >/dev/null 2>&1 || return 0
 
-  local id target tmp prev now
-  id="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null || true)"
+  local id target tmp prev now tokens transcript est=""
+  # Разделитель \x1f, а не таб: таб для read — пробельный, и пустое поле
+  # посередине схлопнулось бы, сдвинув транскрипт на место токенов.
+  IFS=$'\x1f' read -r id tokens transcript < <(jq -r '[(.session_id // ""),
+      (.context_window.total_input_tokens // "" | tostring),
+      (.transcript_path // "")] | join("\u001f")' <<<"$input" 2>/dev/null) || true
   [ -n "$id" ] || return 0
 
   mkdir -p "$state_dir" 2>/dev/null || return 0
@@ -44,17 +87,24 @@ save_status() {
   # копейку, заставляло бы панель перерисовывать строку без всякого повода.
   #
   # Знаменатель — context_window_size из того же объекта, а не константа: 200k
-  # и 1M дают на одних и тех же токенах впятеро разный процент.
-  if jq -c --argjson now "$now" '
+  # и 1M дают на одних и тех же токенах впятеро разный процент. И не
+  # used_percentage: тот считается от окна автосжатия (400k у модели на 1M).
+  # Размер кладётся в файл и сам (contextSize): по нему режим --compact считает
+  # процент, когда входа статуслайна под рукой нет.
+  #
+  # Ноль токенов при известном окне — не пустой контекст, а счётчики, которые
+  # Claude Code обнулил до следующего запроса (см. context_estimate).
+  [ "$tokens" = 0 ] && est="$(context_estimate "$transcript")"
+  if jq -c --argjson now "$now" --arg est "$est" '
       (.context_window // {}) as $c
       | (($c.context_window_size // 0)) as $size
+      | (($c.total_input_tokens // 0) + ($c.total_output_tokens // 0)) as $used
+      | (if $used == 0 then ($est | tonumber? // 0) else $used end) as $used
       | {
           sessionId: (.session_id // ""),
           costUsd: (((.cost // {}).total_cost_usd // 0) | round),
-          contextPct: (if $size > 0
-                       then ((($c.total_input_tokens // 0) + ($c.total_output_tokens // 0))
-                             / $size * 100 | round)
-                       else 0 end),
+          contextPct: (if $size > 0 then ($used / $size * 100 | round) else 0 end),
+          contextSize: $size,
           updated: $now
         }' <<<"$input" >"$tmp" 2>/dev/null; then
     # Атомарно, как и всё остальное в этом каталоге: читатель на стороне
@@ -78,6 +128,37 @@ save_status() {
 # который пишется только из `ccstatusline --hook`. Раз hook-команды в
 # settings.json (в том числе с _tag: ccstatusline-managed) указывают сюда, без
 # проброса кэш не пополняется и список скиллов всегда пуст.
+# --compact <id> <транскрипт>: зовёт wt-progress.sh на PostCompact. Тот сразу
+# переносит status.json в state.json, а статуслайн после сжатия ещё не
+# перерисовывался — без пересчёта в state.json (его читают док и Home
+# Assistant через windows11-manager) уезжал процент до сжатия и стоял до
+# следующего события сессии. Окно берётся из contextSize прошлой записи;
+# нет его или нет границы сжатия в хвосте — файл не трогается.
+compact_status() {
+  command -v jq >/dev/null 2>&1 || return 0
+  local id="$1" transcript="$2" target tmp est
+  [ -n "$id" ] || return 0
+  target="$state_dir/$id.status.json"
+  [ -f "$target" ] || return 0
+  est="$(context_estimate "$transcript" boundary)"
+  [ -n "$est" ] || return 0
+  tmp="$target.$$"
+  if jq -c --argjson est "$est" '
+      if (.contextSize | type) == "number" and .contextSize > 0
+      then .contextPct = ($est / .contextSize * 100 | round)
+      else error("no size") end' "$target" >"$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$target" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+  return 0
+}
+
+if [ "${1:-}" = "--compact" ]; then
+  compact_status "${2:-}" "${3:-}" || true
+  exit 0
+fi
+
 if [ "${1:-}" = "--hook" ]; then
   if command -v ccstatusline >/dev/null 2>&1; then
     printf '%s' "$input" | ccstatusline --hook >/dev/null 2>&1 || true
