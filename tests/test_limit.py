@@ -1,5 +1,6 @@
 """Ключ --limit. Запуск: python3 tests/test_limit.py"""
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,8 @@ def test_the_default_is_500_everywhere_it_is_written_down():
     # когда argv его не передаёт). Ничто их не связывает — пришпиливаем оба
     # числом и проверяем, что то же число видит человек в --help.
     assert CC["DUMP_SESSIONS"] == 500, CC["DUMP_SESSIONS"]
+    with open(SRC, encoding="utf-8") as fh:
+        assert re.search(r"^limit=500$", fh.read(), re.M), "limit=500 в разборе argv"
     r = run("--help")
     assert "default 500" in r.stdout, r.stdout
 

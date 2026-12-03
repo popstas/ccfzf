@@ -247,8 +247,10 @@ def test_a_changed_file_recomputes_the_turn():
     def tail_new(path):
         return "T", "D", HUMAN_AT + 500, {}, "cli", NO_STATE
 
+    # Памятка полная (entrypoint и состояние тоже есть): промах только из-за mtime.
     old = {"/d/a.jsonl": {"mtime": 100.0, "title": "T", "doing": "D",
-                          "turnAt": HUMAN_AT, "gist": "G", "gistDone": True}}
+                          "turnAt": HUMAN_AT, "gist": "G", "gistDone": True,
+                          "entrypoint": "cli", "agentState": "", "agentQuestion": ""}}
     got = CC["facts_for"]("/d/a.jsonl", 200.0, old, tail=tail_new,
                           head=lambda p: "G", size_of=lambda p: 10)
     assert got["turnAt"] == HUMAN_AT + 500, got

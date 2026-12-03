@@ -42,11 +42,15 @@ def test_closed_marks_survives_a_missing_directory():
     assert CC["closed_marks"]("/nonexistent-dir-for-tests") == {}
 
 
-def run(table, stamps, closed):
-    """running_sessions() над подставной таблицей процессов, отметками и закрытиями."""
+def run(table, stamps, closed, ids_in=None):
+    """running_sessions() над подставной таблицей процессов, отметками и закрытиями.
+
+    ids_in(cwd) - сессии каталога, кандидаты для процесса без id (reattribute).
+    """
     names = ("all_pids", "proc_args", "parent_pid", "proc_cwd", "proc_tty",
              "proc_tmux", "proc_zellij", "proc_created", "hook_stamps",
-             "closed_marks", "pid_owners", "registry_by_pid", "WINDOWS")
+             "closed_marks", "pid_owners", "registry_by_pid", "WINDOWS",
+             "session_ids_in")
     saved = {n: CC[n] for n in names}
 
     def args(pid):
@@ -68,6 +72,8 @@ def run(table, stamps, closed):
         CC["closed_marks"] = lambda: dict(closed)
         CC["pid_owners"] = lambda: {}
         CC["registry_by_pid"] = lambda path=None: {}
+        if ids_in is not None:
+            CC["session_ids_in"] = ids_in
         live, _, procs, _ = CC["running_sessions"]()
     finally:
         CC.update(saved)
@@ -102,9 +108,12 @@ def test_a_running_process_wins_over_the_close_mark():
 
 
 def test_a_closed_session_is_no_candidate_for_a_new_process_nearby():
-    # Новый claude без аргументов в каталоге закрытой сессии: свежая отметка
-    # закрытой не должна притянуть его к её id (reattribute).
+    # Процесс сессии B в каталоге закрытой сессии A: свежая отметка закрытой
+    # не должна притянуть его к её id (reattribute). Процесс без аргументов
+    # сюда не годится: id ему ищет fresh_ids по файлам, отметки хуков там ни при чём.
     now = time.time()
-    table = {"100": ("10", [CLAUDE])}
-    live, procs = run(table, {A: now - 60}, {A: now - 5})
+    table = {"100": ("10", [CLAUDE, "--resume", B])}
+    live, procs = run(table, {A: now - 60}, {A: now - 5},
+                      ids_in=lambda cwd: [A, B] if cwd == "/p/100" else [])
     assert A not in live, live
+    assert procs[B]["pid"] == 100, procs

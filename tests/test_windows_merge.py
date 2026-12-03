@@ -110,11 +110,12 @@ def test_same_session_in_two_trackers_goes_to_the_fresher_one():
     # Одна сессия, открытая с обеих машин. Спор разрешается свежестью, а не
     # порядком чтения: порядок задан нами и о том, где сессию видели последней,
     # не знает ничего.
+    # Свежая - windows-box: по имени машины (третий ключ) первой была бы mac-host.
     windows, _, _, _, _, _ = _merge(
-        legacy=_file("windows-box", {UUID_A: _win("ccfzf", last_seen=NOW - 90)}),
-        dir_files={"mac-host.json": _file("mac-host", {UUID_A: _win("ccfzf", last_seen=NOW - 2)})},
+        legacy=_file("windows-box", {UUID_A: _win("ccfzf", last_seen=NOW - 2)}),
+        dir_files={"mac-host.json": _file("mac-host", {UUID_A: _win("ccfzf", last_seen=NOW - 90)})},
     )
-    assert windows[UUID_A][0]["host"] == "mac-host", windows[UUID_A]
+    assert windows[UUID_A][0]["host"] == "windows-box", windows[UUID_A]
 
 
 def test_stale_source_drops_whole_and_alone():

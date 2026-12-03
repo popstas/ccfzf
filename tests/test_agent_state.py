@@ -138,6 +138,10 @@ def test_a_new_prompt_closes_an_unanswered_question():
     """
     assert _state([_call("t1", "AskUserQuestion", QUESTION),
                    _human("не надо, сделай иначе")]) == "active"
+    # Слэш-команда реплики `doing` не даёт, и проход идёт дальше реплики: вызов
+    # за ней отсекает уже граница хода.
+    assert _state([_call("t1", "AskUserQuestion", QUESTION),
+                   _human("<command-name>/do</command-name>")]) == "active"
 
 
 def test_a_question_from_a_previous_turn_is_not_the_current_state():
@@ -167,7 +171,8 @@ def test_a_broken_input_costs_the_text_but_not_the_state():
 
 
 def test_the_question_text_is_only_for_a_question():
-    got = _facts([_human(), _call("t1", "Bash")])
+    # Вход того же вида, что у вопроса: текст отсекает состояние, а не форма входа.
+    got = _facts([_human(), _call("t1", "Bash", QUESTION)])
     assert got["question"] == "", got
 
 
@@ -302,8 +307,9 @@ def test_a_note_that_knows_the_state_stays_a_hit():
 
 
 def test_a_changed_file_recomputes_the_state():
+    # Памятка полная (entrypoint тоже есть): промах здесь только из-за mtime.
     got = CC["facts_for"](P, 200.0, {P: {"mtime": 100.0, "agentState": "review",
-                                         "agentQuestion": ""}},
+                                         "agentQuestion": "", "entrypoint": "cli"}},
                           tail=_tail("active"), head=lambda p: "g",
                           size_of=lambda p: 10)
     assert got["agentState"] == "active", got

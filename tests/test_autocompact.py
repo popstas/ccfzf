@@ -193,6 +193,8 @@ def test_toggling_changes_the_fingerprint():
 def test_off_file_disabled_reads_nothing():
     with tempfile.TemporaryDirectory() as tmp:
         build_home(tmp, [SID])
+        # Файл по умолчанию есть и выключает SID: пустая переменная его не читает.
+        CC["set_autocompact"](os.path.join(tmp, ".ccfzf.autocompact.json"), SID, False, 100.0, "nb")
         out = run_state(tmp, "")
         assert "autoCompact" not in out["sessions"][0], out["sessions"][0]
 

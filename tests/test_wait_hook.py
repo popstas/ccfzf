@@ -70,6 +70,9 @@ def test_a_head_message_without_a_children_record_keeps_the_wait():
 
 def test_a_message_from_an_unknown_pid_keeps_the_wait():
     assert run_start(peer(5555)) is True
+    # Без записи о детях head неизвестен: пустой peer не должен совпасть с
+    # пустым head и снять ожидание как сообщение head.
+    assert run_start(peer(5555), children=False) is True
 
 
 def test_a_subagent_report_keeps_the_wait():

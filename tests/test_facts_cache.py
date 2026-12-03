@@ -49,7 +49,9 @@ def test_a_hit_recomputes_nothing():
 
 def test_a_changed_file_recomputes_the_tail():
     calls, tail, head = counting()
+    # Памятка полная (entrypoint и состояние тоже есть): промах только из-за mtime.
     cache = {P: {"mtime": 100.0, "title": "old", "doing": "old",
+                 "entrypoint": "cli", "agentState": "", "agentQuestion": "",
                  "gist": "G", "gistDone": True}}
     got = CC["facts_for"](P, 200.0, cache, tail=tail, head=head)
     assert got["title"] == "T" and got["doing"] == "D", got
