@@ -846,4 +846,7 @@ up, refuses to run from a git worktree). It needs Node 18 or newer and has no
 dependencies. Bus mail also needs `flock` (util-linux) and the bus hooks,
 which the installer only prints: [hooks.md](hooks.md#bus-mail-hooks).
 
-Tests: `node --test tests/cli/*.test.mjs`.
+Tests: `node --test tests/cli/*.test.mjs`. Their temporary directories go to
+`CCFZF_TEST_TMP` when it is set, otherwise to `/dev/shm` when it is writable
+(tmpfs: the bus fsyncs its writes, which is slow on a disk),
+otherwise to the system temp directory.
