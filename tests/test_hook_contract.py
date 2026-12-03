@@ -173,6 +173,27 @@ def test_answer_reaches_choices_like_dollar_paren_jq():
             h.close()
 
 
+def test_choices_limit_is_measured_on_compact_json():
+    """Предел 32768 - на компактной записи jq, а не на выводе choices.py.
+
+    json.dumps экранирует кириллицу как \\uXXXX: вывод в шесть раз длиннее
+    того, что ляжет в state.json. Ответ на 9000 знаков кириллицы проходит.
+    """
+    h = Home()
+    try:
+        transcript(h.transcript, "q", "Ответ агента целиком")
+        fake = h.root / "fake.py"
+        fake.write_text("import json\nprint(json.dumps({'id': 'x', 'pad': 'я' * 9000}))\n",
+                        encoding="utf-8")
+        fire(h, "stop", DONE, env={"CHOICES_PY": str(fake)}, hook_event_name="Stop",
+             last_assistant_message="1. Q?")
+        assert h.state()["choices"] == {"id": "x", "pad": "я" * 9000}
+        fire(h, "tool-start", ACTIVE, hook_event_name="PreToolUse", tool_name="Bash")
+        assert h.state()["choices"] == {"id": "x", "pad": "я" * 9000}, "перенос прежних"
+    finally:
+        h.close()
+
+
 def test_question_of_ask_user_question_survives_odd_tool_input():
     for tool_input, want in [
         ({"questions": [{"question": "Какую?\n\n"}, {"question": "Вторая"}]}, "Какую?"),
