@@ -50,6 +50,9 @@ export function fakeBus({ wake = 'push', dir = tempDir('bus-fake-'), ...override
 
 export const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
+// Окружение шины с коротким сроком withLock: проверки lock timeout не ждут настоящие 10 с.
+export const SHORT_LOCK = { CCFZF_BUS_LOCK_WAIT_MS: '1000' };
+
 // Обещание, которое разрешает сама проверка.
 export function gate() {
   let open;

@@ -23,7 +23,7 @@ import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import { runWaiter } from '../../cli/lib/bus/waiter.mjs';
 import { tempDir } from './bus-guard.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, until, treeOf, lockWaiters, breakFile, RECORD_BREAKS, LIST_BREAKS, afterRead, journalLines,
+  fakeBus, fakeProc, gate, soon, until, treeOf, lockWaiters, breakFile, RECORD_BREAKS, LIST_BREAKS, afterRead, journalLines, SHORT_LOCK,
 } from './bus-fake.mjs';
 
 const T0 = 1_700_000_000_000;
@@ -567,7 +567,7 @@ test('настоящий arrive: resume в невступивший X снима
 });
 
 test('R3: resume не записан (настоящий таймаут members) - команда нового разговора ничего не берёт у прежнего; после повтора работает', async (t) => {
-  const w = await world(t);
+  const w = await world(t, { env: SHORT_LOCK });
   w.session(CL, Y);
   await w.enrol(Y);
   await putLetter(w.bus, letter(mid(2), Y));
@@ -634,7 +634,7 @@ for (const [what, [change, error]] of Object.entries(WAIT_CHANGES)) {
 }
 
 test('read --wait: таймаут members при проверке - код 1, письмо остаётся', async (t) => {
-  const w = await world(t);
+  const w = await world(t, { env: SHORT_LOCK });
   await w.enrol(X);
   let free;
   let r;

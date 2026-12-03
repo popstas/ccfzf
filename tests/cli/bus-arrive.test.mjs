@@ -12,7 +12,7 @@ import { put as putLetter } from '../../cli/lib/bus/mailbox.mjs';
 import { PROC_UNKNOWN } from '../../cli/lib/bus/proc.mjs';
 import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  breakFile, fakeBus, fakeProc, gate, LIST_BREAKS, lockWaiters, onFsync, RECORD_BREAKS, soon, treeOf, until,
+  breakFile, fakeBus, fakeProc, gate, LIST_BREAKS, lockWaiters, onFsync, RECORD_BREAKS, SHORT_LOCK, soon, treeOf, until,
 } from './bus-fake.mjs';
 
 const {
@@ -440,6 +440,7 @@ test('шина стоит перед снятием (запись Y, чужая 
 
 test('members занята: снятие ждёт до lock timeout, на диске ни байта; повтор снимает', async (t) => {
   const w = await world(t);
+  w.bus.env = { ...w.bus.env, ...SHORT_LOCK };
   const { bus } = w;
   const before = snapshot(bus);
   const entered = gate();

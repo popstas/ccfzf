@@ -20,7 +20,7 @@ import {
 } from '../../cli/lib/bus/members.mjs';
 import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  afterRead, breakFile, failRead, fakeBus, fakeProc, gate, isRoot, journalLines, LIST_BREAKS, lockWaiters, onFsync, RECORD_BREAKS, soon,
+  afterRead, breakFile, failRead, fakeBus, fakeProc, gate, isRoot, journalLines, LIST_BREAKS, lockWaiters, onFsync, RECORD_BREAKS, SHORT_LOCK, soon,
   treeOf, until,
 } from './bus-fake.mjs';
 
@@ -1151,6 +1151,7 @@ test('register, процесс не прочитан, и шина стоит: pr
 
 test('register, процесс не прочитан, members занята: отказ сразу, в очередь не встаёт; прочитанный ждёт до lock timeout', async (t) => {
   const w = await regWorld(t);
+  w.bus.env = { ...w.bus.env, ...SHORT_LOCK };
   await joinU(w);
   await w.chores();
   w.tick();
@@ -1166,7 +1167,7 @@ test('register, процесс не прочитан, members занята: от
       });
       assert.equal(lockWaiters(w.bus, 'members'), 0, how);
     }
-    // Настоящее ожидание: прочитанный процесс встаёт в очередь и через 10 с получает lock timeout.
+    // Настоящее ожидание: прочитанный процесс встаёт в очередь и по сроку (здесь 1 с) получает lock timeout.
     const good = w.reg(N, 'clear', { at: AT }).then(() => 'ok', (e) => e.message);
     await until(() => lockWaiters(w.bus, 'members') === 1);
     assert.equal(await soon(good, 20000), 'lock timeout');
