@@ -27,7 +27,7 @@ GRAND = "66666666-2222-4333-8444-555555555555"
 # у потомков, и живой у них — сам тест (os.getpid()).
 HEAD_PID, OTHER_PID, CHILD_PID, GRAND_PID = 4242, 4343, 4444, 4545
 DEAD_PID = 999999999  # больше pid_max: /proc/<pid> нет никогда
-FAST = {"QUIET_RECHECK_MS": "300", "QUIET_POLL_MS": "100"}
+FAST = {"QUIET_RECHECK_MS": "100", "QUIET_POLL_MS": "50"}
 
 
 def peer(pid, body="готово", name="x"):
