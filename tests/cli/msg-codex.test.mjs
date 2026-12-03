@@ -31,7 +31,7 @@ import {
 } from './bus-guard.mjs';
 import { CLI } from './helpers.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, until, treeOf, journalLines, breakFile,
+  fakeBus, fakeProc, gate, soon, until, treeOf, journalLines, breakFile, lockWaiters,
 } from './bus-fake.mjs';
 
 const T0 = 1_700_000_000_000;
@@ -1259,6 +1259,40 @@ test('spawn link: регистрация дописывает agentId в зап�
   const again = readFileSync(s.file, 'utf8');
   await done(w.hook(startEv(X, 'compact'), { env: s.env }));
   assert.equal(readFileSync(s.file, 'utf8'), again);
+});
+
+test('spawn link: чтение и запись записи ребёнка под блокировкой children - запись, сделанная под ней, не теряется', async (t) => {
+  const w = await world(t);
+  const s = spawnWorld(t);
+  const taken = gate();
+  const release = gate();
+  const held = withLock(w.bus, 'children', async () => { taken.open(); await release.opened; });
+  await soon(taken.opened);
+  const running = w.hook(startEv(X, 'startup'), { env: s.env });
+  try {
+    await until(() => lockWaiters(w.bus, 'children') === 1, 3000);
+    // Под блокировкой другой процесс (второй хук того же spawn-id) уже связал запись.
+    writeFileSync(s.file, `${JSON.stringify({ ...s.read(), agentId: Y })}\n`);
+  } finally { release.open(); await held; }
+  assert.deepEqual(await done(running), { code: 0, text: '' });
+  assert.equal(s.read().agentId, Y);
+  assert.deepEqual(ev(w.bus, 'spawn-link-skipped'), [{ ev: 'spawn-link-skipped', id: X, spawnId: SPAWN, agentId: Y }]);
+});
+
+test('spawn link: блокировку children не взять - строка журнала spawn-link-failed, регистрация успешна, запись не тронута', async (t) => {
+  const w = await world(t);
+  const s = spawnWorld(t);
+  const before = readFileSync(s.file, 'utf8');
+  const taken = gate();
+  const release = gate();
+  const held = withLock(w.bus, 'children', async () => { taken.open(); await release.opened; });
+  await soon(taken.opened);
+  let r;
+  try { r = await done(w.hook(startEv(X, 'startup'), { env: s.env })); } finally { release.open(); await held; }
+  assert.deepEqual(r, { code: 0, text: '' });
+  assert.equal(getMember(w.bus, X).pid, CX);
+  assert.equal(readFileSync(s.file, 'utf8'), before);
+  assert.deepEqual(ev(w.bus, 'spawn-link-failed').map((e) => [e.id, e.spawnId]), [[X, SPAWN]]);
 });
 
 test('spawn link: записи нет, agent не codex, чужой sessionId, битый spawn-id - ничего не пишет, регистрация успешна', async (t) => {

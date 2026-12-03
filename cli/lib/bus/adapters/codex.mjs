@@ -7,7 +7,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkId, journal, writeJson } from '../store.mjs';
+import {
+  checkId, journal, withLock, writeJson,
+} from '../store.mjs';
 import { FLAGS_ENV, parseFlags, recordCodexSession } from './codex-sessions.mjs';
 import { currentMember, listMembers, register } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
@@ -140,24 +142,27 @@ const childrenDir = (env) => text(env?.CCFZF_CHILDREN_DIR) ?? join(text(env?.HOM
 
 // Запись ребёнка spawnId (claude-wt-new, agent: codex) получает agentId: id этого разговора codex. Записи нет,
 // она не codex или не того spawn-id - ничего. Уже записан другой id (переменная протекла в другой разговор, или
-// окно сделало clear: session close пройдёт цепочку movedTo от первого id) - не переписывается. Запись -
-// атомарно, как у claude-wt-new. Сбой - строка журнала, регистрация от него не срывается.
-function linkSpawn(bus, spawnId, id) {
+// окно сделало clear: session close пройдёт цепочку movedTo от первого id) - не переписывается. Чтение, проверка и
+// запись - под блокировкой шины children (два хука одного spawn-id не перепишут друг друга), запись - атомарно,
+// как у claude-wt-new. Сбой (и блокировку не взять) - строка журнала, регистрация от него не срывается.
+async function linkSpawn(bus, spawnId, id, opts = {}) {
   if (spawnId === null || !UUID.test(spawnId)) return;
   try {
     const file = join(childrenDir(bus.env), `${spawnId.toLowerCase()}.json`);
-    let rec;
-    try { rec = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
-    if (rec === null || typeof rec !== 'object' || Array.isArray(rec)) return;
-    if (String(rec.sessionId).toLowerCase() !== spawnId.toLowerCase() || rec.agent !== TOOL) return;
-    if (rec.agentId === id) return;
-    if (rec.agentId !== undefined) {
-      journal(bus, {
-        ev: 'spawn-link-skipped', id, spawnId, agentId: rec.agentId,
-      });
-      return;
-    }
-    writeJson(file, { ...rec, agentId: id });
+    await withLock(bus, 'children', () => {
+      let rec;
+      try { rec = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
+      if (rec === null || typeof rec !== 'object' || Array.isArray(rec)) return;
+      if (String(rec.sessionId).toLowerCase() !== spawnId.toLowerCase() || rec.agent !== TOOL) return;
+      if (rec.agentId === id) return;
+      if (rec.agentId !== undefined) {
+        journal(bus, {
+          ev: 'spawn-link-skipped', id, spawnId, agentId: rec.agentId,
+        });
+        return;
+      }
+      writeJson(file, { ...rec, agentId: id });
+    }, { waitMs: opts.waitMs });
   } catch (e) {
     journal(bus, {
       ev: 'spawn-link-failed', id, spawnId, error: errorCode(e),
@@ -215,7 +220,7 @@ async function recordSession(bus, member, flags, spawnId, opts) {
 // отправителя с push (приёмник waiter возьмёт предупреждение сам).
 async function afterRegister(bus, r, reason, opts, spawnId = null, flags = null) {
   if (r.ignored) return;
-  linkSpawn(bus, spawnId, r.member.id);
+  await linkSpawn(bus, spawnId, r.member.id, opts);
   await recordSession(bus, r.member, flags, spawnId, opts);
   const env = cleanEnv(bus.env);
   const ids = new Set([r.member.id]);
