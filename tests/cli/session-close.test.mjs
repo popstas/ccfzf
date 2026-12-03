@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { put } from '../../cli/lib/bus/mailbox.mjs';
 import { expectReply } from '../../cli/lib/bus/expect.mjs';
 import { writeJson } from '../../cli/lib/bus/store.mjs';
@@ -444,4 +445,42 @@ test('close codex: участник agentId больше не обслужива
   assert.match(r.json.why, /no longer served by a process/);
   assert.match(r.json.why, /window may still be open/);
   assert.ok(isAlive(proc.pid));
+});
+
+// --- ESRCH: процесс вышел между проверкой pid и сигналом (preload подменяет process.kill) ---
+
+const ESRCH_PRELOAD = fileURLToPath(new URL('./fixtures/kill-esrch.mjs', import.meta.url));
+const esrchEnv = (signal) => ({ ...e.env, KILL_ESRCH_SIGNAL: signal, NODE_OPTIONS: `--import=${ESRCH_PRELOAD}` });
+
+test('ESRCH на SIGTERM (Claude): уже вышел - закрыт, спутники удалены, отметка закрытия есть', async () => {
+  const sid = liveChild();
+  e.write(`.ccfzf/prompts/${sid}.md`, 'x');
+  const r = await runAsync(CLOSE, ['--session-id', sid, '--wait', '5'], esrchEnv('SIGTERM'));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.closed, true);
+  assert.equal(r.json.signal, 'SIGTERM');
+  assert.match(r.json.why, /already exited/);
+  assert.equal(existsSync(join(e.home, `.ccfzf/prompts/${sid}.md`)), false);
+  assert.ok(existsSync(join(e.home, `.claude/claude-wt/${sid}.closed.json`)));
+});
+
+test('ESRCH на SIGTERM (codex): уже вышел - закрыт, спутники удалены, участник ушёл из шины', async () => {
+  const c = codexChild();
+  e.write(`.ccfzf/prompts/${c.sid}.agent`, 'codex\n');
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '5'], esrchEnv('SIGTERM'));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.closed, true);
+  assert.match(r.json.why, /already exited/);
+  assert.equal(existsSync(join(e.home, `.ccfzf/prompts/${c.sid}.agent`)), false);
+  assert.equal(existsSync(join(c.dir, 'members', `${c.agentId}.json`)), false);
+});
+
+test('ESRCH на SIGKILL (codex, --kill): вышел после SIGTERM - закрыт, без SIGKILL в ответе', async () => {
+  const c = codexChild({}, {}, { ignoreTerm: true });
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1', '--kill'], esrchEnv('SIGKILL'));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.closed, true);
+  assert.equal(r.json.signal, 'SIGTERM');
+  assert.equal(r.json.why, 'exited on SIGTERM');
+  assert.equal(isAlive(proc.pid), false);
 });

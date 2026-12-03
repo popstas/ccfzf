@@ -28,17 +28,27 @@ async function waitExit(pid, ms) {
   while (Date.now() < end) { if (!alive(pid)) return true; await sleep(300); }
   return !alive(pid);
 }
-// SIGTERM, ждать --wait; SIGKILL только по --kill. {closed, signal}.
+// SIGTERM, ждать --wait; SIGKILL только по --kill. {closed, signal, why}.
+// ESRCH - процесс вышел между проверкой pid и сигналом: это закрытие, а не сбой (без try/catch ошибка
+// пробрасывалась мимо ответа). Прочие ошибки сигнала - как раньше.
+const exited = (e) => { if (e?.code !== 'ESRCH') throw e; };
 async function stop(pid, args) {
-  process.kill(pid, 'SIGTERM');
+  try { process.kill(pid, 'SIGTERM'); } catch (e) {
+    exited(e);
+    return { closed: true, signal: 'SIGTERM', why: 'already exited: no process to signal' };
+  }
   let closed = await waitExit(pid, Number(args.wait ?? 15) * 1000);
   let signal = 'SIGTERM';
   if (!closed && args.kill) {
-    process.kill(pid, 'SIGKILL'); // окно остаётся открытым с кодом 137
+    try { process.kill(pid, 'SIGKILL'); } catch (e) {
+      exited(e); // вышел сам после SIGTERM, до SIGKILL
+      return { closed: true, signal, why: 'exited on SIGTERM' };
+    }
+    // окно остаётся открытым с кодом 137
     signal = 'SIGKILL';
     closed = await waitExit(pid, 5000);
   }
-  return { closed, signal };
+  return { closed, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM' };
 }
 const dropSide = (p, sessionId) => { for (const ext of SIDE) rmSync(join(p.promptsDir, `${sessionId}.${ext}`), { force: true }); };
 
@@ -91,7 +101,7 @@ export default async function sessionClose(argv, env) {
     outC(false, { sessionId, name, closed: false, why: `pid ${pid} does not match the session registry: not signalling` });
   }
 
-  const { closed, signal } = await stop(pid, args);
+  const { closed, signal, why } = await stop(pid, args);
   if (!closed) {
     outC(false, { sessionId, name, pid, closed: false, why: `did not exit after ${signal}; SIGKILL only on an explicit request of the user (--kill)` });
   }
@@ -107,7 +117,7 @@ export default async function sessionClose(argv, env) {
       `${JSON.stringify({ sessionId, closedAt: Math.floor(Date.now() / 1000), by: me })}\n`);
   } catch {}
   await leaveBus(env, sessionId);
-  outC(true, { sessionId, name, pid, closed: true, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM' });
+  outC(true, { sessionId, name, pid, closed: true, signal, why });
 }
 
 // codex-ребёнок: своя запись (headId) - до всего остального; затем участник шины по agentId (конец цепочки movedTo:
@@ -142,12 +152,12 @@ async function closeCodex(p, env, args, me, sessionId, record) {
   if (state === 'gone') no(NOT_RUNNING);
   if (state !== 'alive') no(`cannot tell whether codex process ${member.pid} is still the same: not signalling`);
   const pid = member.pid;
-  const { closed, signal } = await stop(pid, args);
+  const { closed, signal, why } = await stop(pid, args);
   if (!closed) no(`did not exit after ${signal}; SIGKILL only on an explicit request of the user (--kill)`, { pid });
   dropSide(p, sessionId);
   await leaveBus(env, member.id);
   out(true, {
-    ...base, closed: true, busy: 'unknown', pid, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM',
+    ...base, closed: true, busy: 'unknown', pid, signal, why,
   });
 }
 
