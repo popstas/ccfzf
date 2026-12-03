@@ -274,7 +274,7 @@ python3 -m venv .venv && .venv/bin/pip install pytest pytest-xdist
 
 A single file is the same command with its path: `.venv/bin/python -m pytest tests/test_hooks.py`.
 
-`--dist loadfile` keeps the tests of one file in one worker, which is the fastest split here. Some session tests start real stub processes, and `ccfzf` finds them by walking the live `/proc`, where tests on other workers and parallel pytest runs on the same machine see them too. So every live stub gets its own session id: a new test with a live stub must not reuse an id.
+`--dist loadfile` keeps the tests of one file in one worker. Some session tests start real stub processes, and `ccfzf` finds them by walking the live `/proc`, where tests on other workers and parallel pytest runs on the same machine see them too. So every live stub gets its own session id: a new test with a live stub must not reuse an id.
 
 The CLI tests use `node --test 'tests/cli/**/*.test.mjs'`, see [docs/claude-wt.md](docs/claude-wt.md).
 
