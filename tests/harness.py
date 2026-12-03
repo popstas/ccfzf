@@ -9,6 +9,7 @@
 отдельно: в скрипте она записана как `read -r -d '' PY <<'PYEOF' || true`, и
 поиск по `"<<'PYEOF'\n"` не находит ничего.
 """
+import functools
 import pathlib
 import sys
 
@@ -31,17 +32,24 @@ def block():
     return rest.split("\n", 1)[1].split(END, 1)[0]
 
 
+@functools.lru_cache(maxsize=None)
+def code():
+    """Скомпилированный блок, один на процесс.
+
+    Его грузят 50 с лишним тестовых модулей, а под pytest-xdist каждый воркер
+    собирает их все; компиляция 6 тыс. строк — около 30 мс. Объект кода не
+    меняется при исполнении: `load()` и `run()` исполняют его каждый в своём
+    пространстве имён, как раньше.
+    """
+    return compile(block(), str(SRC), "exec")
+
+
 def load():
-    text = SRC.read_text(encoding="utf-8")
-    head, marker, rest = text.partition(BEGIN)
-    if not marker or END not in rest:
-        raise AssertionError("python block markers not found in %s" % SRC)
-    body = rest.split("\n", 1)[1].split(END, 1)[0]
     ns = {"__name__": "ccfzf_py"}
     saved = sys.argv
     sys.argv = ["ccfzf"]
     try:
-        exec(compile(body, str(SRC), "exec"), ns)
+        exec(code(), ns)
     finally:
         sys.argv = saved
     return ns
@@ -58,18 +66,13 @@ def run(argv):
     import contextlib
     import io
 
-    text = SRC.read_text(encoding="utf-8")
-    head, marker, rest = text.partition(BEGIN)
-    if not marker or END not in rest:
-        raise AssertionError("python block markers not found in %s" % SRC)
-    body = rest.split("\n", 1)[1].split(END, 1)[0]
     ns = {"__name__": "ccfzf_py"}
     out, err = io.StringIO(), io.StringIO()
     saved = sys.argv
     sys.argv = ["ccfzf"] + list(argv)
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            exec(compile(body, str(SRC), "exec"), ns)
+            exec(code(), ns)
     finally:
         sys.argv = saved
     return out.getvalue(), err.getvalue()

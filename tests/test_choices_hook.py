@@ -5,7 +5,8 @@
 неотвеченными на экране. Теперь ход извне держит прежние `choices` (тот же
 `id`, менеджер продолжает серию с того же шага), пока ответ не принесёт новые
 вопросы. Человек и свой head сами отвечают на вопросы — после их хода старые
-не держим. Запуск: python3 tests/test_choices_hook.py
+не держим. Ход извне по каждому происхождению — в test_choices_hook_external.py.
+Запуск: python3 tests/test_choices_hook.py
 """
 import os
 import sys
@@ -48,23 +49,6 @@ def asked(w):
     choices = stop(w, ASK)["choices"]
     assert choices and choices["questions"] == [{"n": 1, "options": ["a", "b"]}], choices
     return choices
-
-
-def test_external_turn_keeps_choices():
-    """Длина ответа не важна: важно, кто начал ход."""
-    for origin, (prompt, extra) in EXTERNAL.items():
-        for answer in ("Жду ответ на два вопроса выше.", "Отчёт соседа учёл. " * 100):
-            w = World()
-            try:
-                want = asked(w)
-                st = w.start(prompt, **extra)
-                assert st["turnFrom"] == origin and st["choices"] == want, (origin, st)
-                st = stop(w, answer)
-                assert st["choices"] == want, (origin, answer[:20], st)
-                st = w.hook("attention", hook_event_name="Notification", message=IDLE)
-                assert st["state"] == "idle" and st["choices"] == want, (origin, st)
-            finally:
-                w.close()
 
 
 def test_several_external_turns_in_a_row_keep_choices():

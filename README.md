@@ -262,6 +262,21 @@ For `--state` a session also names one owning project, `projectCwd` (sent only w
 - [docs/agent-review.md](docs/agent-review.md) — a code review between agents over the bus, and repairing an unreadable member record
 - [CHANGELOG.md](CHANGELOG.md) — what changed between versions
 
+## Tests
+
+Python tests run under pytest. pytest-xdist is an optional dev dependency, installed into the same virtualenv:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install pytest pytest-xdist
+.venv/bin/python -m pytest -n auto --dist loadfile tests   # parallel, one file per worker
+.venv/bin/python -m pytest tests                           # sequential, works without xdist
+python3 tests/test_hooks.py                                # any single file, without pytest
+```
+
+Keep `--dist loadfile`: the session tests start real stub processes with a fixed session id, and `ccfzf` finds them by walking the live `/proc`. Tests of one file run in one worker one after another, so they never see each other's stubs. Different files must not use the same id for a live stub.
+
+The CLI tests use `node --test tests/cli/*.test.mjs`, see [docs/claude-wt.md](docs/claude-wt.md).
+
 ## Related
 
 - [ccfzf-picker](https://github.com/popstas/ccfzf-picker) — the desktop interface built on `--state`.
