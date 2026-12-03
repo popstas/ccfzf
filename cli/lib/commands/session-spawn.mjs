@@ -48,6 +48,8 @@ import { parseLegacyArgs } from '../args.mjs';
 import { ancestors, sessionCwd } from '../lineage.mjs';
 import { managerFor } from '../manager.mjs';
 import { exit, legacyPaths, LegacyExit } from '../legacy.mjs';
+import { openBus } from '../bus/adapters/index.mjs';
+import { withLock } from '../bus/store.mjs';
 
 const ROUTE = '/claude-wt/session-new';
 // Столько после записи ребёнка он может ещё стартовать: имя занято, хотя в claude agents его нет. session close по
@@ -421,6 +423,24 @@ function writeTrust(t) {
   appendAtomic(t, `\n[projects."${t.path}"]\ntrust_level = "trusted"\n`, 'to mark the folder trusted');
 }
 
+// Доверие и правило codex: прочитать, проверить и дописать заново под одной блокировкой шины codex-config, иначе
+// два spawn одновременно прочтут один config.toml (или default.rules), и rename второго сотрёт блок первого.
+// Отказ проверки (fail) - внутри, блокировка снимается. Блокировку не взять - отказ до спутников и запроса.
+async function writeCodexConfig(cwd, env, home) {
+  try {
+    return await withLock(openBus(env), 'codex-config', () => {
+      const trust = codexTrust(cwd, env, home);
+      if (!trust.trustedAlready) writeTrust(trust);
+      const busRule = codexBusRule(env, home);
+      if (!busRule.present) appendAtomic(busRule, `${BUS_RULE}\n`, 'to let codex answer by bus mail');
+      return { trust, busRule };
+    });
+  } catch (e) {
+    if (e instanceof LegacyExit) throw e;
+    return fail(`--agent codex: cannot lock the codex config to mark the folder trusted: ${e.message}`);
+  }
+}
+
 // --- правило exec-policy для ответа по шине (решение Стаса 02.12) ---
 // В песочнице codex (bwrap) свой pid namespace: msg send изнутри не находит окно codex и не знает, кто пишет.
 // Простая команда под prefix_rule(..., decision="allow") выполняется вне песочницы, составные (; && | heredoc
@@ -569,7 +589,8 @@ async function spawnChild(argv, env) {
   }
   if (body.name.startsWith('-') || body.head.startsWith('-')) fail('name and head must not start with a dash');
 
-  // Доверие - после всех проверок флагов, head и адреса, до спутников и запроса.
+  // Доверие - после всех проверок флагов, head и адреса, до спутников и запроса. Здесь - ранние отказы и dry-run;
+  // запись - writeCodexConfig, которая проверяет всё заново под блокировкой.
   const trust = side.agent ? codexTrust(cwd, env, p.home) : undefined;
   const busRule = side.agent ? codexBusRule(env, p.home) : undefined;
   if (args['dry-run']) {
@@ -581,11 +602,10 @@ async function spawnChild(argv, env) {
     return { code: 0, out: { dryRun: true, url, urlSource: target.source, nameRequested: base, sessionId, ...sideOut, ...trustOut, body, intro: introText, ...task } };
   }
 
-  if (trust && !trust.trustedAlready) writeTrust(trust);
-  if (busRule && !busRule.present) appendAtomic(busRule, `${BUS_RULE}\n`, 'to let codex answer by bus mail');
-  const trustOut = trust && {
-    ...(trust.trustedAlready ? { trustedAlready: true } : { trusted: trust.path }),
-    busRule: busRule.present ? 'present' : 'added',
+  const written = side.agent ? await writeCodexConfig(cwd, env, p.home) : undefined;
+  const trustOut = written && {
+    ...(written.trust.trustedAlready ? { trustedAlready: true } : { trusted: written.trust.path }),
+    busRule: written.busRule.present ? 'present' : 'added',
   };
   mkdirSync(p.promptsDir, { recursive: true, mode: 0o700 });
   chmodSync(p.promptsDir, 0o700);
