@@ -6,14 +6,16 @@
 // истории пикера); копии промпта и боковые файлы (<sid>.md, .task.md, .mcp.json, .channels, .fork, .model, .effort,
 // .no-advisor, .agent) удаляются.
 // Вывод и коды — как у close.mjs скилла session-close: {ok, sessionId, name, closed, adopted, why}; 0 — закрыт, 1 — нет.
+// Отказ «не запущен» несёт sideRemoved: стёрты ли спутники (у Claude - только старой своей записи, см. dropStaleSide).
 // codex-ребёнок (session spawn --agent codex, в записи agent: codex): Claude Code о нём не знает, процесс - по
 // agentId из записи ребёнка через запись участника шины. Вывод {ok, sessionId, name, agent, agentId, closed, busy:
 // 'unknown', pid, signal, why}: признака «занят» у codex нет, --force ему не нужен.
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
+import { createdAtMs, ISSUED_NAME_TTL_MS } from './session-spawn.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_HEAD = 'session-close только из head-сессии: вызови /head-session';
@@ -28,19 +30,43 @@ async function waitExit(pid, ms) {
   while (Date.now() < end) { if (!alive(pid)) return true; await sleep(300); }
   return !alive(pid);
 }
-// SIGTERM, ждать --wait; SIGKILL только по --kill. {closed, signal}.
+// SIGTERM, ждать --wait; SIGKILL только по --kill. {closed, signal, why}.
+// ESRCH - процесс вышел между проверкой pid и сигналом: это закрытие, а не сбой (без try/catch ошибка
+// пробрасывалась мимо ответа). Прочие ошибки сигнала - как раньше.
+const exited = (e) => { if (e?.code !== 'ESRCH') throw e; };
 async function stop(pid, args) {
-  process.kill(pid, 'SIGTERM');
+  try { process.kill(pid, 'SIGTERM'); } catch (e) {
+    exited(e);
+    return { closed: true, signal: 'SIGTERM', why: 'already exited: no process to signal' };
+  }
   let closed = await waitExit(pid, Number(args.wait ?? 15) * 1000);
   let signal = 'SIGTERM';
   if (!closed && args.kill) {
-    process.kill(pid, 'SIGKILL'); // окно остаётся открытым с кодом 137
+    try { process.kill(pid, 'SIGKILL'); } catch (e) {
+      exited(e); // вышел сам после SIGTERM, до SIGKILL
+      return { closed: true, signal, why: 'exited on SIGTERM' };
+    }
+    // окно остаётся открытым с кодом 137
     signal = 'SIGKILL';
     closed = await waitExit(pid, 5000);
   }
-  return { closed, signal };
+  return { closed, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM' };
 }
 const dropSide = (p, sessionId) => { for (const ext of SIDE) rmSync(join(p.promptsDir, `${sessionId}.${ext}`), { force: true }); };
+// Claude-ребёнок не запущен: его нет в claude agents и пока он стартует. claude-wt-new читает <sid>.md и прочие
+// спутники до записи children/<sid>.json, но <sid>.mcp.json claude читает уже после неё. Поэтому стираем, только
+// если запись есть, она этого head (отказ «не запущен» - до проверки «свой ли») и ей больше ISSUED_NAME_TTL_MS:
+// время - createdAt записи, без него - mtime. Иначе ничего не трогаем. true - стёрли.
+function dropStaleSide(p, sessionId, me) {
+  const file = join(p.childrenDir, `${sessionId}.json`);
+  const rec = readJson(file);
+  if (rec?.headId !== me) return false;
+  let at = createdAtMs(rec);
+  if (!at) { try { at = statSync(file).mtimeMs; } catch { return false; } }
+  if (Date.now() - at <= ISSUED_NAME_TTL_MS) return false;
+  dropSide(p, sessionId);
+  return true;
+}
 
 export default async function sessionClose(argv, env) {
   const args = parseLegacyArgs(argv).flags;
@@ -66,7 +92,7 @@ export default async function sessionClose(argv, env) {
   // --- цель: живая, своя, свободная ---
   const live = liveAgents(p, env);
   const target = live.find((s) => s.sessionId === sessionId);
-  if (!target) out(false, { sessionId, closed: false, why: 'session is not running: nothing to close' });
+  if (!target) out(false, { sessionId, closed: false, why: NOT_RUNNING, sideRemoved: dropStaleSide(p, sessionId, me) });
   const name = target.name;
   const child = readJson(join(p.childrenDir, `${sessionId}.json`));
   // adopted: сессию взял head adopt, head её не открывал. Его несут все ответы отсюда;
@@ -91,7 +117,7 @@ export default async function sessionClose(argv, env) {
     outC(false, { sessionId, name, closed: false, why: `pid ${pid} does not match the session registry: not signalling` });
   }
 
-  const { closed, signal } = await stop(pid, args);
+  const { closed, signal, why } = await stop(pid, args);
   if (!closed) {
     outC(false, { sessionId, name, pid, closed: false, why: `did not exit after ${signal}; SIGKILL only on an explicit request of the user (--kill)` });
   }
@@ -107,7 +133,7 @@ export default async function sessionClose(argv, env) {
       `${JSON.stringify({ sessionId, closedAt: Math.floor(Date.now() / 1000), by: me })}\n`);
   } catch {}
   await leaveBus(env, sessionId);
-  outC(true, { sessionId, name, pid, closed: true, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM' });
+  outC(true, { sessionId, name, pid, closed: true, signal, why });
 }
 
 // codex-ребёнок: своя запись (headId) - до всего остального; затем участник шины по agentId (конец цепочки movedTo:
@@ -139,15 +165,19 @@ async function closeCodex(p, env, args, me, sessionId, record) {
   if (state === 'gone' && member?.tool === 'codex' && member.pid === null && member.movedTo == null) {
     no(`codex member ${member.id} is no longer served by a process: the window may still be open (it resumed another thread) - the user closes it`);
   }
-  if (state === 'gone') no(NOT_RUNNING);
+  // agentId есть - codex вступал в шину, значит, свои спутники уже прочёл: процесса нет - их больше никто не прочтёт.
+  if (state === 'gone') {
+    dropSide(p, sessionId);
+    no(NOT_RUNNING, { sideRemoved: true });
+  }
   if (state !== 'alive') no(`cannot tell whether codex process ${member.pid} is still the same: not signalling`);
   const pid = member.pid;
-  const { closed, signal } = await stop(pid, args);
+  const { closed, signal, why } = await stop(pid, args);
   if (!closed) no(`did not exit after ${signal}; SIGKILL only on an explicit request of the user (--kill)`, { pid });
   dropSide(p, sessionId);
   await leaveBus(env, member.id);
   out(true, {
-    ...base, closed: true, busy: 'unknown', pid, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM',
+    ...base, closed: true, busy: 'unknown', pid, signal, why,
   });
 }
 

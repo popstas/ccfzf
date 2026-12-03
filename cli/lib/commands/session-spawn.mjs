@@ -50,7 +50,9 @@ import { managerFor } from '../manager.mjs';
 import { exit, legacyPaths, LegacyExit } from '../legacy.mjs';
 
 const ROUTE = '/claude-wt/session-new';
-const ISSUED_NAME_TTL_MS = 10 * 60 * 1000;
+// Столько после записи ребёнка он может ещё стартовать: имя занято, хотя в claude agents его нет. session close по
+// тому же сроку решает, можно ли стереть спутники незапущенного ребёнка.
+export const ISSUED_NAME_TTL_MS = 10 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // То же правило, что у claude-wt-new: строку, которую он не примет, он остановит (код 2).
 const CHANNEL = /^server:[a-z0-9][a-z0-9-]{0,40}$/;
@@ -121,6 +123,12 @@ function permissionMode(p, headId) {
   return undefined;
 }
 
+// createdAt записи ребёнка в мс: claude-wt-new пишет unix-секунды, бывают и мс или ISO. Нет или не разобрать - 0.
+export function createdAtMs(c) {
+  const n = Number(c?.createdAt);
+  return Number.isFinite(n) ? (n < 1e12 ? n * 1000 : n) : Date.parse(c?.createdAt ?? '') || 0;
+}
+
 // --- уникальное имя: живые сессии + недавно выданные, но, может, ещё не записанные ---
 function takenNames(p, env) {
   const taken = new Set();
@@ -130,10 +138,7 @@ function takenNames(p, env) {
   try { files = readdirSync(p.childrenDir); } catch {}
   for (const f of files) {
     const c = readJson(join(p.childrenDir, f));
-    // claude-wt-new пишет unix-секунды
-    const n = Number(c?.createdAt);
-    const at = Number.isFinite(n) ? (n < 1e12 ? n * 1000 : n) : Date.parse(c?.createdAt ?? '') || 0;
-    if (c?.name && Date.now() - at < ISSUED_NAME_TTL_MS) taken.add(c.name);
+    if (c?.name && Date.now() - createdAtMs(c) < ISSUED_NAME_TTL_MS) taken.add(c.name);
   }
   return taken;
 }
@@ -325,7 +330,7 @@ function requireNoAdvisorSupport(env) {
 // ждёт скилл head-session: по ней он говорит пользователю запустить codex самому.
 function requireAgentSupport(env) {
   const w = wrapperText(env, '--agent');
-  if (w.missing) fail('--agent: claude-wt-new is not in PATH, cannot check that it starts codex');
+  if (w.missing) fail('--agent: claude-wt-new is not in PATH, cannot check that it starts codex: считаем, что он не умеет `--agent`');
   if (!w.text.includes('$sid.agent')) {
     fail('--agent: этот claude-wt-new не умеет `--agent`, ребёнок стартовал бы обычным Claude', {
       why: `${w.path} does not read <sid>.agent: update claude-wt-new from popstas/ccfzf`,
@@ -635,15 +640,20 @@ async function spawnChild(argv, env) {
   try { data = JSON.parse(raw); } catch {}
   if (res.status === 200 && data.ok) {
     const opened = data.name ?? name;
-    // codex не пишет «готов»: он вступает в шину SessionStart-хуком после первого хода.
+    const sid = data.sessionId ?? sessionId;
+    // codex не пишет «готов»: он вступает в шину SessionStart-хуком после первого хода, и хук пишет id участника
+    // в запись ребёнка (agentId). Имя в шине может стать другим (freeName: -2, -3), поэтому ждём и пишем по id.
+    const childRecordFile = side.agent ? join(p.childrenDir, `${sid}.json`) : undefined;
     const next = side.agent
-      ? `claude-wt msg members --json: wait for ${opened} with tool codex, state alive; then claude-wt msg send --to ${opened} `
+      ? `wait until ${childRecordFile} has agentId (codex writes it when it joins the bus); the bus name is not guaranteed to be ${opened}. `
+        + 'Then claude-wt msg members --json: wait for the member with that id, tool codex, state alive; then claude-wt msg send --to <agentId> '
         + (taskFile ? `--file ${taskFile}` : '--stdin (or --file <path>) with the task')
       : 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true';
     return {
       code: 0,
       out: {
-        ok: true, sessionId: data.sessionId ?? sessionId, name: opened, head: me.name, headId: me.headId, url, promptFile, ...(taskFile && { taskFile }), ...sideOut, ...trustOut,
+        ok: true, sessionId: sid, name: opened, head: me.name, headId: me.headId, url, promptFile, ...(taskFile && { taskFile }), ...sideOut, ...trustOut,
+        ...(childRecordFile && { childRecordFile }),
         next,
       },
     };

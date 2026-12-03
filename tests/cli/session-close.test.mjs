@@ -2,8 +2,9 @@ import './bus-guard.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { put } from '../../cli/lib/bus/mailbox.mjs';
 import { expectReply } from '../../cli/lib/bus/expect.mjs';
 import { writeJson } from '../../cli/lib/bus/store.mjs';
@@ -444,4 +445,117 @@ test('close codex: участник agentId больше не обслужива
   assert.match(r.json.why, /no longer served by a process/);
   assert.match(r.json.why, /window may still be open/);
   assert.ok(isAlive(proc.pid));
+});
+
+// --- ESRCH: процесс вышел между проверкой pid и сигналом (preload подменяет process.kill) ---
+
+const ESRCH_PRELOAD = fileURLToPath(new URL('./fixtures/kill-esrch.mjs', import.meta.url));
+const esrchEnv = (signal) => ({ ...e.env, KILL_ESRCH_SIGNAL: signal, NODE_OPTIONS: `--import=${ESRCH_PRELOAD}` });
+
+test('ESRCH на SIGTERM (Claude): уже вышел - закрыт, спутники удалены, отметка закрытия есть', async () => {
+  const sid = liveChild();
+  e.write(`.ccfzf/prompts/${sid}.md`, 'x');
+  const r = await runAsync(CLOSE, ['--session-id', sid, '--wait', '5'], esrchEnv('SIGTERM'));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.closed, true);
+  assert.equal(r.json.signal, 'SIGTERM');
+  assert.match(r.json.why, /already exited/);
+  assert.equal(existsSync(join(e.home, `.ccfzf/prompts/${sid}.md`)), false);
+  assert.ok(existsSync(join(e.home, `.claude/claude-wt/${sid}.closed.json`)));
+});
+
+test('ESRCH на SIGTERM (codex): уже вышел - закрыт, спутники удалены, участник ушёл из шины', async () => {
+  const c = codexChild();
+  e.write(`.ccfzf/prompts/${c.sid}.agent`, 'codex\n');
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '5'], esrchEnv('SIGTERM'));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.closed, true);
+  assert.match(r.json.why, /already exited/);
+  assert.equal(existsSync(join(e.home, `.ccfzf/prompts/${c.sid}.agent`)), false);
+  assert.equal(existsSync(join(c.dir, 'members', `${c.agentId}.json`)), false);
+});
+
+test('ESRCH на SIGKILL (codex, --kill): вышел после SIGTERM - закрыт, без SIGKILL в ответе', async () => {
+  const c = codexChild({}, {}, { ignoreTerm: true });
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1', '--kill'], esrchEnv('SIGKILL'));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.closed, true);
+  assert.equal(r.json.signal, 'SIGTERM');
+  assert.equal(r.json.why, 'exited on SIGTERM');
+  assert.equal(isAlive(proc.pid), false);
+});
+
+// --- спутники при отказе «не запущен» ---
+
+const SIDE_ALL = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'no-advisor', 'agent'];
+const sideOf = (sid) => readdirSync(join(e.home, '.ccfzf/prompts')).filter((f) => f.startsWith(`${sid}.`)).sort();
+const putSide = (sid, exts = SIDE_ALL) => { for (const ext of exts) e.write(`.ccfzf/prompts/${sid}.${ext}`, 'x'); };
+const OLD = Math.floor(Date.now() / 1000) - 11 * 60; // claude-wt-new пишет createdAt в unix-секундах
+
+test('не запущен (Claude): своя запись старше 10 минут - спутники удалены, sideRemoved: true', async () => {
+  const sid = randomUUID();
+  e.write(`.ccfzf/children/${sid}.json`, { sessionId: sid, name: 'kid', head: 'boss', headId: e.me.sessionId, cwd: '/p/x', createdAt: OLD });
+  putSide(sid);
+  e.write('.ccfzf/prompts/other.md', 'x');
+  const r = run(CLOSE, ['--session-id', sid], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.equal(r.json.why, 'session is not running: nothing to close');
+  assert.equal(r.json.sideRemoved, true);
+  assert.deepEqual(sideOf(sid), []);
+  assert.deepEqual(readdirSync(join(e.home, '.ccfzf/prompts')), ['other.md']);
+});
+
+test('не запущен (Claude): без createdAt возраст - по mtime записи', async () => {
+  const sid = randomUUID();
+  e.write(`.ccfzf/children/${sid}.json`, { sessionId: sid, name: 'kid', headId: e.me.sessionId });
+  putSide(sid, ['md']);
+  let r = run(CLOSE, ['--session-id', sid], e.env);
+  assert.equal(r.json.sideRemoved, false, 'свежий mtime - может ещё стартовать');
+  assert.deepEqual(sideOf(sid), [`${sid}.md`]);
+  const t = OLD;
+  utimesSync(join(e.home, `.ccfzf/children/${sid}.json`), t, t);
+  r = run(CLOSE, ['--session-id', sid], e.env);
+  assert.equal(r.json.sideRemoved, true);
+  assert.deepEqual(sideOf(sid), []);
+});
+
+test('не запущен (Claude): свежая, чужая или нет записи - спутники на месте, sideRemoved: false', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const cases = [
+    ['свежая своя: ребёнок может ещё стартовать (.mcp.json claude читает после записи)', { headId: e.me.sessionId, createdAt: now }],
+    ['старая чужая', { head: 'other', headId: 'O', createdAt: OLD }],
+    ['записи нет', null],
+  ];
+  for (const [what, rec] of cases) {
+    const sid = randomUUID();
+    if (rec) e.write(`.ccfzf/children/${sid}.json`, { sessionId: sid, name: 'kid', cwd: '/p/x', ...rec });
+    putSide(sid);
+    const r = run(CLOSE, ['--session-id', sid], e.env);
+    assert.equal(r.code, 1, `${what}: ${r.stdout}`);
+    assert.equal(r.json.why, 'session is not running: nothing to close', what);
+    assert.equal(r.json.sideRemoved, false, what);
+    assert.equal(sideOf(sid).length, SIDE_ALL.length, what);
+  }
+});
+
+test('не запущен (codex): процесса нет - спутники удалены, sideRemoved: true', async () => {
+  const c = codexChild();
+  putSide(c.sid, ['md', 'task.md', 'agent']);
+  proc.kill();
+  await proc.exited;
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1'], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.why, /session is not running/);
+  assert.equal(r.json.sideRemoved, true);
+  assert.deepEqual(sideOf(c.sid), []);
+});
+
+test('codex ещё не вступил в шину: спутники на месте - он может ещё стартовать', async () => {
+  const c = codexChild({ agentId: undefined });
+  putSide(c.sid, ['md', 'task.md', 'agent']);
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '1'], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.why, /codex has not joined the bus yet/);
+  assert.ok(!('sideRemoved' in r.json) || r.json.sideRemoved === false, JSON.stringify(r.json));
+  assert.deepEqual(sideOf(c.sid), [`${c.sid}.agent`, `${c.sid}.md`, `${c.sid}.task.md`]);
 });
