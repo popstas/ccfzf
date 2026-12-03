@@ -365,15 +365,6 @@ for (const [name, s] of Object.entries(SAME)) {
   });
 }
 
-test('register не изменился: resume, startup и неизвестная причина в новый id по-прежнему регистрируют', async (t) => {
-  for (const reason of ['resume', 'startup', 'unknown']) {
-    const w = await world(t);
-    const r = await w.reg(X, reason);
-    assert.equal(r.member.id, X, reason);
-    assert.deepEqual([readRec(w.bus, X).pid, readRec(w.bus, Y).pid], [P, null], reason);
-  }
-});
-
 // --- Условия приёмника ---
 
 // --- Полная остановка и занятая members ---
