@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import {
   chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { TEST_TMP } from './tmp.mjs';
 import { join } from 'node:path';
 
 const CHECK_MS = 500;
@@ -49,7 +49,7 @@ export function hasEnded({ pid, started }) {
 
 // Каталог, который убирается сам: при конце процесса или раньше, через removeTree и removeTempDirs.
 export function tempDir(prefix) {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = mkdtempSync(join(TEST_TMP, prefix));
   dirs.add(dir);
   return dir;
 }

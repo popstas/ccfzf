@@ -6,14 +6,14 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { TEST_TMP } from './tmp.mjs';
 import { dirname, join } from 'node:path';
 import { CLI } from './helpers.mjs';
 
 let nextPid = 900001;
 
 export function legacyWorld({ name = 'boss', cwd = '/p/demo', sessionId = randomUUID(), pid = nextPid++ } = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'claude-wt-legacy-'));
+  const home = mkdtempSync(join(TEST_TMP, 'claude-wt-legacy-'));
   for (const d of ['.claude/sessions', '.claude/projects', '.ccfzf/heads', '.ccfzf/children', '.ccfzf/windows', '.ccfzf/prompts', 'bin']) {
     mkdirSync(join(home, d), { recursive: true });
   }

@@ -6,7 +6,7 @@ import fs, {
   writeFileSync, unlinkSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
+import { TEST_TMP } from './tmp.mjs';
 import { join, relative } from 'node:path';
 
 // Процесс с полями из procOf; по умолчанию живой интерактивный процесс fake.
@@ -268,7 +268,7 @@ export async function withKids(fn) {
 // каталог обязан лежать во временном.
 function ownDir(dir) {
   const real = realpathSync(dir);
-  const root = realpathSync(tmpdir());
+  const root = realpathSync(TEST_TMP);
   if (!real.startsWith(`${root}/`)) throw new Error(`не временный каталог: ${dir}`);
   return real;
 }
