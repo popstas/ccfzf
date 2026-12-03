@@ -834,7 +834,9 @@ to codex, and its SessionStart hook writes the codex id into
 that `sessionId` and `agent: codex`, never over another `agentId`: that is a
 `spawn-link-skipped` journal line; a failed write is `spawn-link-failed` and
 does not stop the registration). Processes the hook starts never get it.
-`CCFZF_PROC_DIR` replaces `/proc` (tests only).
+`CCFZF_PROC_DIR` replaces `/proc` (tests only). `CCFZF_BUS_LOCK_WAIT_MS`
+(whole milliseconds above 0) replaces the 10 s a bus lock waits when the caller
+gives no wait of its own (tests only); unset or invalid keeps 10 s.
 
 ## Install
 
@@ -844,4 +846,7 @@ up, refuses to run from a git worktree). It needs Node 18 or newer and has no
 dependencies. Bus mail also needs `flock` (util-linux) and the bus hooks,
 which the installer only prints: [hooks.md](hooks.md#bus-mail-hooks).
 
-Tests: `node --test tests/cli/*.test.mjs`.
+Tests: `node --test tests/cli/*.test.mjs`. Their temporary directories go to
+`CCFZF_TEST_TMP` when it is set, otherwise to `/dev/shm` when it is writable
+(tmpfs: the bus fsyncs its writes, which is slow on a disk),
+otherwise to the system temp directory.

@@ -357,7 +357,16 @@ function lockAsync(fd, waitMs) {
   });
 }
 
-export async function withLock(bus, name, fn, { waitMs = 10000 } = {}) {
+// Сколько withLock ждёт блокировку, когда вызывающий срок не задал. CCFZF_BUS_LOCK_WAIT_MS из окружения
+// шины (целое > 0, мс) - только для тестов: настоящий срок 10 с они ждали бы честно.
+export const LOCK_WAIT_MS = 10000;
+export function lockWaitMs(bus) {
+  const raw = bus?.env?.CCFZF_BUS_LOCK_WAIT_MS;
+  const ms = typeof raw === 'string' && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : LOCK_WAIT_MS;
+}
+
+export async function withLock(bus, name, fn, { waitMs = lockWaitMs(bus) } = {}) {
   const fd = openLock(bus, name);
   try {
     await lockAsync(fd, waitMs);

@@ -3,9 +3,9 @@
 import { spawnSync, spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TEST_TMP } from './tmp.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const CLI = join(ROOT, 'cli', 'claude-wt.mjs');
@@ -13,11 +13,23 @@ export const CLI = join(ROOT, 'cli', 'claude-wt.mjs');
 // Окружение без живых каталогов: HOME и все пути — во временном каталоге.
 const BASE_ENV = { PATH: process.env.PATH, LANG: 'C.UTF-8' };
 
+// HOME для запусков без world(): пустой каталог процесса, а не общий /tmp. Создаётся при первом
+// запуске и убирается при выходе.
+let bareHome = null;
+function emptyHome() {
+  if (!bareHome) {
+    bareHome = mkdtempSync(join(TEST_TMP, 'claude-wt-home-'));
+    const dir = bareHome;
+    process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+  }
+  return bareHome;
+}
+
 export function runCli(args, env = {}) {
   return spawnSync(process.execPath, [CLI, ...args], {
     encoding: 'utf8',
     timeout: 20000,
-    env: { ...BASE_ENV, HOME: tmpdir(), ...env },
+    env: { ...BASE_ENV, HOME: emptyHome(), ...env },
   });
 }
 
@@ -25,7 +37,7 @@ export function runCli(args, env = {}) {
 export function runCliAsync(args, env = {}) {
   return new Promise((resolve) => {
     const p = spawn(process.execPath, [CLI, ...args], {
-      env: { ...BASE_ENV, HOME: tmpdir(), ...env },
+      env: { ...BASE_ENV, HOME: emptyHome(), ...env },
     });
     let stdout = '';
     let stderr = '';
@@ -38,7 +50,7 @@ export function runCliAsync(args, env = {}) {
 // Подставной мир: state для `ccfzf --state`, агенты для `claude agents --json`,
 // файлы трекеров и записи детей. Возвращает env для CLI и уборку.
 export function world({ state = { sessions: [], snapshots: [] }, agents = [], trackers = {}, children = [], heads = [], caller } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'claude-wt-test-'));
+  const dir = mkdtempSync(join(TEST_TMP, 'claude-wt-test-'));
   const bin = join(dir, 'bin');
   const windowsDir = join(dir, 'windows');
   const childrenDir = join(dir, 'children');

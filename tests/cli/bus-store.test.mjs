@@ -12,10 +12,12 @@ import { join, dirname } from 'node:path';
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { closeFdUnder, failClose, openAtFd, journalLines, soon } from './bus-fake.mjs';
+import {
+  closeFdUnder, failClose, openAtFd, journalLines, pendingFor, soon,
+} from './bus-fake.mjs';
 import { procOf, ancestors, sameProcess } from '../../cli/lib/bus/proc.mjs';
 import {
-  busDir, checkId, writeJson, readJson, journal, withLock, tryLock,
+  busDir, checkId, writeJson, readJson, journal, withLock, tryLock, LOCK_WAIT_MS, lockWaitMs,
 } from '../../cli/lib/bus/store.mjs';
 
 const STORE = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'lib', 'bus', 'store.mjs');
@@ -197,6 +199,34 @@ test('withLock: срок ожидания вышел - ошибка lock timeout
   }
   // После снятия блокировка берётся снова.
   assert.equal(await withLock(bus(dir), 'busy', () => 'again'), 'again');
+});
+
+test('срок withLock по умолчанию - 10 с; CCFZF_BUS_LOCK_WAIT_MS из env шины заменяет его, мусор - нет', () => {
+  assert.equal(LOCK_WAIT_MS, 10000);
+  assert.equal(lockWaitMs({}), 10000);
+  assert.equal(lockWaitMs({ env: {} }), 10000);
+  assert.equal(lockWaitMs({ env: { CCFZF_BUS_LOCK_WAIT_MS: '300' } }), 300);
+  for (const bad of ['', '0', '-5', '1.5', 'abc', ' 300', '300ms', '99999999999999999999', 300]) {
+    assert.equal(lockWaitMs({ env: { CCFZF_BUS_LOCK_WAIT_MS: bad } }), 10000, JSON.stringify(bad));
+  }
+});
+
+test('withLock без waitMs: срок из CCFZF_BUS_LOCK_WAIT_MS, а без него ждёт дольше секунды', async () => {
+  const dir = tmp();
+  const release = tryLock(bus(dir), 'busy');
+  try {
+    const t0 = Date.now();
+    const short = { ...bus(dir), env: { CCFZF_BUS_LOCK_WAIT_MS: '300' } };
+    await assert.rejects(soon(withLock(short, 'busy', () => 'never'), 5000), /^Error: lock timeout$/);
+    assert.ok(Date.now() - t0 >= 250, 'ждал меньше срока');
+    // Без ручки - настоящий срок: за секунду отказа нет, после снятия блокировка берётся.
+    const plain = withLock(bus(dir), 'busy', () => 'got');
+    assert.equal(await pendingFor(plain, 1000), true);
+    release();
+    assert.equal(await soon(plain, 5000), 'got');
+  } finally {
+    release();
+  }
 });
 
 test('withLock и tryLock: fd закрывается на любом пути', async () => {

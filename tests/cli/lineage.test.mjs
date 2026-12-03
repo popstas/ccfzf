@@ -2,12 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { TEST_TMP } from './tmp.mjs';
 import { join } from 'node:path';
 import { ancestors, sessionCwd } from '../../cli/lib/lineage.mjs';
 
 function dirs() {
-  const root = mkdtempSync(join(tmpdir(), 'claude-wt-lineage-'));
+  const root = mkdtempSync(join(TEST_TMP, 'claude-wt-lineage-'));
   const d = { headsDir: join(root, 'heads'), childrenDir: join(root, 'children'), sessionsDir: join(root, 'sessions') };
   for (const x of Object.values(d)) mkdirSync(x);
   const put = (dir, file, o) => writeFileSync(join(dir, file), JSON.stringify(o));
