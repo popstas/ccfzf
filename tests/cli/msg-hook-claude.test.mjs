@@ -897,6 +897,10 @@ test('Stop: запись с movedTo или другого процесса - к�
   await w.enrol(N, CL, 'clear');
   w.procs.set(57, claudeProc(57));
   await w.enrol(Y, 57);
+  // movedTo - единственное, что отличает X: процесс записи тот же, что у окна хука.
+  const snap = JSON.parse(readFileSync(memberPath(w.bus, X), 'utf8'));
+  const cl = w.procs.get(CL);
+  writeJson(memberPath(w.bus, X), { ...snap, movedTo: N, pid: CL, pidStarted: cl.started, boot: cl.boot });
   const calls = [];
   const spy = async () => { calls.push(1); return { code: 2 }; };
   for (const id of [X, Y]) {

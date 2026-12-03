@@ -1107,6 +1107,14 @@ test('trust: путь с " или \\ - отказ до записи', async () =
   const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--cwd', odd, '--dry-run'], e.env);
   assert.equal(r.code, 1, r.stdout);
   assert.equal(existsSync(join(e.home, '.codex')), false);
+  // Прямой путь с " отсекает проверка строки запуска раньше доверия; до проверки доверия
+  // доходит ссылка без кавычки на такой каталог - кавычка только в физическом пути.
+  const link = join(e.home, 'qlink');
+  symlinkSync(odd, link);
+  const l = run(SPAWN, ['--task', 't', '--agent', 'codex', '--cwd', link, '--dry-run'], e.env);
+  assert.equal(l.code, 1, l.stdout);
+  assert.match(l.json.error, /cannot mark .* as trusted/);
+  assert.equal(existsSync(join(e.home, '.codex')), false);
 });
 
 test('trust: без --agent codex config.toml не трогается', async () => {
@@ -1241,6 +1249,6 @@ test('вступление codex: ответ отдельной простой �
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> '<текст>'`), intro);
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> --file <файл>`), intro);
   assert.match(intro, /ОТДЕЛЬНОЙ командой/);
-  assert.match(intro, /--stdin/, 'прямо сказано не брать --stdin из подвала письма');
+  assert.match(intro, /--stdin[^.]*не бери/, 'прямо сказано не брать --stdin из подвала письма');
   assert.match(intro, /Сейчас ответь одним словом READY\.\n$/);
 });
