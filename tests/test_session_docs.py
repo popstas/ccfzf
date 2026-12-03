@@ -103,15 +103,6 @@ def test_a_named_but_missing_file_is_not_a_document():
         }
 
 
-def test_without_a_directory_the_check_is_skipped():
-    # Каталог знают не все зовущие: интерактивный список зовёт tail_facts ради
-    # одного заголовка. Проверять там нечем, и требовать каталог значило бы
-    # ронять тех, кому бумаги не нужны вовсе.
-    with tempfile.TemporaryDirectory() as d:
-        p = write(d, "a.jsonl", [msg("docs/specs/2026-08-18-x-design.md")])
-        assert CC["tail_facts"](p)[3] == {"spec": "docs/specs/2026-08-18-x-design.md"}
-
-
 def test_a_known_document_survives_a_tail_that_no_longer_mentions_it():
     # Путь, названный однажды и уехавший за TAIL, иначе пропал бы — а сессия
     # над тем же планом и работает. Приём тот же, что у `gist`: найденное

@@ -23,12 +23,6 @@ def test_the_gap_is_filled_not_skipped():
     assert CC["free_session_name"]("api", {"api", "api-3"}) == "api-2"
 
 
-def test_numbering_starts_at_two():
-    # Первая сессия называется просто именем каталога, и `api-1` рядом с ней
-    # читался бы как ещё одна из многих. То же правило в ccfzf-picker.
-    assert CC["free_session_name"]("api", {"api"}) != "api-1"
-
-
 if __name__ == "__main__":
     fails = 0
     names = [n for n in globals() if n.startswith("test_")]

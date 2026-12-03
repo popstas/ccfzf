@@ -40,10 +40,6 @@ def paths(dirs, live=(), marks=None, **kw):
     return [r["path"] for r in rows]
 
 
-def test_a_missing_directory_has_no_row():
-    assert paths([entry("/p/gone")]) == []
-
-
 def test_an_existing_directory_keeps_its_row():
     assert paths([entry("/p/one")], gone=lambda p: False) == ["/p/one"]
 

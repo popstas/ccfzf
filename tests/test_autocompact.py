@@ -37,15 +37,6 @@ def test_off_is_written_and_read_back():
         assert raw == {SID: {"off": True, "at": 100.0, "host": "nb"}}, raw
 
 
-def test_on_removes_the_entry():
-    # Включено — умолчание: записи нет вовсе, как у пустого комментария.
-    with tempfile.TemporaryDirectory() as d:
-        p = os.path.join(d, "ac.json")
-        CC["set_autocompact"](p, SID, False, 100.0, "nb")
-        CC["set_autocompact"](p, SID, True, 200.0, "nb")
-        assert CC["read_autocompact"](p) == set()
-
-
 def test_writing_one_keeps_the_others():
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "ac.json")

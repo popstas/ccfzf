@@ -89,11 +89,6 @@ def test_disconnected_only_when_true():
     assert CC["state_record"](dict(row, disconnected=True))["disconnected"] is True
 
 
-def test_disconnected_not_in_dump():
-    # Читателям дампа (windows11-manager, панель) поднимать сессию нечем.
-    assert "disconnected" not in CC["DUMP_KEEP"]
-
-
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

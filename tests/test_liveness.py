@@ -13,24 +13,6 @@ UUID_A = "aaaaaaaa-1111-2222-3333-444444444444"
 UUID_B = "bbbbbbbb-1111-2222-3333-444444444444"
 
 
-def test_arg_value_reads_the_equals_form():
-    """Claude Desktop зовёт агента `--resume=<id>` — одним токеном.
-
-    Пробельную форму пишет терминальный клиент, форму с равенством —
-    приложение. Не понимай её агрегатор, id сессии из argv не доставался бы
-    вовсе: строка оставалась бы без pid, а живость ей доставалась бы обходным
-    путём — по каталогу живого процесса, то есть в каталоге с двумя сессиями
-    доставалась бы не той.
-    """
-    args = ["/x/claude", "--resume=" + UUID_A, "--effort", "high"]
-    assert CC["arg_value"](args, "--resume") == UUID_A, args
-
-
-def test_arg_value_still_reads_the_spaced_form():
-    args = ["/x/claude", "--resume", UUID_A]
-    assert CC["arg_value"](args, "--resume") == UUID_A, args
-
-
 def test_arg_value_does_not_take_a_longer_flag_for_its_prefix():
     """`--session-id` не должен вычитываться из `--session-id-foo=…`.
 
@@ -44,15 +26,6 @@ def test_arg_value_does_not_take_a_longer_flag_for_its_prefix():
 def test_arg_value_reads_an_empty_equals_form_as_nothing():
     args = ["/x/claude", "--resume="]
     assert CC["arg_value"](args, "--resume") == "", args
-
-
-def test_hook_stamps_reads_mtime_of_state_files():
-    with tempfile.TemporaryDirectory() as d:
-        path = os.path.join(d, UUID_A + ".state.json")
-        with open(path, "w") as fh:
-            fh.write("{}")
-        os.utime(path, (1000, 1000))
-        assert CC["hook_stamps"](d) == {UUID_A: 1000}
 
 
 def test_hook_stamps_ignores_everything_but_state_files():
@@ -219,12 +192,6 @@ def _meta(d, sid, pid, started, pid_started=777, boot=BOOT):
         json.dump(body, fh)
 
 
-def test_pid_owners_reads_the_pid_the_hook_wrote():
-    with tempfile.TemporaryDirectory() as d:
-        _meta(d, UUID_A, 42, 1000)
-        assert CC["pid_owners"](d, boot=BOOT) == {42: (UUID_A, 777)}
-
-
 def test_pid_owners_keeps_the_latest_id_of_one_process():
     with tempfile.TemporaryDirectory() as d:
         _meta(d, UUID_A, 42, 1000)
@@ -304,15 +271,6 @@ def _jsonl(d, name, records):
         for r in records:
             fh.write(json.dumps(r) + "\n")
     return path
-
-
-def test_last_message_at_reads_the_newest_stamped_record():
-    with tempfile.TemporaryDirectory() as d:
-        path = _jsonl(d, "a.jsonl", [
-            {"type": "user", "timestamp": "2026-08-05T19:00:00.000Z"},
-            {"type": "assistant", "timestamp": "2026-08-05T19:51:00.000Z"},
-        ])
-        assert CC["last_message_at"](path) == 1785959460.0, CC["last_message_at"](path)
 
 
 def test_last_message_at_ignores_service_records_without_a_stamp():

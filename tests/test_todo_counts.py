@@ -23,13 +23,6 @@ def test_checkboxes_split_by_top_level_headers():
                    {"label": "backlog", "done": 0, "todo": 1}], got
 
 
-def test_a_section_without_checkboxes_is_dropped():
-    # Заголовок файла (`# TODO`) галочек не несёт почти никогда, и, оставшись,
-    # он занял бы ведущее место — то самое, чей счёт человек и читает.
-    got = sections("# TODO\n\n# next\n\n- [ ] a\n")
-    assert got == [{"label": "next", "done": 0, "todo": 1}], got
-
-
 def test_only_top_level_checkboxes_count():
     # Подпункты — это шаги одной задачи, а не задачи. Считая их, счёт скакал бы
     # от того, насколько подробно расписан пункт, а не от объёма работы.

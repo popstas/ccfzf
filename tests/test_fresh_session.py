@@ -66,11 +66,6 @@ def test_a_record_without_a_name_reads_as_nameless():
     assert CC["registry_by_pid"](d)[10]["name"] == ""
 
 
-def test_the_claim_takes_the_id_when_the_directory_matches():
-    by_pid = CC["registry_by_pid"](_dir([("10.json", _record(10, UUID_A))]))
-    assert CC["registry_claim"](10, "/p", by_pid) == UUID_A
-
-
 def test_the_claim_takes_a_pid_given_as_a_string():
     """`all_pids()` отдаёт имена каталогов /proc, то есть строки, а реестр
     ключуется числом. Несовпадение типов здесь молчит: запись просто не

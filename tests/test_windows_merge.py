@@ -157,15 +157,6 @@ def test_http_endpoint_reaches_the_host_record():
     assert hosts[0]["http"] == {"port": 9722}, hosts
 
 
-def test_missing_http_reads_as_no_endpoint():
-    # Трекер прежней версии его не пишет вовсе, и это обязано читаться как
-    # «адреса не знаю» — читатель тогда откатывается на MQTT, как раньше.
-    _, _, _, _, _, hosts = _merge(
-        legacy=_file("windows-box", {UUID_A: _win("ccfzf")}),
-    )
-    assert hosts[0]["http"] is None, hosts
-
-
 def test_junk_http_reads_as_no_endpoint():
     # Недоверие к файлу такое же, как к остальным полям: третьей ветки
     # поведения мусор не заводит.

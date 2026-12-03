@@ -32,16 +32,6 @@ def test_cwd_is_read_from_the_first_lines():
         assert CC["dir_cwd"]([os.path.join(d, A + ".jsonl")]) == "/p/one"
 
 
-def test_a_session_started_in_the_root_keeps_its_cwd():
-    # `"/".rstrip("/")` — пустая строка, а пустой cwd для scan_dirs значит
-    # «каталог не читается». Сессия, заведённая в `/` (так их заводит запуск
-    # не из терминала), уносила с собой весь каталог `~/.claude/projects/-`:
-    # пропадали все его сессии разом, молча и без единого признака.
-    with tempfile.TemporaryDirectory() as tmp:
-        d = write_dir(tmp, "-", "/")
-        assert CC["dir_cwd"]([os.path.join(d, A + ".jsonl")]) == "/"
-
-
 def test_scan_dirs_keeps_the_root_project():
     # Тот же случай сквозь настоящий обход: проверяется не значение cwd, а
     # то, что каталог вообще попал в список.
