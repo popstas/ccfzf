@@ -1158,6 +1158,11 @@ autocompact_sent() {
 # Поля stdin - одним запуском jq на всё событие (jq_fields). Запрос человека и
 # вопрос AskUserQuestion приводятся (normalize_prompt) тем же запуском; где
 # поле читалось прежним одиночным вызовом, приводятся отдельно, как раньше.
+#
+# Длиннее 16 КБ - тоже отдельно, прежним normalize_prompt: gsub в jq на сотнях
+# килобайт идёт десятки секунд, а прежний вызов на тексте больше предела
+# аргумента (128 КБ) падал сразу, и запрос брался из транскрипта. Так и
+# остаётся.
 in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id=""
 in_hook="" in_trigger="" in_message="" in_answer="" in_question=""
 in_prompt_norm="" in_question_norm=""
@@ -1174,8 +1179,8 @@ jq_fields "" \
   in_message r '.message // empty' '' \
   in_answer r '.last_assistant_message | strings' '' \
   in_question r '[.tool_input.questions[]?.question // empty] | first // empty' '' \
-  in_prompt_norm n "def norm(\$p): $normalize_prompt_program; _jf_r(.prompt // empty) | if . == null or . == \"\" then . else norm(.) end" '' \
-  in_question_norm n "def norm(\$p): $normalize_prompt_program; _jf_r([.tool_input.questions[]?.question // empty] | first // empty) | if . == null or . == \"\" then . else norm(.) end" '' \
+  in_prompt_norm n "def norm(\$p): $normalize_prompt_program; _jf_r(.prompt // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
+  in_question_norm n "def norm(\$p): $normalize_prompt_program; _jf_r([.tool_input.questions[]?.question // empty] | first // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
   || true
 case " $JF_SLOW " in *" in_prompt "*) in_prompt_norm=$'\001' ;; esac
 case " $JF_SLOW " in *" in_question "*) in_question_norm=$'\001' ;; esac
