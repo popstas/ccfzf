@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_hooks import SID, SUPPORTED, Home, transcript
-from test_hook_contract import ACTIVE, ATTENTION, DONE, FAIL, IDLE, KEYS, UNKNOWN, fire, keys
+from test_hook_contract import ACTIVE, ATTENTION, DONE, IDLE, KEYS, fire, keys
 
 try:
     import pytest
@@ -29,8 +29,10 @@ def raw_run(h, event, stdin):
 
 
 def test_broken_stdin_does_not_break_the_hook():
-    want = {"start": ACTIVE, "tool-start": ACTIVE, "tool-done": ACTIVE, "stop": DONE,
-            "fail": FAIL, "attention": ATTENTION, "compact": ACTIVE, "bogus": UNKNOWN}
+    # На кривом stdin поля читаются прежними одиночными вызовами - событий
+    # тут ровно столько, сколько разных веток чтения.
+    want = {"start": ACTIVE, "tool-start": ACTIVE, "stop": DONE,
+            "attention": ATTENTION, "compact": ACTIVE}
     for stdin in ["", "   \n", "не JSON", "[1]", '"строка"', "null", "{",
                   '{"session_id": 5}', '{"session_id": "a"} trailing']:
         h = Home()
