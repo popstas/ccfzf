@@ -286,6 +286,9 @@ def test_seed_picker_autocompact_is_not_fresh_and_copies_are_skipped():
                 user(T + 70, "u2", command("new-task"), cwd=v)]
         assert seed_of(t, rows, autocompact={SID: [T + 30]})[-1] == ("new-task", "done")
         assert seed_of(t, rows, seen={"u2"}) == [("worklog", "start")], "uuid уже из другого файла"
+        # Форк: копия истории ходом считается, первая новая команда — `done`.
+        assert seed_of(t, [rows[0], user(T + 80, "u9", command("close-task"), cwd=v)],
+                       seen={"u1"}) == [("close-task", "done")]
     finally:
         t.close()
 

@@ -5679,7 +5679,9 @@ def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c):
     сессии (head, по истории его не отличить от прочих — почти всегда это он).
     Автосжатие и автокомпакт пикера (его строка в typed.jsonl в пределах 120 с)
     чистой сессию не делают. Записи с уже виденным uuid (resume и fork
-    копируют историю в новый файл) пропускаются.
+    копируют историю в новый файл) строк не дают, но чистоту двигают.
+    `via` — откуда команда: `command` (набрана в начале промпта, запись
+    `<command-name>`) или `text` (посреди текста) — для разбора засева.
     """
     sid = os.path.basename(path)[:-len(".jsonl")]
     fresh, out = True, []
@@ -5697,9 +5699,10 @@ def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c):
                 continue
             if not isinstance(r, dict) or r.get("isSidechain"):
                 continue
+            # Копия уже виденной записи строк не даёт, но чистоту сессии
+            # двигает: иначе первая новая команда форка получила бы `start`.
             uid = r.get("uuid")
-            if uid in seen:
-                continue
+            copy = uid in seen
             if uid:
                 seen.add(uid)
             at = _iso_sec(r.get("timestamp"))
@@ -5738,8 +5741,9 @@ def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c):
                     text.startswith("<") and re.match(r"<([a-z][\w-]*)[\s>][\s\S]*</\1>\s*$", text)):
                 continue
             phase = "start" if fresh else "done"
-            for cmd in dock_commands(text):
-                out.append({"at": int(at), "sid": sid, "cwd": cwd, "cmd": cmd, "phase": phase})
+            for cmd in [] if copy else dock_commands(text):
+                out.append({"at": int(at), "sid": sid, "cwd": cwd, "cmd": cmd, "phase": phase,
+                            "via": "command" if m else "text"})
             fresh = False
     return out
 

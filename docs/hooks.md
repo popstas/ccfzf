@@ -172,8 +172,14 @@ command is read from `<command-name>` and `<command-args>`. The phase follows
 the same logic: `start` until the first human prompt or cross-session message
 after the start of the file (startup, or `/clear` — it opens a new file) or
 after a `compact_boundary` with `trigger: manual` that the picker's
-auto-compact did not send (no `typed.jsonl` line within 120 s). Records whose
-`uuid` was already seen (a fork or resume copies history) are skipped. The
+auto-compact did not send (no `typed.jsonl` line within 120 s). A record whose
+`uuid` was already seen (a fork or resume copies history) gives no line but
+still ends freshness, so the first new command of a fork is `done`. Seed lines
+carry `via`: `command` (typed at the start of the prompt, a `<command-name>`
+record) or `text` (in the middle of the text). On the history of 2026-12-03,
+1154 valid lines are `command` and 447 `text`; about one `text` line in five
+mentions a skill rather than calls it ("как в /claude-wt"), some 5% of all.
+The live hook cannot tell them apart either. The
 seed only counts before the first line of the live journal, so seeding again
 or after rollout does not double anything. About 14 s for 60 days of history.
 
