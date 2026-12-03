@@ -45,9 +45,103 @@ SUMMARY_TTL=90
 STOP_WAIT_MS=1500
 STOP_POLL_MS=50
 
+# Строка для Claude Code, байт в байт та, что печатал
+# `jq -nc '{terminalSequence: $seq, suppressOutput: true}'`: ESC и BEL - как
+# \u001b и \u0007. Последовательности хука - только из ESC, BEL, `]`, цифр и
+# `;`; всё прочее (нужно экранировать иначе) уходит в jq, как раньше.
 emit() {
-  local seq="$1"
-  jq -nc --arg seq "$seq" '{terminalSequence: $seq, suppressOutput: true}'
+  local seq="$1" rest body
+  rest="${seq//[];0123456789]/}"
+  rest="${rest//$'\033'/}"
+  rest="${rest//$'\007'/}"
+  if [ -n "$rest" ]; then
+    jq -nc --arg seq "$seq" '{terminalSequence: $seq, suppressOutput: true}'
+    return
+  fi
+  body="${seq//$'\033'/\\u001b}"
+  body="${body//$'\007'/\\u0007}"
+  printf '{"terminalSequence":"%s","suppressOutput":true}\n' "$body"
+}
+
+# Несколько полей одного JSON - одним запуском jq.
+#
+#   jq_fields ФАЙЛ ИМЯ РЕЖИМ ВЫРАЖЕНИЕ ЗАПАСНОЕ [ИМЯ РЕЖИМ ВЫРАЖЕНИЕ ЗАПАСНОЕ]...
+#
+# ФАЙЛ пустой - читается stdin хука ($input). Переменная ИМЯ получает ровно то,
+# что раньше давал одиночный вызов `ИМЯ="$(jq -r 'ВЫРАЖЕНИЕ' ФАЙЛ 2>/dev/null
+# || echo ЗАПАСНОЕ)"` (пустое ЗАПАСНОЕ - `|| true`; РЕЖИМ c - `jq -c`):
+# строки как есть, числа и булевы JSON-ом, несколько значений через `\n`,
+# хвостовые `\n` срезаны, как их срезает `$(...)`, NUL выброшены, как их
+# выбрасывает он же. Чего так не повторить - массив или объект под `-r`
+# (печатаются с отступами), ошибка выражения, вход не из одного JSON-значения,
+# - то читается прежним одиночным вызовом: путь редкий, поведение точное.
+#
+# РЕЖИМ n - поле без прежнего вызова: ВЫРАЖЕНИЕ само отдаёт строку (или null),
+# а где не отдало - ИМЯ получает $'\001', и вызывающий считает значение сам.
+#
+# Имена полей, прочитанных не одним запуском, - в JF_SLOW через пробел.
+#
+# Имена переменных вызывающего не должны начинать с `_jf`.
+JQ_FIELDS_DEFS='
+def _jf_s: gsub("\u0000"; "") | sub("\n+\\z"; "");
+def _jf_r(e): try ([e] | if all(.[]; type != "array" and type != "object")
+  then map(if type == "string" then . else tojson end) | join("\n") | _jf_s
+  else null end) catch null;
+def _jf_c(e): try ([e] | map(tojson) | join("\n") | _jf_s) catch null;
+'
+jq_fields() {
+  local _jf_src="$1"; shift
+  local -a _jf_names=() _jf_modes=() _jf_exprs=() _jf_fbs=() _jf_vals=()
+  local _jf_prog="" _jf_i _jf_n _jf_v
+  while [ "$#" -ge 4 ]; do
+    _jf_names+=("$1"); _jf_modes+=("$2"); _jf_exprs+=("$3"); _jf_fbs+=("$4")
+    case "$2" in
+      c) _jf_prog+=", _jf_c(($3))" ;;
+      n) _jf_prog+=", (try (($3)) catch null)" ;;
+      *) _jf_prog+=", _jf_r(($3))" ;;
+    esac
+    shift 4
+  done
+  _jf_n="${#_jf_names[@]}"
+  JF_SLOW=""
+  _jf_prog="$JQ_FIELDS_DEFS
+if length == 1 then .[0] | [\"ok\"$_jf_prog] | map((. // \"\\u0001\") + \"\\u0000\") | add
+else empty end"
+  if [ -n "$_jf_src" ]; then
+    [ -f "$_jf_src" ] && mapfile -d '' -t _jf_vals < <(jq -j -s "$_jf_prog" "$_jf_src" 2>/dev/null || true)
+  else
+    mapfile -d '' -t _jf_vals < <(jq -j -s "$_jf_prog" <<<"$input" 2>/dev/null || true)
+  fi
+  if [ "${#_jf_vals[@]}" != "$((_jf_n + 1))" ] || [ "${_jf_vals[0]:-}" != "ok" ]; then
+    _jf_vals=(ok)
+  fi
+  for ((_jf_i = 0; _jf_i < _jf_n; _jf_i++)); do
+    _jf_v="${_jf_vals[$((_jf_i + 1))]-$'\001'}"
+    if [ "$_jf_v" != $'\001' ] || [ "${_jf_modes[$_jf_i]}" = n ]; then
+      :
+    elif [ -n "$_jf_src" ] && [ ! -f "$_jf_src" ]; then
+      # Прежний вызов на отсутствующем файле падает - остаётся запасное.
+      JF_SLOW+=" ${_jf_names[$_jf_i]}"
+      _jf_v="${_jf_fbs[$_jf_i]}"
+    else
+      JF_SLOW+=" ${_jf_names[$_jf_i]}"
+      _jf_v="$(jq_legacy "$_jf_src" "${_jf_modes[$_jf_i]}" "${_jf_exprs[$_jf_i]}" "${_jf_fbs[$_jf_i]}")"
+    fi
+    printf -v "${_jf_names[$_jf_i]}" '%s' "$_jf_v"
+  done
+  return 0
+}
+
+# Прежний одиночный вызов для jq_fields; печатает, вызывающий берёт `$(...)`.
+jq_legacy() {
+  local src="$1" mode="-r" expr="$3" fb="$4"
+  [ "$2" = c ] && mode="-c"
+  if [ -n "$src" ]; then
+    jq "$mode" "$expr" "$src" 2>/dev/null || { [ -z "$fb" ] || printf '%s\n' "$fb"; }
+  else
+    jq "$mode" "$expr" <<<"$input" 2>/dev/null || { [ -z "$fb" ] || printf '%s\n' "$fb"; }
+  fi
+  return 0
 }
 
 # Первая содержательная строка последнего ответа агента, без разметки.
@@ -417,8 +511,7 @@ pr_map_put() {
 # choices.py лежит рядом с настоящим файлом хука: сам хук запускают через
 # симлинк из ~/.claude/hooks.
 choices_from_answer() {
-  local text script out
-  text="$(jq -r '.last_assistant_message | strings' <<<"$input" 2>/dev/null || true)"
+  local text="$in_answer" script out
   [ -n "$text" ] || return 0
   script="${CHOICES_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/choices.py}"
   # Вывод упавшего или прерванного разбора не берём, даже если он похож на целый.
@@ -445,15 +538,44 @@ save_state() {
   stamp="$now"
   case "${KEEP_UPDATED:-}" in '' | *[!0-9]*) ;; *) [ "$KEEP_UPDATED" -gt 0 ] && stamp="$KEEP_UPDATED" ;; esac
 
-  session_id="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null || true)"
+  session_id="$in_session_id"
   [ -n "$session_id" ] || return 0
 
-  transcript="$(jq -r '.transcript_path // empty' <<<"$input" 2>/dev/null || true)"
-  cwd="$(jq -r '.cwd // empty' <<<"$input" 2>/dev/null || true)"
+  transcript="$in_transcript"
+  cwd="$in_cwd"
 
   mkdir -p "$state_dir" 2>/dev/null || return 0
   target="$state_dir/$session_id.state.json"
   tmp="$target.$$"
+
+  # Прошлая запись - одним снимком (load_snap) до новой. На tool-* он берётся
+  # до сводки (нужен summaryAt), на прочих событиях - после ожидания дописи
+  # ответа, там же, где её поля читались раньше. Нет файла - snap=0, и поля
+  # остаются при своих начальных значениях, как и раньше без файла.
+  local snap="" s_summary_at s_last_summary s_prompt s_question s_turn_at s_branch
+  local s_pr_url s_turn_from s_quiet s_state s_choices s_turn_asked s_loud_at
+  local s_choices_fast=0
+  load_snap() {
+    [ -z "$snap" ] || return 0
+    snap=0
+    [ -f "$target" ] || return 0
+    snap=1
+    jq_fields "$target" \
+      s_summary_at r '.summaryAt // 0' 0 \
+      s_last_summary r '.lastSummary // .summary // empty' '' \
+      s_prompt r '.prompt // empty' '' \
+      s_question r '.question // empty' '' \
+      s_turn_at r '.turnAt // 0' 0 \
+      s_branch r '.branch // empty' '' \
+      s_pr_url r '.pr_url // empty' '' \
+      s_turn_from r '.turnFrom // empty' '' \
+      s_quiet r 'if .quiet == true then "true" else "false" end' false \
+      s_state r '.state // empty' '' \
+      s_choices c '.choices // empty' '' \
+      s_turn_asked r 'if .turnAsked == true then "true" else "false" end' false \
+      s_loud_at r '.loudAt // 0' 0
+    case " $JF_SLOW " in *" s_choices "*) s_choices_fast=0 ;; *) s_choices_fast=1 ;; esac
+  }
 
   # Сводка считается только там, где ответ уже дописан. На tool-start и
   # tool-done она бессмысленна (ход ещё идёт), а событий этих десятки на ход —
@@ -467,7 +589,7 @@ save_state() {
   local summary="" last_summary="" prompt="" summary_at=0 prev_at=0 rescan=0
   case "$event" in
     start)
-      prompt="$(normalize_prompt "$(jq -r '.prompt // empty' <<<"$input" 2>/dev/null || true)")"
+      prompt="$in_prompt_norm"
       [ -n "$prompt" ] || prompt="$(prompt_from_transcript "$transcript")"
       ;;
     stop)
@@ -493,8 +615,9 @@ save_state() {
       # Отсюда срок годности вместо «только на stop». Событий этих десятки на
       # ход, но чтение хвоста — одно в SUMMARY_TTL на сессию, а не одно на
       # событие: ровно то, ради чего сводку сюда изначально не пускали.
-      if [ -f "$target" ]; then
-        prev_at="$(jq -r '.summaryAt // 0' "$target" 2>/dev/null || echo 0)"
+      load_snap
+      if [ "$snap" = 1 ]; then
+        prev_at="$s_summary_at"
         case "$prev_at" in '' | *[!0-9]*) prev_at=0 ;; esac
       fi
       summary_at="$prev_at"
@@ -508,13 +631,14 @@ save_state() {
       fi
       ;;
   esac
+  load_snap
   if [ -n "$summary" ]; then
     summary_at="$now"
-  elif [ -f "$target" ]; then
-    summary="$(jq -r '.lastSummary // .summary // empty' "$target" 2>/dev/null || true)"
+  elif [ "$snap" = 1 ]; then
+    summary="$s_last_summary"
   fi
-  if [ -z "$prompt" ] && [ -f "$target" ]; then
-    prompt="$(jq -r '.prompt // empty' "$target" 2>/dev/null || true)"
+  if [ -z "$prompt" ] && [ "$snap" = 1 ]; then
+    prompt="$s_prompt"
   fi
 
   # Вопрос, на котором сессия стоит. Берётся из аргументов AskUserQuestion на
@@ -543,26 +667,24 @@ save_state() {
   # на который давно ответили.
   local question=""
   local tool_name=""
-  tool_name="$(jq -r '.tool_name // empty' <<<"$input" 2>/dev/null || true)"
+  tool_name="$in_tool_name"
   case "$event" in
     start | stop | fail) ;;
     tool-start)
       if [ "$tool_name" = "AskUserQuestion" ]; then
-        question="$(jq -r '[.tool_input.questions[]?.question // empty] | first // empty' \
-          <<<"$input" 2>/dev/null || true)"
-        question="$(normalize_prompt "$question")"
-      elif [ -f "$target" ]; then
-        question="$(jq -r '.question // empty' "$target" 2>/dev/null || true)"
+        question="$in_question_norm"
+      elif [ "$snap" = 1 ]; then
+        question="$s_question"
       fi
       ;;
     tool-done)
-      if [ "$tool_name" != "AskUserQuestion" ] && [ -f "$target" ]; then
-        question="$(jq -r '.question // empty' "$target" 2>/dev/null || true)"
+      if [ "$tool_name" != "AskUserQuestion" ] && [ "$snap" = 1 ]; then
+        question="$s_question"
       fi
       ;;
     *)
-      if [ -f "$target" ]; then
-        question="$(jq -r '.question // empty' "$target" 2>/dev/null || true)"
+      if [ "$snap" = 1 ]; then
+        question="$s_question"
       fi
       ;;
   esac
@@ -586,12 +708,12 @@ save_state() {
   # На всякий случай проверяется и сам текст: обёртка уведомления узнаётся
   # сразу, и на ней отметка тоже стоит на месте.
   local turn_at=0 raw_prompt=""
-  raw_prompt="$(jq -r '.prompt // empty' <<<"$input" 2>/dev/null || true)"
+  raw_prompt="$in_prompt"
   case "$raw_prompt" in '<task-notification>'*) raw_prompt="" ;; esac
   if [ "$event" = "start" ] && [ -n "$raw_prompt" ]; then
     turn_at="$now"
-  elif [ -f "$target" ]; then
-    turn_at="$(jq -r '.turnAt // 0' "$target" 2>/dev/null || echo 0)"
+  elif [ "$snap" = 1 ]; then
+    turn_at="$s_turn_at"
     case "$turn_at" in '' | *[!0-9]*) turn_at=0 ;; esac
   fi
 
@@ -615,9 +737,9 @@ save_state() {
     fi
     pr_url="$found_pr"
     [ -n "$pr_url" ] || pr_url="$(pr_map_get "$cwd#$branch")"
-  elif [ -f "$target" ]; then
-    branch="$(jq -r '.branch // empty' "$target" 2>/dev/null || true)"
-    pr_url="$(jq -r '.pr_url // empty' "$target" 2>/dev/null || true)"
+  elif [ "$snap" = 1 ]; then
+    branch="$s_branch"
+    pr_url="$s_pr_url"
   fi
 
   # Полей два, потому что вопросов тоже два.
@@ -635,8 +757,9 @@ save_state() {
   # один файл на сессию, а не два.
   local cost_usd=0 context_pct=0 status_file="$state_dir/$session_id.status.json"
   if [ -f "$status_file" ]; then
-    cost_usd="$(jq -r '.costUsd // 0' "$status_file" 2>/dev/null || echo 0)"
-    context_pct="$(jq -r '.contextPct // 0' "$status_file" 2>/dev/null || echo 0)"
+    jq_fields "$status_file" \
+      cost_usd r '.costUsd // 0' 0 \
+      context_pct r '.contextPct // 0' 0
   fi
   # --argjson роняет всю запись на нечисловом значении, а состояние важнее
   # цифр: сомнительное превращается в ноль, то есть «данных нет».
@@ -653,10 +776,10 @@ save_state() {
   # human/head: иначе ход, начатый человеком, стал бы кандидатом в quiet
   # (решение head 26.11).
   local turn_from="" quiet="false" prev_from="" prev_quiet="false" prev_state=""
-  if [ -f "$target" ]; then
-    prev_from="$(jq -r '.turnFrom // empty' "$target" 2>/dev/null || true)"
-    prev_quiet="$(jq -r 'if .quiet == true then "true" else "false" end' "$target" 2>/dev/null || echo false)"
-    prev_state="$(jq -r '.state // empty' "$target" 2>/dev/null || true)"
+  if [ "$snap" = 1 ]; then
+    prev_from="$s_turn_from"
+    prev_quiet="$s_quiet"
+    prev_state="$s_state"
   fi
   if [ "$event" = "start" ]; then
     turn_from="${TURN_ORIGIN:-$(turn_origin)}"
@@ -692,22 +815,37 @@ save_state() {
   # --argjson роняет всю запись на кривом значении, поэтому сюда проходит
   # ровно один объект, а всё остальное — null. Слишком длинный — тоже null:
   # аргумент команды не бывает больше 128 КБ.
-  local choices="" external=false prev_choices=""
+  #
+  # Проверка «ровно один объект» - jq-ом только для того, что пришло со
+  # стороны: вывод choices.py и прошлое значение, прочитанное прежним вызовом.
+  # Снимок (jq_fields) уже отдал `.choices` одним компактным значением, и
+  # объект в нём узнаётся по первой `{`; повторный jq дал бы ту же строку.
+  local choices="" external=false prev_choices="" prev_checked=0 checked=0
   case "$turn_from" in notice | peer | child | wrapper | subagent) external=true ;; esac
-  if [ -f "$target" ]; then
-    prev_choices="$(jq -c '.choices // empty' "$target" 2>/dev/null || true)"
+  if [ "$snap" = 1 ]; then
+    prev_choices="$s_choices"
+    prev_checked="$s_choices_fast"
   fi
   case "$event" in
     stop)
       choices="$(choices_from_answer)"
-      [ "$choices" = "null" ] && [ "$external" = true ] && choices="$prev_choices"
+      if [ "$choices" = "null" ] && [ "$external" = true ]; then
+        choices="$prev_choices"; checked="$prev_checked"
+      fi
       ;;
-    start) [ "$external" = true ] && choices="$prev_choices" ;;
+    start) [ "$external" = true ] && { choices="$prev_choices"; checked="$prev_checked"; } ;;
     fail) ;;
-    *) choices="$prev_choices" ;;
+    *) choices="$prev_choices"; checked="$prev_checked" ;;
   esac
-  choices="$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' \
-    <<<"$choices" 2>/dev/null || true)"
+  if [ "$checked" = 1 ]; then
+    case "$choices" in '{'*) ;; *) choices=null ;; esac
+  else
+    case "$choices" in
+      '' | null) choices=null ;;
+      *) choices="$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' \
+           <<<"$choices" 2>/dev/null || true)" ;;
+    esac
+  fi
   [ -n "$choices" ] && [ "${#choices}" -le 32768 ] || choices=null
 
   # `turnAsked` — в этом ходе был вопрос человеку: запрос разрешения или
@@ -716,8 +854,8 @@ save_state() {
   # Только для сведения: на quiet не влияет (решение Стаса 26.11, вопрос уже
   # отвечен — конец хода судится общим правилом).
   local turn_asked=false
-  if [ "$event" != "start" ] && [ -f "$target" ]; then
-    turn_asked="$(jq -r 'if .turnAsked == true then "true" else "false" end' "$target" 2>/dev/null || echo false)"
+  if [ "$event" != "start" ] && [ "$snap" = 1 ]; then
+    turn_asked="$s_turn_asked"
   fi
   [ "$state" = "question" ] && turn_asked=true
   [ "$event" = "tool-start" ] && [ "$tool_name" = "AskUserQuestion" ] && turn_asked=true
@@ -729,8 +867,8 @@ save_state() {
   # Менеджер глушит мигание у quiet, только если окно смотрели после loudAt:
   # непрочитанный итог не гаснет от следующего тихого хода (решение head 26.11).
   local loud_at=0
-  if [ -f "$target" ]; then
-    loud_at="$(jq -r '.loudAt // 0' "$target" 2>/dev/null || echo 0)"
+  if [ "$snap" = 1 ]; then
+    loud_at="$s_loud_at"
     case "$loud_at" in '' | *[!0-9]*) loud_at=0 ;; esac
   fi
   case "$event:$state" in
@@ -818,7 +956,7 @@ prune_state() {
 # или потомка и прочие вставки харнесса — не ответ.
 wait_clear_on_prompt() {
   local sid file
-  sid="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null || true)"
+  sid="$in_session_id"
   [ -n "$sid" ] || return 0
   file="$state_dir/$sid.wait.json"
   [ -f "$file" ] || return 0
@@ -870,10 +1008,10 @@ is_descendant() {
 turn_origin() {
   local sid raw from pid peer parent tag
   local wrapper_re='^<([a-z][a-z0-9_-]*)[[:space:]>]'
-  if [ -n "$(jq -r '.agent_id // empty' <<<"$input" 2>/dev/null || true)" ]; then
+  if [ -n "$in_agent_id" ]; then
     echo subagent; return 0
   fi
-  raw="$(jq -r '.prompt // empty' <<<"$input" 2>/dev/null || true)"
+  raw="$in_prompt"
   raw="${raw#"${raw%%[![:space:]]*}"}"
   [ -n "$raw" ] || { echo wrapper; return 0; }
   # Head, подписанный на детей, терял бы ожидание на каждом уведомлении о
@@ -882,7 +1020,7 @@ turn_origin() {
     '[Cross-session '* | '[SYSTEM NOTIFICATION - NOT USER INPUT]'*) echo notice; return 0 ;;
   esac
   if [[ "$raw" == '<cross-session-message '* ]]; then
-    sid="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null || true)"
+    sid="$in_session_id"
     from="$(sed -n '1s/^<cross-session-message [^>]*from="\([^"]*\)".*/\1/p' <<<"$raw")"
     pid="${from##*/}"
     pid="${pid%.sock}"
@@ -970,16 +1108,21 @@ active_descendant() {
 # человеческие ходы и ходы сессий без детей (отчёт фонового субагента) не ждут.
 quiet_verdict() {
   local end_state="$1" recheck="${2:-0}" sid from kind waited=0 rc
-  sid="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null || true)"
+  sid="$in_session_id"
   [ -n "$sid" ] || { echo false; return 0; }
   case "$end_state" in question | fail) echo false; return 0 ;; esac
-  kind="$(jq -r '.kind // empty' "$state_dir/$sid.wait.json" 2>/dev/null || true)"
+  # Без файла прежний вызов jq падал впустую - результат тот же, пустой.
+  kind=""
+  [ -f "$state_dir/$sid.wait.json" ] \
+    && kind="$(jq -r '.kind // empty' "$state_dir/$sid.wait.json" 2>/dev/null || true)"
   case "$kind" in decision | review) echo false; return 0 ;; external) echo true; return 0 ;; esac
   # Своё ожидание `external` решает и в ходе человека или своего head (решение
   # Стаса 26.11): их промпт ожидание снимает (wait_clear_on_prompt), значит
   # оно объявлено в этом же ходе — агент сам сказал «от Стаса ничего не нужно,
   # работа идёт». Без объявления такой ход громкий, как раньше.
-  from="$(jq -r '.turnFrom // empty' "$state_dir/$sid.state.json" 2>/dev/null || true)"
+  from=""
+  [ -f "$state_dir/$sid.state.json" ] \
+    && from="$(jq -r '.turnFrom // empty' "$state_dir/$sid.state.json" 2>/dev/null || true)"
   case "$from" in '' | human | head) echo false; return 0 ;; esac
   # `turnAsked` здесь не смотрим (решение Стаса 26.11): на отвеченный вопрос
   # head часто отвечает «отдал задачу ребёнку», и звонок по такому концу хода
@@ -1012,14 +1155,46 @@ autocompact_sent() {
     | length > 0' >/dev/null 2>&1
 }
 
+# Поля stdin - одним запуском jq на всё событие (jq_fields). Запрос человека и
+# вопрос AskUserQuestion приводятся (normalize_prompt) тем же запуском; где
+# поле читалось прежним одиночным вызовом, приводятся отдельно, как раньше.
+#
+# Длиннее 16 КБ - тоже отдельно, прежним normalize_prompt: gsub в jq на сотнях
+# килобайт идёт десятки секунд, а прежний вызов на тексте больше предела
+# аргумента (128 КБ) падал сразу, и запрос брался из транскрипта. Так и
+# остаётся.
+in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id=""
+in_hook="" in_trigger="" in_message="" in_answer="" in_question=""
+in_prompt_norm="" in_question_norm=""
+JF_SLOW=""
+jq_fields "" \
+  in_session_id r '.session_id // empty' '' \
+  in_transcript r '.transcript_path // empty' '' \
+  in_cwd r '.cwd // empty' '' \
+  in_prompt r '.prompt // empty' '' \
+  in_tool_name r '.tool_name // empty' '' \
+  in_agent_id r '.agent_id // empty' '' \
+  in_hook r '.hook_event_name // empty' '' \
+  in_trigger r '.trigger // empty' '' \
+  in_message r '.message // empty' '' \
+  in_answer r '.last_assistant_message | strings' '' \
+  in_question r '[.tool_input.questions[]?.question // empty] | first // empty' '' \
+  in_prompt_norm n "def norm(\$p): $normalize_prompt_program; _jf_r(.prompt // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
+  in_question_norm n "def norm(\$p): $normalize_prompt_program; _jf_r([.tool_input.questions[]?.question // empty] | first // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
+  || true
+case " $JF_SLOW " in *" in_prompt "*) in_prompt_norm=$'\001' ;; esac
+case " $JF_SLOW " in *" in_question "*) in_question_norm=$'\001' ;; esac
+[ "$in_prompt_norm" = $'\001' ] && in_prompt_norm="$(normalize_prompt "$in_prompt")"
+[ "$in_question_norm" = $'\001' ] && in_question_norm="$(normalize_prompt "$in_question")"
+
 case "$event" in
   compact)
     # Автосжатие приходит и после конца хода: PreCompact/PostCompact без
     # следующего stop оставляли сессию зелёной (active) навсегда — 16.11, на
     # дочерней сессии. Поэтому законченное состояние (review/idle/question)
     # запоминается на PreCompact и возвращается на PostCompact.
-    hook="$(jq -r '.hook_event_name // empty' <<<"$input" 2>/dev/null || true)"
-    sid="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null || true)"
+    hook="$in_hook"
+    sid="$in_session_id"
     #
     # Вместе с состоянием запоминается и `updated`: сжатие — не новость, и
     # возвращённое состояние не должно выглядеть непросмотренным (см.
@@ -1041,7 +1216,7 @@ case "$event" in
     keep="$state_dir/$sid.precompact"
     if [ "$hook" = "PreCompact" ] && [ -n "$sid" ]; then
       prev="$(jq -r '"\(.state // "") \(.updated // 0)"' "$state_dir/$sid.state.json" 2>/dev/null || true)"
-      trigger="$(jq -r '.trigger // empty' <<<"$input" 2>/dev/null || true)"
+      trigger="$in_trigger"
       if [ "$trigger" = "manual" ] && autocompact_sent "$sid"; then trigger=autocompact; fi
       case "${prev%% *}" in
         review|idle|question) printf '%s %s' "$prev" "$trigger" >"$keep" 2>/dev/null || true ;;
@@ -1081,7 +1256,7 @@ case "$event" in
     # снятие ожидания.
     if [ "$event" = "start" ]; then
       TURN_ORIGIN="$(turn_origin || true)"
-      sid="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null || true)"
+      sid="$in_session_id"
       [ -n "$sid" ] && rm -f -- "$state_dir/$sid.autocompact" 2>/dev/null || true
     fi
     save_state active || true
@@ -1093,7 +1268,7 @@ case "$event" in
     # Хук Notification приходит как на реальные запросы (разрешение/вопрос),
     # так и на простой («Claude is waiting for your input») через ~60с после
     # завершения работы. Во втором случае жёлтый не нужен — статус обычный.
-    msg="$(jq -r '.message // empty' <<<"$input" 2>/dev/null || true)"
+    msg="$in_message"
     case "$msg" in
       *"waiting for your input"*)
         # Простой. Считается «проверено»: других сигналов о том, что человек
@@ -1105,7 +1280,7 @@ case "$event" in
         # сессия снова выглядела бы непросмотренной. Уже idle — не трогаем
         # запись вовсе: там нечего менять, а event `compact` после ручного
         # /compact превратился бы в `attention` и снова позвал бы.
-        sid="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null || true)"
+        sid="$in_session_id"
         prev="$(jq -r '"\(.state // "") \(.updated // 0)"' "$state_dir/$sid.state.json" 2>/dev/null || true)"
         # Первое уведомление после автокомпакта из review (метка с PostCompact)
         # — тоже мимо записи: автокомпакт состояние просмотра не меняет.
