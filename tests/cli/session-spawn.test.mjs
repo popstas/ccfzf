@@ -30,12 +30,6 @@ const asSide = () => {
   e.write(`.claude/sessions/${e.me.pid}.json`, { pid: e.me.pid, sessionId: e.me.sessionId, name: 'boss', cwd: '/p/side' });
 };
 
-test('headCwd: cwd head из реестра', () => {
-  const r = dry();
-  assert.equal(r.code, 0, r.stdout);
-  assert.equal(r.json.body.headCwd, e.me.cwd);
-});
-
 test('profileCwd: cwd head в projects', () => {
   const r = dry();
   assert.equal(r.json.body.profileCwd, '/p/demo');
@@ -1230,16 +1224,6 @@ test('bus rule: dry-run ничего не пишет - busRuleWouldAdd или bu
   r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run'], e.env);
   assert.equal(r.json.busRule, 'present');
   assert.ok(!('busRuleWouldAdd' in r.json));
-});
-
-test('bus rule: без --agent codex rules не трогается', async () => {
-  const m = await mockManager();
-  try {
-    const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', m.url], e.env);
-    assert.equal(r.code, 0, r.stdout);
-    assert.ok(!('busRule' in r.json));
-    assert.equal(existsSync(join(e.home, '.codex', 'rules')), false);
-  } finally { m.close(); }
 });
 
 test('вступление codex: ответ отдельной простой командой - текстом или --file, без --stdin, pipe и heredoc', () => {

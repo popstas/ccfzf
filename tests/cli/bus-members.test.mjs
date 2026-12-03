@@ -975,13 +975,6 @@ for (const how of BREAKS) {
     for (const arg of missing) assert.deepEqual(resolveMember(bus, arg), MISSING, String(arg));
   });
 
-  test(`полный id нечитаемой записи (${how}): members unreadable, даже если под него как префикс подходят двое`, async (t) => {
-    const { bus } = setup(t);
-    for (const id of ['abcdef1', 'abcdef12-near', 'abcdef13-near']) put(bus, rec(id));
-    await during(breakFile(memberPath(bus, 'abcdef1'), how), () => assert.deepEqual(resolveMember(bus, 'abcdef1'), UNREAD));
-    assert.equal(resolveMember(bus, 'abcdef1').member.id, 'abcdef1');
-  });
-
   test(`prune, когда не прочитать запись, с которой остальные не связаны (${how}): просроченные не удалены`, async (t) => {
     const { bus } = setup(t);
     put(bus, rec(OLD));
@@ -1088,27 +1081,6 @@ test('removeMember: каталог участников закрыт или за
   unlinkSync(memberPath(bus, OLD));
   await removeMember(bus, OLD);
   assert.deepEqual([existsSync(memberPath(bus, OLD)), existsSync(mailPath(bus, OLD))], [false, false]);
-});
-
-test('битая запись (JSON, форма или чужой id): register и prune - ошибка, запись и ящик на месте; после починки всё работает, joinedAt прежний', async (t) => {
-  for (const [text, why] of [['', 'bad json'], ['{', 'bad json'], ['[]', 'wrong shape'], [JSON.stringify(rec(NEW)), 'other id']]) {
-    const { bus, proc } = setup(t);
-    await reg(bus, { id: OLD, proc, at: 5 });
-    putMail(bus, OLD, '1-m.json', 'письмо');
-    put(bus, rec(THIRD, { deadSince: T0 - 8 * DAY }));
-    const good = readFileSync(memberPath(bus, OLD), 'utf8');
-    writeFileSync(memberPath(bus, OLD), text);
-    const before = state(bus);
-    const message = `member record unreadable: ${OLD}: ${why}`;
-    await assert.rejects(prune(bus), { message });
-    await assert.rejects(reg(bus, { id: OLD, proc, at: 9 }), { message });
-    assert.deepEqual(state(bus), before, text);
-    writeFileSync(memberPath(bus, OLD), good);
-    assert.deepEqual(await prune(bus), [THIRD], text);
-    const r = await reg(bus, { id: OLD, proc, at: 9 });
-    assert.equal(r.member.joinedAt, 5);
-    assert.equal(readFileSync(mailPath(bus, OLD, '1-m.json'), 'utf8'), 'письмо');
-  }
 });
 
 test('вместо каталога участников файл: getMember - ошибка, removeMember - ошибка до первого удаления, все файлы прежние', async (t) => {

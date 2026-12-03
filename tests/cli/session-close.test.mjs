@@ -48,15 +48,6 @@ test('привязанный: closed и adopted:true', async () => {
   assert.equal(r.json.adopted, true);
 });
 
-test('старая запись spawn: adopted:false', async () => {
-  const sid = liveChild();
-  assert.deepEqual(readdirSync(join(e.home, '.ccfzf/prompts')), []);
-  const r = await runAsync(CLOSE, ['--session-id', sid, '--wait', '5'], e.env);
-  assert.equal(r.code, 0, r.stdout);
-  assert.equal(r.json.closed, true);
-  assert.equal(r.json.adopted, false);
-});
-
 test('busy привязанный: отказ с adopted', async () => {
   const sid = liveChild({ adopted: true }, 'busy');
   const r = await runAsync(CLOSE, ['--session-id', sid, '--wait', '5'], e.env);

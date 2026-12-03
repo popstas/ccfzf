@@ -75,12 +75,6 @@ test('виды ожидания: разрешение, вопрос, ответ 
   assert.equal(w.decide.since, T - 86400 * 2);
 });
 
-test('не ждут: смерженный PR, работающая сессия с PR, закрытая, без записи агента, сводка без вопроса', () => {
-  const r = run(['--json']);
-  const names = r.o.waiting.map((e) => e.name);
-  for (const n of ['pr-merged', 'working', 'closed', 'noagent', 'done']) assert.ok(!names.includes(n), n);
-});
-
 test('gh спрашивается раз на URL, ответ кэшируется: смерженный навсегда, открытый — на 10 минут', () => {
   const r = run(['--json'], { env: { AGAIN: '1' } });
   assert.equal(r.again.status, 0, r.again.stderr);

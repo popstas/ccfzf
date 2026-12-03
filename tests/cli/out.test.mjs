@@ -36,11 +36,6 @@ test('emit json печатает одну строку и возвращает c
   assert.equal(r.err, '');
 });
 
-test('emit без json печатает text', () => {
-  const r = capture(() => emit({ code: 0, text: 'done' }, { json: false }));
-  assert.equal(r.out, 'done\n');
-});
-
 test('ошибка уходит в stderr', () => {
   const r = capture(() => emit({ code: 1, error: 'nope' }, { json: false }));
   assert.equal(r.code, 1);

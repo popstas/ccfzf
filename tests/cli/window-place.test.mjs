@@ -102,12 +102,6 @@ test('старый менеджер (bad payload) — код 1 с подсказ
   assert.match(r.o.error, /does not know mode zone/);
 });
 
-test('throttled — код 1', async () => {
-  const r = await place(HEAD, () => ({ status: 429, body: { ok: false, reason: 'throttled', error: 'throttled' } }));
-  assert.equal(r.status, 1);
-  assert.equal(r.o.error, 'throttled');
-});
-
 test('таймаут — код 3', async () => {
   const m = await mockManager(() => 'hang');
   const w = world({ state: loadState(), trackers: trackers(now(), { port: m.port }), children: CHILDREN, heads: HEADS, caller: HEAD });

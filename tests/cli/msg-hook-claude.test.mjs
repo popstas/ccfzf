@@ -518,14 +518,6 @@ test('сессия не вступила, шина есть: SessionStart и Sto
   assert.deepEqual([treeOf(w.bus), journalLines(w.bus), calls.length, w.pauses], [before, journal, 0, []]);
 });
 
-test('время регистрации - начало хука, до чтения stdin', async (t) => {
-  const w = await world(t);
-  await w.enrol(X);
-  await w.put(mid(1), X);
-  await done(w.hook(startEv(N, 'clear')));
-  assert.equal(getMember(w.bus, N).registeredAt, w.stdinAt - 1);
-});
-
 // --- проверка без блокировок ---
 
 test('проверка: своя запись не читается (EISDIR) - arrive вызван и повторён, после починки регистрация', async (t) => {

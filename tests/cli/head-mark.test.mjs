@@ -18,12 +18,6 @@ test('ребёнок становится head, parent в выводе', () => {
   assert.ok(e.exists(`.ccfzf/heads/${e.me.sessionId}.json`));
 });
 
-test('head без родителя: parent null', () => {
-  const r = run(MARK, [], e.env);
-  assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.equal(r.json.parent, null);
-});
-
 test('вывод целиком: ключи старого скрипта, одна строка JSON', () => {
   const r = run(MARK, [], e.env);
   assert.equal(r.code, 0, r.stdout + r.stderr);

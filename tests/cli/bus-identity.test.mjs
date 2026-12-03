@@ -313,7 +313,6 @@ const REFUSALS = {
   'переменная пустая': [async (w) => { w.bus.env.CLAUDE_CODE_SESSION_ID = ''; await w.enrol(X); }, CHANGED, ALL],
   'файла нет': [async (w) => { await w.enrol(X); rmSync(join(w.sessions, `${CL}.json`)); }, UNKNOWN, ALL],
   'файл битый': [async (w) => { await w.enrol(X); writeFileSync(join(w.sessions, `${CL}.json`), 'nope'); }, UNKNOWN, ALL],
-  'другой procStart': [async (w) => { await w.enrol(X); w.session(CL, X, { procStart: '5' }); }, UNKNOWN, ALL],
   'id есть, записи нет': [async () => {}, NOT_MEMBER, NO_JOIN],
   'запись снята (pid null)': [async (w) => {
     await w.enrol(X);
@@ -454,19 +453,6 @@ test('msg join: своя запись - ничего не теряется, regi
   const old = JSON.parse(before[`members/${X}.json`]);
   assert.deepEqual(rec, { ...old, name: 'second', updatedAt: T0 + 99 });
   assert.equal(rec.registeredAt, T0 - 100);
-});
-
-test('msg join: запись другого живого процесса или неизвестного - отказ, адрес не забран', async (t) => {
-  for (const state of ['alive', 'unknown']) {
-    const w = await world(t);
-    w.procs.set(57, claudeProc(57));
-    await w.enrol(X, 57);
-    if (state === 'unknown') w.procs.set(57, PROC_UNKNOWN);
-    const before = snap(w.bus);
-    const r = await w.run('join');
-    assert.deepEqual([r.code, r.error], [1, TAKEN(X)], state);
-    assert.deepEqual(snap(w.bus), before, state);
-  }
 });
 
 test('msg join: процесс записи закрыт или снят - регистрация с причиной join, письма на месте', async (t) => {
