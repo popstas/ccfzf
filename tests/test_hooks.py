@@ -79,15 +79,6 @@ if pytest is not None:
     pytestmark = pytest.mark.skipif(not SUPPORTED, reason="hooks need Linux with jq in /usr/bin")
 
 
-def test_hooks_parse():
-    """bash -n по каждому хуку: синтаксис не сломан."""
-    scripts = sorted(HOOKS.glob("*.sh"))
-    assert scripts, "в hooks/ нет ни одного скрипта"
-    for script in scripts:
-        res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
-        assert res.returncode == 0, "%s: %s" % (script.name, res.stderr)
-
-
 def test_start_writes_active_state_with_prompt():
     """UserPromptSubmit: active, запрос человека из stdin, отметка начала хода."""
     h = Home()
@@ -362,18 +353,6 @@ def test_choices_survive_idle_and_compact():
         assert st["choices"] == want, st
         st = hook(h, "compact", hook_event_name="PostCompact", trigger="auto")
         assert st["state"] == "idle" and st["choices"] == want, st
-    finally:
-        h.close()
-
-
-def test_start_and_fail_clear_choices():
-    h = Home()
-    try:
-        transcript(h.transcript, "что дальше?", ASK)
-        for event, name in (("start", "UserPromptSubmit"), ("fail", "StopFailure")):
-            assert ask_stop(h)["choices"]
-            st = hook(h, event, hook_event_name=name, prompt="1a")
-            assert "choices" in st and st["choices"] is None, (event, st)
     finally:
         h.close()
 

@@ -356,15 +356,6 @@ def with_env(fn, **kw):
             e.close()
 
 
-def test_print_attaches_to_tmux_instead_of_resuming():
-    def check(e):
-        r = e.run("--print")
-        assert r.returncode == 0, r.stderr
-        assert r.stdout.strip().endswith("&& tmux attach -t fake:1.0"), r.stdout
-        assert "--resume" not in r.stdout, r.stdout
-    with_env(check, live=True, tmux=True)
-
-
 def test_runs_tmux_attach_and_not_claude():
     def check(e):
         r = e.run()

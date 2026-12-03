@@ -158,7 +158,7 @@ def test_autocompact_does_not_touch_the_declared_wait():
 
 
 def test_a_stale_foreign_or_unsent_journal_line_is_a_manual_compact():
-    for extra in ({"age": 300}, {"sid": OTHER_SID}, {"result": "refused", "step": None},
+    for extra in ({"age": 300}, {"sid": OTHER_SID}, {"result": "refused"},
                   {"step": "text"}, {"command": None}):
         w = CompactWorld()
         try:

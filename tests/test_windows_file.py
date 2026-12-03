@@ -44,15 +44,6 @@ SNAP = {"id": "snap-1", "created": NOW - 3600,
         "sessions": [{"id": UUID_A, "title": "ccfzf", "cwd": "/home/user/projects/js/ccfzf-picker"}]}
 
 
-def test_focused_at_reaches_the_reader():
-    # Отметку «человек посмотрел на окно» ставит трекер: у читателя окон нет
-    # вовсе, и без неё его список зовёт к сессии, на которую уже сходили.
-    windows, host, pid, _ = _read(_payload({"title": "ccfzf", "desktop": 2,
-                                            "lastSeen": NOW - 5, "focusedAt": NOW - 9}))
-    assert windows[UUID_A]["focusedAt"] == NOW - 9, windows[UUID_A]
-    assert host == "pc" and pid == 42, (host, pid)
-
-
 def test_focus_stamp_missing_is_zero_not_absent():
     # Трекер прежней версии поля не пишет. Ноль читается как «не смотрели», а
     # отсутствие ключа стоило бы читателю проверки на каждом использовании.

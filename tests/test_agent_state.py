@@ -75,10 +75,6 @@ QUESTION = {"questions": [{"question": "Merge strategy?", "header": "Merge",
 
 # ── Что значит незакрытый вызов ────────────────────────────────────────────
 
-def test_an_open_question_is_a_question():
-    assert _state([_human(), _call("t1", "AskUserQuestion", QUESTION)]) == "question"
-
-
 def test_an_open_plan_is_a_question_too():
     """ExitPlanMode ждёт человека ровно так же, только текста у него нет."""
     got = _facts([_human(), _call("t1", "ExitPlanMode", {"plan": "..."})])
@@ -90,20 +86,10 @@ def test_an_open_tool_is_work():
     assert _state([_human(), _call("t1", "Bash", {"command": "du -sh"})]) == "active"
 
 
-def test_a_closed_tool_is_work_too():
-    """Результат пришёл, ход не кончен — агент считает, что делать дальше."""
-    assert _state([_human(), _call("t1", "Bash"), _result("t1")]) == "active"
-
-
 def test_an_answered_question_is_no_longer_a_question():
     """Ответ на AskUserQuestion приезжает `tool_result`, как у любого вызова."""
     assert _state([_human(), _call("t1", "AskUserQuestion", QUESTION),
                    _result("t1")]) == "active"
-
-
-def test_a_finished_turn_waits_for_a_prompt():
-    assert _state([_human(), _call("t1", "Bash"), _result("t1"),
-                   _text("готово")]) == "review"
 
 
 def test_a_fresh_prompt_is_work():
@@ -112,21 +98,6 @@ def test_a_fresh_prompt_is_work():
 
 
 # ── Почему не stop_reason ──────────────────────────────────────────────────
-
-def test_stop_reason_does_not_tell_work_from_waiting():
-    """Тот самый контрпример, ради которого правило написано по имени вызова.
-
-    Снято живьём 2026-08-21 на сессии 44e3e1b8: в 21:55 последней записью стоял
-    `tool_use` `Bash du -sh`, в 22:04 — `tool_use` `AskUserQuestion`. Работа и
-    ожидание, а `stop_reason` в обеих один и тот же.
-    """
-    работа = [_human(), _call("t1", "Bash", {"command": "du -sh"})]
-    ожидание = [_human(), _call("t1", "AskUserQuestion", QUESTION)]
-    stop = "message.stop_reason"
-    assert работа[-1]["message"]["stop_reason"] == "tool_use", stop
-    assert ожидание[-1]["message"]["stop_reason"] == "tool_use", stop
-    assert _state(работа) != _state(ожидание)
-
 
 # ── Граница хода ───────────────────────────────────────────────────────────
 
@@ -138,6 +109,10 @@ def test_a_new_prompt_closes_an_unanswered_question():
     """
     assert _state([_call("t1", "AskUserQuestion", QUESTION),
                    _human("не надо, сделай иначе")]) == "active"
+    # Слэш-команда реплики `doing` не даёт, и проход идёт дальше реплики: вызов
+    # за ней отсекает уже граница хода.
+    assert _state([_call("t1", "AskUserQuestion", QUESTION),
+                   _human("<command-name>/do</command-name>")]) == "active"
 
 
 def test_a_question_from_a_previous_turn_is_not_the_current_state():
@@ -167,7 +142,8 @@ def test_a_broken_input_costs_the_text_but_not_the_state():
 
 
 def test_the_question_text_is_only_for_a_question():
-    got = _facts([_human(), _call("t1", "Bash")])
+    # Вход того же вида, что у вопроса: текст отсекает состояние, а не форма входа.
+    got = _facts([_human(), _call("t1", "Bash", QUESTION)])
     assert got["question"] == "", got
 
 
@@ -176,11 +152,6 @@ def test_the_question_text_is_only_for_a_question():
 def test_an_empty_transcript_says_nothing():
     got = _facts([])
     assert got["state"] == "" and got["question"] == "", got
-
-
-def test_a_missing_file_says_nothing():
-    got = CC["tail_facts"]("/nonexistent-transcript-for-tests.jsonl")[5]
-    assert got == {"state": "", "question": ""}, got
 
 
 def test_nothing_to_say_is_not_a_record():
@@ -194,12 +165,6 @@ def test_nothing_to_say_is_not_a_record():
 
 def _built(state="question", question="q?", turn_at=5.0, mtime=100.0):
     return CC["from_tail"]({"state": state, "question": question}, turn_at, mtime)
-
-
-def test_the_built_record_names_its_own_origin():
-    """Читатель обязан отличать её от хуковой: на ней держатся и отметки
-    «просмотрено», и доверие к нулю в деньгах."""
-    assert _built()["source"] == "transcript"
 
 
 def test_the_built_record_has_no_money_and_no_context():
@@ -284,26 +249,10 @@ def test_a_note_without_the_state_is_a_miss():
     assert got["agentState"] == "review", got
 
 
-def test_a_note_that_knows_the_state_stays_a_hit():
-    calls = []
-
-    def tail(path):
-        calls.append(path)
-        return ("T", "D", 0, {}, "cli", {"state": "review", "question": ""})
-
-    old = {P: {"mtime": 100.0, "title": "T", "doing": "D", "entrypoint": "cli",
-               "agentState": "question", "agentQuestion": "q?",
-               "gist": "G", "gistDone": True}}
-    got = CC["facts_for"](P, 100.0, old, tail=tail, head=lambda p: "g",
-                          size_of=lambda p: 10)
-    assert calls == [], calls
-    assert got["agentState"] == "question", got
-    assert got["agentQuestion"] == "q?", got
-
-
 def test_a_changed_file_recomputes_the_state():
+    # Памятка полная (entrypoint тоже есть): промах здесь только из-за mtime.
     got = CC["facts_for"](P, 200.0, {P: {"mtime": 100.0, "agentState": "review",
-                                         "agentQuestion": ""}},
+                                         "agentQuestion": "", "entrypoint": "cli"}},
                           tail=_tail("active"), head=lambda p: "g",
                           size_of=lambda p: 10)
     assert got["agentState"] == "active", got

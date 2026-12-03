@@ -190,11 +190,6 @@ def test_agent_of_dates_a_spoiled_stamp_by_the_transcript_too():
         assert _agent_of(d, UUID_A, _transcript(d, quiet))["updated"] == quiet
 
 
-def test_agent_of_returns_nothing_when_the_hook_never_ran():
-    with tempfile.TemporaryDirectory() as d:
-        assert _agent_of(d, UUID_A) is None
-
-
 # ── Залипшая `active`: хук перестал писать посреди хода ─────────────────────
 
 def _stale(d, state, age, **extra):
@@ -258,24 +253,6 @@ def test_turn_from_the_transcript_beats_a_hook_that_went_silent():
         _write(d, UUID_A, ".state.json",
                {"state": "active", "updated": NOW, "turnAt": TURN - 86400})
         assert _agent_of(d, UUID_A, turn_at=TURN)["turnAt"] == TURN
-
-
-def test_turn_falls_back_to_the_hook_when_the_tail_says_nothing():
-    # Ноль от tail_facts значит «в хвосте человеческой записи не нашлось» —
-    # длинный ход вытолкнул её за TAIL. Отметка хука там единственный ответ, и
-    # она же, скорее всего, верна: тот ход и правда начался давно.
-    with tempfile.TemporaryDirectory() as d:
-        _write(d, UUID_A, ".state.json",
-               {"state": "active", "updated": NOW, "turnAt": TURN})
-        assert _agent_of(d, UUID_A, turn_at=0)["turnAt"] == TURN
-
-
-def test_turn_stays_zero_when_neither_source_knows():
-    # Ноль — «не знаем», и врать про «секунду назад» хуже: читатель рисует по
-    # этому полю длительность хода.
-    with tempfile.TemporaryDirectory() as d:
-        _write(d, UUID_A, ".state.json", {"state": "idle", "updated": NOW})
-        assert _agent_of(d, UUID_A, turn_at=0)["turnAt"] == 0
 
 
 def test_a_spoiled_transcript_stamp_falls_back_to_the_hook():

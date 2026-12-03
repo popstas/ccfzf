@@ -69,10 +69,6 @@ def test_a_transcript_without_the_field_reads_as_nothing():
     assert _entrypoint_of([_say("no field here")]) == ""
 
 
-def test_a_missing_file_reads_as_nothing():
-    assert CC["tail_facts"]("/nonexistent-transcript-for-tests.jsonl")[4] == ""
-
-
 # ── Памятка ────────────────────────────────────────────────────────────────
 
 

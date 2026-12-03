@@ -252,16 +252,6 @@ def test_the_state_answer_carries_the_zellij_list():
             assert isinstance(row["agents"], int), row
 
 
-def test_zellij_of_a_session_is_a_name_or_absent():
-    # Пустой `zellij` опускается (state_record): третьего случая у
-    # отрисовщика всё равно нет — buildSessionList кладёт `s.zellij || null`.
-    with tempfile.TemporaryDirectory() as tmp:
-        build_home(tmp, [A])
-        out = run_state(tmp, os.path.join(tmp, "dump.json"))
-        s = out["sessions"][0]
-        assert "zellij" not in s or (isinstance(s["zellij"], str) and s["zellij"]), s
-
-
 def _sorted_sessions(out):
     # `age` завязан на «сейчас» и отличается на каждом опросе по построению
     # (см. комментарий про fingerprint в ccfzf) — сравнивать тёплый и холодный

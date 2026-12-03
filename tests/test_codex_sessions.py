@@ -211,8 +211,9 @@ def test_an_aborted_turn_is_idle(w):
 @with_world
 def test_only_the_end_of_a_moved_to_chain_is_listed(w):
     # Живой: старая запись участника с movedTo.
+    # movedFrom в журнале нет: X прячет только movedTo записи участника.
     w.journal(X, flags=[])
-    w.journal(N, flags=[], movedFrom=[X])
+    w.journal(N, flags=[])
     w.member(X, alive=False, movedTo=N)
     w.member(N)
     w.rollout(X, [complete_ev()])

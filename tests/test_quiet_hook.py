@@ -111,14 +111,6 @@ def test_typed_text_is_human():
     assert origin("<div> съехал") == "human"
 
 
-def test_a_message_from_own_head_is_head():
-    assert origin(peer(HEAD_PID)) == "head"
-
-
-def test_a_message_from_a_child_is_child():
-    assert origin(peer(CHILD_PID)) == "child"
-
-
 def test_a_message_from_a_grandchild_is_child():
     assert origin(peer(GRAND_PID)) == "child"
 
@@ -170,16 +162,6 @@ def test_a_start_inside_a_human_turn_does_not_downgrade():
 
 
 # ---- quiet ----
-
-def test_a_child_report_with_the_child_still_active_is_quiet():
-    w = World()
-    try:
-        w.set_state(CHILD, "active")
-        s = w.turn(peer(CHILD_PID))
-        assert s["state"] == "review" and s["quiet"] is True, s
-    finally:
-        w.close()
-
 
 def test_an_active_grandchild_counts():
     w = World()

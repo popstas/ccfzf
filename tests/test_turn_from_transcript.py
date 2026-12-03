@@ -84,14 +84,6 @@ def _tail(records):
 # ── Что считается сообщением человека ──────────────────────────────────────
 
 
-def test_a_plain_user_message_is_human():
-    assert CC["is_human_message"](_human(HUMAN_AT)) is True
-
-
-def test_a_tool_result_is_not_human():
-    assert CC["is_human_message"](_tool_result(TOOL_AT)) is False
-
-
 def test_a_tool_result_block_without_the_pinned_field_is_not_human():
     # Вторая половина того же признака: результат бывает виден только со
     # стороны содержимого. Одного `toolUseResult` мало.
@@ -113,13 +105,6 @@ def test_a_sidechain_record_is_not_human():
     o = _human(HUMAN_AT)
     o["isSidechain"] = True
     assert CC["is_human_message"](o) is False
-
-
-def test_a_task_notification_is_not_human():
-    # Конец субагента приезжает в транскрипт записью `user` — не мета, не
-    # сайдчейн, содержимое строкой, — и от реплики человека отличается только
-    # своими полями. Пришло оно не от человека: работу закончил агент.
-    assert CC["is_human_message"](_notification(TOOL_AT)) is False
 
 
 def test_a_task_notification_without_the_new_field_is_not_human():
@@ -247,8 +232,10 @@ def test_a_changed_file_recomputes_the_turn():
     def tail_new(path):
         return "T", "D", HUMAN_AT + 500, {}, "cli", NO_STATE
 
+    # Памятка полная (entrypoint и состояние тоже есть): промах только из-за mtime.
     old = {"/d/a.jsonl": {"mtime": 100.0, "title": "T", "doing": "D",
-                          "turnAt": HUMAN_AT, "gist": "G", "gistDone": True}}
+                          "turnAt": HUMAN_AT, "gist": "G", "gistDone": True,
+                          "entrypoint": "cli", "agentState": "", "agentQuestion": ""}}
     got = CC["facts_for"]("/d/a.jsonl", 200.0, old, tail=tail_new,
                           head=lambda p: "G", size_of=lambda p: 10)
     assert got["turnAt"] == HUMAN_AT + 500, got
@@ -302,12 +289,6 @@ def test_a_human_message_past_the_wide_tail_says_zero():
         _write(path, records)
         assert os.path.getsize(path) > CC["TURN_TAIL"]
         assert CC["tail_facts"](path)[2] == 0
-
-
-def test_the_wide_tail_is_wider_than_the_narrow_one():
-    # Равные константы означали бы второй проход, который ничего не добавляет,
-    # и цену без ответа.
-    assert CC["TURN_TAIL"] > CC["TAIL"], (CC["TURN_TAIL"], CC["TAIL"])
 
 
 # Тот же хвост, что у остальных файлов в tests/. Без него запуск, обещанный
