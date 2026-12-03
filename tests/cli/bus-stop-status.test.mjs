@@ -13,7 +13,7 @@ import { put as putLetter, ack } from '../../cli/lib/bus/mailbox.mjs';
 import { removeMember } from '../../cli/lib/bus/members.mjs';
 import { soon, afterRead } from './bus-fake.mjs';
 import {
-  STOPPED, A, B, C, D, N, U, ev, calledWith, handedAll, addExpect, letter, boxes, STOPS, each, hold, world, KINDS,
+  STOPPED, A, B, C, D, N, U, ev, calledWith, handedAll, addExpect, letter, boxes, STRANGER_STOPS, each, hold, world, KINDS,
   breakInCall,
 } from './bus-stop-world.mjs';
 
@@ -102,7 +102,7 @@ for (const [what, stop, target] of each({ посторонняя: U, 'перво
   }
 }
 
-for (const [what, stop] of STOPS) {
+for (const [what, stop] of STRANGER_STOPS) {
   test(`нечитаемо во время своего вызова (${what}): принято - handed и второй раз не уходит, отказ адаптера - stored/members unreadable`, async (t) => {
     for (const accepted of [true, false]) {
       const w = await world(t);

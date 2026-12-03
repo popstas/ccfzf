@@ -152,7 +152,7 @@ for (const [s, list] of classes) {
 
 ### Мутанты bus-proc
 
-Набор: `bus-proc.test.mjs`, `bus-proc-names.test.mjs`, `bus-proc-register.test.mjs`. До - файлы из 8e70586 (копии кладутся в `tests/cli/zz-before-*.test.mjs` на время прогона), после - текущие. Убит - хоть одно падение. Множество убитых до и после совпадает: 21 из 24 убиты в обоих, 3 выжили в обоих (M4, C1, C2: эквивалентные или их ловят другие файлы). P10-P12 различают формы внутри класса: их ловят оставленные нижние циклы.
+Набор: `bus-proc.test.mjs`, `bus-proc-names.test.mjs`, `bus-proc-register.test.mjs`. До - файлы из 8e70586 (копии кладутся в `tests/cli/zz-before-*.test.mjs` на время прогона), после - текущие. Перед мутантами контрольный прогон без мутации: оба набора зелёные (`control before=fail 0 after=fail 0`). Убит - хоть одно падение. Множество убитых до и после совпадает: 21 из 24 убиты в обоих, 3 выжили в обоих (M4, C1, C2: эти три файла их не ловят, причину не разбирал; C1 эквивалентен - `isAlive` отдаёт boolean). P10-P12 различают формы внутри класса: их ловят оставленные нижние циклы.
 
 | id | файл | мутация | до | после |
 |---|---|---|---|---|
@@ -196,12 +196,21 @@ copies = []
 for f in files:
     dst = f"tests/cli/zz-before-{f}"
     shutil.copy(os.path.join(bdir, f), dst); copies.append(dst)
+# Старые помощники (world-файлы), на которые копии ссылаются как ./zz-before-*.mjs.
+for f in os.listdir(bdir):
+    if f.startswith("zz-before-") and f.endswith(".mjs"):
+        shutil.copy(os.path.join(bdir, f), f"tests/cli/{f}"); copies.append(f"tests/cli/{f}")
 def run(paths):
     r = subprocess.run(["node", "--test", *paths], capture_output=True, text=True, timeout=900)
     fails = [l for l in r.stdout.splitlines() if l.startswith("ℹ fail")]
     return r.returncode != 0, fails[-1] if fails else "?"
 try:
     assert subprocess.run(["git", "diff", "--quiet", "--", "cli"]).returncode == 0, "cli/ dirty"
+    # Контроль: без мутанта оба набора зелёные, иначе «убит» ничего не значит.
+    kb, fb = run([f"tests/cli/zz-before-{f}" for f in files])
+    ka, fa = run([f"tests/cli/{f}" for f in files])
+    print(f"control\tbefore={fb}\tafter={fa}", flush=True)
+    assert not kb and not ka, "control run failed"
     for mid, path, old, new in muts:
         src = open(path).read()
         assert src.count(old) == 1, (mid, src.count(old))
@@ -466,6 +475,121 @@ bus-proc.test.mjs :: waiter (чтение stat: ENFILE (подмена)): при
 bus-proc.test.mjs :: waiter (чтение stat: ENOMEM (подмена)): приёмник не жив - stored/no receiver, процесс тоже - stored/process gone; письма на месте
 bus-proc.test.mjs :: waiter (чтение stat: ENOTDIR (подмена)): приёмник не жив - stored/no receiver, процесс тоже - stored/process gone; письма на месте
 bus-proc.test.mjs :: waiter (чтение stat: EPERM (подмена)): приёмник не жив - stored/no receiver, процесс тоже - stored/process gone; письма на месте
+```
+
+</details>
+
+## bus-stop: вид поломки посторонней записи, два представителя
+
+**Довод.** Посторонняя запись U ни с кем не связана: шина её только читает. На любой вид поломки `readMember` бросает одну и ту же ошибку `member record unreadable` (разная только причина в тексте), а все места, где шина её ловит, отвечают `members unreadable` или `stopped`, не глядя на причину. Соответствие «вид поломки → ошибка» держат тесты нижнего слоя в `bus-members.test.mjs`: «запись не прочитать (dir/mode)» (`:904`) и цикл BROKEN (`:1135`, 17 вариантов содержимого). Для U остаются два вида: `dir` (каталог на месте записи, работает и под root) и `битый JSON` (испорченное содержимое: `breakFile` бросит при починке, если шина его заменила или удалила). Уходят `mode`, `не та форма`, `чужой id` - только для U. Поломки списка (`LIST_STOPS`) и записей участников, которых шина может писать (получатель, отправитель, конец цепочки), не тронуты: у них вид поломки влияет на запись и на ветку `own` (сбой confirm).
+
+Код: `STRANGER_BREAKS`, `STRANGER_STOPS` и фильтр в `each` (`tests/cli/bus-stop-world.mjs`), условие у теста B2 (`bus-stop-checks.test.mjs`). Удалённые ячейки - только посторонней записи: в каждом имени `посторонняя` или цикл, который ломает только U (`stop(bus, U)`).
+
+**Замена для каждой удалённой ячейки** - та же ячейка с видом `dir` и с видом `битый JSON` (остались) плюс нижние тесты вида в `bus-members.test.mjs`.
+
+| файл | цикл (тест) | удалено тестов |
+|---|---|---|
+| bus-stop.test.mjs | `send, нечитаемо (посторонняя, …)` | 3 |
+| bus-stop.test.mjs | `адрес, нечитаема посторонняя запись или список (…)` | 3 |
+| bus-stop.test.mjs | `deliver, нечитаемо до первого письма (посторонняя, …)` | 3 |
+| bus-stop.test.mjs | `deliver, нечитаемо во время вызова (посторонняя, …)` (× clear) | 6 |
+| bus-stop-status.test.mjs | `нечитаемо, пока идёт вызов другого получателя (push/waiter/none; посторонняя, …)` | 9 |
+| bus-stop-status.test.mjs | `нечитаемо во время вызова следующего получателя (посторонняя, …)` (× принял/отказал) | 6 |
+| bus-stop-status.test.mjs | 6 тестов по `STOPS` (`своего вызова`, `сразу после сохранения`, три «… и нечитаемо», `доставка занята`) | 18 |
+| bus-stop-checks.test.mjs | `нечитаема посторонняя запись или список (…)` | 3 |
+| bus-stop-checks.test.mjs | `B2 (…)` | 3 |
+| **итого** | 18 на каждый из трёх видов (`mode` - только не под root) | **54** |
+
+Ось «цель» (какая из записей сломана: получатель, отправитель, конец цепочки) не трогал: у этих записей вид поломки влияет на запись, и доказывать надо по каждой ячейке.
+
+### Мутанты bus-stop
+
+Набор: `bus-stop.test.mjs`, `bus-stop-status.test.mjs`, `bus-stop-checks.test.mjs`. До - файлы из 8e70586 вместе со старым `bus-stop-world.mjs` (копия `zz-before-bus-stop-world.mjs`, импорты в копиях перенаправлены на неё), после - текущие. Контроль без мутации: оба набора зелёные. Множество убитых совпадает: 15 из 16 убиты в обоих, S7 выжил в обоих (эти три файла его не ловят, причину не разбирал). S2-S4 и S14-S16 различают виды поломки: «пишем или удаляем сквозь нечитаемую запись» (S14, S15) и отказ только по одному виду (S2, S16).
+
+| id | файл | мутация | до | после |
+|---|---|---|---|---|
+| S1 | members.mjs | `  try { listMembers(bus); return false; } catch { return true; }` → `  return false;` | KILLED (ℹ fail 171) | KILLED (ℹ fail 126) |
+| S2 | members.mjs | `    if (e.code === 'ENOENT') return null; ⏎     throw unreadable(id, e.code ?? 'unknown');` → `    if (e.code === 'ENOENT' \|\| e.code === 'EACCES') return null; ⏎     throw unreadable(id, e.code ?? 'unknown');` | KILLED (ℹ fail 54) | KILLED (ℹ fail 36) |
+| S3 | members.mjs | `  if (m.id !== id) throw unreadable(id, 'other id');` → `(удалено)` | KILLED (ℹ fail 43) | KILLED (ℹ fail 25) |
+| S4 | members.mjs | `  if (typeof m?.id !== 'string' \|\| typeof m.tool !== 'string') throw unreadable(id, 'wrong shape');` → `  if (typeof m?.id !== 'string') throw unreadable(id, 'wrong shape');` | KILLED (ℹ fail 43) | KILLED (ℹ fail 25) |
+| S5 | members.mjs | `  return scanMembers(bus, { stopOnBroken: true }).members;` → `  return scanMembers(bus).members;` | KILLED (ℹ fail 208) | KILLED (ℹ fail 154) |
+| S6 | members.mjs | `  const records = listMembers(bus); ⏎   // Решения принимаем по снимку до удаления` → `  const records = scanMembers(bus).members; ⏎   // Решения принимаем по снимку до удаления` | KILLED (ℹ fail 7) | KILLED (ℹ fail 4) |
+| S7 | members.mjs | `  try { records = listMembers(bus); } catch { return { refused: 'stopped' }; }` → `  records = scanMembers(bus).members;` | alive (ℹ fail 0) | alive (ℹ fail 0) |
+| S8 | members.mjs | `  readMember(bus, id); ⏎   listMembers(bus); ⏎   await removeOwned(bus, id);` → `  readMember(bus, id); ⏎   await removeOwned(bus, id);` | KILLED (ℹ fail 7) | KILLED (ℹ fail 4) |
+| S9 | members.mjs | `  try { all = listMembers(bus); } catch { return { error: MEMBERS_UNREADABLE }; }` → `  all = scanMembers(bus).members;` | KILLED (ℹ fail 9) | KILLED (ℹ fail 6) |
+| S10 | core.mjs | `  if (busStopped(bus)) return null;` → `(удалено)` | KILLED (ℹ fail 1) | KILLED (ℹ fail 1) |
+| S11 | core.mjs | `  if (busStopped(bus)) return { reason: MEMBERS_UNREADABLE };` → `(удалено)` | KILLED (ℹ fail 117) | KILLED (ℹ fail 90) |
+| S12 | core.mjs | `      return busStopped(bus) ? STOPPED : decide();` → `      return decide();` | KILLED (ℹ fail 88) | KILLED (ℹ fail 58) |
+| S13 | core.mjs | `    return { status: 'stored', reason: served \|\| reason === MEMBERS_UNREADABLE ? reason : 'process gone' };` → `    return { status: 'stored', reason: served ? reason : 'process gone' };` | KILLED (ℹ fail 1) | KILLED (ℹ fail 1) |
+| S14 | members.mjs | `    ? (id) => ({ m: readMember(bus, id) })` → `    ? (id) => { try { return { m: readMember(bus, id) }; } catch (e) { try { rmSync(memberFile(bus, id)); } catch {} throw e; } }` | KILLED (ℹ fail 180) | KILLED (ℹ fail 126) |
+| S15 | members.mjs | `    ? (id) => ({ m: readMember(bus, id) })` → `    ? (id) => { try { return { m: readMember(bus, id) }; } catch (e) { try { writeJson(memberFile(bus, id), { id, tool: 'fake' }); } catch {} throw e; } }` | KILLED (ℹ fail 173) | KILLED (ℹ fail 121) |
+| S16 | members.mjs | `  try { all = listMembers(bus); } catch { return { error: MEMBERS_UNREADABLE }; }` → `  try { all = listMembers(bus); } catch (e) { if (e.id && e.reason === 'bad json') all = scanMembers(bus).members; else return { error: MEMBERS_UNREADABLE }; }` | KILLED (ℹ fail 1) | KILLED (ℹ fail 1) |
+
+Повтор: как для bus-proc, плюс копия старого world-файла.
+
+```sh
+mkdir -p /tmp/before && for f in bus-stop bus-stop-status bus-stop-checks; do git show 8e70586:tests/cli/$f.test.mjs | sed "s#from './bus-stop-world.mjs'#from './zz-before-bus-stop-world.mjs'#" > /tmp/before/$f.test.mjs; done
+git show 8e70586:tests/cli/bus-stop-world.mjs > /tmp/before/zz-before-bus-stop-world.mjs
+python3 run_mutants.py "$PWD" mutants.json /tmp/before bus-stop.test.mjs bus-stop-status.test.mjs bus-stop-checks.test.mjs
+```
+
+<details><summary>Удалённые тесты bus-stop (54)</summary>
+
+```
+bus-stop-checks.test.mjs :: B2 (mode): посторонняя запись не читается, clear не прошёл - письмо на старый id отклонено, вызова нет
+bus-stop-checks.test.mjs :: B2 (не та форма): посторонняя запись не читается, clear не прошёл - письмо на старый id отклонено, вызова нет
+bus-stop-checks.test.mjs :: B2 (чужой id): посторонняя запись не читается, clear не прошёл - письмо на старый id отклонено, вызова нет
+bus-stop-checks.test.mjs :: нечитаема посторонняя запись или список (запись: mode): register, prune, removeMember, servedBy и listMembers - ошибка, на диске ничего не изменилось; после починки работают
+bus-stop-checks.test.mjs :: нечитаема посторонняя запись или список (запись: не та форма): register, prune, removeMember, servedBy и listMembers - ошибка, на диске ничего не изменилось; после починки работают
+bus-stop-checks.test.mjs :: нечитаема посторонняя запись или список (запись: чужой id): register, prune, removeMember, servedBy и listMembers - ошибка, на диске ничего не изменилось; после починки работают
+bus-stop-status.test.mjs :: доставка занята, и нечитаемо (запись: mode): причина members unreadable, а не delivery busy
+bus-stop-status.test.mjs :: доставка занята, и нечитаемо (запись: не та форма): причина members unreadable, а не delivery busy
+bus-stop-status.test.mjs :: доставка занята, и нечитаемо (запись: чужой id): причина members unreadable, а не delivery busy
+bus-stop-status.test.mjs :: нечитаемо во время вызова следующего получателя, первому уже отдано (посторонняя, запись: mode, второй отказал): первый handed, после починки каждое ждавшее письмо уходит один раз
+bus-stop-status.test.mjs :: нечитаемо во время вызова следующего получателя, первому уже отдано (посторонняя, запись: mode, второй принял): первый handed, после починки каждое ждавшее письмо уходит один раз
+bus-stop-status.test.mjs :: нечитаемо во время вызова следующего получателя, первому уже отдано (посторонняя, запись: не та форма, второй отказал): первый handed, после починки каждое ждавшее письмо уходит один раз
+bus-stop-status.test.mjs :: нечитаемо во время вызова следующего получателя, первому уже отдано (посторонняя, запись: не та форма, второй принял): первый handed, после починки каждое ждавшее письмо уходит один раз
+bus-stop-status.test.mjs :: нечитаемо во время вызова следующего получателя, первому уже отдано (посторонняя, запись: чужой id, второй отказал): первый handed, после починки каждое ждавшее письмо уходит один раз
+bus-stop-status.test.mjs :: нечитаемо во время вызова следующего получателя, первому уже отдано (посторонняя, запись: чужой id, второй принял): первый handed, после починки каждое ждавшее письмо уходит один раз
+bus-stop-status.test.mjs :: нечитаемо во время своего вызова (запись: mode): принято - handed и второй раз не уходит, отказ адаптера - stored/members unreadable
+bus-stop-status.test.mjs :: нечитаемо во время своего вызова (запись: не та форма): принято - handed и второй раз не уходит, отказ адаптера - stored/members unreadable
+bus-stop-status.test.mjs :: нечитаемо во время своего вызова (запись: чужой id): принято - handed и второй раз не уходит, отказ адаптера - stored/members unreadable
+bus-stop-status.test.mjs :: нечитаемо сразу после сохранения (запись: mode): у каждого получателя свой результат stored/members unreadable, вызовов нет, письма на месте
+bus-stop-status.test.mjs :: нечитаемо сразу после сохранения (запись: не та форма): у каждого получателя свой результат stored/members unreadable, вызовов нет, письма на месте
+bus-stop-status.test.mjs :: нечитаемо сразу после сохранения (запись: чужой id): у каждого получателя свой результат stored/members unreadable, вызовов нет, письма на месте
+bus-stop-status.test.mjs :: нечитаемо, пока идёт вызов другого получателя (none; посторонняя, запись: mode): stored/members unreadable, отданное - handed; после починки письма уходят по разу
+bus-stop-status.test.mjs :: нечитаемо, пока идёт вызов другого получателя (none; посторонняя, запись: не та форма): stored/members unreadable, отданное - handed; после починки письма уходят по разу
+bus-stop-status.test.mjs :: нечитаемо, пока идёт вызов другого получателя (none; посторонняя, запись: чужой id): stored/members unreadable, отданное - handed; после починки письма уходят по разу
+bus-stop-status.test.mjs :: нечитаемо, пока идёт вызов другого получателя (push; посторонняя, запись: mode): stored/members unreadable, отданное - handed; после починки письма уходят по разу
+bus-stop-status.test.mjs :: нечитаемо, пока идёт вызов другого получателя (push; посторонняя, запись: не та форма): stored/members unreadable, отданное - handed; после починки письма уходят по разу
+bus-stop-status.test.mjs :: нечитаемо, пока идёт вызов другого получателя (push; посторонняя, запись: чужой id): stored/members unreadable, отданное - handed; после починки письма уходят по разу
+bus-stop-status.test.mjs :: нечитаемо, пока идёт вызов другого получателя (waiter; посторонняя, запись: mode): stored/members unreadable, отданное - handed; после починки письма уходят по разу
+bus-stop-status.test.mjs :: нечитаемо, пока идёт вызов другого получателя (waiter; посторонняя, запись: не та форма): stored/members unreadable, отданное - handed; после починки письма уходят по разу
+bus-stop-status.test.mjs :: нечитаемо, пока идёт вызов другого получателя (waiter; посторонняя, запись: чужой id): stored/members unreadable, отданное - handed; после починки письма уходят по разу
+bus-stop-status.test.mjs :: письмо забрал другой процесс, и нечитаемо (запись: mode): stored/members unreadable для push, waiter и none; без поломки - прежний ответ
+bus-stop-status.test.mjs :: письмо забрал другой процесс, и нечитаемо (запись: не та форма): stored/members unreadable для push, waiter и none; без поломки - прежний ответ
+bus-stop-status.test.mjs :: письмо забрал другой процесс, и нечитаемо (запись: чужой id): stored/members unreadable для push, waiter и none; без поломки - прежний ответ
+bus-stop-status.test.mjs :: получателя удалили, и нечитаемо (запись: mode): stored/members unreadable для push, waiter и none; без поломки - прежний ответ
+bus-stop-status.test.mjs :: получателя удалили, и нечитаемо (запись: не та форма): stored/members unreadable для push, waiter и none; без поломки - прежний ответ
+bus-stop-status.test.mjs :: получателя удалили, и нечитаемо (запись: чужой id): stored/members unreadable для push, waiter и none; без поломки - прежний ответ
+bus-stop-status.test.mjs :: процесс получателя закрыт, и нечитаемо (запись: mode): stored/members unreadable для push, waiter и none; без поломки - прежний ответ
+bus-stop-status.test.mjs :: процесс получателя закрыт, и нечитаемо (запись: не та форма): stored/members unreadable для push, waiter и none; без поломки - прежний ответ
+bus-stop-status.test.mjs :: процесс получателя закрыт, и нечитаемо (запись: чужой id): stored/members unreadable для push, waiter и none; без поломки - прежний ответ
+bus-stop.test.mjs :: deliver, нечитаемо во время вызова (посторонняя, запись: mode): отданное подтверждено и больше не уходит, очередь стоит; после починки второе уходит один раз
+bus-stop.test.mjs :: deliver, нечитаемо во время вызова (посторонняя, запись: mode, после clear в том же вызове): отданное подтверждено и больше не уходит, очередь стоит; после починки второе уходит один раз
+bus-stop.test.mjs :: deliver, нечитаемо во время вызова (посторонняя, запись: не та форма): отданное подтверждено и больше не уходит, очередь стоит; после починки второе уходит один раз
+bus-stop.test.mjs :: deliver, нечитаемо во время вызова (посторонняя, запись: не та форма, после clear в том же вызове): отданное подтверждено и больше не уходит, очередь стоит; после починки второе уходит один раз
+bus-stop.test.mjs :: deliver, нечитаемо во время вызова (посторонняя, запись: чужой id): отданное подтверждено и больше не уходит, очередь стоит; после починки второе уходит один раз
+bus-stop.test.mjs :: deliver, нечитаемо во время вызова (посторонняя, запись: чужой id, после clear в том же вызове): отданное подтверждено и больше не уходит, очередь стоит; после починки второе уходит один раз
+bus-stop.test.mjs :: deliver, нечитаемо до первого письма (посторонняя, запись: mode): вызова нет, ящик не перенесён и ничего не отмечено; после починки письма уходят по разу
+bus-stop.test.mjs :: deliver, нечитаемо до первого письма (посторонняя, запись: не та форма): вызова нет, ящик не перенесён и ничего не отмечено; после починки письма уходят по разу
+bus-stop.test.mjs :: deliver, нечитаемо до первого письма (посторонняя, запись: чужой id): вызова нет, ящик не перенесён и ничего не отмечено; после починки письма уходят по разу
+bus-stop.test.mjs :: send, нечитаемо (посторонняя, запись: mode): всем rejected/members unreadable, код 1, на диске ничего не изменилось; после починки тот же send работает
+bus-stop.test.mjs :: send, нечитаемо (посторонняя, запись: не та форма): всем rejected/members unreadable, код 1, на диске ничего не изменилось; после починки тот же send работает
+bus-stop.test.mjs :: send, нечитаемо (посторонняя, запись: чужой id): всем rejected/members unreadable, код 1, на диске ничего не изменилось; после починки тот же send работает
+bus-stop.test.mjs :: адрес, нечитаема посторонняя запись или список (запись: mode): любому адресу members unreadable; после починки прежний ответ
+bus-stop.test.mjs :: адрес, нечитаема посторонняя запись или список (запись: не та форма): любому адресу members unreadable; после починки прежний ответ
+bus-stop.test.mjs :: адрес, нечитаема посторонняя запись или список (запись: чужой id): любому адресу members unreadable; после починки прежний ответ
 ```
 
 </details>

@@ -14,7 +14,7 @@ import { resolveMember, prune } from '../../cli/lib/bus/members.mjs';
 import { journalLines, BREAKS, treeOf, afterRead } from './bus-fake.mjs';
 import {
   T0, UNREAD, A, B, C, D, N, U, Z, memberPath, ls, ev, calledWith, handedAll, readExp, addExpect, letter, boxes,
-  during, breakRecord, STOPS, each, world, addExpired,
+  during, breakRecord, STRANGER_STOPS, each, world, addExpired,
 } from './bus-stop-world.mjs';
 
 
@@ -119,7 +119,7 @@ test('запись отправителя перестала читаться м
 
 // --- Адреса ---
 
-for (const [what, stop] of STOPS) {
+for (const [what, stop] of STRANGER_STOPS) {
   test(`адрес, нечитаема посторонняя запись или список (${what}): любому адресу members unreadable; после починки прежний ответ`, async (t) => {
     const { bus, add } = await world(t);
     await add(B, 20);

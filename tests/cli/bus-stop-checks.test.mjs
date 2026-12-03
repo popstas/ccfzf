@@ -18,7 +18,7 @@ import {
 } from './bus-fake.mjs';
 import {
   T0, UNREAD, STOPPED, A, B, C, D, N, U, Z, memberPath, ev, msgIdOf, calledWith, handedAll, addExpect, letter, boxes,
-  during, breakRecord, STOPS, hold, world, addExpired, KINDS, breakInCall,
+  during, breakRecord, STRANGER_STOPS, STRANGER_BREAKS, hold, world, addExpired, KINDS, breakInCall,
 } from './bus-stop-world.mjs';
 
 // Починить между двумя проверками: первая уже прочитала список и отказала, вторая ещё не началась. Перед каждым
@@ -401,7 +401,7 @@ test('статус после сохранения: решает состоян�
 
 // --- register, prune, removeMember, servedBy ---
 
-for (const [what, stop] of STOPS) {
+for (const [what, stop] of STRANGER_STOPS) {
   test(`нечитаема посторонняя запись или список (${what}): register, prune, removeMember, servedBy и listMembers - ошибка, на диске ничего не изменилось; после починки работают`, async (t) => {
     const { bus, add } = await world(t);
     await add(B, 20);
@@ -437,7 +437,8 @@ for (const [what, stop] of STOPS) {
 for (const how of RECORD_BREAKS) {
   const refused = (to) => [{ to, status: 'rejected', reason: UNREAD }];
 
-  test(`B2 (${how}): посторонняя запись не читается, clear не прошёл - письмо на старый id отклонено, вызова нет`, async (t) => {
+  // Посторонняя запись - только STRANGER_BREAKS (см. bus-stop-world.mjs).
+  if (STRANGER_BREAKS.includes(how)) test(`B2 (${how}): посторонняя запись не читается, clear не прошёл - письмо на старый id отклонено, вызова нет`, async (t) => {
     const { bus, calls, add, a } = await world(t);
     await add(B, 20);
     const before = treeOf(bus);
