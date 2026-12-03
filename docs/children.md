@@ -118,8 +118,8 @@ have to know about them. The files are looked up in the directory of
   the content is not read; argv stays the same. Like the effort it is a
   condition of the launch: a directory, a broken link or an unreadable file is
   exit 2. The variable rather than `--settings '{"advisorModel":""}'`, because
-  claude takes one `--settings` and `CCFZF_CLAUDE_COMMAND` or an alias may carry
-  its own. Everything the child runs inherits the variable (a `claude -p` from
+  claude keeps only the last `--settings` (checked on 2.1.335) and
+  `CCFZF_CLAUDE_COMMAND` or an alias may carry its own. Everything the child runs inherits the variable (a `claude -p` from
   its Bash has no advisor either); a grandchild opened through this wrapper does
   not, since the variable is unset with the rest of the parent's environment
   (below). It holds for this launch only: a child closed and opened again with

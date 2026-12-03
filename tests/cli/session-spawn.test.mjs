@@ -707,6 +707,21 @@ test('effort: таймаут оставляет файл и показывает
   } finally { srv.closeAllConnections(); srv.close(); }
 });
 
+test('no-advisor: таймаут оставляет файл и показывает его в ответе', async () => {
+  wtNew();
+  const srv = http.createServer(() => {}); // запрос принят, ответа нет
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    const r = await runAsync(SPAWN, spawnArgs(url, '--no-advisor', '--timeout', '1'), e.env);
+    assert.equal(r.code, 3, r.stdout);
+    assert.equal(r.json.ok, 'unknown');
+    assert.equal(r.json.noAdvisor, true);
+    assert.equal(r.json.noAdvisorFile, join(e.home, `.ccfzf/prompts/${r.json.sessionId}.no-advisor`));
+    assert.ok(prompts().includes(`${r.json.sessionId}.no-advisor`), 'окно ещё может открыться и прочитать файл');
+  } finally { srv.closeAllConnections(); srv.close(); }
+});
+
 test('bypassPermissions детям нельзя: ни унаследованным, ни явным', () => {
   let r = dry('--permission-mode', 'bypassPermissions');
   assert.equal(r.code, 1);

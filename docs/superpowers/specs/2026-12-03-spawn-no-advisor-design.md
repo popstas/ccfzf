@@ -24,16 +24,19 @@ coord и остальных детей advisor остаётся.
 
 ## Как выключается advisor
 
-Проверено на Claude Code 2.1.335 (head и здесь): проба
+Claude Code 2.1.335. Оба способа проверил head 03.12, здесь перепроверена
+переменная. Проба
 `claude -p --model haiku "Is there a tool named exactly \"advisor\" in your tool list? Answer only YES or NO."`
 отвечает YES без выключателя и NO с каждым из двух:
 
 1. **Переменная `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` (выбрана).** Проверено и в
    форме обёртки: `zsh -ic 'export CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 && claude -p …'`
    - NO.
-2. `claude --settings '{"advisorModel":""}'`. Отвергнут: `--settings` у claude
-   один, а `CCFZF_CLAUDE_COMMAND` или алиас из rc могут нести свой - второй его
-   перекроет или будет перекрыт. Переменная ни с чем в argv не сталкивается и
+2. `claude --settings '{"advisorModel":""}'`. Отвергнут: из нескольких
+   `--settings` claude берёт последний (проверено здесь: `--settings
+   '{"advisorModel":""}' --settings '{}'` - YES, в обратном порядке - NO), а
+   `CCFZF_CLAUDE_COMMAND` или алиас из rc могут нести свой. Сейчас ни то, ни
+   другое `--settings` не несёт, но один перекрыл бы другой. Переменная ни с чем в argv не сталкивается и
    убирает сам инструмент, а не настройку модели.
 
 Обёртка запускает claude через интерактивный `$SHELL -ic`, и rc-файл мог бы

@@ -74,9 +74,9 @@
 #                         read. Like the effort it is a condition of the launch:
 #                         a directory, a broken link or a file that cannot be
 #                         read is a wrong argument. Not `--settings
-#                         '{"advisorModel":""}'`: claude takes one --settings,
-#                         and CCFZF_CLAUDE_COMMAND or an alias may carry its
-#                         own. Everything the child runs inherits the variable;
+#                         '{"advisorModel":""}'`: claude keeps only the last
+#                         --settings (2.1.335), and CCFZF_CLAUDE_COMMAND or an
+#                         alias may carry its own. Everything the child runs inherits the variable;
 #                         a grandchild opened through this wrapper does not. It
 #                         holds for this launch only: a session resumed later
 #                         has the advisor again.
