@@ -9,7 +9,7 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost and context %. Hooks get neither number; the status line gets both, together with the context window size. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
@@ -107,6 +107,75 @@ A `start` whose final `turnFrom` is `human` or `head` clears it. A turn from
 outside (`notice`, `peer`, `child`, `wrapper`, `subagent`), tool events and
 the end of a turn carry it: a notice or a subagent report does not make the
 session busy.
+
+## Learned skill lists
+
+The board also shows the skills the human actually uses in a project: one list
+for a clean session (`start`, see `fresh` above) and one for a session at work
+(`done`). They are learned, not configured.
+
+**Logging.** On `start` of a turn whose origin is `human`, `wt-progress.sh`
+appends one line per slash command found anywhere in the prompt to
+`~/.ccfzf/dock-skills.jsonl` (`CCFZF_DOCK_SKILLS_LOG`; empty turns it off):
+
+```
+{"at": <unix sec>, "sid": "<session>", "cwd": "<raw cwd>", "cmd": "new-task", "phase": "start"}
+```
+
+A command is `/name` at the start of a line or after whitespace, followed by
+whitespace, punctuation or the end: `/home/x` and `a/b` are not commands. The
+phase is `start` when the session was `fresh` before this prompt, `done`
+otherwise. Prompts typed by hotkeys or the board's keys arrive the same way,
+as plain `UserPromptSubmit` text. The journal line is one append; then the
+hook starts `ccfzf --dock-skills` detached (`setsid`, `CCFZF_BIN` overrides
+the path) and does not wait for it. A prompt with a command costs the hook
+about 11–16 ms more (one `jq` and a fork); the recount itself takes about
+0.1 s in the background.
+
+**Recount.** `ccfzf --dock-skills` folds the journal into
+`~/.claude/claude-wt/dock-skills.json` (`CCFZF_DOCK_SKILLS_FILE`), written
+atomically, which windows11-manager reads from `V:` by TTL:
+
+```
+{"version": 1, "generated": <unix sec>, "projects": {"<project>": {
+  "start": [{"text": "/new-task", "label": "new-task", "score": 3.2}], "done": [...]}}}
+```
+
+- The project is the session's owner, `project_owner` — the same value as
+  `projectCwd || cwd` in the dump: the nearest ancestor among the tracker's
+  projects, else a mark, else the cwd itself.
+- Only lines from the last 60 days count. Each one weighs
+  `0.5 ** (age / 14 days)`: frequency with a two-week half-life, so a single
+  call does not reshuffle the row.
+- A command counts only if the project can run it: `<project>/.claude/skills`
+  and `commands` (also those of the raw cwd), `~/.claude/skills` and
+  `commands`, and the skills and commands of the plugins in
+  `~/.claude/plugins/installed_plugins.json`. A plugin skill is typed as
+  `/plugin:skill` or, when no other plugin has that name, as `/skill`. Typos
+  and built-in commands (`/mcp`, `/plugin`) drop out.
+- Not counted: the `ignore` list (default `compact`, `clear` — the board has
+  its own rule for `/compact`) and whole sessions whose first command is in
+  `inbox` (default `telegram-message-analyze`, `planfix-inbox-analyze`,
+  `morning-time`). Such sessions are opened by automation for one message or
+  the morning plan, and what the human types in them is about that item, not
+  the project. The same command in the middle of an ordinary session counts.
+  `~/.ccfzf/dock-skills-config.json` (`CCFZF_DOCK_SKILLS_CONFIG`) replaces
+  either list: `{"ignore": [...], "inbox": [...]}`.
+- Up to 10 items per phase, by score. `label` is the skill name (the part
+  after `:` for a plugin), `text` is the form the human types most often.
+
+**Seed.** `ccfzf --dock-skills-seed` (once, on rollout) rebuilds
+`~/.ccfzf/dock-skills-seed.jsonl` (`CCFZF_DOCK_SKILLS_SEED`) from the last 60
+days of `~/.claude/projects/*/*.jsonl` and then recounts. A transcript record
+counts as a human prompt by the same rules as `turnFrom: human`; a slash
+command is read from `<command-name>` and `<command-args>`. The phase follows
+the same logic: `start` until the first human prompt or cross-session message
+after the start of the file (startup, or `/clear` — it opens a new file) or
+after a `compact_boundary` with `trigger: manual` that the picker's
+auto-compact did not send (no `typed.jsonl` line within 120 s). Records whose
+`uuid` was already seen (a fork or resume copies history) are skipped. The
+seed only counts before the first line of the live journal, so seeding again
+or after rollout does not double anything. About 14 s for 60 days of history.
 
 ## Declared wait
 

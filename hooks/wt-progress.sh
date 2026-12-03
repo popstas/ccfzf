@@ -997,7 +997,8 @@ save_state() {
 # висит на start: событие редкое (одно на промпт), в отличие от tool-*.
 prune_state() {
   [ -d "$state_dir" ] || return 0
-  # Карта «ветка → PR» из чистки исключена: это не состояние закрытой сессии, а
+  # Карта «ветка → PR» и списки скиллов доски (dock-skills.json) из чистки
+  # исключены. Про карту: это не состояние закрытой сессии, а
   # общий кэш, и его возраст ни о чём не говорит. Ветка, чей PR не называли
   # неделю, теряла бы метку молча, и вернуть её было бы некому: агент второй раз
   # ту же ссылку не произносит.
@@ -1017,10 +1018,10 @@ prune_state() {
   # `-mtime +7`, а не `-mtime -7`: между ними сутки, за которые файлы не
   # попадают ни туда, ни сюда, и тройка снова разъехалась бы на день.
   local alive
-  alive="$(find "$state_dir" -maxdepth 1 -name '*.json' ! -name 'prs.json' \
+  alive="$(find "$state_dir" -maxdepth 1 -name '*.json' ! -name 'prs.json' ! -name 'dock-skills.json' \
              ! -mtime +7 2>/dev/null | sed -e 's#.*/##' -e 's#\.[^.]*\.json$##' \
            | sort -u)" || true
-  find "$state_dir" -maxdepth 1 -name '*.json' ! -name 'prs.json' \
+  find "$state_dir" -maxdepth 1 -name '*.json' ! -name 'prs.json' ! -name 'dock-skills.json' \
        -mtime +7 2>/dev/null | while IFS= read -r f; do
     sid="${f##*/}"
     sid="${sid%.*.json}"
@@ -1042,6 +1043,35 @@ wait_clear_on_prompt() {
   case "${TURN_ORIGIN:-$(turn_origin)}" in
     human | head) rm -f -- "$file" 2>/dev/null || true ;;
   esac
+  return 0
+}
+
+# Учёт slash-команд для выученных списков доски (dock-skills.json, см.
+# `ccfzf --dock-skills`): каждая команда промпта человека — строкой в журнал,
+# с сырым cwd (проект считает ccfzf) и фазой: `start`, если сессия до этого
+# промпта была чистой (`fresh`), иначе `done`. Только ход человека: head,
+# соседи и харнесс скиллы за человека не выбирают. Команды ищутся по всему
+# тексту, а не только в начале: «…\n/worklog» набирают хоткеем в конец поля.
+# Тот же разбор, что dock_commands в ccfzf: `/home/x` и `a/b` — не команды.
+#
+# Строки дописываются одной записью (`>>`, меньше PIPE_BUF), пересчёт — в
+# фоне, отвязанным от хука: submit его не ждёт.
+dock_skills_log() {
+  local log="${CCFZF_DOCK_SKILLS_LOG-$HOME/.ccfzf/dock-skills.jsonl}" lines phase=done ccfzf
+  [ -n "$log" ] && [ "${TURN_ORIGIN:-}" = human ] && [ -n "$in_session_id" ] || return 0
+  case "$in_prompt" in */*) ;; *) return 0 ;; esac
+  [ "${FRESH_BEFORE:-false}" = true ] && phase=start
+  lines="$(printf '%s' "$in_prompt" | jq -Rsc --arg sid "$in_session_id" --arg cwd "$in_cwd" \
+      --arg phase "$phase" --argjson at "$(date +%s)" '
+    [scan("(?:^|(?<=\\s))/([A-Za-z][\\w.:-]*)(?=[\\s,;!?)]|$)")] | .[] | .[0]
+    | sub("[.:-]+$"; "") | select(length > 0)
+    | {at: $at, sid: $sid, cwd: $cwd, cmd: ., phase: $phase}' 2>/dev/null || true)"
+  [ -n "$lines" ] || return 0
+  mkdir -p "$(dirname "$log")" 2>/dev/null || true
+  printf '%s\n' "$lines" >>"$log" 2>/dev/null || return 0
+  ccfzf="${CCFZF_BIN:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../ccfzf}"
+  [ -f "$ccfzf" ] || return 0
+  (setsid bash "$ccfzf" --dock-skills </dev/null >/dev/null 2>&1 &) 2>/dev/null || true
   return 0
 }
 
@@ -1345,7 +1375,9 @@ case "$event" in
       [ -n "$sid" ] && rm -f -- "$state_dir/$sid.autocompact" 2>/dev/null || true
     fi
     save_state active || true
-    if [ "$event" = "start" ]; then prune_state || true; wait_clear_on_prompt || true; fi
+    if [ "$event" = "start" ]; then
+      prune_state || true; wait_clear_on_prompt || true; dock_skills_log || true
+    fi
     emit "$(printf '\033]9;4;1;100\007')"
     ;;
 
