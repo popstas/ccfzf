@@ -3,9 +3,10 @@
 // Код 0 - агент текста не увидит: ничего не отдано, или отдано, но ничего не подтверждено.
 // Порядок захвата: waiter-* -> members -> box-* -> expect. waiter-* (одна на процесс агента) держим всю жизнь
 // приёмника, до конца подтверждения. Во время hold и write держим только её: stderr может встать.
-import { unlinkSync } from 'node:fs';
+import { readFileSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import {
-  checkId, journal, present, readJson, tryLock, withLock, writeJson, waiterFile, READ_ONCE,
+  checkId, isObject, journal, listDir, present, readJson, tryLock, withLock, writeJson, waiterFile, READ_ONCE,
 } from './store.mjs';
 import { processState } from './proc.mjs';
 import {
@@ -66,6 +67,50 @@ function standing(w) {
   for (const [reason, fails] of CHECKS) if (fails(member, w, all)) return { leave: reason };
   if (state !== 'alive') return { wait: 'process unknown' };
   return { member };
+}
+
+// Свои сроки ответа (owner === id) с любым dueAt: только их сроки, по именам expect/<msgId>.json. Без блокировки,
+// без карантина и без журнала. Каталог не перечислить или файл не прочитать - исключение: чей он, неизвестно.
+// Битый JSON сроком не считается: его разбирает и переименует dueExpects приёмника.
+function ownDues(bus, id) {
+  const dir = join(bus.dir, 'expect');
+  const dues = [];
+  for (const name of listDir(bus, dir, { strict: true })) {
+    if (!name.endsWith('.json')) continue;
+    let text;
+    try {
+      text = readFileSync(join(dir, name), 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') continue; // срок сняли или удалили между списком и чтением
+      throw e;
+    }
+    let v;
+    try { v = JSON.parse(text); } catch { continue; } // битый файл - не срок; его переименует dueExpects
+    if (isObject(v) && v.owner === id && Number.isFinite(v.dueAt)) dues.push(v.dueAt);
+  }
+  return dues;
+}
+
+// Есть ли участнику id чего ждать: свой срок (любой dueAt), письма в ящике или живой участник, у которого нет
+// своего канала между агентами (nativePeer): он пишет только через шину и может ответить в любой момент. Участник
+// без movedTo, процесс не доказанно закрыт; адаптера нет - тоже такой участник. Не прочитали что-то из этого - есть: лишний процесс дешевле потерянного
+// письма. Без блокировок, ничего не пишет и не бросает. nextDue - самый ранний свой dueAt или null.
+export function worthWaiting(bus, id) {
+  let go = false;
+  let nextDue = null;
+  try {
+    const dues = ownDues(bus, id);
+    if (dues.length > 0) { go = true; nextDue = Math.min(...dues); }
+  } catch { return { go: true, nextDue }; }
+  if (go) return { go, nextDue };
+  try {
+    if (letterIds(bus, id).length > 0) return { go: true, nextDue };
+    const other = listMembers(bus).some((m) => m.id !== id && !bus.adapters?.[m.tool]?.nativePeer && m.movedTo == null
+      && processState(m, bus.procOf) !== 'gone');
+    return { go: other, nextDue };
+  } catch {
+    return { go: true, nextDue };
+  }
 }
 
 // Причина не начинать ход или null. Исключение - тоже причина: ход вслепую хуже задержки.
