@@ -90,13 +90,11 @@ const SCENES = {
   },
 };
 
-// Как не прочитать процесс 20 при регистрации: загрузка (настоящая ошибка и пустая) и stat (PROC_UNKNOWN).
+// Как не прочитать процесс 20 при регистрации: пустая загрузка и PROC_UNKNOWN, по форме на класс ответа procOf
+// (остальные формы того же класса для register неразличимы, FORM_CLASSES в bus-proc-world.mjs).
 const REG_BREAKS = {
   'boot_id - каталог (EISDIR)': BOOT_BREAKS['boot_id - каталог (EISDIR)'],
-  'boot_id пуст': BOOT_BREAKS['boot_id пуст'],
-  'в boot_id только перевод строки': BOOT_BREAKS['в boot_id только перевод строки'],
   'stat - каталог (EISDIR)': STAT_BREAKS['stat - каталог (EISDIR)'],
-  'stat пуст': STAT_BREAKS['stat пуст'],
 };
 
 const mailIds = (calls) => calls.flatMap((c) => [...c.text.matchAll(/\[claude-wt mail (\S+)\]/g)].map((m) => m[1]));

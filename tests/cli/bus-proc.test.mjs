@@ -19,6 +19,7 @@ import { afterRead, failRead, fakeProc, journalLines, onFsync, treeOf } from './
 import {
   DAY, T0, BOOT, GONE, A, O, U, L, G, E, N, started, procRoot, swap, during, snapshot, UNREADABLE, real, STAT_BREAKS,
   DOUBTFUL, BOOT_BREAKS, ROOT_BREAKS, GLOBAL, recordOf, memberPath, readRec, letter, world, about, MARKS, FORMS,
+  FORM_CLASSES, ROOT_CLASS,
 } from './bus-proc-world.mjs';
 
 // --- procOf и processState ---
@@ -279,7 +280,8 @@ test('если stat прочитан целиком, «жив» у processState 
 // --- prune ---
 
 
-for (const [how, spoil] of Object.entries(FORMS)) {
+// По форме на класс ответа procOf (FORM_CLASSES): остальные формы для prune неразличимы.
+for (const [how, spoil] of Object.entries(FORM_CLASSES)) {
   test(`prune, не узнали процесс (${how}): участник и старый id на него не тронуты, остальные обработаны; затем обычные правила`, async (t) => {
     for (const [what, mark] of Object.entries(MARKS)) {
       for (const after of ['alive', 'gone']) {
@@ -331,7 +333,7 @@ for (const [how, spoil] of Object.entries(FORMS)) {
   });
 }
 
-for (const [how, spoil] of Object.entries(ROOT_BREAKS)) {
+for (const [how, spoil] of Object.entries(ROOT_CLASS)) {
   test(`prune, ${how}: на диске ничего не изменилось, ни у живых, ни у закрытых; корень вернулся - обычные правила`, async (t) => {
     for (const [what, mark] of Object.entries(MARKS)) {
       const { bus, p } = await world(t, mark);
@@ -390,7 +392,7 @@ for (const [what, act] of Object.entries({
   send: ({ bus }) => send(bus, { from: getMember(bus, A), to: [L], body: 'x' }),
 })) {
   test(`уборка внутри ${what}: участник, чей процесс не узнали, не тронут, просроченный удалён`, async (t) => {
-    for (const how of ['stat - каталог (EISDIR)', 'stat пуст', 'boot_id пуст', 'подставная procOf: PROC_UNKNOWN']) {
+    for (const how of ['stat - каталог (EISDIR)', 'boot_id пуст']) { // по форме на класс ответа procOf
       for (const [mark, at] of Object.entries(MARKS)) {
         const w = await world(t, at);
         const { bus, p, procs } = w;
@@ -443,17 +445,17 @@ test('ancestors: PROC_UNKNOWN обрывает цепочку, как null, и �
 });
 
 // null - для сравнения: у всех способов итог должен быть таким же. Неполный stat с верным временем запуска сюда
-// не входит: для остальных это по-прежнему тот же процесс.
+// не входит: для остальных это по-прежнему тот же процесс. По форме на класс ответа procOf (FORM_CLASSES).
 const NOT_ALIVE = {
   'подставная procOf: null': (p, pid, procs) => {
     const was = p.of(pid);
     p.gone(pid);
     return () => { assert.ok(was); p.add(pid); procs.delete(pid); };
   },
-  ...STAT_BREAKS,
-  'stat обрезан внутри времени запуска': DOUBTFUL['stat обрезан внутри времени запуска'],
-  ...GLOBAL,
-  'подставная procOf: PROC_UNKNOWN': FORMS['подставная procOf: PROC_UNKNOWN'],
+  'stat - каталог (EISDIR)': FORM_CLASSES['stat - каталог (EISDIR)'],
+  'stat обрезан внутри времени запуска': FORM_CLASSES['stat обрезан внутри времени запуска'],
+  'boot_id - каталог (EISDIR)': FORM_CLASSES['boot_id - каталог (EISDIR)'],
+  ...ROOT_CLASS,
 };
 
 for (const [how, spoil] of Object.entries(NOT_ALIVE)) {

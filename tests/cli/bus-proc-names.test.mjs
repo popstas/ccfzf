@@ -5,16 +5,16 @@
 import './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, rmSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { procOf, PROC_UNKNOWN } from '../../cli/lib/bus/proc.mjs';
 import { send, deliver } from '../../cli/lib/bus/core.mjs';
 import { put as putLetter } from '../../cli/lib/bus/mailbox.mjs';
 import { getMember, isAlive, register, resolveMember, servedBy } from '../../cli/lib/bus/members.mjs';
 import { writeJson } from '../../cli/lib/bus/store.mjs';
-import { failRead, fakeBus, fakeProc, treeOf } from './bus-fake.mjs';
+import { fakeBus, fakeProc, treeOf } from './bus-fake.mjs';
 import {
-  GONE, A, O, U, N, procRoot, during, STAT_BREAKS, ROOT_BREAKS, GLOBAL, memberPath, readRec, letter, about, FORMS,
+  GONE, A, O, U, N, procRoot, during, STAT_BREAKS, GLOBAL, memberPath, readRec, letter, about, FORM_CLASSES, ROOT_CLASS,
 } from './bus-proc-world.mjs';
 
 // --- Имена: «не узнали» - это «возможно, жив» ---
@@ -41,8 +41,9 @@ async function names(t, opts) {
 }
 const boxOf = (bus, id) => { try { return readdirSync(join(bus.dir, 'mail', id)).length; } catch { return 0; } };
 const candidate = (id, name) => ({ id, name, tool: 'fake' });
-const ANY = { ...FORMS, ...ROOT_BREAKS };
-const ONE = Object.fromEntries(Object.entries(FORMS).filter(([how]) => !(how in GLOBAL)));
+// По форме на класс ответа procOf: остальные формы для имён неразличимы (FORM_CLASSES в bus-proc-world.mjs).
+const ANY = { ...FORM_CLASSES, ...ROOT_CLASS };
+const ONE = Object.fromEntries(Object.entries(FORM_CLASSES).filter(([how]) => !(how in GLOBAL)));
 
 for (const [how, spoil] of Object.entries(ANY)) {
   test(`P3 (${how}): имя непрочитанного участника занято, письмо на имя лежит у него и потом уходит ему один раз`, async (t) => {
@@ -213,12 +214,10 @@ async function p9(t) {
   assert.equal(readRec(w.bus, O).movedTo, X);
   return w;
 }
-// C на самом деле закрыт: каталога нет, а чтение не удалось ещё до поиска пути (так бывает с EMFILE).
+// C на самом деле закрыт или жив, а procOf в обоих случаях отвечает PROC_UNKNOWN: шине их не различить. Все формы
+// поломки stat (и закрытого C: каталога нет, а чтение не удалось ещё до поиска пути, как с EMFILE) - один класс
+// ответа procOf, поэтому по форме на каждый случай.
 const P9_CLOSED = {
-  ...Object.fromEntries(['EMFILE', 'EIO', 'ENOMEM'].map((code) => [`чтение stat: ${code} (подмена)`, (p) => {
-    rmSync(p.at(30, 'stat'));
-    return failRead(p.at(30, 'stat'), code);
-  }])),
   'подставная procOf: PROC_UNKNOWN': (p, procs) => {
     p.gone(30);
     procs.set(30, PROC_UNKNOWN);
@@ -226,8 +225,7 @@ const P9_CLOSED = {
   },
 };
 const P9_ALIVE = {
-  ...Object.fromEntries(Object.entries(STAT_BREAKS).map(([how, spoil]) => [how, (p) => spoil(p, 30)])),
-  'подставная procOf: PROC_UNKNOWN': (p, procs) => { procs.set(30, PROC_UNKNOWN); return () => procs.delete(30); },
+  'stat - каталог (EISDIR)': (p) => STAT_BREAKS['stat - каталог (EISDIR)'](p, 30),
 };
 
 for (const [really, forms] of [['закрыт', P9_CLOSED], ['жив', P9_ALIVE]]) {

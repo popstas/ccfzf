@@ -167,6 +167,20 @@ export async function world(t, mark) {
 export const about = (bus) => Object.fromEntries(Object.entries(treeOf(bus))
   .filter(([path]) => path.includes(U) || path.includes(O) || path.startsWith('expect')));
 
+// По одной форме на класс ответа procOf для верхних циклов. Класс - одинаковая сигнатура: ответ procOf и
+// processState/sameProcess для сломанного pid, соседа, закрытого и своего процесса. Выше proc.mjs шина видит
+// процесс только через них, поэтому формы одного класса для неё неразличимы. Каждую форму по отдельности
+// держат нижние циклы bus-proc.test.mjs (форма -> ответ procOf и processState).
+export const FORM_CLASSES = {
+  'stat - каталог (EISDIR)': STAT_BREAKS['stat - каталог (EISDIR)'], // PROC_UNKNOWN; так же все STAT_BREAKS и подставная
+  'stat обрезан внутри времени запуска': DOUBTFUL['stat обрезан внутри времени запуска'], // сомнительный, время другое
+  'stat обрезан сразу после времени запуска': DOUBTFUL['stat обрезан сразу после времени запуска'], // сомнительный, время то же
+  'время запуска в stat отрицательное': DOUBTFUL['время запуска в stat отрицательное'], // сомнительный, время меньше нуля
+  'boot_id - каталог (EISDIR)': BOOT_BREAKS['boot_id - каталог (EISDIR)'], // пустая загрузка у всех процессов
+};
+// Все ROOT_BREAKS - один класс: PROC_UNKNOWN для любого pid.
+export const ROOT_CLASS = { 'корня /proc нет': ROOT_BREAKS['корня /proc нет'] };
+
 export const MARKS = { 'без отметки': undefined, 'с недавней отметкой': T0 - DAY, 'с отметкой старше 7 суток': T0 - 8 * DAY };
 // Плюс ответ самой подставной procOf.
 export const FORMS = {
