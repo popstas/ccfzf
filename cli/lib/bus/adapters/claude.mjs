@@ -229,6 +229,12 @@ export const claude = {
     return null;
   },
 
+  // Что смотреть приёмнику, пока hold держит письмо: каталог состояний хуков, только файлы этой сессии
+  // (<id>.state.json и <id>.wait.json; запись через rename, поэтому каталог, а не файл).
+  holdWatch(member, env = process.env) {
+    return [{ dir: paths(env).stateDir, prefix: `${checkId(member?.id)}.` }];
+  },
+
   // Хук SessionStart и Stop (claude-wt msg hook claude). proc - ответ findProc: процесс окна Claude, PROC_UNKNOWN
   // (цепочку не прочитать) или null (не окно: claude -p, вне агента). at - начало хука, до чтения stdin.
   // opts (тесты и msg hook): findProc, sleep и pauses повтора, write, waitMs (members), waiter (параметры

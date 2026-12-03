@@ -98,7 +98,7 @@ async function world(t) {
   };
   w.run = (member = w.a, opts = {}) => runWaiter(bus, member, {
     write: async (text) => { w.writes.push(text); if (w.onWrite) await w.onWrite(text); },
-    pollMs: 5,
+    wait: w.sleep,
     takeoverMs: 300,
     sleep: w.sleep,
     waiterPid: W,
@@ -1116,4 +1116,123 @@ test('ackLetters: все копии письма, конфликт, нечита
   try {
     await assert.rejects(ackLetters(w.bus, A, [w.letter('letter-2', A)], { waitMs: 100 }), /lock timeout/);
   } finally { release(); }
+});
+
+// --- Лёгкий приёмник: ожидание событий вместо опроса, уход, когда ждать нечего ---
+
+// Пауза опроса - ошибка: настоящий приёмник между проходами ждёт событий, а не спит.
+const noPolls = async () => { throw new Error('опрос'); };
+// Наблюдатель и таймеры процесса: после выхода приёмника их не больше, чем до него.
+// Закрытый наблюдатель исчезает из списка не сразу, а после оборота цикла событий.
+const handles = async () => {
+  await realSleep(50);
+  return process.getActiveResourcesInfo().filter((r) => r === 'FSEventWrap' || r === 'Timeout').length;
+};
+// Настоящий наблюдатель: wait не передан, страховка далеко, sleep - только для takeover и здесь не нужен.
+const watched = (w, opts = {}) => w.run(w.a, {
+  wait: undefined, sleep: noPolls, safetyMs: 600000, ...opts,
+});
+
+test('просыпается от письма без опроса: ящика ещё нет, письмо создаёт mail/<id>, код 2; наблюдатели закрыты', async (t) => {
+  const w = await world(t);
+  assert.equal(existsSync(join(w.bus.dir, 'mail', A)), false);
+  const before = await handles();
+  const running = watched(w);
+  await realSleep(100);
+  const stored = await w.put('letter-1');
+  assert.deepEqual(await soon(running, 5000), { code: 2 });
+  assert.deepEqual(w.writes, [renderLetter(stored)]);
+  assert.equal(await handles(), before);
+});
+
+test('срок приходит по таймеру ближайшего dueAt, без опроса', async (t) => {
+  const w = await world(t);
+  w.bus.now = () => Date.now();
+  await expectReply(w.bus, {
+    msgId: 'deadline-1', owner: A, recipients: [C], minutes: 0.005,
+  });
+  const before = await handles();
+  const started = Date.now();
+  assert.deepEqual(await soon(watched(w), 5000), { code: 2 });
+  assert.ok(Date.now() - started >= 250, 'не раньше срока');
+  assert.equal(w.writes.length, 1);
+  assert.match(w.writes[0], /deadline-1|n-cccccc|cccccc03/);
+  assert.equal(await handles(), before);
+});
+
+test('ждать нечего (живые участники без своего канала закрылись): код 0, waiter-exit nothing to wait, записи приёмника нет', async (t) => {
+  const w = await world(t);
+  const waits = [];
+  const running = w.run(w.a, { wait: async (ms) => { waits.push(ms); await realSleep(1); } });
+  await waitFor(() => waits.length >= 2);
+  assert.equal(existsSync(waiterPath(w.bus, A)), true);
+  w.procs.delete(10);
+  w.procs.delete(90);
+  assert.deepEqual(await soon(running, 5000), { code: 0 });
+  assert.deepEqual(ev(w.bus, 'waiter-exit'), [{ ev: 'waiter-exit', to: A, reason: 'nothing to wait' }]);
+  assert.equal(existsSync(waiterPath(w.bus, A)), false);
+  assert.ok(waits.every((ms) => ms <= 15000), `страховка не больше 15 с: ${waits}`);
+});
+
+test('письмо пришло, когда приёмник уже снял свою запись перед уходом: не уходит, отдаёт письмо', async (t) => {
+  const w = await world(t);
+  w.procs.delete(10);
+  w.procs.delete(90);
+  const file = waiterPath(w.bus, A);
+  const orig = fs.unlinkSync;
+  let dropped = 0;
+  fs.unlinkSync = (p, ...rest) => {
+    const r = orig(p, ...rest);
+    if (p === file && dropped++ === 0) {
+      mkdirSync(join(w.bus.dir, 'mail', A), { recursive: true });
+      writeFileSync(join(w.bus.dir, 'mail', A, `5-late-1.json`), JSON.stringify({ ...w.letter('late-1', A), ts: 5 }));
+    }
+    return r;
+  };
+  syncBuiltinESMExports();
+  let r;
+  try {
+    r = await soon(w.run(w.a, { wait: async () => { await realSleep(1); } }), 5000);
+  } finally { fs.unlinkSync = orig; syncBuiltinESMExports(); }
+  assert.deepEqual(r, { code: 2 });
+  assert.equal(w.writes.length, 1);
+  assert.match(w.writes[0], /текст late-1/);
+  assert.deepEqual(ev(w.bus, 'waiter-exit'), []);
+});
+
+test('пока hold держит письмо: чужой state-файл не будит, свой - будит; наблюдатель только на нужное имя', async (t) => {
+  const w = await world(t);
+  const dir = join(w.bus.dir, '..', `state-${A}`);
+  mkdirSync(dir, { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  w.bus.adapters.fake.holdWatch = (m) => [{ dir, prefix: `${m.id}.` }];
+  let holds = 0;
+  let held = true;
+  w.hold = () => { holds += 1; return held ? 'active' : null; };
+  await w.put('letter-1');
+  const running = watched(w);
+  await waitFor(() => holds >= 1);
+  await realSleep(100);
+  const settled = holds;
+  writeFileSync(join(dir, 'ffffffff-0000.state.json'), '{"state":"active"}');
+  await realSleep(200);
+  assert.equal(holds, settled, 'чужой файл не будит');
+  held = false;
+  writeFileSync(join(dir, `${A}.state.json`), '{"state":"idle"}');
+  assert.deepEqual(await soon(running, 5000), { code: 2 });
+  assert.equal(w.writes.length, 1);
+});
+
+test('сроки не прочитать (expect - не каталог), а больше ждать нечего: приёмник не уходит; починили - уходит', async (t) => {
+  const w = await world(t);
+  w.procs.delete(10);
+  w.procs.delete(90);
+  writeFileSync(join(w.bus.dir, 'expect'), '');
+  const running = w.run();
+  await waitFor(() => w.polls >= 5);
+  assert.deepEqual(journalLines(w.bus).filter((l) => /waiter/.test(l.ev)).map(strip), []);
+  // Починили: сроков нет, ящик пуст, живых без своего канала нет - теперь ждать нечего.
+  rmSync(join(w.bus.dir, 'expect'));
+  assert.deepEqual(await done(running), { code: 0 });
+  assert.deepEqual(ev(w.bus, 'waiter-exit'), [{ ev: 'waiter-exit', to: A, reason: 'nothing to wait' }]);
 });

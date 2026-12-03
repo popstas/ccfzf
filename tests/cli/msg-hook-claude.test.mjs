@@ -65,7 +65,7 @@ const stopEv = (id) => ({
   hook_event_name: 'Stop', session_id: id, cwd: '/work', transcript_path: '/work/t.jsonl', stop_hook_active: false,
 });
 const claudeProc = (pid, over = {}) => fakeProc(pid, { comm: 'claude', argv: ['claude'], ppid: 1, ...over });
-// Приёмник без писем не должен опрашивать вечно: пауза опроса - ошибка, приёмник выходит с кодом 0.
+// Приёмник без писем не должен ждать вечно: ожидание между проходами - ошибка, приёмник выходит с кодом 0.
 const noPolls = async () => { throw new Error('опрос без писем'); };
 
 // Держит блокировку, пока проверка не отпустит.
@@ -141,7 +141,7 @@ async function world(t) {
     write: (text) => { w.writes.push(text); },
     sleep: async (ms) => { w.pauses.push(ms); await w.onPause?.(w.pauses.length); },
     waitMs: LOCK_WAIT,
-    waiter: { waiterPid: W, pollMs: 1, sleep: noPolls },
+    waiter: { waiterPid: W, wait: noPolls },
     ...ctx,
   });
   return w;
@@ -187,6 +187,11 @@ test('hold: review или idle, choices null, без wait или с external - n
   }
   h.wait('external');
   assert.equal(claude.hold(m, h.env), null);
+});
+
+test('holdWatch: каталог состояний хуков, только файлы этой сессии', (t) => {
+  const h = holdEnv(t);
+  assert.deepEqual(claude.holdWatch({ id: X, tool: 'claude' }, h.env), [{ dir: h.env.CLAUDE_WT_STATE_DIR, prefix: `${X}.` }]);
 });
 
 test('hold: нет state.json или он битый - "no state"', (t) => {
@@ -430,8 +435,7 @@ test('запоздалый SessionStart compact: код 0, stdout и stderr пу
   const live = runWaiter(w.bus, moved, {
     write: (text) => { writes.push(text); },
     waiterPid: W2,
-    pollMs: 1,
-    sleep: async () => { paused.open(); await resume.opened; },
+    wait: async () => { paused.open(); await resume.opened; },
   });
   await done(paused.opened);
   const l = await w.put(mid(1), N);
@@ -601,8 +605,7 @@ function oldWaiter(w, member) {
   const run = runWaiter(w.bus, member, {
     write: (text) => { writes.push(text); },
     waiterPid: W2,
-    pollMs: 1,
-    sleep: async () => { paused.open(); await go.opened; },
+    wait: async () => { paused.open(); await go.opened; },
   });
   return {
     paused: paused.opened, go: () => { go.open(); return run; }, run, writes,
@@ -624,7 +627,7 @@ for (const kind of Object.keys(STOPS)) {
     try {
       r = await done(w.hook(startEv(N, 'clear'), {
         waiter: {
-          waiterPid: W, pollMs: 1, sleep: async () => { await old.go(); },
+          waiterPid: W, sleep: async () => { await old.go(); }, wait: noPolls,
         },
       }));
     } finally { await free(); }
