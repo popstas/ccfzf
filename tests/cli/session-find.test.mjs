@@ -105,5 +105,7 @@ test('claude agents упал: сообщение в stderr, код 1', () => {
   const r = run(FIND, ['--list'], e.env);
   assert.equal(r.code, 1);
   assert.equal(r.stdout, '');
-  assert.notEqual(r.stderr, '');
+  // Своё сообщение команды, а не только stderr заглушки и не стек из main.
+  assert.match(r.stderr, /^Command failed: \S+ agents --json$/m);
+  assert.doesNotMatch(r.stderr, /^claude-wt: /m);
 });

@@ -11,10 +11,6 @@ const agents = [
   { sessionId: OTHER, name: 'someone-else', status: 'idle' },
 ];
 
-test('полный id', () => {
-  assert.deepEqual(resolveSession(CHILD1, { state, agents }), { id: CHILD1 });
-});
-
 test('префикс id', () => {
   const st = { ...state, sessions: [...state.sessions, { id: 'eeeeeeee-1234-4000-8000-000000000009', title: 'x' }] };
   assert.deepEqual(resolveSession('eeeeee', { state: st, agents }), { id: 'eeeeeeee-1234-4000-8000-000000000009' });

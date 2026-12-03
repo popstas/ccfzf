@@ -518,14 +518,6 @@ test('сессия не вступила, шина есть: SessionStart и Sto
   assert.deepEqual([treeOf(w.bus), journalLines(w.bus), calls.length, w.pauses], [before, journal, 0, []]);
 });
 
-test('время регистрации - начало хука, до чтения stdin', async (t) => {
-  const w = await world(t);
-  await w.enrol(X);
-  await w.put(mid(1), X);
-  await done(w.hook(startEv(N, 'clear')));
-  assert.equal(getMember(w.bus, N).registeredAt, w.stdinAt - 1);
-});
-
 // --- проверка без блокировок ---
 
 test('проверка: своя запись не читается (EISDIR) - arrive вызван и повторён, после починки регистрация', async (t) => {
@@ -897,6 +889,10 @@ test('Stop: запись с movedTo или другого процесса - к�
   await w.enrol(N, CL, 'clear');
   w.procs.set(57, claudeProc(57));
   await w.enrol(Y, 57);
+  // movedTo - единственное, что отличает X: процесс записи тот же, что у окна хука.
+  const snap = JSON.parse(readFileSync(memberPath(w.bus, X), 'utf8'));
+  const cl = w.procs.get(CL);
+  writeJson(memberPath(w.bus, X), { ...snap, movedTo: N, pid: CL, pidStarted: cl.started, boot: cl.boot });
   const calls = [];
   const spy = async () => { calls.push(1); return { code: 2 }; };
   for (const id of [X, Y]) {

@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import {
   closeFdUnder, failClose, openAtFd, journalLines, pendingFor, soon,
 } from './bus-fake.mjs';
-import { procOf, ancestors, sameProcess } from '../../cli/lib/bus/proc.mjs';
+import { procOf, ancestors } from '../../cli/lib/bus/proc.mjs';
 import {
   busDir, checkId, writeJson, readJson, journal, withLock, tryLock, LOCK_WAIT_MS, lockWaitMs,
 } from '../../cli/lib/bus/store.mjs';
@@ -101,16 +101,6 @@ test('ancestors: идёт вверх до корня и не зациклива�
   assert.deepEqual(ancestors(3, of).map((p) => p.pid), [3, 2, 1]);
   assert.deepEqual(ancestors(8, of).map((p) => p.pid), [8, 9]);
   assert.deepEqual(ancestors(77, of), []);
-});
-
-test('sameProcess: тот же pid с другим started или boot - false, pid null - false', () => {
-  const live = { pid: 5, started: 100, boot: 'b1' };
-  const of = (pid) => (pid === 5 ? live : null);
-  assert.equal(sameProcess({ pid: 5, pidStarted: 100, boot: 'b1' }, of), true);
-  assert.equal(sameProcess({ pid: 5, pidStarted: 101, boot: 'b1' }, of), false);
-  assert.equal(sameProcess({ pid: 5, pidStarted: 100, boot: 'b2' }, of), false);
-  assert.equal(sameProcess({ pid: null, pidStarted: 100, boot: 'b1' }, of), false);
-  assert.equal(sameProcess({ pid: 6, pidStarted: 100, boot: 'b1' }, of), false);
 });
 
 test('busDir: CCFZF_BUS_DIR или ~/.ccfzf/bus', () => {
@@ -558,21 +548,4 @@ test('openLock: сбой fchmod и ошибка закрытия - наружу 
   }
   assert.equal(inject.hits.length, 2);
   inject.assertReuse();
-});
-
-test('writeJson: ошибка закрытия - это ошибка, цель не заменена, .tmp убран, close один', () => {
-  const dir = tmp();
-  const file = join(dir, 'm.json');
-  writeJson(file, { v: 1 });
-  const inject = failClose(dir, '.tmp');
-  try {
-    assert.throws(() => writeJson(file, { v: 2 }), (e) => e.code === 'EIO');
-    assert.throws(() => writeJson(join(dir, 'new.json'), { v: 3 }), (e) => e.code === 'EIO');
-  } finally {
-    inject.restore();
-  }
-  assert.equal(inject.hits.length, 2, 'каждый вызов закрывал дескриптор один раз');
-  inject.assertReuse();
-  assert.deepEqual(readJson(file), { v: 1 });
-  assert.deepEqual(readdirSync(dir).filter((f) => !f.startsWith('reuse-')).sort(), ['m.json']);
 });

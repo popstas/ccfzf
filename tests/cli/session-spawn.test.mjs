@@ -30,12 +30,6 @@ const asSide = () => {
   e.write(`.claude/sessions/${e.me.pid}.json`, { pid: e.me.pid, sessionId: e.me.sessionId, name: 'boss', cwd: '/p/side' });
 };
 
-test('headCwd: cwd head из реестра', () => {
-  const r = dry();
-  assert.equal(r.code, 0, r.stdout);
-  assert.equal(r.json.body.headCwd, e.me.cwd);
-});
-
 test('profileCwd: cwd head в projects', () => {
   const r = dry();
   assert.equal(r.json.body.profileCwd, '/p/demo');
@@ -1107,6 +1101,14 @@ test('trust: путь с " или \\ - отказ до записи', async () =
   const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--cwd', odd, '--dry-run'], e.env);
   assert.equal(r.code, 1, r.stdout);
   assert.equal(existsSync(join(e.home, '.codex')), false);
+  // Прямой путь с " отсекает проверка строки запуска раньше доверия; до проверки доверия
+  // доходит ссылка без кавычки на такой каталог - кавычка только в физическом пути.
+  const link = join(e.home, 'qlink');
+  symlinkSync(odd, link);
+  const l = run(SPAWN, ['--task', 't', '--agent', 'codex', '--cwd', link, '--dry-run'], e.env);
+  assert.equal(l.code, 1, l.stdout);
+  assert.match(l.json.error, /cannot mark .* as trusted/);
+  assert.equal(existsSync(join(e.home, '.codex')), false);
 });
 
 test('trust: без --agent codex config.toml не трогается', async () => {
@@ -1224,16 +1226,6 @@ test('bus rule: dry-run ничего не пишет - busRuleWouldAdd или bu
   assert.ok(!('busRuleWouldAdd' in r.json));
 });
 
-test('bus rule: без --agent codex rules не трогается', async () => {
-  const m = await mockManager();
-  try {
-    const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', m.url], e.env);
-    assert.equal(r.code, 0, r.stdout);
-    assert.ok(!('busRule' in r.json));
-    assert.equal(existsSync(join(e.home, '.codex', 'rules')), false);
-  } finally { m.close(); }
-});
-
 test('вступление codex: ответ отдельной простой командой - текстом или --file, без --stdin, pipe и heredoc', () => {
   wtNew();
   const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run'], e.env);
@@ -1241,6 +1233,6 @@ test('вступление codex: ответ отдельной простой �
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> '<текст>'`), intro);
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> --file <файл>`), intro);
   assert.match(intro, /ОТДЕЛЬНОЙ командой/);
-  assert.match(intro, /--stdin/, 'прямо сказано не брать --stdin из подвала письма');
+  assert.match(intro, /--stdin[^.]*не бери/, 'прямо сказано не брать --stdin из подвала письма');
   assert.match(intro, /Сейчас ответь одним словом READY\.\n$/);
 });

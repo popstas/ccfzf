@@ -278,6 +278,10 @@ test('усыновлённый ребёнок или потомок усынов
     assert.match(r.stderr, /adopted \(head adopt\), not opened by session spawn/);
     assert.equal(r.calls.length, 0);
     assert.equal(r.log[0].result, 'refused');
+    const g = s.run([GRAND, 'hi']);
+    assert.equal(g.status, 1);
+    assert.match(g.stderr, new RegExp(`descends from an adopted session ${CHILD1}`));
+    assert.equal(g.calls.length, 0);
   });
   assert.equal(adoptedLink(adopted, GRAND, HEAD), CHILD1);
   assert.equal(adoptedLink(adopted, CHILD1, HEAD), CHILD1);

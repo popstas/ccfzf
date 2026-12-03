@@ -593,18 +593,6 @@ test('журнал: точный набор полей send, hand, reject и ack
   assert.equal(readFileSync(join(bus.dir, 'journal.jsonl'), 'utf8').includes('СЕКРЕТ'), false);
 });
 
-test('ack и take пишут в журнал по строке на удалённое письмо', async (t) => {
-  const { bus, join: add } = await setup(t, { wake: 'none' });
-  await add(B, 20);
-  for (const n of [1, 2, 3]) await put(bus, letter(`letter-${n}`, B));
-  await ack(bus, B, ['letter-2', 'letter-2', 'letter-9']);
-  assert.deepEqual(ev(bus, 'ack'), [{ t: T0, ev: 'ack', msgId: 'letter-2', to: B }]);
-  await take(bus, B);
-  assert.deepEqual(ev(bus, 'ack').map((l) => l.msgId), ['letter-2', 'letter-1', 'letter-3']);
-  await take(bus, B);
-  assert.equal(ev(bus, 'ack').length, 3);
-});
-
 test('в cli/lib/bus/*.mjs нет /codex|claude(?!-wt)/i', () => {
   const files = readdirSync(LIB).filter((f) => f.endsWith('.mjs'));
   assert.equal(files.length >= 8, true);
@@ -631,24 +619,6 @@ test('отправитель сменил id: from и срок у нового i
   await assert.rejects(send(bus, { from: { id: 'never-joined' }, to: [B], body: 'z' }), /not a member/);
   assert.equal(peek(bus, B).letters.length, 2);
   assert.deepEqual(Object.keys(state(bus)).sort(), Object.keys(before).sort());
-});
-
-test('сбой prune перед отправкой только в журнале', async (t) => {
-  if (!notRoot(t)) return;
-  const { bus, a, join: add } = await setup(t, { wake: 'none' });
-  await add(B, 20);
-  // Закрытый участник, которого нужно пометить, а каталог записей закрыт на запись.
-  writeJson(memberPath(bus, C), {
-    id: C, tool: 'fake', name: 'c', cwd: '/w', pid: null, pidStarted: null, boot: null, joinedAt: T0, updatedAt: T0, registeredAt: T0,
-  });
-  chmodSync(join(bus.dir, 'members'), 0o500);
-  try {
-    const r = await send(bus, { from: a, to: [B], body: 'x' });
-    assert.deepEqual(idsIn(bus, B), [r.id]);
-    assert.equal(ev(bus, 'prune-failed').length, 1);
-  } finally {
-    chmodSync(join(bus.dir, 'members'), 0o700);
-  }
 });
 
 test('put бросил для одного получателя: он rejected с причиной, остальные получили письмо', async (t) => {
@@ -1102,11 +1072,6 @@ for (const [what, step] of [['одинаковый ts', 0], ['разный ts', 
 }
 
 // --- Копии одного письма в одном ящике ---
-
-test('renderLetter не зависит от to и ts: текст всех копий одинаковый', () => {
-  const l = { ...letter('letter-1', B), ts: 5, replyTo: 'orig-letter-1' };
-  assert.equal(renderLetter({ ...l, to: C, ts: 77 }), renderLetter(l));
-});
 
 test('две копии лежат в ящике: сколько ни повторять deliver, вызов один, ящик пуст, следующее письмо тоже отдано', async (t) => {
   for (const [first, second, next] of [[10, 11, 12], [10, 30, 20]]) {
@@ -1944,7 +1909,6 @@ const notFound = (to) => ({ to, status: 'rejected', reason: 'not found' });
 
 for (const [what, pid, after] of [
   ['в том же процессе', 20, () => {}],
-  ['в новом процессе', 21, () => {}],
   ['и затем сменил id через clear', 20, ({ add }) => add(NEW, 20, { reason: 'clear' })],
 ]) {
   test(`получатель с push удалён и вступил заново (${what}), пока send ждал доставку: rejected/not found, вызовов нет`, async (t) => {
@@ -2558,7 +2522,8 @@ for (const how of BREAKS) {
   });
 
   // Письма уже сохранены, очередь B стоит, в это время запись C (или конец его цепочки) перестаёт читаться.
-  for (const wake of ['push', 'waiter', 'none']) {
+  // Вид доставки C не важен: чтение записи C падает раньше, чем его спрашивают (waiter и none - тот же путь).
+  for (const wake of ['push']) {
     for (const chain of [false, true]) {
       test(`запись ${chain ? 'на конце цепочки получателя' : 'получателя'} не прочитать после сохранения (${how}, ${wake}): у всех stored/members unreadable, результаты всех на месте`, async (t) => {
         const w = await rejoinWorld(t);

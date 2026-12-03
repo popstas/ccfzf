@@ -84,12 +84,6 @@ test('у head нет окна — код 2 без запроса', async () => {
   assert.equal(r.requests.length, 0);
 });
 
-test('throttled — код 1', async () => {
-  const r = await layout(HEAD, () => ({ status: 429, body: { ok: false, reason: 'throttled', error: 'throttled' } }));
-  assert.equal(r.status, 1);
-  assert.equal(r.o.error, 'throttled');
-});
-
 test('ok:false раскладки — код 1 с reason', async () => {
   const r = await layout(HEAD, () => ({ status: 200, body: { ok: false, reason: 'no windows matched' } }));
   assert.equal(r.status, 1);

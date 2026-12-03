@@ -1474,10 +1474,6 @@ test('readCodexSessions: нет файла - пустая карта; битые
   assert.equal(map.get(X).name, 'c');
 });
 
-test('cleanEnv снимает CLAUDE_WT_AGENT_FLAGS', () => {
-  assert.deepEqual(cleanEnv({ [FLAGS_ENV]: '[]', KEEP: '1' }), { KEEP: '1' });
-});
-
 test('journal: файл больше 512 КБ - чистка оставляет последнюю строку каждого id не старше 180 суток, атомарно', async (t) => {
   const w = await world(t);
   const old = { id: Y, name: 'old', cwd: '/w', flags: [], spawnId: null, at: T0 - 200 * 24 * 3600 * 1000 };

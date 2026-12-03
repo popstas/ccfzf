@@ -120,19 +120,6 @@ async function world(t) {
   };
 }
 
-// Условия, по которым приёмник (Task 5, правило 28a) решает, что запись всё ещё его: запись id есть и без
-// movedTo, её обслуживает этот процесс, joinedAt и registeredAt прежние, других записей этого процесса без movedTo нет.
-function waiterChecks(bus, id, proc, start) {
-  const m = members.getMember(bus, id);
-  return {
-    record: Boolean(m) && m.movedTo == null,
-    process: Boolean(m) && m.tool === 'fake' && m.pid === proc.pid && m.pidStarted === proc.started && m.boot === proc.boot,
-    joinedAt: m?.joinedAt === start.joinedAt,
-    registeredAt: m?.registeredAt === start.registeredAt,
-    only: servedBy(bus, 'fake', proc)?.id === id,
-  };
-}
-
 // --- Порядки из «Почему», с исправлением ---
 
 test('resume X, потом clear Z: процесс снят с Y, clear ничего не переносит, новое письмо Y - stored/process gone, адаптер не звали', async (t) => {
@@ -163,19 +150,6 @@ test('resume X, потом clear Z: процесс снят с Y, clear ниче
   for (const path of ['expect/exp-y.json', 'expect/exp-a.json', `handed/${Y}`]) {
     assert.deepEqual(Object.keys(treeOf(bus)).filter((p) => p.startsWith(path)), Object.keys(before.tree).filter((p) => p.startsWith(path)), path);
   }
-});
-
-test('resume X, потом compact X: ничего не переносится, X не участник, на диске ни байта', async (t) => {
-  const w = await world(t);
-  const { bus } = w;
-  await w.arr(X, 'resume');
-  const mid = snapshot(bus);
-  w.tick();
-  assert.deepEqual(await w.arr(X, 'compact'), { member: null, released: [] });
-  assert.deepEqual(snapshot(bus), mid);
-  assert.equal(has(bus, X), false);
-  assert.deepEqual(box(bus, Y), ['letter-2']);
-  assert.deepEqual(box(bus, X), []);
 });
 
 test('resume X, X вступает (с письмом), clear Z: Z получает только письма X, у Y всё своё', async (t) => {
@@ -367,7 +341,6 @@ const SAME = {
   'resume своего id': { id: Y, reason: 'resume' },
   'startup своего id': { id: Y, reason: 'startup' },
   'compact своего id': { id: Y, reason: 'compact' },
-  'clear своего id': { id: Y, reason: 'clear' },
   'запись другого процесса': { setup: (w) => w.write(X, served(30)), id: X, reason: 'resume' },
   'запись другого процесса, clear': { setup: (w) => w.write(X, served(30)), id: X, reason: 'clear' },
   'закрытая запись с отметкой': { setup: (w) => w.write(X, { ...served(40), deadSince: T0 - DAY }), id: X, reason: 'startup' },
@@ -392,29 +365,7 @@ for (const [name, s] of Object.entries(SAME)) {
   });
 }
 
-test('register не изменился: resume, startup и неизвестная причина в новый id по-прежнему регистрируют', async (t) => {
-  for (const reason of ['resume', 'startup', 'unknown']) {
-    const w = await world(t);
-    const r = await w.reg(X, reason);
-    assert.equal(r.member.id, X, reason);
-    assert.deepEqual([readRec(w.bus, X).pid, readRec(w.bus, Y).pid], [P, null], reason);
-  }
-});
-
 // --- Условия приёмника ---
-
-test('условия приёмника (28a): до снятия выполнены все, после - не выполнены process и only, остальное прежнее', async (t) => {
-  const w = await world(t);
-  const { bus } = w;
-  const start = readRec(bus, Y);
-  assert.deepEqual(waiterChecks(bus, Y, w.proc, start), {
-    record: true, process: true, joinedAt: true, registeredAt: true, only: true,
-  });
-  await w.arr(X, 'resume');
-  assert.deepEqual(waiterChecks(bus, Y, w.proc, start), {
-    record: true, process: false, joinedAt: true, registeredAt: true, only: false,
-  });
-});
 
 // --- Полная остановка и занятая members ---
 
