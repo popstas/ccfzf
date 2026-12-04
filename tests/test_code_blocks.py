@@ -1,8 +1,8 @@
 """wt-progress.sh: поле `codeBlocks` — блоки кода ответа, которым кончился ход.
 
 Разбор оград — codeblocks.py, только на stop, текст из `last_assistant_message`.
-Меняет поле только ход человека или своего head (start — `[]`, stop — блоки
-ответа); ход извне его не трогает. Инструменты, простой, запрос разрешения и
+Ход человека или своего head: start — `[]`, stop — блоки ответа. Ход извне:
+start переносит, stop пишет блоки своего ответа, если они есть, иначе переносит. Инструменты, простой, запрос разрешения и
 сбой переносят, сжатие пишет `[]`. В `ccfzf --state` и в дамп поле не идёт.
 """
 import json
@@ -158,7 +158,8 @@ def test_permission_request_and_tool_events_carry():
 
 
 @hooks_only
-def test_external_turn_does_not_touch_the_field():
+def test_external_turn_keeps_blocks_when_its_answer_has_none():
+    # (б) /sdd-compact -> отчёт ребёнка или notice с ответом без блоков.
     for prompt in (IDLE_NOTICE, peer(CHILD_PID, "отчёт ребёнка")):
         w = World()
         try:
@@ -168,13 +169,39 @@ def test_external_turn_does_not_touch_the_field():
             st = w.start(prompt)
             assert st["turnFrom"] in ("notice", "child") and st["codeBlocks"] == blocks, st
             w.hook("tool-start", hook_event_name="PreToolUse", tool_name="Bash")
-            # Свой stop хода извне: ни «Принял», ни новые блоки поле не меняют.
-            assert stop(w, "Принял.")["codeBlocks"] == blocks
-            w.start(prompt)
-            assert stop(w, "Другой код:\n\n```\nls\n```")["codeBlocks"] == blocks
-            assert w.hook("attention", hook_event_name="Notification", message=IDLE)["codeBlocks"] == blocks
+            st = stop(w, "Принял.")
+            assert st["codeBlocks"] == blocks and st["codeBlocksCommand"] == "/sdd-compact", st
+            st = w.hook("attention", hook_event_name="Notification", message=IDLE)
+            assert st["codeBlocks"] == blocks and st["codeBlocksCommand"] == "/sdd-compact", st
         finally:
             w.close()
+
+
+@hooks_only
+def test_external_turn_with_blocks_writes_them_without_command():
+    # (а) ход от child с блоком в чистой сессии.
+    w = World()
+    try:
+        w.start(peer(CHILD_PID, "отчёт ребёнка"))
+        st = stop(w, "Ответ Стасу:\n\n```\nls\n```")
+        assert st["turnFrom"] == "child", st
+        assert st["codeBlocks"] == [{"lang": "", "text": "ls"}] and st["codeBlocksCommand"] == "", st
+    finally:
+        w.close()
+    # (в) /sdd-compact, затем ход извне с блоком: новые блоки, команда "".
+    w = World()
+    try:
+        w.start("/sdd-compact")
+        assert stop(w, ANSWER)["codeBlocksCommand"] == "/sdd-compact"
+        w.start(IDLE_NOTICE)
+        st = stop(w, "Другой код:\n\n```sh\nmake\n```")
+        assert st["codeBlocks"] == [{"lang": "sh", "text": "make"}] and st["codeBlocksCommand"] == "", st
+        # Следующий ход извне без блоков переносит уже их.
+        w.start(peer(CHILD_PID, "ещё отчёт"))
+        st = stop(w, "Принял.")
+        assert st["codeBlocks"] == [{"lang": "sh", "text": "make"}] and st["codeBlocksCommand"] == "", st
+    finally:
+        w.close()
 
 
 @hooks_only
@@ -254,8 +281,8 @@ def test_parser_runs_only_on_stop_with_a_fence():
         st = stop(w, ANSWER, env=env)
         assert calls.read_text() == "x" and len(st["codeBlocks"]) == 2
         w.hook("start", env=env, hook_event_name="UserPromptSubmit", prompt=IDLE_NOTICE)
-        stop(w, ANSWER, env=env)
-        assert calls.read_text() == "x", "stop хода извне не разбирает ответ"
+        stop(w, "Принял.", env=env)
+        assert calls.read_text() == "x", "без оград python не запускается и в ходе извне"
     finally:
         w.close()
 
@@ -365,8 +392,12 @@ def test_command_from_head_and_command_name_tag():
     try:
         w.start(peer(HEAD_PID, "/sdd-compact"))
         assert stop(w, ANSWER)["codeBlocksCommand"] == "/sdd-compact"
-        w.start("<command-message>sdd-compact</command-message>\n<command-name>/sdd-compact</command-name>")
-        assert stop(w, ANSWER)["codeBlocksCommand"] == "/sdd-compact"
+        # Промпт тегами turn_origin относит к обёрткам (wrapper) — ход извне:
+        # turnCommand он не ставит, его блоки пишутся без команды. Набранная
+        # человеком команда приходит в stdin текстом `/x` (учёт dock-skills).
+        st = w.start("<command-message>sdd-compact</command-message>\n<command-name>/sdd-compact</command-name>")
+        assert st["turnFrom"] == "wrapper", st
+        assert stop(w, ANSWER)["codeBlocksCommand"] == ""
         w.start("  /feat: добавь кнопку")
         assert stop(w, ANSWER)["codeBlocksCommand"] == "/feat"
         w.start("путь /tmp/x в середине")

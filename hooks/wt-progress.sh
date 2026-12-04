@@ -976,57 +976,61 @@ save_state() {
   esac
 
   # `codeBlocks` — блоки кода ответа, которым кончился ход (codeblocks.py):
-  # клавиша доски «копир.» и «compact →» берут последний. Как `fresh`, поле
-  # меняет только ход человека или своего head: его start пишет `[]`, его stop
-  # ставит блоки своего ответа. Ход извне (notice, peer, child, wrapper,
-  # subagent) не трогает поле ни на start, ни на своём stop: у head-сессии
-  # отчёт ребёнка между /sdd-compact и нажатием клавиши — частый случай, и
-  # «Принял» не должен её гасить (решение coord 04.12). Инструменты, простой,
+  # клавиша доски «копир.» и «compact →» берут последний.
+  #
+  # Ход человека или своего head: start пишет `[]`, stop ставит блоки своего
+  # ответа (нет блоков — `[]`). Ход извне (notice, peer, child, wrapper,
+  # subagent): start переносит; stop с блоками в ответе пишет их, без блоков —
+  # переносит прежние. Оба случая из жизни head-сессии: ответы человеку она
+  # чаще всего пишет в ходах, начатых отчётом ребёнка, и блок такого ответа
+  # нужен на клавише; а «Принял» на отчёт между /sdd-compact и нажатием
+  # клавиши не должен её гасить (решения coord 04.12). Инструменты, простой,
   # запрос разрешения и сбой переносят. Сжатие в обе стороны пишет `[]`: у
   # /compact нет UserPromptSubmit, и без этого PostCompact вернул бы блоки
   # прошлого хода. Только в state.json: в --state и дамп ccfzf поле не идёт
   # (пикер опрашивает его раз в секунду).
-  local cb_mode=keep cb_file="/dev/null"
-  case "$event" in
-    start) [ "$external" = true ] || cb_mode=none ;;
-    stop)
-      if [ "$external" != true ]; then
-        cb_mode=none
-        cb_file="$target.cb.$$"
-        code_blocks_from_answer "$cb_file"
-        [ -f "$cb_file" ] && cb_mode=new || cb_file="/dev/null"
-      fi
-      ;;
-    compact | session) cb_mode=none ;;
-  esac
-  if [ "$cb_mode" = keep ]; then
-    [ -f "$target" ] && cb_file="$target" || cb_mode=none
-  fi
-
+  #
   # `turnCommand` — slash-команда промпта, которым человек или свой head начал
   # ход (command_program; не slash — `""`). Ставит его start человека или
   # head, остальное переносит: на stop промпта в stdin нет, а `prompt` к тому
   # времени уже может быть текстом хода извне. Служебное — из него stop берёт
   # `codeBlocksCommand`: команду хода, поставившего `codeBlocks`. Тот живёт
-  # ровно вместе с блоками: start человека или head и сжатие — `""`, его stop —
-  # команда, если блоки есть, иначе `""`, всё прочее переносит. Так клавиша
-  # `compact →` узнаёт ответ /sdd-compact и после отчёта ребёнка.
+  # ровно вместе с блоками: пишутся блоки — пишется и он (команда хода
+  # человека или head при непустых блоках, иначе `""`; у хода извне команды
+  # нет), переносятся — переносится. Так клавиша `compact →` узнаёт ответ
+  # /sdd-compact и после отчёта ребёнка.
+  local cb_mode=keep cb_file="/dev/null" cb_has=0
   local turn_command="" cb_command=""
   if [ "$snap" = 1 ]; then turn_command="$s_turn_command"; cb_command="$s_cb_command"; fi
   case "$event" in
-    start) [ "$external" = true ] || { turn_command="$in_command"; cb_command=""; } ;;
-    session) turn_command=""; cb_command="" ;;
-  esac
-  case "$cb_mode" in
-    none) cb_command="" ;;
-    new)
-      cb_command=""
-      if [ "$(head -c 2 "$cb_file" 2>/dev/null)" != "[]" ] \
-         && [ "$(jq -r 'if type == "array" and length > 0 then 1 else 0 end' "$cb_file" 2>/dev/null)" = 1 ]; then
-        cb_command="$turn_command"
+    start)
+      if [ "$external" != true ]; then
+        cb_mode=none; turn_command="$in_command"
       fi
       ;;
+    stop)
+      cb_file="$target.cb.$$"
+      code_blocks_from_answer "$cb_file"
+      if [ -f "$cb_file" ]; then
+        if [ "$(head -c 2 "$cb_file" 2>/dev/null)" != "[]" ] \
+           && [ "$(jq -r 'if type == "array" and length > 0 then 1 else 0 end' "$cb_file" 2>/dev/null)" = 1 ]; then
+          cb_has=1
+        fi
+      fi
+      if [ "$cb_has" = 1 ]; then
+        cb_mode=new
+        if [ "$external" = true ]; then cb_command=""; else cb_command="$turn_command"; fi
+      elif [ "$external" != true ]; then
+        cb_mode=none
+      fi
+      ;;
+    compact) cb_mode=none ;;
+    session) cb_mode=none; turn_command="" ;;
   esac
+  if [ "$cb_mode" = keep ]; then
+    [ -f "$target" ] && cb_file="$target" || cb_mode=none
+  fi
+  [ "$cb_mode" = none ] && cb_command=""
 
   if jq -nc \
       --arg id "$session_id" \
@@ -1078,7 +1082,7 @@ save_state() {
   else
     rm -f "$tmp" 2>/dev/null || true
   fi
-  [ "$cb_mode" = new ] && rm -f "$cb_file" 2>/dev/null || true
+  [ "$event" = stop ] && rm -f "$target.cb.$$" 2>/dev/null || true
   return 0
 }
 

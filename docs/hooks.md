@@ -118,9 +118,8 @@ written, `[]` when there are none:
                {"lang": "", "text": "…", "truncated": true}]
 ```
 
-`stop` of a turn by the human or the session's own head sets it from
-`last_assistant_message`, as `choices` (the transcript may not hold the final
-answer yet). `hooks/codeblocks.py` parses it, only when the
+`stop` parses `last_assistant_message`, as `choices` does (the transcript may
+not hold the final answer yet). `hooks/codeblocks.py` parses it, only when the
 answer has three backticks or `~~~` at all, under the same 2 s timeout; a failed
 or cut-short run gives `[]` and the rest of the record is written anyway. A
 fence is a line of three or more backticks or tildes after any indent (blocks
@@ -135,25 +134,29 @@ goes from the end, so the last block is whole up to 48 KiB and earlier blocks
 get what is left or drop out. Real `/sdd-compact` prompts measured 5–27 KiB
 (2026-12-04, 31 answers): each was one whole block, none had nested fences.
 
-Like `fresh`, only a turn by the human or the session's own head changes it:
-its `start` writes `[]`, its `stop` sets the blocks of its answer. A turn from
-outside (`notice`, `peer`, `child`, `wrapper`, `subagent`) leaves it alone on
-`start` and on its own `stop`: a child's report between `/sdd-compact` and
-the key press is common for a head session, and "noted" must not take the key
-away. Tool events, the idle notice, a permission request and `fail` carry it.
+A turn by the human or the session's own head owns it: its `start` writes
+`[]`, its `stop` sets the blocks of its answer (`[]` without any). A turn from
+outside (`notice`, `peer`, `child`, `wrapper`, `subagent`) carries it on
+`start`; its `stop` writes the blocks of its answer when there are some and
+carries the old ones otherwise. Both come from a head session's life: most of
+its answers to the human are written in turns a child's report started, and
+their blocks belong on the key; and a bare "noted" to a report between
+`/sdd-compact` and the key press must not take the key away. Tool events, the idle notice, a permission request and `fail` carry it.
 Compaction writes `[]` both ways — `/compact` has no UserPromptSubmit, and
 PostCompact would otherwise bring back the blocks of the turn before.
 
 `codeBlocksCommand` — the slash command of the prompt whose turn set
 `codeBlocks` (`/sdd-compact` for `/sdd-compact args`), `""` for a prompt that
-is not one. It lives exactly with `codeBlocks`: a human or head `start` and
-compaction write `""`, its `stop` writes the command when there are blocks and
-`""` otherwise, everything else carries it. `prompt` cannot serve here: a turn
+is not one. It lives exactly with `codeBlocks`: whenever blocks are written, so is
+the command — the turn's command for a human or head turn with blocks, `""`
+otherwise (a turn from outside has none); when they are carried, so is it. `prompt` cannot serve here: a turn
 from outside rewrites it with the notice or the child's report, while the
 board's "compact →" key must still know the blocks came from `/sdd-compact`.
 The command is the first word of the prompt after `/` (a letter, then
 `[\w.:-]`, trailing `.:-` dropped), the name in a `<command-name>` tag, or the
-first word inside the `<cross-session-message>` of the session's own head.
+first word inside the `<cross-session-message>` of the session's own head. A
+command typed by the human reaches the hook as plain `/x`; a prompt that is a
+whole tag wrapper counts as `wrapper` (a turn from outside) and sets nothing.
 
 `turnCommand` — the same command for the prompt that started the current turn
 of the human or the session's own head; `start` of such a turn sets it,
