@@ -514,12 +514,15 @@ pr_map_put() {
 # Тем же запуском (`--free`) — второй строкой `true`/`false`: вопрос без
 # вариантов (`freeQuestion`). Строк не две — разбор старый или упал, и
 # вопроса без вариантов нет.
+#
+# И тем же запуском (`--asked $1`) — полные вопросы в файл $1, только если
+# они есть (см. «<id>.asked.json» в save_state).
 choices_from_answer() {
   local text="$in_answer" script out
   [ -n "$text" ] || return 0
   script="${CHOICES_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/choices.py}"
   # Вывод упавшего или прерванного разбора не берём, даже если он похож на целый.
-  out="$(printf '%s' "$text" | timeout 2 python3 -I "$script" --free 2>/dev/null)" || return 0
+  out="$(printf '%s' "$text" | timeout 2 python3 -I "$script" --free --asked "$1" 2>/dev/null)" || return 0
   printf '%s' "$out"
 }
 
@@ -858,7 +861,8 @@ save_state() {
   # Снимок (jq_fields) уже отдал `.choices` одним компактным значением, и
   # объект в нём узнаётся по первой `{`; повторный jq дал бы ту же строку.
   local choices="" external=false prev_choices="" prev_checked=0 checked=0
-  local parsed="" new_free=false
+  local parsed="" new_free=false from_parse=false
+  local asked_file="$state_dir/$session_id.asked.json"
   case "$turn_from" in notice | peer | child | wrapper | subagent) external=true ;; esac
   if [ "$snap" = 1 ]; then
     prev_choices="$s_choices"
@@ -868,14 +872,15 @@ save_state() {
     stop)
       # Вторая строка `true`/`false` — от --free; без неё вывод весь — choices,
       # и кривой (два значения и прочее) отсеивается ниже, как раньше.
-      parsed="$(choices_from_answer)"
+      parsed="$(choices_from_answer "$asked_file.new")"
       case "$parsed" in
         *$'\n'true) choices="${parsed%$'\n'true}"; new_free=true ;;
         *$'\n'false) choices="${parsed%$'\n'false}" ;;
         *) choices="$parsed" ;;
       esac
+      from_parse=true
       if [ "$choices" = "null" ] && [ "$external" = true ]; then
-        choices="$prev_choices"; checked="$prev_checked"
+        choices="$prev_choices"; checked="$prev_checked"; from_parse=false
       fi
       ;;
     start) [ "$external" = true ] && { choices="$prev_choices"; checked="$prev_checked"; } ;;
@@ -892,6 +897,29 @@ save_state() {
     esac
   fi
   [ -n "$choices" ] && [ "${#choices}" -le 32768 ] || choices=null
+
+  # `<id>.asked.json` — те же вопросы целиком (текст, варианты, рекомендованный)
+  # для журнала расхождений (divergence_log). Живёт ровно вместе с `choices`:
+  # файл есть тогда и только тогда, когда итоговое `choices` не null, и `id` у
+  # них один. choices.py пишет его рядом (`.new`), а на место его ставит
+  # только итог: хук бывает сам обнуляет вывод разбора (кривой, длинный).
+  # Ход извне без новых вопросов файл не трогает, как и `choices`. На start
+  # человека или head `choices` стирается, а файл забирает divergence_log
+  # после записи состояния: ему нужны вопросы, на которые отвечают.
+  # Проверка — встроенным `[`: на обычном событии без файла ни одного процесса.
+  if [ "$event" = stop ]; then
+    if [ "$from_parse" = true ] && [ "$choices" != null ]; then
+      if [ -f "$asked_file.new" ]; then
+        mv -f "$asked_file.new" "$asked_file" 2>/dev/null || rm -f "$asked_file" 2>/dev/null || true
+      elif [ -e "$asked_file" ]; then
+        rm -f "$asked_file" 2>/dev/null || true  # старый разбор без файла: id был бы чужой
+      fi
+    fi
+    [ -e "$asked_file.new" ] && { rm -f "$asked_file.new" 2>/dev/null || true; }
+  fi
+  if [ "$event" != start ] && [ "$choices" = null ] && [ -e "$asked_file" ]; then
+    rm -f "$asked_file" 2>/dev/null || true
+  fi
 
   # `freeQuestion` — ответ, которым кончился ход, спрашивает без вариантов:
   # `choices` нет, а последний абзац кончается вопросом (free_question в

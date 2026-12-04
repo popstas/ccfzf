@@ -12,7 +12,7 @@ SCRIPT = HOOKS / "choices.py"
 sys.path.insert(0, str(HOOKS))
 # Импорт не должен оставлять __pycache__ в каталоге хуков.
 sys.dont_write_bytecode = True
-from choices import choices, marks, parse_questions
+from choices import asked, choices, marks, parse_questions
 
 
 def q(n, letters):
@@ -244,3 +244,100 @@ def test_script_without_questions_prints_null():
     assert run(b"").stdout == b"null\n"
     res = run(b"\xff\xfe" + ASK.encode("utf-8")[:20])
     assert res.returncode == 0 and res.stdout == b"null\n", res
+
+
+# ---- asked: полные вопросы для журнала расхождений ----
+
+INTRO = "Вступление ответа, по нему видно экран.\n\n"
+
+
+def test_asked_keeps_question_and_option_text():
+    text = INTRO + "**1.** Как строим?\n- a) A, потом B (рекомендую)\n- b) Сразу B"
+    got = asked(text, "i")
+    assert got["id"] == "i"
+    assert got["questions"][0] == {
+        "n": 1, "text": "Как строим?",
+        "options": {"a": "A, потом B (рекомендую)", "b": "Сразу B"},
+        "recommended": "a"}, got
+
+
+def test_asked_recommended_forms():
+    def rec(a, b):
+        return asked(INTRO + "1. Как?\n- a) %s\n- b) %s" % (a, b), "i")["questions"][0]["recommended"]
+
+    assert rec("так (рекомендую: картина проекта у head)", "иначе") == "a"
+    assert rec("так", "иначе (Recommended)") == "b"
+    assert rec("так", "иначе **(РЕКОМЕНДУЮ)**") == "b"
+    long = "слово " * 80 + "(рекомендую)"
+    assert rec("так", long) == "b", "пометка после 300-го символа"
+    got = asked(INTRO + "1. Как?\n- a) так\n- b) " + long, "i")["questions"][0]["options"]["b"]
+    assert len(got) == 300, len(got)
+    assert rec("так", "иначе") is None
+    assert rec("так (не рекомендую)", "иначе") is None, "скобка начинается не с «рекоменд»"
+
+
+def test_asked_inline_and_numbered_options():
+    got = asked(INTRO + "1. Можно? a) нет, отказ; b) да (рекомендую).", "i")["questions"][0]
+    assert got["text"] == "Можно? a) нет, отказ; b) да (рекомендую)."
+    assert got["options"] == {"a": "нет, отказ", "b": "да (рекомендую)."}, got
+    assert got["recommended"] == "b"
+    got = asked(INTRO + "Релиз:\n- **1a** (рекомендую) — все три\n- **1b** — один", "i")["questions"][0]
+    assert got["options"] == {"a": "(рекомендую) — все три", "b": "один"}, got
+    assert got["recommended"] == "a"
+
+
+def test_asked_letters_match_choices():
+    seen = 0
+    for name, text, _ in CASES:
+        found = choices(INTRO + text, "i")
+        if found is None:
+            assert asked(INTRO + text, "i") is None, name
+            continue
+        seen += 1
+        got = asked(INTRO + text, "i")
+        assert [{"n": x["n"], "options": list(x["options"])} for x in got["questions"]] \
+            == found["questions"], name
+    assert seen > 30, seen
+
+
+def test_asked_is_none_without_choices():
+    assert asked("1. A?\na) x\nb) y", "i") is None, "меток нет — и choices нет"
+    assert asked("Длинный ответ без единого вопроса", "i") is None
+
+
+def test_script_writes_asked_file(tmp_path):
+    path = tmp_path / "s.asked.json"
+    res = subprocess.run([sys.executable, str(SCRIPT), "--free", "--asked", str(path)],
+                         input=ASK.encode("utf-8"), capture_output=True,
+                         env={"LANG": "C", "PATH": "/usr/bin:/bin"}, timeout=10)
+    assert res.returncode == 0, res.stderr
+    lines = res.stdout.decode().splitlines()
+    assert len(lines) == 2 and lines[1] == "false", res.stdout
+    printed = json.loads(lines[0])
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["id"] == printed["id"]
+    assert saved["questions"] == [{"n": 1, "text": "Выкатываем сегодня или ждём завтра?",
+                                   "options": {"a": "да", "b": "нет"}, "recommended": None}]
+    assert list(tmp_path.iterdir()) == [path], "временный файл не остался"
+
+
+def test_script_without_questions_leaves_asked_file(tmp_path):
+    path = tmp_path / "s.asked.json"
+    path.write_text("old", encoding="utf-8")
+    res = subprocess.run([sys.executable, str(SCRIPT), "--asked", str(path)],
+                         input="Принял, жду.".encode("utf-8"), capture_output=True,
+                         env={"LANG": "C", "PATH": "/usr/bin:/bin"}, timeout=10)
+    assert res.stdout == b"null\n", res
+    assert path.read_text(encoding="utf-8") == "old", "файл трогает только хук"
+
+
+def test_asked_failure_keeps_choices(monkeypatch):
+    import choices as mod
+
+    def boom(self):
+        raise RuntimeError("x")
+
+    want = choices(INTRO + ASK, "i")
+    monkeypatch.setattr(mod.Question, "option_texts", boom)
+    assert choices(INTRO + ASK, "i") == want
+    assert asked(INTRO + ASK, "i") is None
