@@ -9,7 +9,7 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost and context %. Hooks get neither number; the status line gets both, together with the context window size. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
@@ -57,8 +57,9 @@ parser still gives `null`: whether there were new questions is unknown.
 
 ## Board fields
 
-Three booleans in `state.json` for the StreamDock board of windows11-manager. A
-record without them (an older hook) reads as `false` for all three.
+Three booleans and one list in `state.json` for the StreamDock board of
+windows11-manager. A record without them (an older hook) reads as `false` for
+all three booleans and an empty list for `codeBlocks`.
 
 `freeQuestion` — the answer that ended the turn asks a question without
 options: `choices` is `null`, and its last paragraph ends with `?` once
@@ -107,6 +108,62 @@ A `start` whose final `turnFrom` is `human` or `head` clears it. A turn from
 outside (`notice`, `peer`, `child`, `wrapper`, `subagent`), tool events and
 the end of a turn carry it: a notice or a subagent report does not make the
 session busy.
+
+`codeBlocks` — the fenced code blocks of the answer that ended the turn, for
+the board's "copy" and "compact →" keys (they take the last one). Always
+written, `[]` when there are none:
+
+```
+"codeBlocks": [{"lang": "text", "text": "the block without its fences"},
+               {"lang": "", "text": "…", "truncated": true}]
+```
+
+`stop` parses `last_assistant_message`, as `choices` does (the transcript may
+not hold the final answer yet). `hooks/codeblocks.py` parses it, only when the
+answer has three backticks or `~~~` at all, under the same 2 s timeout; a failed
+or cut-short run gives `[]` and the rest of the record is written anyway. A
+fence is a line of three or more backticks or tildes after any indent (blocks
+inside list items); a line of the same character, at least as long, closes it,
+so a four-backtick fence around a three-backtick one is one block, and `~~~`
+inside a backtick fence is text. A fence that never closes is not a block. The indent of
+the opening fence is taken off the block's lines; `lang` is the first word
+after the opening fence, or `""`. Only the last three blocks, in answer order.
+Sizes are UTF-8 bytes: a block over 48 KiB is cut on a character boundary and
+gets `truncated: true`; all blocks together stay within 64 KiB, and the budget
+goes from the end, so the last block is whole up to 48 KiB and earlier blocks
+get what is left or drop out. Real `/sdd-compact` prompts measured 5–27 KiB
+(2026-12-04, 31 answers): each was one whole block, none had nested fences.
+
+A turn by the human or the session's own head owns it: its `start` writes
+`[]`, its `stop` sets the blocks of its answer (`[]` without any). A turn from
+outside (`notice`, `peer`, `child`, `wrapper`, `subagent`) carries it on
+`start`; its `stop` writes the blocks of its answer when there are some and
+carries the old ones otherwise. Both come from a head session's life: most of
+its answers to the human are written in turns a child's report started, and
+their blocks belong on the key; and a bare "noted" to a report between
+`/sdd-compact` and the key press must not take the key away. Tool events, the idle notice, a permission request and `fail` carry it.
+Compaction writes `[]` both ways — `/compact` has no UserPromptSubmit, and
+PostCompact would otherwise bring back the blocks of the turn before.
+
+`codeBlocksCommand` — the slash command of the prompt whose turn set
+`codeBlocks` (`/sdd-compact` for `/sdd-compact args`), `""` for a prompt that
+is not one. It lives exactly with `codeBlocks`: whenever blocks are written, so is
+the command — the turn's command for a human or head turn with blocks, `""`
+otherwise (a turn from outside has none); when they are carried, so is it. `prompt` cannot serve here: a turn
+from outside rewrites it with the notice or the child's report, while the
+board's "compact →" key must still know the blocks came from `/sdd-compact`.
+The command is the first word of the prompt after `/` (a letter, then
+`[\w.:-]`, trailing `.:-` dropped), the name in a `<command-name>` tag, or the
+first word inside the `<cross-session-message>` of the session's own head. A
+command typed by the human reaches the hook as plain `/x`; a prompt that is a
+whole tag wrapper counts as `wrapper` (a turn from outside) and sets nothing.
+
+`turnCommand` — the same command for the prompt that started the current turn
+of the human or the session's own head; `start` of such a turn sets it,
+everything else carries it. It is the hook's own memo: `stop` has no prompt in
+its stdin, so it takes `codeBlocksCommand` from here.
+
+These fields live only in `state.json`: `ccfzf --state` and `--dump` do not carry them (the picker polls `--state` every second).
 
 ## Learned skill lists
 

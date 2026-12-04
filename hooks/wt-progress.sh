@@ -523,6 +523,29 @@ choices_from_answer() {
   printf '%s' "$out"
 }
 
+# Блоки огражденного кода из ответа, которым кончился ход (`codeBlocks`), —
+# JSON-массивом в файл $1. Источник тот же, что у choices_from_answer: stdin
+# (`last_assistant_message`), транскрипт на stop ещё без финального ответа.
+#
+# Python запускается только если в ответе вообще есть ``` или ~~~: у
+# большинства ответов оград нет, и тогда сразу `[]`. Вывод упавшего или
+# прерванного разбора (timeout) не берём — запись пойдёт с `[]`.
+#
+# Блоки уходят в jq файлом (--rawfile), а не аргументом: их до 64 КБ, и в
+# JSON с экранированием они упёрлись бы в предел аргумента (128 КБ), а упавший
+# jq стоил бы всей записи stop.
+code_blocks_from_answer() {
+  local file="$1" text="$in_answer" script
+  printf '[]' >"$file" 2>/dev/null || return 0
+  case "$text" in *'```'* | *'~~~'*) ;; *) return 0 ;; esac
+  script="${CODEBLOCKS_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/codeblocks.py}"
+  if printf '%s' "$text" | timeout 2 python3 -I "$script" >"$file.new" 2>/dev/null; then
+    mv -f "$file.new" "$file" 2>/dev/null || true
+  fi
+  rm -f "$file.new" 2>/dev/null || true
+  return 0
+}
+
 # Состояние сессии для windows11-manager: по файлу на сессию, запись атомарная
 # (временный файл + mv). Общий файл рвали бы друг у друга хуки параллельных
 # сессий, а на V: это ещё и сетевой доступ с чужой стороны.
@@ -562,7 +585,7 @@ save_state() {
   # остаются при своих начальных значениях, как и раньше без файла.
   local snap="" s_summary_at s_last_summary s_prompt s_question s_turn_at s_branch
   local s_pr_url s_turn_from s_quiet s_state s_choices s_turn_asked s_loud_at
-  local s_free_question s_api_error s_fresh
+  local s_free_question s_api_error s_fresh s_turn_command s_cb_command
   local s_choices_fast=0
   load_snap() {
     [ -z "$snap" ] || return 0
@@ -585,7 +608,9 @@ save_state() {
       s_loud_at r '.loudAt // 0' 0 \
       s_free_question r 'if .freeQuestion == true then "true" else "false" end' false \
       s_api_error r 'if .apiError == true then "true" else "false" end' false \
-      s_fresh r 'if .fresh == true then "true" else "false" end' false
+      s_fresh r 'if .fresh == true then "true" else "false" end' false \
+      s_turn_command r '.turnCommand | strings' '' \
+      s_cb_command r '.codeBlocksCommand | strings' ''
     case " $JF_SLOW " in *" s_choices "*) s_choices_fast=0 ;; *) s_choices_fast=1 ;; esac
   }
 
@@ -950,6 +975,63 @@ save_state() {
     stop:* | fail:* | attention:idle) [ "$quiet" = "true" ] || loud_at="$stamp" ;;
   esac
 
+  # `codeBlocks` — блоки кода ответа, которым кончился ход (codeblocks.py):
+  # клавиша доски «копир.» и «compact →» берут последний.
+  #
+  # Ход человека или своего head: start пишет `[]`, stop ставит блоки своего
+  # ответа (нет блоков — `[]`). Ход извне (notice, peer, child, wrapper,
+  # subagent): start переносит; stop с блоками в ответе пишет их, без блоков —
+  # переносит прежние. Оба случая из жизни head-сессии: ответы человеку она
+  # чаще всего пишет в ходах, начатых отчётом ребёнка, и блок такого ответа
+  # нужен на клавише; а «Принял» на отчёт между /sdd-compact и нажатием
+  # клавиши не должен её гасить (решения coord 04.12). Инструменты, простой,
+  # запрос разрешения и сбой переносят. Сжатие в обе стороны пишет `[]`: у
+  # /compact нет UserPromptSubmit, и без этого PostCompact вернул бы блоки
+  # прошлого хода. Только в state.json: в --state и дамп ccfzf поле не идёт
+  # (пикер опрашивает его раз в секунду).
+  #
+  # `turnCommand` — slash-команда промпта, которым человек или свой head начал
+  # ход (command_program; не slash — `""`). Ставит его start человека или
+  # head, остальное переносит: на stop промпта в stdin нет, а `prompt` к тому
+  # времени уже может быть текстом хода извне. Служебное — из него stop берёт
+  # `codeBlocksCommand`: команду хода, поставившего `codeBlocks`. Тот живёт
+  # ровно вместе с блоками: пишутся блоки — пишется и он (команда хода
+  # человека или head при непустых блоках, иначе `""`; у хода извне команды
+  # нет), переносятся — переносится. Так клавиша `compact →` узнаёт ответ
+  # /sdd-compact и после отчёта ребёнка.
+  local cb_mode=keep cb_file="/dev/null" cb_has=0
+  local turn_command="" cb_command=""
+  if [ "$snap" = 1 ]; then turn_command="$s_turn_command"; cb_command="$s_cb_command"; fi
+  case "$event" in
+    start)
+      if [ "$external" != true ]; then
+        cb_mode=none; turn_command="$in_command"
+      fi
+      ;;
+    stop)
+      cb_file="$target.cb.$$"
+      code_blocks_from_answer "$cb_file"
+      if [ -f "$cb_file" ]; then
+        if [ "$(head -c 2 "$cb_file" 2>/dev/null)" != "[]" ] \
+           && [ "$(jq -r 'if type == "array" and length > 0 then 1 else 0 end' "$cb_file" 2>/dev/null)" = 1 ]; then
+          cb_has=1
+        fi
+      fi
+      if [ "$cb_has" = 1 ]; then
+        cb_mode=new
+        if [ "$external" = true ]; then cb_command=""; else cb_command="$turn_command"; fi
+      elif [ "$external" != true ]; then
+        cb_mode=none
+      fi
+      ;;
+    compact) cb_mode=none ;;
+    session) cb_mode=none; turn_command="" ;;
+  esac
+  if [ "$cb_mode" = keep ]; then
+    [ -f "$target" ] && cb_file="$target" || cb_mode=none
+  fi
+  [ "$cb_mode" = none ] && cb_command=""
+
   if jq -nc \
       --arg id "$session_id" \
       --arg state "$state" \
@@ -976,12 +1058,22 @@ save_state() {
       --argjson free_question "$free_question" \
       --argjson api_error "$api_error" \
       --argjson fresh "$fresh" \
-      '{sessionId: $id, state: $state, event: $event, message: $message,
+      --arg cb_mode "$cb_mode" \
+      --arg turn_command "$turn_command" \
+      --arg cb_command "$cb_command" \
+      --rawfile cb_raw "$cb_file" \
+      '(if $cb_mode == "new" then (try ($cb_raw | fromjson) catch [])
+        elif $cb_mode == "keep" then (try ($cb_raw | fromjson | .codeBlocks) catch [])
+        else [] end
+        | if type == "array" then . else [] end) as $code_blocks
+       | {sessionId: $id, state: $state, event: $event, message: $message,
         summary: $summary, lastSummary: $last_summary, summaryAt: $summary_at,
         turnAt: $turn_at, turnFrom: $turn_from, quiet: $quiet,
         loudAt: $loud_at, turnAsked: $turn_asked,
         prompt: $prompt, question: $question, choices: $choices,
         freeQuestion: $free_question, apiError: $api_error, fresh: $fresh,
+        codeBlocks: $code_blocks, codeBlocksCommand: $cb_command,
+        turnCommand: $turn_command,
         branch: $branch, pr_url: $pr_url,
         costUsd: $cost_usd, contextPct: $context_pct,
         transcript: $transcript, cwd: $cwd, updated: $updated}' \
@@ -990,6 +1082,7 @@ save_state() {
   else
     rm -f "$tmp" 2>/dev/null || true
   fi
+  [ "$event" = stop ] && rm -f "$target.cb.$$" 2>/dev/null || true
   return 0
 }
 
@@ -1264,6 +1357,17 @@ autocompact_sent() {
     | length > 0' >/dev/null 2>&1
 }
 
+# Slash-команда промпта (`turnCommand`): `/sdd-compact args` -> `/sdd-compact`,
+# обёртка `<command-name>/x</command-name>` -> `/x`, сообщение своего head —
+# по первому слову внутри `<cross-session-message>`; иначе пустая строка.
+# Правило слова то же, что у учёта dock-skills: буква, затем [\w.:-], хвост
+# из .:- срезается.
+command_program='(.prompt | strings) as $p
+  | ([$p | capture("<command-name>\\s*/?(?<c>[A-Za-z][\\w.:-]*)")] | first | .c)
+    // ([$p | capture("^\\s*(<cross-session-message[^>]*>\\s*)?/(?<c>[A-Za-z][\\w.:-]*)")] | first | .c)
+    // ""
+  | sub("[.:-]+$"; "") | if . == "" then "" else "/" + . end'
+
 # Поля stdin - одним запуском jq на всё событие (jq_fields). Запрос человека и
 # вопрос AskUserQuestion приводятся (normalize_prompt) тем же запуском; где
 # поле читалось прежним одиночным вызовом, приводятся отдельно, как раньше.
@@ -1273,7 +1377,7 @@ autocompact_sent() {
 # аргумента (128 КБ) падал сразу, и запрос брался из транскрипта. Так и
 # остаётся.
 in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id=""
-in_hook="" in_trigger="" in_message="" in_answer="" in_question=""
+in_hook="" in_trigger="" in_message="" in_answer="" in_question="" in_command=""
 in_prompt_norm="" in_question_norm=""
 JF_SLOW=""
 jq_fields "" \
@@ -1288,6 +1392,7 @@ jq_fields "" \
   in_message r '.message // empty' '' \
   in_answer r '.last_assistant_message | strings' '' \
   in_question r '[.tool_input.questions[]?.question // empty] | first // empty' '' \
+  in_command r "$command_program" '' \
   in_prompt_norm n "def norm(\$p): $normalize_prompt_program; _jf_r(.prompt // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
   in_question_norm n "def norm(\$p): $normalize_prompt_program; _jf_r([.tool_input.questions[]?.question // empty] | first // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
   || true
