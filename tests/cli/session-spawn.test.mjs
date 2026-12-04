@@ -769,7 +769,7 @@ test('кривой --url — отказ до записи и запроса', ()
 test('dry-run целиком: тело, вступление, taskFile', () => {
   const r = dry('--session-id', SID);
   assert.equal(r.code, 0, r.stdout);
-  assert.deepEqual(Object.keys(r.json), ['dryRun', 'url', 'urlSource', 'nameRequested', 'sessionId', 'body', 'intro', 'taskFile', 'taskBytes']);
+  assert.deepEqual(Object.keys(r.json), ['dryRun', 'url', 'urlSource', 'nameRequested', 'sessionId', 'body', 'intro', 'taskFile', 'taskBytes', 'statLine']);
   assert.equal(r.json.url, 'http://box-a.test:9722/claude-wt/session-new');
   assert.equal(r.json.nameRequested, '.t');
   assert.equal(r.json.taskBytes, Buffer.byteLength('задание'));
@@ -1300,4 +1300,127 @@ test('trust и bus rule: блокировку codex-config не взять - к�
     assert.equal(m.bodies.length, 0);
     assert.deepEqual(prompts(), []);
   } finally { m.close(); release.open(); await held; }
+});
+
+// --- журнал ~/.ccfzf/stats/spawn-models.jsonl (спека 2026-12-04-model-stats-design.md) ---
+
+const statLines = () => {
+  const f = join(e.home, '.ccfzf/stats/spawn-models.jsonl');
+  return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+};
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+test('stats: успех с --model sonnet --no-advisor - строка журнала', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', m.url, '--session-id', SID,
+      '--model', 'sonnet', '--no-advisor', '--cwd', e.home], e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.ok(!('statWarning' in r.json));
+    const [l, ...rest] = statLines();
+    assert.deepEqual(rest, []);
+    assert.match(l.at, ISO);
+    const { at, project, ...fields } = l;
+    assert.deepEqual(fields, { ok: true, sessionId: SID, name: '.t', headId: e.me.sessionId, cwd: e.home,
+      role: 'executor', model: 'sonnet', noAdvisor: true, effort: null, fork: false });
+    assert.equal(typeof project, 'string');
+    assert.equal(mode('.ccfzf/stats'), 0o700);
+  } finally { m.close(); }
+});
+
+test('stats: без флагов - model null, effort и fork по флагам', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    let r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', m.url], e.env);
+    assert.equal(r.code, 0, r.stdout);
+    r = await runAsync(SPAWN, ['--task', 'u', '--prompt-file', promptFile, '--url', m.url, '--effort', 'low', '--fork'], e.env);
+    assert.equal(r.code, 0, r.stdout);
+    const [a, b] = statLines();
+    assert.equal(a.model, null);
+    assert.equal(a.noAdvisor, false);
+    assert.equal(a.effort, null);
+    assert.equal(a.fork, false);
+    assert.equal(b.effort, 'low');
+    assert.equal(b.fork, true);
+  } finally { m.close(); }
+});
+
+test('stats: co-* - coord, worktree - проект основного репо', async () => {
+  const main = join(e.home, 'demo');
+  const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...a],
+    { cwd, stdio: 'ignore' });
+  mkdirSync(main);
+  g(main, 'init', '-q');
+  writeFileSync(join(main, 'f'), 'x');
+  g(main, 'add', '.');
+  g(main, 'commit', '-qm', 'i');
+  g(main, 'worktree', 'add', '-q', '-b', 'feat', join(e.home, 'demo-feat'));
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, ['--name', 'co-demo', '--prompt-file', promptFile, '--url', m.url, '--cwd', join(e.home, 'demo-feat')], e.env);
+    assert.equal(r.code, 0, r.stdout);
+    const [l] = statLines();
+    assert.equal(l.role, 'coord');
+    assert.equal(l.project, 'demo');
+    assert.equal(l.cwd, join(e.home, 'demo-feat'));
+  } finally { m.close(); }
+});
+
+test('stats: отказ менеджера и «не дошло» строку не пишут', async () => {
+  const m = await mockManager(403);
+  try {
+    const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', m.url], e.env);
+    assert.equal(r.code, 1, r.stdout);
+  } finally { m.close(); }
+  const dead = http.createServer();
+  await new Promise((res) => dead.listen(0, '127.0.0.1', res));
+  const url = `http://127.0.0.1:${dead.address().port}`;
+  await new Promise((res) => dead.close(res));
+  const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', url], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.equal(r.json.error, 'ECONNREFUSED');
+  assert.deepEqual(statLines(), []);
+});
+
+test('stats: исход неизвестен - строка с ok "unknown"', async () => {
+  const srv = http.createServer(() => {});
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', url, '--session-id', SID, '--timeout', '1'], e.env);
+    assert.equal(r.code, 3, r.stdout);
+    const [l] = statLines();
+    assert.equal(l.ok, 'unknown');
+    assert.equal(l.sessionId, SID);
+  } finally { srv.closeAllConnections(); srv.close(); }
+});
+
+test('stats: сбой записи журнала - запуск ok, предупреждение', async () => {
+  e.write('.ccfzf/stats', 'not a directory');
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', m.url, '--session-id', SID], e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.sessionId, SID);
+    assert.match(r.json.statWarning, /spawn-models/);
+    assert.match(r.stderr, /spawn-models/);
+  } finally { m.close(); }
+});
+
+test('stats: dry-run не пишет, но отдаёт statLine', () => {
+  wtNew();
+  const r = dry('--session-id', SID, '--model', 'sonnet', '--effort', 'high');
+  assert.equal(r.code, 0, r.stdout);
+  assert.deepEqual(statLines(), []);
+  assert.ok(!existsSync(join(e.home, '.ccfzf/stats')));
+  const { at, project, cwd, ...fields } = r.json.statLine;
+  assert.match(at, ISO);
+  assert.deepEqual(fields, { ok: true, sessionId: SID, name: '.t', headId: e.me.sessionId,
+    role: 'executor', model: 'sonnet', noAdvisor: false, effort: 'high', fork: false });
+  const codex = run(SPAWN, ['--task', 'review-x', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env);
+  assert.equal(codex.code, 0, codex.stdout);
+  assert.equal(codex.json.statLine.role, 'codex');
 });

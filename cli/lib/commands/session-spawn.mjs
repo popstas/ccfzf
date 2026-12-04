@@ -50,6 +50,7 @@ import { managerFor } from '../manager.mjs';
 import { exit, legacyPaths, LegacyExit } from '../legacy.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { withLock } from '../bus/store.mjs';
+import { appendStat, statLine } from '../stats.mjs';
 
 const ROUTE = '/claude-wt/session-new';
 // Столько после записи ребёнка он может ещё стартовать: имя занято, хотя в claude agents его нет. session close по
@@ -593,13 +594,25 @@ async function spawnChild(argv, env) {
   // запись - writeCodexConfig, которая проверяет всё заново под блокировкой.
   const trust = side.agent ? codexTrust(cwd, env, p.home) : undefined;
   const busRule = side.agent ? codexBusRule(env, p.home) : undefined;
+  // Строка журнала spawn-models (~/.ccfzf/stats): на успех и на исход «неизвестен», не на отказ и dry-run.
+  const stat = (ok, sid = sessionId, nm = name) => statLine({
+    at: new Date().toISOString(), ok, sessionId: sid, name: nm, headId: me.headId, cwd,
+    agent: side.agent, model: side.model, noAdvisor: side.noAdvisor, effort: side.effort, fork: side.fork,
+  });
+  // Окно уже открыто (или могло открыться): сбой журнала не меняет ни код, ни ответ - только предупреждение.
+  const record = (ok, sid, nm) => {
+    try { return appendStat(p.home, stat(ok, sid, nm)); } catch (e) { return `spawn-models journal not written: ${e.message}`; }
+  };
   if (args['dry-run']) {
     const trustOut = trust && {
       ...(trust.trustedAlready ? { trustedAlready: true } : { trustWouldWrite: trust.path }),
       ...(busRule.present ? { busRule: 'present' } : { busRuleWouldAdd: true }),
     };
     const task = taskFile && { taskFile, taskBytes: Buffer.byteLength(promptText) };
-    return { code: 0, out: { dryRun: true, url, urlSource: target.source, nameRequested: base, sessionId, ...sideOut, ...trustOut, body, intro: introText, ...task } };
+    return {
+      code: 0,
+      out: { dryRun: true, url, urlSource: target.source, nameRequested: base, sessionId, ...sideOut, ...trustOut, body, intro: introText, ...task, statLine: stat(true) },
+    };
   }
 
   const written = side.agent ? await writeCodexConfig(cwd, env, p.home) : undefined;
@@ -621,13 +634,18 @@ async function spawnChild(argv, env) {
   if (noAdvisorFile) writeFileSync(noAdvisorFile, 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1\n', { mode: 0o600 });
   if (agentFile) writeFileSync(agentFile, `${side.agent}\n`, { mode: 0o600 });
   const dropCopies = () => { for (const f of [promptFile, taskFile, mcpConfig, channelsFile, forkFile, modelFile, effortFile, noAdvisorFile, agentFile]) if (f) rmSync(f, { force: true }); };
-  const unknown = (code) => ({
-    code: 3,
-    out: {
-      ok: 'unknown', error: code, url, sessionId, name, taskFile, ...sideOut,
-      hint: 'outcome unknown - do NOT resend; run session-find --session-id with this sessionId',
-    },
-  });
+  const unknown = (code) => {
+    const statWarning = record('unknown');
+    return {
+      code: 3,
+      out: {
+        ok: 'unknown', error: code, url, sessionId, name, taskFile, ...sideOut,
+        hint: 'outcome unknown - do NOT resend; run session-find --session-id with this sessionId',
+        ...(statWarning && { statWarning }),
+      },
+      ...(statWarning && { stderr: statWarning }),
+    };
+  };
 
   // Ровно одна попытка: путь не идемпотентен, повтор открывает второе окно. Свой fetch, не post():
   // error — сырой код (его читают вызывающие), а «не дошло» — только по этому короткому списку.
@@ -669,12 +687,15 @@ async function spawnChild(argv, env) {
         + 'Then claude-wt msg members --json: wait for the member with that id, tool codex, state alive; then claude-wt msg send --to <agentId> '
         + (taskFile ? `--file ${taskFile}` : '--stdin (or --file <path>) with the task')
       : 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true';
+    const statWarning = record(true, sid, opened);
     return {
       code: 0,
+      ...(statWarning && { stderr: statWarning }),
       out: {
         ok: true, sessionId: sid, name: opened, head: me.name, headId: me.headId, url, promptFile, ...(taskFile && { taskFile }), ...sideOut, ...trustOut,
         ...(childRecordFile && { childRecordFile }),
         next,
+        ...(statWarning && { statWarning }),
       },
     };
   }
