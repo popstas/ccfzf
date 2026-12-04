@@ -118,8 +118,9 @@ written, `[]` when there are none:
                {"lang": "", "text": "…", "truncated": true}]
 ```
 
-`stop` sets it from `last_assistant_message`, as `choices` (the transcript may
-not hold the final answer yet). `hooks/codeblocks.py` parses it, only when the
+`stop` of a turn by the human or the session's own head sets it from
+`last_assistant_message`, as `choices` (the transcript may not hold the final
+answer yet). `hooks/codeblocks.py` parses it, only when the
 answer has three backticks or `~~~` at all, under the same 2 s timeout; a failed
 or cut-short run gives `[]` and the rest of the record is written anyway. A
 fence is a line of three or more backticks or tildes after any indent (blocks
@@ -128,17 +129,20 @@ so a four-backtick fence around a three-backtick one is one block, and `~~~`
 inside a backtick fence is text. A fence that never closes is not a block. The indent of
 the opening fence is taken off the block's lines; `lang` is the first word
 after the opening fence, or `""`. Only the last three blocks, in answer order.
-Sizes are UTF-8 bytes: a block over 32 KiB is cut on a character boundary and
+Sizes are UTF-8 bytes: a block over 48 KiB is cut on a character boundary and
 gets `truncated: true`; all blocks together stay within 64 KiB, and the budget
-goes from the end, so the last block is whole up to 32 KiB and earlier blocks
+goes from the end, so the last block is whole up to 48 KiB and earlier blocks
 get what is left or drop out. Real `/sdd-compact` prompts measured 5–27 KiB
 (2026-12-04, 31 answers): each was one whole block, none had nested fences.
 
-The idle notice and a permission request carry it, so the key does not vanish
-a minute after the turn ends. Everything else writes `[]`: any `start`,
-whatever its origin, tool events, `fail`, and compaction both ways — `/compact`
-has no UserPromptSubmit, and PostCompact would otherwise bring back the blocks
-of the turn before. The field lives only in `state.json`: `ccfzf --state` and
+Like `fresh`, only a turn by the human or the session's own head changes it:
+its `start` writes `[]`, its `stop` sets the blocks of its answer. A turn from
+outside (`notice`, `peer`, `child`, `wrapper`, `subagent`) leaves it alone on
+`start` and on its own `stop`: a child's report between `/sdd-compact` and
+the key press is common for a head session, and "noted" must not take the key
+away. Tool events, the idle notice, a permission request and `fail` carry it.
+Compaction writes `[]` both ways — `/compact` has no UserPromptSubmit, and
+PostCompact would otherwise bring back the blocks of the turn before. The field lives only in `state.json`: `ccfzf --state` and
 `--dump` do not carry it (the picker polls `--state` every second).
 
 ## Learned skill lists

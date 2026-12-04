@@ -974,22 +974,32 @@ save_state() {
   esac
 
   # `codeBlocks` — блоки кода ответа, которым кончился ход (codeblocks.py):
-  # клавиша доски «копир.» и «compact →» берут последний. Ставит stop по
-  # своему ответу; простой и запрос разрешения (attention) переносят — иначе
-  # уведомление о простое через минуту после конца хода стирало бы клавишу.
-  # Всё прочее пишет `[]`: новый промпт любого происхождения, инструменты,
-  # сбой и сжатие в обе стороны — у /compact нет UserPromptSubmit, и без
-  # этого PostCompact вернул бы блоки прошлого хода. Только в state.json:
-  # в --state и дамп ccfzf поле не идёт (пикер опрашивает его раз в секунду).
-  local cb_mode=none cb_file="/dev/null"
+  # клавиша доски «копир.» и «compact →» берут последний. Как `fresh`, поле
+  # меняет только ход человека или своего head: его start пишет `[]`, его stop
+  # ставит блоки своего ответа. Ход извне (notice, peer, child, wrapper,
+  # subagent) не трогает поле ни на start, ни на своём stop: у head-сессии
+  # отчёт ребёнка между /sdd-compact и нажатием клавиши — частый случай, и
+  # «Принял» не должен её гасить (решение coord 04.12). Инструменты, простой,
+  # запрос разрешения и сбой переносят. Сжатие в обе стороны пишет `[]`: у
+  # /compact нет UserPromptSubmit, и без этого PostCompact вернул бы блоки
+  # прошлого хода. Только в state.json: в --state и дамп ccfzf поле не идёт
+  # (пикер опрашивает его раз в секунду).
+  local cb_mode=keep cb_file="/dev/null"
   case "$event" in
+    start) [ "$external" = true ] || cb_mode=none ;;
     stop)
-      cb_file="$target.cb.$$"
-      code_blocks_from_answer "$cb_file"
-      [ -f "$cb_file" ] && cb_mode=new || cb_file="/dev/null"
+      if [ "$external" != true ]; then
+        cb_mode=none
+        cb_file="$target.cb.$$"
+        code_blocks_from_answer "$cb_file"
+        [ -f "$cb_file" ] && cb_mode=new || cb_file="/dev/null"
+      fi
       ;;
-    attention) [ -f "$target" ] && { cb_mode=keep; cb_file="$target"; } ;;
+    compact | session) cb_mode=none ;;
   esac
+  if [ "$cb_mode" = keep ]; then
+    [ -f "$target" ] && cb_file="$target" || cb_mode=none
+  fi
 
   if jq -nc \
       --arg id "$session_id" \

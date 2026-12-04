@@ -26,7 +26,7 @@ import re
 import sys
 
 MAX_BLOCKS = 3
-MAX_BLOCK = 32 * 1024
+MAX_BLOCK = 48 * 1024
 MAX_TOTAL = 64 * 1024
 
 OPEN = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
@@ -83,6 +83,10 @@ def code_blocks(text):
         if budget <= 0:
             break
         body, truncated = cut(body, min(MAX_BLOCK, budget))
+        if truncated and not body:
+            # Остаток бюджета меньше символа (обрезка по его границе): блок
+            # выпадает, а не становится пустым с `truncated`.
+            break
         budget -= len(body.encode("utf-8"))
         rec = {"lang": lang, "text": body}
         if truncated:

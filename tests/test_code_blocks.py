@@ -1,9 +1,9 @@
 """wt-progress.sh: поле `codeBlocks` — блоки кода ответа, которым кончился ход.
 
 Разбор оград — codeblocks.py, только на stop, текст из `last_assistant_message`.
-Простой и запрос разрешения (attention) переносят поле, всё прочее пишет `[]`:
-новый промпт любого происхождения, инструменты, сбой, сжатие. В `ccfzf
---state` и в дамп поле не идёт.
+Меняет поле только ход человека или своего head (start — `[]`, stop — блоки
+ответа); ход извне его не трогает. Инструменты, простой, запрос разрешения и
+сбой переносят, сжатие пишет `[]`. В `ccfzf --state` и в дамп поле не идёт.
 """
 import json
 import os
@@ -14,7 +14,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_hooks import HOOKS, SID, SUPPORTED
 from test_autocompact_hook import CompactWorld, finished
-from test_quiet_hook import IDLE_NOTICE, World
+from test_quiet_hook import CHILD_PID, HEAD_PID, IDLE_NOTICE, World, peer
 import test_state_mode as SM
 
 sys.path.insert(0, str(HOOKS))
@@ -85,8 +85,8 @@ def test_18kb_cyrillic_prompt_fits_whole():
     assert got == [{"lang": "", "text": body}]
 
 
-def test_block_over_32kb_is_cut_on_a_char_boundary():
-    body = "я" * 20000  # 40000 байт
+def test_block_over_48kb_is_cut_on_a_char_boundary():
+    body = "я" * 30000  # 60000 байт
     [got] = CB.code_blocks("```\n%s\n```" % body)
     assert got["truncated"] is True
     raw = got["text"].encode("utf-8")
@@ -103,6 +103,19 @@ def test_total_budget_keeps_the_last_block_whole():
     assert total <= CB.MAX_TOTAL, total
     assert got[-2]["text"] == big and "truncated" not in got[-2]
     assert got[0]["truncated"] is True and len(got[0]["text"]) == CB.MAX_TOTAL - 60000
+
+
+def test_budget_crumb_drops_the_block_instead_of_an_empty_one():
+    # Последний 45000 байт, второй режется по границе «ё» и оставляет 1 байт.
+    body = "ё\"\\\n" * 9000
+    got = CB.code_blocks("".join("```\n%s\n```\n" % body for _ in range(3)))
+    assert len(got) == 2 and all(b["text"] for b in got), [len(b["text"]) for b in got]
+
+
+def test_28kb_prompt_and_48kb_limit():
+    body = "п" * 14000  # 28000 байт: самый большой замеренный /sdd-compact
+    assert CB.code_blocks("```\n%s\n```" % body) == [{"lang": "", "text": body}]
+    assert CB.MAX_BLOCK == 48 * 1024 and CB.MAX_TOTAL == 64 * 1024
 
 
 def test_cli_prints_one_json_line():
@@ -131,35 +144,62 @@ def test_stop_sets_idle_keeps_prompt_clears():
 
 
 @hooks_only
-def test_permission_request_carries_and_tool_events_clear():
+def test_permission_request_and_tool_events_carry():
     w = World()
     try:
         w.start("x")
         stop(w, ANSWER)
         st = w.hook("attention", hook_event_name="Notification", message="Claude needs your permission")
         assert len(st["codeBlocks"]) == 2
-        assert w.hook("tool-start", hook_event_name="PreToolUse", tool_name="Bash")["codeBlocks"] == []
+        assert len(w.hook("tool-start", hook_event_name="PreToolUse", tool_name="Bash")["codeBlocks"]) == 2
+        assert len(w.hook("tool-done", hook_event_name="PostToolUse", tool_name="Bash")["codeBlocks"]) == 2
     finally:
         w.close()
 
 
 @hooks_only
-def test_any_prompt_clears_even_from_outside():
+def test_external_turn_does_not_touch_the_field():
+    for prompt in (IDLE_NOTICE, peer(CHILD_PID, "отчёт ребёнка")):
+        w = World()
+        try:
+            w.start("/sdd-compact")
+            blocks = stop(w, ANSWER)["codeBlocks"]
+            assert len(blocks) == 2
+            st = w.start(prompt)
+            assert st["turnFrom"] in ("notice", "child") and st["codeBlocks"] == blocks, st
+            w.hook("tool-start", hook_event_name="PreToolUse", tool_name="Bash")
+            # Свой stop хода извне: ни «Принял», ни новые блоки поле не меняют.
+            assert stop(w, "Принял.")["codeBlocks"] == blocks
+            w.start(prompt)
+            assert stop(w, "Другой код:\n\n```\nls\n```")["codeBlocks"] == blocks
+            assert w.hook("attention", hook_event_name="Notification", message=IDLE)["codeBlocks"] == blocks
+        finally:
+            w.close()
+
+
+@hooks_only
+def test_human_or_head_turn_clears_and_replaces():
     w = World()
     try:
         w.start("x")
         stop(w, ANSWER)
-        assert w.start(IDLE_NOTICE)["codeBlocks"] == []
+        assert w.start(peer(HEAD_PID))["codeBlocks"] == []
+        st = stop(w, "```\nhead\n```")
+        assert st["turnFrom"] == "head" and st["codeBlocks"] == [{"lang": "", "text": "head"}], st
+        assert w.start("да")["codeBlocks"] == []
     finally:
         w.close()
 
 
 @hooks_only
-def test_fail_clears():
+def test_fail_carries():
     w = World()
     try:
         w.start("x")
         stop(w, ANSWER)
+        w.start(IDLE_NOTICE)
+        assert len(w.hook("fail", hook_event_name="StopFailure", error="server_error")["codeBlocks"]) == 2
+        w.start("y")
         assert w.hook("fail", hook_event_name="StopFailure", error="server_error")["codeBlocks"] == []
     finally:
         w.close()
@@ -213,6 +253,9 @@ def test_parser_runs_only_on_stop_with_a_fence():
         assert not calls.exists(), "нет ``` и ~~~ — python не запускается"
         st = stop(w, ANSWER, env=env)
         assert calls.read_text() == "x" and len(st["codeBlocks"]) == 2
+        w.hook("start", env=env, hook_event_name="UserPromptSubmit", prompt=IDLE_NOTICE)
+        stop(w, ANSWER, env=env)
+        assert calls.read_text() == "x", "stop хода извне не разбирает ответ"
     finally:
         w.close()
 
@@ -242,9 +285,9 @@ def test_three_big_blocks_still_write_the_stop_record():
         answer = "".join("```\n%s\n```\n" % body for _ in range(3))
         st = stop(w, answer)
         assert st["state"] == "review", st
-        # Два последних по 32 КБ выбирают весь бюджет, первый выпадает.
+        # Последний целый (45 КБ), второй получает остаток бюджета, первый выпадает.
         assert len(st["codeBlocks"]) == 2, st["codeBlocks"]
-        assert all(b["truncated"] is True for b in st["codeBlocks"])
+        assert "truncated" not in st["codeBlocks"][-1] and st["codeBlocks"][0]["truncated"] is True
         total = sum(len(b["text"].encode("utf-8")) for b in st["codeBlocks"])
         assert total <= CB.MAX_TOTAL
     finally:
