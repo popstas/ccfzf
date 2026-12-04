@@ -830,6 +830,9 @@ save_state() {
       esac
     fi
     quiet=false
+    # Итоговое происхождение — для divergence_log: файл вопросов он забирает
+    # тогда же, когда здесь стирается `choices`.
+    START_TURN_FROM="$turn_from"
   else
     turn_from="$prev_from"
     quiet="${QUIET:-$prev_quiet}"
@@ -1196,6 +1199,34 @@ dock_skills_log() {
   return 0
 }
 
+# Журнал расхождений (divergence.py, docs/hooks.md «Divergence log»): ответ
+# человека вида `1a 2c+` против рекомендованного варианта вопросов прошлого
+# ответа. Вопросы — `<id>.asked.json` (его кладёт stop вместе с `choices`, см.
+# save_state). Start человека или своего head забирает файл всегда, как и
+# `choices`: человек — сначала пишет журнал, если промпт начинается с цифры;
+# head отвечает за человека — без записи. Ход извне файл не трогает.
+# Забирать ли — по итоговому turnFrom (save_state, START_TURN_FROM): вставка
+# извне посреди хода человека считается его ходом и `choices` стирает. Писать
+# ли — по самому промпту (TURN_ORIGIN): такую вставку набрал не человек.
+#
+# На обычном промпте — ни одного процесса: файл и цифра проверяются
+# встроенными `[` и `[[`. Сбой журнала молчит: ход важнее строки.
+divergence_log() {
+  local sid="$in_session_id" asked log script
+  [ -n "$sid" ] || return 0
+  asked="$state_dir/$sid.asked.json"
+  [ -e "$asked" ] || return 0
+  case "${START_TURN_FROM:-${TURN_ORIGIN:-}}" in human | head) ;; *) return 0 ;; esac
+  log="${CCFZF_DIVERGENCE_LOG-$HOME/.ccfzf/decisions/divergence.jsonl}"
+  if [ "$TURN_ORIGIN" = human ] && [ -n "$log" ] && [[ "$in_prompt" =~ ^[[:space:]]*[0-9] ]]; then
+    script="${DIVERGENCE_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/divergence.py}"
+    printf '%s' "$in_prompt" | timeout 2 python3 -I "$script" --prompt-file - --asked "$asked" \
+      --session "$sid" --cwd "$in_cwd" --log "$log" >/dev/null 2>&1 || true
+  fi
+  [ -e "$asked" ] && { rm -f -- "$asked" 2>/dev/null || true; }
+  return 0
+}
+
 # Head сессии по записи claude-wt-new (`<id>.json` в children): headId или пусто.
 head_of() {
   [ -n "${1:-}" ] || return 0
@@ -1519,6 +1550,7 @@ case "$event" in
     save_state active || true
     if [ "$event" = "start" ]; then
       prune_state || true; wait_clear_on_prompt || true; dock_skills_log || true
+      divergence_log || true
     fi
     emit "$(printf '\033]9;4;1;100\007')"
     ;;

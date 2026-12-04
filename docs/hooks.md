@@ -9,7 +9,7 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer, kept together with `choices` ([below](#divergence-log)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost and context %. Hooks get neither number; the status line gets both, together with the context window size. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
@@ -54,6 +54,67 @@ stayed unanswered on the screen. The kept record has the same `id`, so the
 reader goes on from the same step; it finds the answer on the screen by
 `marks`, so questions pushed off the screen are not typed. No text or a failed
 parser still gives `null`: whether there were new questions is unknown.
+
+## Divergence log
+
+Which option the human picked against the one the agent recommended. The
+same `choices.py` run on `stop` (`--asked <path>`) also writes the full
+questions of the answer to `<id>.asked.json` next to `state.json`:
+
+```
+{"id": "<the id of choices>", "questions": [
+  {"n": 1, "text": "Как строим?", "options": {"a": "A, потом B (рекомендую)", "b": "Сразу B"},
+   "recommended": "a"}]}
+```
+
+Numbers and letters come from the same parse as `choices`. `text` and the
+options are the visible text of the line without the number or letter marker
+and without `**`, at most 300 characters. The recommended option is the first
+one with a parenthesis starting with `(рекоменд` or `(recommend`, any case —
+"(рекомендую)", "(рекомендую: причина…)", "(Recommended)" — searched before
+the 300-character cut; none gives `null`.
+
+The file lives exactly as `choices` does: it exists if and only if `choices`
+in `state.json` is not `null`, with the same `id`. The parser writes it as
+`<id>.asked.json.new`, and the hook puts it in place only if the final
+`choices` is the parser's own (the hook nulls a malformed or too long one).
+A `stop`, `fail` or any other event that leaves `choices` `null` removes it;
+a turn from outside without new questions keeps it, like `choices`.
+
+On `start` of a turn from the human or the session's own head the file is
+always taken, as `choices` is reset: by the final `turnFrom`, so a prompt
+from outside inserted into a human turn takes it too, without a line. For the human, when the prompt starts with a digit
+(`^\s*[0-9]`), [`divergence.py`](../hooks/divergence.py) (`DIVERGENCE_PY`
+overrides the path; 2-second timeout) first appends one line per answered
+question to `~/.ccfzf/decisions/divergence.jsonl` (`CCFZF_DIVERGENCE_LOG`;
+empty turns logging off, the file is still taken). The head answers for the
+human — no line. Any other prompt runs no new process: the file and the digit
+are checked by bash builtins. Errors are silent; the state is written anyway.
+
+```
+{"ts": "2026-12-04T21:10:00+01:00", "session": "<id>", "cwd": "<cwd>",
+ "askedId": "<id of asked.json>", "n": 1, "question": "…", "options": {"a": "…"},
+ "recommended": "a", "chosen": "c", "plus": false, "kind": "diverge",
+ "comment": "<prompt text after the answers, up to 500 characters, or null>"}
+```
+
+The answer is read from the start of the prompt: tokens `1a`, `2c+` (number,
+letter, optional `+` kept as `plus`) separated by spaces or commas, and
+`1 - text` / `1: text` — a number without a letter followed by a dash or
+colon and a space, an answer past the options. `1. сделай X` is not an answer.
+What follows the tokens is `comment`. One line per question, matches
+included, so the share of divergences has a denominator:
+
+| `kind` | When |
+|---|---|
+| `match` | the chosen letter is the recommended one |
+| `diverge` | another letter |
+| `norec` | the question had no recommended option |
+| `free` | a number without a letter; `chosen` is `null`, its text is `comment` |
+
+A number not among the questions writes nothing; the rest are written. The
+lines go in one `O_APPEND` write. A second answer to the same questions
+(`1a`, then `1b`) writes nothing: the first `start` took the file.
 
 ## Board fields
 

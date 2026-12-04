@@ -171,15 +171,18 @@ def test_stop_without_questions_removes_asked():
             w.close()
 
 
-def test_start_leaves_asked_for_divergence():
-    w = World()
-    try:
-        asked(w)
-        st = w.start("что дальше?")
-        assert st["choices"] is None
-        assert asked_file(w).exists(), "файл забирает шаг журнала (Task 3), не запись состояния"
-    finally:
-        w.close()
+def test_start_of_human_or_head_takes_asked():
+    """Start человека или head стирает `choices` и забирает файл: человек — через
+    журнал (test_divergence_hook.py), head и промпт не с цифры — без записи."""
+    for origin, (prompt, extra) in (("human", ("что дальше?", {})), ("head", ANSWERERS["head"])):
+        w = World()
+        try:
+            asked(w)
+            st = w.start(prompt, **extra)
+            assert st["turnFrom"] == origin and st["choices"] is None, origin
+            assert not asked_file(w).exists(), origin
+        finally:
+            w.close()
 
 
 def test_external_turn_keeps_asked():
