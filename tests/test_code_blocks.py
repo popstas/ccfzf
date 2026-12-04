@@ -317,3 +317,72 @@ def test_code_blocks_stay_out_of_state_and_dump():
         with open(dump_path, encoding="utf-8") as fh:
             dumped = fh.read()
         assert marker not in dumped and "codeBlocks" not in dumped
+
+
+# ---- codeBlocksCommand / turnCommand ----
+
+@hooks_only
+def test_command_survives_a_child_report():
+    w = World()
+    try:
+        st = w.start("/sdd-compact")
+        assert st["turnCommand"] == "/sdd-compact" and st["codeBlocksCommand"] == "", st
+        st = stop(w, ANSWER)
+        assert st["codeBlocksCommand"] == "/sdd-compact" and st["codeBlocks"], st
+        st = w.start(peer(CHILD_PID, "отчёт ребёнка"))
+        assert st["prompt"] != "/sdd-compact", "prompt перезаписан ходом извне — для того поле и есть"
+        assert st["codeBlocksCommand"] == "/sdd-compact" and st["turnCommand"] == "/sdd-compact", st
+        st = stop(w, "Принял.")
+        assert st["codeBlocksCommand"] == "/sdd-compact" and st["codeBlocks"], st
+        assert w.hook("attention", hook_event_name="Notification", message=IDLE)["codeBlocksCommand"] == "/sdd-compact"
+    finally:
+        w.close()
+
+
+@hooks_only
+def test_command_lives_with_the_blocks():
+    w = World()
+    try:
+        w.start("/sdd-compact")
+        stop(w, ANSWER)
+        st = w.start("сделай X")
+        assert (st["codeBlocksCommand"], st["turnCommand"], st["codeBlocks"]) == ("", "", []), st
+        assert stop(w, ANSWER)["codeBlocksCommand"] == "", "не slash-промпт"
+        w.start("/do задача 3")
+        assert stop(w, "Без блоков.")["codeBlocksCommand"] == "", "нет блоков — нет команды"
+        w.start("/sdd-compact")
+        stop(w, ANSWER)
+        w.hook("compact", hook_event_name="PreCompact", trigger="manual")
+        st = w.hook("compact", hook_event_name="PostCompact", trigger="manual")
+        assert st["codeBlocksCommand"] == "" and st["codeBlocks"] == [], st
+    finally:
+        w.close()
+
+
+@hooks_only
+def test_command_from_head_and_command_name_tag():
+    w = World()
+    try:
+        w.start(peer(HEAD_PID, "/sdd-compact"))
+        assert stop(w, ANSWER)["codeBlocksCommand"] == "/sdd-compact"
+        w.start("<command-message>sdd-compact</command-message>\n<command-name>/sdd-compact</command-name>")
+        assert stop(w, ANSWER)["codeBlocksCommand"] == "/sdd-compact"
+        w.start("  /feat: добавь кнопку")
+        assert stop(w, ANSWER)["codeBlocksCommand"] == "/feat"
+        w.start("путь /tmp/x в середине")
+        assert stop(w, ANSWER)["codeBlocksCommand"] == ""
+    finally:
+        w.close()
+
+
+def test_command_fields_stay_out_of_state():
+    with tempfile.TemporaryDirectory() as tmp:
+        SM.build_home(tmp, [SM.A])
+        hooks = os.path.join(tmp, ".claude", "claude-wt")
+        os.makedirs(hooks)
+        with open(os.path.join(hooks, SM.A + ".state.json"), "w", encoding="utf-8") as fh:
+            json.dump({"sessionId": SM.A, "state": "review", "summary": "СВОДКА-итог", "updated": 5,
+                       "codeBlocksCommand": "/КОМАНДА-маркер", "turnCommand": "/КОМАНДА-маркер"},
+                      fh, ensure_ascii=False)
+        out = json.dumps(SM.run_state(tmp, os.path.join(tmp, "dump.json")), ensure_ascii=False)
+        assert "СВОДКА-итог" in out and "КОМАНДА-маркер" not in out
