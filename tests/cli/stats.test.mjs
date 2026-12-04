@@ -109,3 +109,103 @@ test('projectOf: пустой каталог .git выше - не репо', () 
   mkdirSync(join(tmp, 'outer', 'inner'));
   assert.equal(projectOf(join(tmp, 'outer', 'inner')), 'inner');
 }));
+
+// --- claude-wt stats models ---
+
+const { runCli } = await import('./helpers.mjs');
+
+const row = (at, fields) => ({ at, ok: true, sessionId: `s-${at}`, name: '.t', headId: 'h', project: 'demo', cwd: '/p/demo',
+  role: 'executor', model: null, noAdvisor: false, effort: null, fork: false, ...fields });
+const FIXTURE = [
+  row('2026-12-01T12:00:00.000Z', { model: 'sonnet', noAdvisor: true }),
+  row('2026-12-01T12:05:00.000Z', {}),
+  row('2026-12-02T12:00:00.000Z', { model: 'opus?', effort: 'high?', backfill: true, project: 'other' }),
+  row('2026-12-03T12:00:00.000Z', { model: 'haiku', effort: 'low', ok: 'unknown' }),
+  row('2026-12-03T12:10:00.000Z', { name: 'co-x', role: 'coord', model: 'sonnet' }),
+  row('2026-12-03T12:20:00.000Z', { name: 'r-codex', role: 'codex' }),
+];
+
+function journal(tmp, rows = FIXTURE, extra = '') {
+  const f = join(tmp, 'j.jsonl');
+  writeFileSync(f, rows.map((r) => `${JSON.stringify(r)}\n`).join('') + extra);
+  return f;
+}
+const models = (args) => {
+  const r = runCli(['stats', 'models', ...args], { TZ: 'UTC' });
+  let json = null;
+  try { json = JSON.parse(r.stdout); } catch {}
+  return { ...r, json };
+};
+
+test('stats models --json: доли от исполнителей, coord и codex отдельно, битая строка - предупреждение', () => withTmp((tmp) => {
+  const r = models(['--file', journal(tmp, FIXTURE, '{"at": broken\n'), '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  const t = r.json.total;
+  assert.equal(t.launches, 6);
+  assert.equal(t.executors, 4);
+  assert.equal(t.withModel, 2);
+  assert.equal(t.withModelShare, 0.5);
+  assert.deepEqual(t.models, { sonnet: 1, default: 1, 'opus?': 1, haiku: 1 });
+  assert.equal(t.noAdvisor, 1);
+  assert.equal(t.noAdvisorShare, 0.25);
+  assert.equal(t.withEffort, 1);
+  assert.deepEqual(t.effort, { 'high?': 1, low: 1 });
+  assert.equal(t.coord, 1);
+  assert.deepEqual(t.coordModels, { sonnet: 1 });
+  assert.equal(t.codex, 1);
+  assert.equal(t.unknown, 1);
+  assert.equal(t.backfill, 1);
+  assert.deepEqual(r.json.groups, []);
+  assert.match(r.stderr, /1 unreadable line/);
+}));
+
+test('stats models: --since по местной дате, неверная дата - отказ', () => withTmp((tmp) => {
+  const f = journal(tmp);
+  const r = models(['--file', f, '--since', '2026-12-02', '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.json.total.launches, 4);
+  assert.equal(r.json.total.executors, 2);
+  assert.equal(r.json.since, '2026-12-02');
+  for (const bad of ['2026-13-01', '1.12.2026', 'x']) assert.equal(models(['--file', f, '--since', bad]).status, 1, bad);
+}));
+
+test('stats models: --by day и --by project, другое - отказ', () => withTmp((tmp) => {
+  const f = journal(tmp);
+  const day = models(['--file', f, '--by', 'day', '--json']);
+  assert.equal(day.status, 0, day.stderr);
+  assert.deepEqual(day.json.groups.map((g) => [g.key, g.launches, g.executors]),
+    [['2026-12-01', 2, 2], ['2026-12-02', 1, 1], ['2026-12-03', 3, 1]]);
+  const proj = models(['--file', f, '--by', 'project', '--json']);
+  assert.deepEqual(proj.json.groups.map((g) => [g.key, g.executors]), [['demo', 3], ['other', 1]]);
+  assert.equal(models(['--file', f, '--by', 'week']).status, 1);
+  const text = models(['--file', f, '--by', 'project']);
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /demo/);
+  assert.match(text.stdout, /total/);
+}));
+
+test('stats models: текст для человека', () => withTmp((tmp) => {
+  const r = models(['--file', journal(tmp)]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /executors\s+4/);
+  assert.match(r.stdout, /with --model\s+2\s+50%/);
+  assert.match(r.stdout, /opus\?/);
+  assert.match(r.stdout, /coord\s+1/);
+  assert.match(r.stdout, /codex\s+1/);
+}));
+
+test('stats models: нет журнала - пустой отчёт и предупреждение, код 0', () => withTmp((tmp) => {
+  const r = models(['--file', join(tmp, 'none.jsonl'), '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.json.total.executors, 0);
+  assert.equal(r.json.total.withModelShare, null);
+  assert.match(r.stderr, /no journal/);
+}));
+
+test('stats models: журнал по умолчанию - под HOME', () => withTmp((tmp) => {
+  mkdirSync(join(tmp, '.ccfzf', 'stats'), { recursive: true });
+  writeFileSync(statsFile(tmp), `${JSON.stringify(row('2026-12-01T12:00:00.000Z', {}))}\n`);
+  const r = runCli(['stats', 'models', '--json'], { HOME: tmp, TZ: 'UTC' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).total.executors, 1);
+}));

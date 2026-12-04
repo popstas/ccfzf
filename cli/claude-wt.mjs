@@ -37,6 +37,10 @@ Commands:
                                          (the picker's auto-compact; any session, no caller needed; WezTerm
                                          over ssh; refused if auto-compact is off for it, or it was idle less
                                          than <min> minutes since its last cached reply). Logged to typed.jsonl
+  stats models [--since YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
+                                         how often heads pick a model for their children: launches of
+                                         executors with --model, --no-advisor, --effort (coord and codex
+                                         apart), from ~/.ccfzf/stats/spawn-models.jsonl that session spawn writes
 
 Session and head commands (moved from the skill scripts; arguments, JSON and exit
 codes are compatible with the skill scripts: one JSON line on stdout, always):
@@ -88,10 +92,13 @@ Options:
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
   --min-idle MIN    session compact: refuse unless idle this many minutes (since cacheAt)
+  --since DATE      stats models: only launches on or after this local date (YYYY-MM-DD)
+  --by day|project  stats models: a table by day or by project (main repo of a worktree)
+  --file PATH       msg send: read the letter from a regular file (65536 bytes at most);
+                    stats models: the journal to read
   --dry-run         session compact: every check and the probe, nothing typed or logged
   --to MEMBER       msg send: a recipient; repeat for more
   --stdin           msg send: read the letter from stdin
-  --file PATH       msg send: read the letter from a regular file (65536 bytes at most)
   --reply-to ID     msg send: the letter answers this letter id
   --reply-within M  msg send: tell me if no reply comes in M minutes
   --ack             msg read: take the letters out of the mailbox
@@ -122,6 +129,7 @@ const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--ki
 const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
+  stats: { value: ['--since', '--by', '--file'], list: [], bool: [] },
 };
 const NO_GROUP = { value: [], list: [], bool: [] };
 
@@ -190,6 +198,7 @@ const COMMANDS = {
   'msg deliver': cmd('msg', 'deliver'),
   'msg hook': cmd('msg-hook', 'hook'),
   agent: cmd('agent'),
+  'stats models': cmd('stats', 'models'),
 };
 
 // Команды, переехавшие из скриптов скиллов: argv им — как скрипту, мимо общего

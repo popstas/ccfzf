@@ -92,3 +92,61 @@ export function appendStat(home, line) {
     return `spawn-models journal not written (${file}): ${e.code ?? e.message}`;
   }
 }
+
+// --- чтение и сводка (claude-wt stats models) ---
+
+// Строки журнала; битая строка (обрыв записи, правка руками) пропускается и считается.
+export function readStats(file) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT') return { rows: [], bad: 0, missing: true };
+    throw e;
+  }
+  const rows = [];
+  let bad = 0;
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const r = JSON.parse(line);
+      if (r && typeof r === 'object' && typeof r.at === 'string') rows.push(r);
+      else bad++;
+    } catch { bad++; }
+  }
+  return { rows, bad, missing: false };
+}
+
+const pad2 = (n) => String(n).padStart(2, '0');
+// Дата строки - местная: «за сегодня» человек считает по своим часам.
+export function localDate(at) {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return '?';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+// Значение с ? в конце (opus?, high?) - бэкфилл: выбрал ли его head, не узнать.
+const chosen = (v) => typeof v === 'string' && v !== '' && !v.endsWith('?');
+const share = (n, of) => (of ? Math.round((n / of) * 1000) / 1000 : null);
+const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
+
+export function summarize(rows) {
+  const s = {
+    launches: rows.length, executors: 0, withModel: 0, withModelShare: null, models: {},
+    noAdvisor: 0, noAdvisorShare: null, withEffort: 0, effort: {},
+    coord: 0, coordModels: {}, codex: 0, unknown: 0, backfill: 0,
+  };
+  for (const r of rows) {
+    if (r.ok === 'unknown') s.unknown++;
+    if (r.backfill) s.backfill++;
+    if (r.role === 'codex') { s.codex++; continue; }
+    if (r.role === 'coord') { s.coord++; bump(s.coordModels, r.model ?? 'default'); continue; }
+    s.executors++;
+    bump(s.models, r.model ?? 'default');
+    if (chosen(r.model)) s.withModel++;
+    if (r.noAdvisor === true) s.noAdvisor++;
+    if (r.effort != null) bump(s.effort, r.effort);
+    if (chosen(r.effort)) s.withEffort++;
+  }
+  s.withModelShare = share(s.withModel, s.executors);
+  s.noAdvisorShare = share(s.noAdvisor, s.executors);
+  return s;
+}
