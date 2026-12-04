@@ -120,19 +120,19 @@ written, `[]` when there are none:
 
 `stop` sets it from `last_assistant_message`, as `choices` (the transcript may
 not hold the final answer yet). `hooks/codeblocks.py` parses it, only when the
-answer has a ```` ``` ```` or `~~~` at all, under the same 2 s timeout; a failed
+answer has three backticks or `~~~` at all, under the same 2 s timeout; a failed
 or cut-short run gives `[]` and the rest of the record is written anyway. A
 fence is a line of three or more backticks or tildes after any indent (blocks
 inside list items); a line of the same character, at least as long, closes it,
-so ```` ```` ```` around ```` ``` ```` is one block and `~~~` inside
-```` ``` ```` is text. A fence that never closes is not a block. The indent of
+so a four-backtick fence around a three-backtick one is one block, and `~~~`
+inside a backtick fence is text. A fence that never closes is not a block. The indent of
 the opening fence is taken off the block's lines; `lang` is the first word
 after the opening fence, or `""`. Only the last three blocks, in answer order.
 Sizes are UTF-8 bytes: a block over 32 KiB is cut on a character boundary and
 gets `truncated: true`; all blocks together stay within 64 KiB, and the budget
 goes from the end, so the last block is whole up to 32 KiB and earlier blocks
-get what is left or drop out. Real `/sdd-compact` prompts measured 5–28 KiB
-(2026-12-04, six answers): each was one whole block.
+get what is left or drop out. Real `/sdd-compact` prompts measured 5–27 KiB
+(2026-12-04, 31 answers): each was one whole block, none had nested fences.
 
 The idle notice and a permission request carry it, so the key does not vanish
 a minute after the turn ends. Everything else writes `[]`: any `start`,
