@@ -12,8 +12,16 @@
 С `--free` второй строкой идёт `true`/`false` — вопрос без вариантов
 (`freeQuestion`, см. free_question): тем же запуском, второй python на stop
 не нужен.
+
+С `--asked <path>` тем же разбором пишется `<path>`: вопросы целиком — текст
+вопроса, текст вариантов и рекомендованный (см. asked). По нему на следующем
+промпте человека divergence.py пишет журнал расхождений. Файл пишется только
+при вопросах (`choices` не null) и атомарно; удаляет его хук: он решает, жить
+ли этим вопросам (ход извне без вопросов прежние не меняет). stdout с флагом
+тот же.
 """
 import json
+import os
 import re
 import sys
 import uuid
@@ -91,12 +99,29 @@ def following(letters):
     return chr(ord("a") + len(letters))
 
 
-def inline_run(text, lead=False):
-    """Буквы подряд с `a` и одним знаком внутри строки или пусто."""
-    text = PARENS.sub(" ", CODE_SPAN.sub(" ", text))
+def masked(text):
+    """Текст без кода в обратных кавычках и скобок с текстом — и для каждого
+    его знака место в исходном тексте: по нему режется текст вариантов."""
+    where = list(range(len(text)))
+    for rx in (CODE_SPAN, PARENS):
+        out, at, pos = [], [], 0
+        for m in rx.finditer(text):
+            out.append(text[pos:m.start()] + " ")
+            at.extend(where[pos:m.start()] + [where[m.start()]])
+            pos = m.end()
+        out.append(text[pos:])
+        at.extend(where[pos:])
+        text, where = "".join(out), at
+    return text, where
+
+
+def inline_scan(source, lead=False):
+    """Буквы подряд с `a` и одним знаком внутри строки и текст каждой —
+    ("", {}), если их нет."""
+    text, where = masked(source)
     found = list(INLINE.finditer(text))
     for sign in ").:":
-        letters = ""
+        letters, run = "", []
         for m in found:
             if m.group(2) != sign:
                 continue
@@ -104,11 +129,31 @@ def inline_run(text, lead=False):
                 if not letters and lead and not LEAD.search(text[:m.start()]):
                     continue
                 letters += m.group(1)
+                run.append(m)
             elif letters and m.group(1) > following(letters):
-                return ""  # буква пропущена
+                return "", {}  # буква пропущена
         if len(letters) >= 2:
-            return letters
-    return ""
+            texts = {}
+            for i, m in enumerate(run):
+                begin = where[m.end() - 1] + 1  # знак после буквы в скобки не попадает
+                end = where[run[i + 1].start()] if i + 1 < len(run) else len(source)
+                texts[m.group(1)] = clean(source[begin:end]).rstrip(";,").rstrip()
+            return letters, texts
+    return "", {}
+
+
+def inline_run(text, lead=False):
+    """Буквы подряд с `a` и одним знаком внутри строки или пусто."""
+    return inline_scan(text, lead)[0]
+
+
+def clean(text):
+    """Видимый текст строки: без жирного и пробелов по краям."""
+    return text.replace("**", "").strip()
+
+
+# Остаток строки `1a` после буквы: «** (рекомендую) — текст», «) текст».
+NUMBERED_LEAD = re.compile(r"^[\s).:]*(?:[-–—]\s*)?")
 
 
 class Question:
@@ -125,7 +170,11 @@ class Question:
         self.own = ""
         self.own_indent = 0
         self.own_line = ""
+        self.own_texts = {}
         self.inline = inline_run(rest)
+        self.inline_src = rest  # строка, где нашлись буквы `inline`
+        self.extra = {}  # варианты на своих строках, продолжившие `inline`
+        self.text = clean(rest)
 
     def holds(self, indent):
         """Строка с таким отступом вложена в этот номер."""
@@ -136,12 +185,13 @@ class Question:
         return len(self.children) >= 2 and not any(
             c.asks or c.own or c.inline for c in self.children)
 
-    def add(self, letter, line):
+    def add(self, letter, line, text=""):
         if not self.own:
             self.own_indent = indent_of(line)
             self.own_line = line
         if letter == following(self.own):
             self.own += letter
+            self.own_texts[letter] = clean(text)
         elif letter > following(self.own):
             self.valid = False  # буква пропущена
         # Меньшая буква — ссылка на вариант, который уже был.
@@ -153,8 +203,21 @@ class Question:
             return inline_run(self.own_line)  # «a) …; b) …» одной строкой
         return self.own or self.inline
 
+    def option_texts(self):
+        """Текст каждого варианта из letters(): там же, откуда взяты буквы."""
+        letters = self.letters()
+        if not letters:
+            return {}
+        if self.own == "a":
+            texts = inline_scan(self.own_line)[1]
+        elif self.own:
+            texts = self.own_texts
+        else:
+            texts = {**inline_scan(self.inline_src)[1], **self.extra}
+        return {letter: texts.get(letter, "") for letter in letters}
 
-def add_option(stack, letter, line):
+
+def add_option(stack, letter, line, text=""):
     """Отдать вариант на своей строке одному из открытых номеров."""
     indent = indent_of(line)
     if letter == "a":
@@ -170,7 +233,7 @@ def add_option(stack, letter, line):
             # вопросы не считаются.
             stack.clear()
         else:
-            stack[-1].add(letter, line)
+            stack[-1].add(letter, line, text)
         return
     owners = [q for q in stack if q.own]
     if owners:
@@ -178,9 +241,10 @@ def add_option(stack, letter, line):
         fit = [q for q in owners if indent > q.own_indent - 2]
         owner = fit[-1] if fit else owners[0]
         del stack[stack.index(owner) + 1:]
-        owner.add(letter, line)
+        owner.add(letter, line, text)
     elif stack[-1].inline and letter == following(stack[-1].inline):
         stack[-1].inline += letter
+        stack[-1].extra[letter] = clean(text)
     else:
         stack[-1].valid = False  # варианты начались не с `a`
 
@@ -203,9 +267,11 @@ def add_text(stack, line, after_blank):
     if stack and not stack[-1].inline:
         # «Варианты: a) …; b) …» сразу под номером или в абзаце ниже.
         stack[-1].inline = inline_run(line, lead=not stack[-1].adjacent)
+        stack[-1].inline_src = line
 
 
-def parse_questions(text):
+def parse(text):
+    """Вопросы с вариантами — объекты Question в порядке ответа."""
     seen = []
     # Открытые номера, вложенные друг в друга: у вопроса бывает список шагов,
     # и варианты после него относятся к вопросу, а не к последнему шагу.
@@ -236,7 +302,8 @@ def parse_questions(text):
             open_question(Question(to_number(number.group(1)), line, rest))
             first = OPTION.match(rest)
             if first and first.group(1) == "a":
-                stack[-1].add("a", line)  # «1. a) …», остальные варианты ниже
+                # «1. a) …», остальные варианты ниже
+                stack[-1].add("a", line, rest[first.end():])
         elif numbered:
             n, letter = to_number(numbered.group(1)), numbered.group(2)
             while stack and stack[-1].n != n:
@@ -245,20 +312,24 @@ def parse_questions(text):
                 stack.clear()
                 open_question(Question(n, line))
             if stack and (letter == "a" or stack[-1].own):
-                stack[-1].add(letter, line)
+                tail = NUMBERED_LEAD.sub("", line[numbered.end(2):].replace("**", ""))
+                stack[-1].add(letter, line, tail)
         elif stack and option:
-            add_option(stack, option.group(1), line)
+            add_option(stack, option.group(1), line, line[option.end():])
         elif stack:
             add_text(stack, line, after_blank)
         after_blank = False
 
     found = {}
     for question in seen:
-        letters = question.letters()
-        if letters:
+        if question.letters():
             found.pop(question.n, None)  # повтор встаёт на место последнего
-            found[question.n] = letters
-    return [{"n": n, "options": list(letters)} for n, letters in found.items()]
+            found[question.n] = question
+    return list(found.values())
+
+
+def parse_questions(text):
+    return [{"n": q.n, "options": list(q.letters())} for q in parse(text)]
 
 
 def marks(text):
@@ -322,18 +393,75 @@ def free_question(text):
     return not WH_WORD.match(sentence)
 
 
-def choices(text, id):
-    questions = parse_questions(text)
+# Рекомендованный вариант: скобка, начатая с «рекоменд» или «recommend» —
+# «(рекомендую)», «(рекомендую: причина…)», «(Recommended)».
+RECOMMENDED = re.compile(r"\((?:рекоменд|recommend)", re.I)
+TEXT_MAX = 300
+
+
+def recommended(options):
+    for letter, text in options.items():
+        if RECOMMENDED.search(text):
+            return letter
+    return None
+
+
+def analyze(text, id):
+    """`choices` и полные вопросы (`asked`) одного разбора — или (None, None).
+
+    Номера и буквы у обоих одни и те же: журнал расхождений сравнивает ответ
+    с вопросами, на которые печатали кнопки доски.
+    """
+    questions = parse(text)
     found = marks(text) if questions else []
     if not found:
-        return None
-    return {"id": id, "questions": questions, "marks": found}
+        return None, None
+    short = {"id": id, "questions": [{"n": q.n, "options": list(q.letters())} for q in questions],
+             "marks": found}
+    # Сбой в текстах вариантов не стоит кнопок доски: тогда только без файла.
+    try:
+        full = []
+        for q in questions:
+            options = q.option_texts()
+            full.append({
+                "n": q.n, "text": q.text[:TEXT_MAX],
+                "options": {k: v[:TEXT_MAX] for k, v in options.items()},
+                # Пометка обычно в конце строки: ищется до обрезки.
+                "recommended": recommended(options),
+            })
+    except Exception:  # noqa: BLE001
+        return short, None
+    return short, {"id": id, "questions": full}
+
+
+def choices(text, id):
+    return analyze(text, id)[0]
+
+
+def asked(text, id):
+    return analyze(text, id)[1]
+
+
+def write_atomic(path, data):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":
     # Локаль у хука бывает любая, поэтому байты и ASCII в JSON.
     source = sys.stdin.buffer.read().decode("utf-8", "replace")
-    found = choices(source, uuid.uuid4().hex)
+    args = sys.argv[1:]
+    found, full = analyze(source, uuid.uuid4().hex)
+    if full is not None and "--asked" in args[:-1]:
+        write_atomic(args[args.index("--asked") + 1], full)
     print(json.dumps(found))
-    if "--free" in sys.argv[1:]:
+    if "--free" in args:
         print("true" if found is None and free_question(source) else "false")

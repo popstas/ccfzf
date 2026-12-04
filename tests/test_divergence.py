@@ -1,0 +1,105 @@
+"""hooks/divergence.py: ответ человека вида `1a 2c+` против рекомендации.
+
+Вопросы берутся из `<id>.asked.json` (choices.py --asked), строки — в журнал
+JSONL, одна на вопрос; совпадения тоже. Текст здесь придуман.
+"""
+import json
+import pathlib
+import subprocess
+import sys
+
+HOOKS = pathlib.Path(__file__).resolve().parent.parent / "hooks"
+SCRIPT = HOOKS / "divergence.py"
+sys.path.insert(0, str(HOOKS))
+sys.dont_write_bytecode = True
+from divergence import parse_answer  # noqa: E402
+
+ASKED = {"id": "q1", "questions": [
+    {"n": 1, "text": "Как строим?", "options": {"a": "A, потом B (рекомендую)", "b": "Сразу B"},
+     "recommended": "a"},
+    {"n": 2, "text": "Куда кладём?", "options": {"a": "сюда (рекомендую)", "b": "туда", "c": "никуда"},
+     "recommended": "a"},
+]}
+
+
+def run(tmp, prompt, asked=ASKED):
+    """Запуск как из хука; возвращает строки журнала."""
+    asked_path, log = tmp / "s.asked.json", tmp / "d" / "divergence.jsonl"
+    if asked is not None:
+        asked_path.write_text(json.dumps(asked, ensure_ascii=False), encoding="utf-8")
+    res = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT), "--prompt-file", "-", "--asked", str(asked_path),
+         "--session", "sid", "--cwd", "/w", "--log", str(log)],
+        input=prompt.encode("utf-8"), capture_output=True,
+        env={"LANG": "C", "PATH": "/usr/bin:/bin"}, timeout=10)
+    assert res.returncode == 0 and not res.stdout, res
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_letters_and_comment(tmp_path):
+    lines = run(tmp_path, "1a 2c+\n\nДобавлю, что B потом.")
+    assert [(l["n"], l["kind"], l["chosen"], l["plus"]) for l in lines] == [
+        (1, "match", "a", False), (2, "diverge", "c", True)], lines
+    assert all(l["comment"] == "Добавлю, что B потом." for l in lines)
+    first = lines[0]
+    assert first["session"] == "sid" and first["cwd"] == "/w" and first["askedId"] == "q1"
+    assert first["question"] == "Как строим?" and first["recommended"] == "a"
+    assert first["options"] == ASKED["questions"][0]["options"]
+    assert first["ts"][:2] == "20" and first["ts"][-6] in "+-", first["ts"]
+
+
+def test_number_without_letter_is_free(tmp_path):
+    lines = run(tmp_path, "1 - при первом вето автопилот выключается")
+    assert len(lines) == 1
+    assert (lines[0]["kind"], lines[0]["chosen"], lines[0]["plus"]) == ("free", None, False)
+    assert lines[0]["comment"] == "при первом вето автопилот выключается"
+    lines = run(tmp_path, "2: никуда не кладём")
+    assert (lines[-1]["n"], lines[-1]["kind"], lines[-1]["comment"]) == (2, "free", "никуда не кладём")
+
+
+def test_unknown_number_skipped(tmp_path):
+    lines = run(tmp_path, "3b 1b")
+    assert [(l["n"], l["kind"], l["chosen"]) for l in lines] == [(1, "diverge", "b")], lines
+
+
+def test_numbered_instruction_is_not_answer(tmp_path):
+    assert run(tmp_path, "1. сделай X") == []
+    assert run(tmp_path, "10 минут подожди") == []
+    assert run(tmp_path, "1abc") == []
+
+
+def test_no_recommendation_is_norec(tmp_path):
+    asked = {"id": "q2", "questions": [
+        {"n": 1, "text": "Как?", "options": {"a": "так", "b": "иначе"}, "recommended": None}]}
+    lines = run(tmp_path, "1b", asked)
+    assert [(l["kind"], l["chosen"], l["recommended"], l["comment"]) for l in lines] == [
+        ("norec", "b", None, None)]
+
+
+def test_asked_removed_after_write(tmp_path):
+    assert len(run(tmp_path, "1a 2b")) == 2
+    assert not (tmp_path / "s.asked.json").exists()
+
+
+def test_second_answer_writes_nothing(tmp_path):
+    assert len(run(tmp_path, "1a")) == 1
+    assert len(run(tmp_path, "1b", asked=None)) == 1, "второй ответ без asked.json ничего не дописал"
+
+
+def test_broken_asked_writes_nothing(tmp_path):
+    for bad in ("{broken", "[]", '{"questions": 5}', '{"questions": [{"n": "x"}]}'):
+        (tmp_path / "s.asked.json").write_text(bad, encoding="utf-8")
+        assert run(tmp_path, "1a", asked=None) == [], bad
+
+
+def test_parse_answer():
+    assert parse_answer("1a 2c+") == ([(1, "a", False, None), (2, "c", True, None)], None)
+    assert parse_answer("1a, 2B") == ([(1, "a", False, None), (2, "b", False, None)], None)
+    assert parse_answer(" 1a\n\nещё") == ([(1, "a", False, None)], "ещё")
+    assert parse_answer("1a 2 — своё\n3b ок") == (
+        [(1, "a", False, None), (2, None, False, "своё"), (3, "b", False, None)], "ок")
+    assert parse_answer("1. сделай X") == ([], None)
+    assert parse_answer("1 сделай") == ([], None)
+    assert parse_answer("1a" + " x" * 400)[1] == ("x " * 250)[:500].strip()
