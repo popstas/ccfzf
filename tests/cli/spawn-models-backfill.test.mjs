@@ -95,7 +95,7 @@ test('backfill: неизвестное не выдумывается, adopted и
   child('e1');
   child('e2', { transcript: [user(INTRO), shape(true)] });
   child('e3', { transcript: [user(INTRO), asst('claude-sonnet-5-5', 'high')] });
-  child('e4', { adopted: true, transcript: [user(INTRO), shape(true), asst('claude-sonnet-5-5', 'high')] });
+  child('e4', { adopted: true, transcript: [user('привет'), shape(true), asst('claude-sonnet-5-5', 'high')] });
   child('e5', { createdAt: NOV30, transcript: [user(INTRO), shape(true), asst('claude-sonnet-5-5', 'high')] });
   child('e6', { transcript: [user(INTRO), shape(true), asst('claude-sonnet-5-5', 'high')] });
   put('.ccfzf/children/broken.json', '{');
@@ -120,4 +120,13 @@ test('backfill: без --out и в живой журнал - отказ, нич�
   assert.equal(live.status, 1);
   assert.ok(!existsSync(join(home, '.ccfzf/stats')));
   assert.equal(backfill('--out', out(), '--since', 'x').status, 1);
+});
+
+test('backfill: привязанный ребёнок со вступлением spawn - строка с прежним head', () => {
+  child('h1', { adopted: true, headId: 'new', prevHeadId: 'old', transcript: [user(INTRO), shape(true), asst('claude-sonnet-5-5', 'high')] });
+  child('h2', { adopted: true, headId: 'new', transcript: [user('сам открыл'), shape(true), asst('claude-sonnet-5-5', 'high')] });
+  child('h3', { adopted: true, createdAt: NOV30, transcript: [user('сам открыл'), shape(true), asst('claude-sonnet-5-5', 'high')] });
+  const r = backfill('--out', out());
+  assert.deepEqual(lines().map((l) => [l.sessionId, l.headId]), [['h1', 'old']]);
+  assert.deepEqual(r.json.skipped, { adopted: 1, 'before-since': 1 });
 });

@@ -3,6 +3,7 @@
 // (~/.claude/projects/*/<sessionId>.jsonl). Пишет только в --out, заново; живой журнал не трогает.
 //   node cli/scripts/spawn-models-backfill.mjs --out <path> [--since 2026-12-01]
 // Правила - спека docs/superpowers/specs/2026-12-04-model-stats-design.md, раздел «Бэкфилл». Коротко:
+// привязанные (head adopt) - только с вступлением spawn в транскрипте (ребёнок, переданный другому head);
 // записи транскрипта - с вступления spawn (у форка - с последнего вступления форка, выше - копия head);
 // модель и effort - первой записи assistant, advisor - первой api-request-shape. Совпадение с умолчанием
 // из ~/.claude/settings.json пишется с вопросом (opus?, high?): выбор от умолчания не отличить. Чего не
@@ -68,12 +69,14 @@ export function readTranscript(raw) {
     const t = text(r.message?.content);
     if (t.startsWith(FORK_INTRO)) { anchor = i; fork = true; } else if (t.startsWith(INTRO) && anchor < 0) anchor = i;
   });
+  const spawned = anchor >= 0;
   const rest = recs.slice(anchor + 1);
   const asst = rest.find((r) => r.type === 'assistant' && r.message?.model && r.message.model !== '<synthetic>');
-  if (!asst) return { skip: 'no-model' };
+  if (!asst) return { spawned, skip: 'no-model' };
   const shape = rest.find((r) => r.type === 'api-request-shape' && Array.isArray(r.shape?.tools));
-  if (!shape) return { skip: 'no-request-shape' };
+  if (!shape) return { spawned, skip: 'no-request-shape' };
   return {
+    spawned,
     model: asst.message.model,
     effort: typeof asst.effort === 'string' ? asst.effort : null,
     noAdvisor: !shape.shape.tools.some((t) => t?.name === 'advisor'),
@@ -105,15 +108,20 @@ function main() {
     records++;
     const rec = readJson(join(childrenDir, f));
     if (!rec || typeof rec.sessionId !== 'string' || typeof rec.cwd !== 'string') { skip('bad-record'); continue; }
-    if (rec.adopted) { skip('adopted'); continue; }
     const at = createdAtMs(rec);
     if (!at || at < sinceMs) { skip('before-since'); continue; }
-    const base = { at: new Date(at).toISOString(), ok: true, sessionId: rec.sessionId, name: rec.name, headId: rec.headId,
+    // Привязанную (head adopt) сессию spawn не открывал - кроме ребёнка, которого передали другому head:
+    // у него вступление spawn в транскрипте, а открыл его прежний head (prevHeadId).
+    const adopted = Boolean(rec.adopted);
+    if (adopted && rec.agent) { skip('adopted'); continue; }
+    const base = { at: new Date(at).toISOString(), ok: true, sessionId: rec.sessionId, name: rec.name,
+      headId: adopted ? (rec.prevHeadId ?? rec.headId) : rec.headId,
       cwd: rec.cwd, project: projectOf(rec.cwd, { recall }), agent: rec.agent };
     if (rec.agent) { rows.push({ ...statLine(base), backfill: true }); continue; }
     const raw = transcriptOf(projectsDir, rec.sessionId);
     if (raw === undefined) { skip('no-transcript'); continue; }
     const t = readTranscript(raw);
+    if (adopted && !t.spawned) { skip('adopted'); continue; }
     if (t.skip) { skip(t.skip); continue; }
     const fam = family(t.model);
     const model = fam ? (fam === defaultFamily ? `${fam}?` : fam) : t.model;

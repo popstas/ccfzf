@@ -105,20 +105,20 @@ claude-wt stats models [--since YYYY-MM-DD] [--by day|project] [--json] [--file 
   входят;
 - строк `ok: "unknown"` и `backfill: true` - отдельными счётчиками.
 
-Текст без `--by`:
+Текст без `--by` (бэкфилл с 2026-12-01 на pc-virt, 04.12):
 
 ```
-spawn-models.jsonl: 42 launches since 2026-12-01
-executors       30
-  with --model  12  40%   sonnet 10, haiku 2
-  default       14
-  opus?          4        (backfill: opus chosen or default, can't tell)
-  --no-advisor   8  27%
-  --effort       5  17%   low 2, medium 3
-coord            8        sonnet 8
-codex            4
-unknown outcome  1
-backfill        20
+spawn-models.jsonl: 113 launches
+executors         73
+  with --model    36   49%  sonnet 36
+  default          0
+  opus?           37        backfill: chosen or default, cannot tell
+  --no-advisor     6    8%
+  --effort         2    3%  medium 2
+  effort high?    71        backfill: chosen or default, cannot tell
+coord             32  sonnet 32
+codex              8
+backfill         113
 ```
 
 С `--by` - таблица: группа, исполнители, с `--model` (число и %), `--no-advisor`
@@ -161,7 +161,9 @@ node cli/scripts/spawn-models-backfill.mjs --out <path> [--since 2026-12-01]
 - Чего не узнать, то не выдумывается: нет транскрипта, записи `assistant` или
   `api-request-shape` - запись пропускается и считается в сводке скрипта
   (`skipped` с причинами), а не пишется как «по умолчанию» и «с advisor».
-- Записи `adopted: true` пропускаются: их не открывал spawn.
+- Записи `adopted: true` пропускаются: их не открывал spawn. Кроме ребёнка,
+  переданного другому head: вступление spawn в транскрипте есть - строка пишется,
+  `headId` - прежний head (`prevHeadId`).
 - `role`, `project` - как у spawn; codex - по `agent` в записи, у него транскрипта
   Claude нет: `model: null`, `noAdvisor: false`, `effort: null`.
 - Каждая строка - `backfill: true`, `ok: true`, `at` - `createdAt` записи.
