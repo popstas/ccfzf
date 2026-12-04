@@ -523,6 +523,29 @@ choices_from_answer() {
   printf '%s' "$out"
 }
 
+# Блоки огражденного кода из ответа, которым кончился ход (`codeBlocks`), —
+# JSON-массивом в файл $1. Источник тот же, что у choices_from_answer: stdin
+# (`last_assistant_message`), транскрипт на stop ещё без финального ответа.
+#
+# Python запускается только если в ответе вообще есть ``` или ~~~: у
+# большинства ответов оград нет, и тогда сразу `[]`. Вывод упавшего или
+# прерванного разбора (timeout) не берём — запись пойдёт с `[]`.
+#
+# Блоки уходят в jq файлом (--rawfile), а не аргументом: их до 64 КБ, и в
+# JSON с экранированием они упёрлись бы в предел аргумента (128 КБ), а упавший
+# jq стоил бы всей записи stop.
+code_blocks_from_answer() {
+  local file="$1" text="$in_answer" script
+  printf '[]' >"$file" 2>/dev/null || return 0
+  case "$text" in *'```'* | *'~~~'*) ;; *) return 0 ;; esac
+  script="${CODEBLOCKS_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/codeblocks.py}"
+  if printf '%s' "$text" | timeout 2 python3 -I "$script" >"$file.new" 2>/dev/null; then
+    mv -f "$file.new" "$file" 2>/dev/null || true
+  fi
+  rm -f "$file.new" 2>/dev/null || true
+  return 0
+}
+
 # Состояние сессии для windows11-manager: по файлу на сессию, запись атомарная
 # (временный файл + mv). Общий файл рвали бы друг у друга хуки параллельных
 # сессий, а на V: это ещё и сетевой доступ с чужой стороны.
@@ -950,6 +973,24 @@ save_state() {
     stop:* | fail:* | attention:idle) [ "$quiet" = "true" ] || loud_at="$stamp" ;;
   esac
 
+  # `codeBlocks` — блоки кода ответа, которым кончился ход (codeblocks.py):
+  # клавиша доски «копир.» и «compact →» берут последний. Ставит stop по
+  # своему ответу; простой и запрос разрешения (attention) переносят — иначе
+  # уведомление о простое через минуту после конца хода стирало бы клавишу.
+  # Всё прочее пишет `[]`: новый промпт любого происхождения, инструменты,
+  # сбой и сжатие в обе стороны — у /compact нет UserPromptSubmit, и без
+  # этого PostCompact вернул бы блоки прошлого хода. Только в state.json:
+  # в --state и дамп ccfzf поле не идёт (пикер опрашивает его раз в секунду).
+  local cb_mode=none cb_file="/dev/null"
+  case "$event" in
+    stop)
+      cb_file="$target.cb.$$"
+      code_blocks_from_answer "$cb_file"
+      [ -f "$cb_file" ] && cb_mode=new || cb_file="/dev/null"
+      ;;
+    attention) [ -f "$target" ] && { cb_mode=keep; cb_file="$target"; } ;;
+  esac
+
   if jq -nc \
       --arg id "$session_id" \
       --arg state "$state" \
@@ -976,12 +1017,19 @@ save_state() {
       --argjson free_question "$free_question" \
       --argjson api_error "$api_error" \
       --argjson fresh "$fresh" \
-      '{sessionId: $id, state: $state, event: $event, message: $message,
+      --arg cb_mode "$cb_mode" \
+      --rawfile cb_raw "$cb_file" \
+      '(if $cb_mode == "new" then (try ($cb_raw | fromjson) catch [])
+        elif $cb_mode == "keep" then (try ($cb_raw | fromjson | .codeBlocks) catch [])
+        else [] end
+        | if type == "array" then . else [] end) as $code_blocks
+       | {sessionId: $id, state: $state, event: $event, message: $message,
         summary: $summary, lastSummary: $last_summary, summaryAt: $summary_at,
         turnAt: $turn_at, turnFrom: $turn_from, quiet: $quiet,
         loudAt: $loud_at, turnAsked: $turn_asked,
         prompt: $prompt, question: $question, choices: $choices,
         freeQuestion: $free_question, apiError: $api_error, fresh: $fresh,
+        codeBlocks: $code_blocks,
         branch: $branch, pr_url: $pr_url,
         costUsd: $cost_usd, contextPct: $context_pct,
         transcript: $transcript, cwd: $cwd, updated: $updated}' \
@@ -990,6 +1038,7 @@ save_state() {
   else
     rm -f "$tmp" 2>/dev/null || true
   fi
+  [ "$cb_mode" = new ] && rm -f "$cb_file" 2>/dev/null || true
   return 0
 }
 
