@@ -42,6 +42,15 @@ Commands:
                                          executors with --model, --no-advisor, --effort (coord and codex
                                          apart), from ~/.ccfzf/stats/spawn-models.jsonl that session spawn writes
 
+Telegram bot @popstas_claude_wt_bot (docs/claude-wt.md, "Telegram bot"; config ~/.config/claude-wt-bot.env):
+  notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
+                                         send a message to Stas through the bot; numbered questions get answer
+                                         buttons, "ADR NNNN" on the first line a veto button, a head a /rc button.
+                                         Idempotent by OP_ID: a repeat prints "replayed" and sends nothing;
+                                         3 = outcome unknown: look in Telegram before sending again with a new OP_ID
+  bot [--once]                           the bot process (a systemd user service): types Stas's answers into the
+                                         session of the message (any session, only from his Telegram user id)
+
 Session and head commands (moved from the skill scripts; arguments, JSON and exit
 codes are compatible with the skill scripts: one JSON line on stdout, always):
   session find --session-id <id> [--timeout s] [--interval s] | --name <n> | --list [--cwd c]
@@ -130,6 +139,8 @@ const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
   stats: { value: ['--since', '--by', '--file'], list: [], bool: [] },
+  notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin'] },
+  bot: { value: [], list: [], bool: ['--once'] },
 };
 const NO_GROUP = { value: [], list: [], bool: [] };
 
@@ -199,6 +210,8 @@ const COMMANDS = {
   'msg hook': cmd('msg-hook', 'hook'),
   agent: cmd('agent'),
   'stats models': cmd('stats', 'models'),
+  notify: cmd('notify'),
+  bot: cmd('bot'),
 };
 
 // Команды, переехавшие из скриптов скиллов: argv им — как скрипту, мимо общего

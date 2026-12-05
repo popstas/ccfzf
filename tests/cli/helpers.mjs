@@ -34,11 +34,13 @@ export function runCli(args, env = {}) {
 }
 
 // То же, но асинхронно: нужно, когда в этом же процессе крутится мок-сервер.
-export function runCliAsync(args, env = {}) {
+// input — текст в stdin (и stdin закрывается).
+export function runCliAsync(args, env = {}, input = undefined) {
   return new Promise((resolve) => {
     const p = spawn(process.execPath, [CLI, ...args], {
       env: { ...BASE_ENV, HOME: emptyHome(), ...env },
     });
+    if (input !== undefined) p.stdin.end(input);
     let stdout = '';
     let stderr = '';
     p.stdout.on('data', (d) => { stdout += d; });
