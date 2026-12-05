@@ -203,7 +203,7 @@ test('codex нет в PATH - exit 127, verdict not-found', async () => {
 
 test('таймаут - codex убит, exit 2', async () => {
   const t0 = Date.now();
-  const r = await review(['--json', '--timeout', '0.02'], { stdout: CLEAN, sleep: 30 });
+  const r = await review(['--json', '--timeout', '0.05'], { stdout: CLEAN, sleep: 30 });
   assert.equal(r.status, 2, r.stderr);
   assert.equal(r.json.verdict, 'error');
   assert.match(r.json.error, /timeout/);
