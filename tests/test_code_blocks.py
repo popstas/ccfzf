@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_hooks import HOOKS, SID, SUPPORTED
 from test_autocompact_hook import CompactWorld, finished
 from test_quiet_hook import CHILD_PID, HEAD_PID, IDLE_NOTICE, World, peer
+from test_choices_hook import stop
 import test_state_mode as SM
 
 sys.path.insert(0, str(HOOKS))
@@ -29,10 +30,6 @@ except ImportError:
 
 IDLE = "Claude is waiting for your input"
 ANSWER = "Промпт для продолжения:\n\n```text\nпродолжи задачу X\n```\n\nи команда:\n\n~~~bash\nmake test\n~~~\n"
-
-
-def stop(w, answer, env=None):
-    return w.hook("stop", env=env, hook_event_name="Stop", last_assistant_message=answer)
 
 
 # ---- разбор оград (codeblocks.py) ----
@@ -283,6 +280,24 @@ def test_parser_runs_only_on_stop_with_a_fence():
         w.hook("start", env=env, hook_event_name="UserPromptSubmit", prompt=IDLE_NOTICE)
         stop(w, "Принял.", env=env)
         assert calls.read_text() == "x", "без оград python не запускается и в ходе извне"
+    finally:
+        w.close()
+
+
+@hooks_only
+def test_override_parser_runs_isolated_but_with_site():
+    """CODEBLOCKS_PY (и CHOICES_PY, DIVERGENCE_PY) - скрипт пользователя: ему
+    нужны установленные пакеты, поэтому `python3 -I`, но без `-S`."""
+    w = World()
+    try:
+        flags = w.root / "flags"
+        stub = w.root / "stub.py"
+        stub.write_text("import runpy, sys\nopen(%r, 'w').write('%%d %%d' %% "
+                        "(sys.flags.isolated, sys.flags.no_site))\n"
+                        "sys.argv = [%r]\nrunpy.run_path(%r, run_name='__main__')\n"
+                        % (str(flags), str(HOOKS / "codeblocks.py"), str(HOOKS / "codeblocks.py")))
+        st = stop(w, ANSWER, env={"CODEBLOCKS_PY": str(stub)})
+        assert flags.read_text() == "1 0" and len(st["codeBlocks"]) == 2
     finally:
         w.close()
 

@@ -80,10 +80,15 @@ def _spell(word):
     return " ".join(_LETTERS[c.lower()] for c in word)
 
 
+def spell_numbers(text, lang):
+    """Числа - словами: 2.15 → «два точка пятнадцать» (ru), 0001 - по цифрам."""
+    text = re.sub(r"(?<=\d)[.,](?=\d)", f" {_POINT[lang]} ", text)
+    return re.sub(r"\d+", lambda m: f" {number_words(m.group(0), lang)} ", text)
+
+
 def normalize(text, lang):
     """Числа - словами, латинские аббревиатуры и слова без гласных - по буквам."""
-    text = re.sub(r"(?<=\d)[.,](?=\d)", f" {_POINT[lang]} ", text)
-    text = re.sub(r"\d+", lambda m: f" {number_words(m.group(0), lang)} ", text)
+    text = spell_numbers(text, lang)
     if lang == "en":
         def word(m):
             w = m.group(0)
@@ -104,19 +109,18 @@ def chunks(text, limit=MAX_CHUNK):
     if len(text) <= limit:
         return [text]
     for sep in (r"(?<=[.!?…\n])\s+", r"(?<=[,;:])\s+", r"\s+"):
-        parts = re.split(sep, text)
-        if len(parts) > 1:
-            out, cur = [], ""
-            for p in parts:
-                if cur and len(cur) + 1 + len(p) > limit:
-                    out.append(cur)
-                    cur = p
-                else:
-                    cur = f"{cur} {p}" if cur else p
-            if cur:
+        # Одна часть даёт один кусок, и цикл идёт к следующему разделителю.
+        out, cur = [], ""
+        for p in re.split(sep, text):
+            if cur and len(cur) + 1 + len(p) > limit:
                 out.append(cur)
-            if len(out) > 1:
-                return [c for piece in out for c in chunks(piece, limit)]
+                cur = p
+            else:
+                cur = f"{cur} {p}" if cur else p
+        if cur:
+            out.append(cur)
+        if len(out) > 1:
+            return [c for piece in out for c in chunks(piece, limit)]
     return [text[i:i + limit] for i in range(0, len(text), limit)]
 
 

@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_hooks import HOOKS, SID, SUPPORTED
 from test_autocompact_hook import CompactWorld, finished
 from test_quiet_hook import HEAD_PID, IDLE_NOTICE, World, peer
+from test_choices_hook import stop
 
 sys.path.insert(0, str(HOOKS))
 import choices as C  # noqa: E402
@@ -28,10 +29,6 @@ except ImportError:
 
 ASK = "1. Выкатываем сегодня или ждём завтра?\n- a) да\n- b) нет"
 FREE = "Тесты зелёные, ветка запушена.\n\nМержим PR?"
-
-
-def stop(w, answer):
-    return w.hook("stop", hook_event_name="Stop", last_assistant_message=answer)
 
 
 def fail(w):

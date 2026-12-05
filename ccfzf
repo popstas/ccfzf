@@ -526,11 +526,22 @@ STALE_ACTIVE_AGE = 1800
 # `agentCompactAt`. Причина та же: у такой сессии mtime не сдвинется, и
 # прежний ответ («работает» с секунды сжатия) остался бы в памятке навсегда.
 FACTS_VERSION = 11
-FACTS_FILE = os.environ.get("CCFZF_FACTS_FILE")
-if FACTS_FILE is None:
-    FACTS_FILE = os.path.join(
-        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
-        "ccfzf", "facts.json")
+
+
+def env_unset_only(name, default):
+    """Значение переменной окружения; умолчание — только неназванной (`-` в
+    bash): пустая строка остаётся пустой и значит «выключено»."""
+    value = os.environ.get(name)
+    return default if value is None else value
+
+
+def cache_file(env, name):
+    """Файл кеша ccfzf: `$<env>`, иначе `$XDG_CACHE_HOME/ccfzf/<name>`."""
+    return env_unset_only(env, os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "ccfzf", name))
+
+
+FACTS_FILE = cache_file("CCFZF_FACTS_FILE", "facts.json")
 
 # Сколько может молчать транскрипт, чтобы процесс без имени сессии в argv всё
 # ещё считался его хозяином, — только когда момент запуска процесса не
@@ -595,9 +606,8 @@ def read_marks(marks_file):
 # удалённого worktree в списке, её запись нужна. Запись, чьего каталога нет и
 # о которой не спрашивали WT_MEMORY_DAYS, при записи выбрасывается: сессий
 # этого worktree в списке к тому времени уже нет.
-WORKTREES_FILE = os.environ.get("CCFZF_WORKTREES_FILE")
-if WORKTREES_FILE is None:
-    WORKTREES_FILE = os.path.join(os.path.expanduser("~"), ".ccfzf", "worktrees.json")
+WORKTREES_FILE = env_unset_only("CCFZF_WORKTREES_FILE",
+                                os.path.join(os.path.expanduser("~"), ".ccfzf", "worktrees.json"))
 WT_MEMORY_DAYS = 180
 WT_SEEN_EVERY = 86400
 # Изменяемые контейнеры, а не переприсваиваемые имена: тесты сбрасывают их
@@ -724,6 +734,15 @@ def worktree_of(cwd):
     return found
 
 
+def tracker_roots(projects):
+    """(cwd без хвостового `/`, запись) проектов трекера со строковым `cwd`;
+    пустой корень (проект на `/`) не отбрасывается — это решает вызывающий."""
+    for p in projects or []:
+        r = p.get("cwd") if isinstance(p, dict) else None
+        if isinstance(r, str):
+            yield r.rstrip("/"), p
+
+
 def owner_cwd(cwd, marks, projects=()):
     """Путь, от которого считается проект-владелец сессии из `cwd`.
 
@@ -737,11 +756,7 @@ def owner_cwd(cwd, marks, projects=()):
     if not wt:
         return cwd
     root = wt["path"]
-    roots = list(marks or [])
-    for p in projects or []:
-        r = p.get("cwd") if isinstance(p, dict) else None
-        if isinstance(r, str) and r.rstrip("/"):
-            roots.append(r.rstrip("/"))
+    roots = list(marks or []) + [r for r, _ in tracker_roots(projects) if r]
     for r in roots:
         if (r == root or r.startswith(root + "/")) and (cwd == r or cwd.startswith(r + "/")):
             return cwd
@@ -784,11 +799,7 @@ def project_owner(cwd, projects, marks):
     """
     cwd = owner_cwd(cwd, marks, projects)
     best = ""
-    for p in projects or []:
-        root = p.get("cwd") if isinstance(p, dict) else None
-        if not isinstance(root, str):
-            continue
-        root = root.rstrip("/")
+    for root, _ in tracker_roots(projects):
         if root and (cwd == root or cwd.startswith(root + "/")) and len(root) > len(best):
             best = root
     if best:
@@ -799,9 +810,8 @@ def project_owner(cwd, projects, marks):
 
 def project_type_of(owner, projects):
     """Тип проекта трекера с этим `cwd`, или `""`."""
-    for p in projects or []:
-        root = p.get("cwd") if isinstance(p, dict) else None
-        if isinstance(root, str) and root.rstrip("/") == owner and p.get("type"):
+    for root, p in tracker_roots(projects):
+        if root == owner and p.get("type"):
             return p["type"]
     return ""
 
@@ -1938,31 +1948,44 @@ def read_children(path, sids):
     """
     if not path:
         return {}
-    try:
-        names = os.listdir(os.path.expanduser(path))
-    except OSError:
-        return {}
     out = {}
-    for name in names:
-        sid = name[:-5] if name.endswith(".json") else ""
-        if sid not in sids or not UUID_RE.match(sid):
-            continue
-        try:
-            with open(os.path.join(os.path.expanduser(path), name), encoding="utf-8") as fh:
-                rec = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(rec, dict) or rec.get("sessionId") != sid:
-            continue
-        got = {}
-        head, head_id = rec.get("head"), rec.get("headId")
-        if isinstance(head, str) and head.strip() and "\n" not in head:
-            got["head"] = head
-        if isinstance(head_id, str) and UUID_RE.match(head_id):
-            got["headId"] = head_id
+    for sid, rec in child_records(os.path.expanduser(path), sids):
+        got = child_head(rec)
         if got:
             out[sid] = got
     return out
+
+
+def child_records(d, only=None):
+    """(id, запись) из каталога детей: `<uuid>.json`, внутри dict с тем же
+    `sessionId`. `only` — множество id, которые открывать (None — все);
+    остальное, как и пропавший каталог, пропускается молча."""
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for name in names:
+        sid = name[:-5] if name.endswith(".json") else ""
+        if (only is not None and sid not in only) or not UUID_RE.match(sid):
+            continue
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and rec.get("sessionId") == sid:
+            yield sid, rec
+
+
+def child_head(rec):
+    """`{head, headId}` записи ребёнка — только заданное и правильной формы."""
+    got = {}
+    head, head_id = rec.get("head"), rec.get("headId")
+    if isinstance(head, str) and head.strip() and "\n" not in head:
+        got["head"] = head
+    if isinstance(head_id, str) and UUID_RE.match(head_id):
+        got["headId"] = head_id
+    return got
 
 
 MODEL_FAMILY_RE = re.compile(r"^claude-([A-Za-z]+)-")
@@ -2021,26 +2044,8 @@ def parent_ids(children_dir, cache=None, facts=None, marks_dir=None):
                     and isinstance(old.get("ids"), list)):
                 ids = old["ids"]
             else:
-                found = set()
-                try:
-                    names = os.listdir(d)
-                except OSError:
-                    names = []
-                for name in names:
-                    sid = name[:-5] if name.endswith(".json") else ""
-                    if not UUID_RE.match(sid):
-                        continue
-                    try:
-                        with open(os.path.join(d, name), encoding="utf-8") as fh:
-                            rec = json.load(fh)
-                    except (OSError, ValueError):
-                        continue
-                    if not isinstance(rec, dict) or rec.get("sessionId") != sid:
-                        continue
-                    head_id = rec.get("headId")
-                    if isinstance(head_id, str) and UUID_RE.match(head_id):
-                        found.add(head_id)
-                ids = sorted(found)
+                ids = sorted({rec["headId"] for _, rec in child_records(d)
+                              if "headId" in child_head(rec)})
             if facts is not None:
                 facts["parent-ids"] = {"dir": d, "mtime": dir_mtime, "ids": ids}
             out.update(ids)
@@ -2453,23 +2458,11 @@ def codex_heads_by_agent(children_dir, chains, cache=None, facts=None):
         agents = old["agents"]
     else:
         agents = {}
-        try:
-            names = os.listdir(d)
-        except OSError:
-            names = []
-        for name in names:
-            spawn = name[:-5] if name.endswith(".json") else ""
-            if not UUID_RE.match(spawn):
-                continue
-            try:
-                with open(os.path.join(d, name), encoding="utf-8") as fh:
-                    rec = json.load(fh)
-            except (OSError, ValueError):
-                continue
-            if not isinstance(rec, dict) or rec.get("sessionId") != spawn or rec.get("agent") != "codex":
+        for _, rec in child_records(d):
+            if rec.get("agent") != "codex":
                 continue
             aid = codex_id(rec.get("agentId"))
-            got = read_children(d, {spawn}).get(spawn)
+            got = child_head(rec)
             if aid and got and aid not in agents:
                 agents[aid] = got
     if facts is not None:
@@ -3616,11 +3609,7 @@ def sendq_verdicts(samples, prev, now):
 # Прошлый замер очередей. Рядом с памяткой фактов: тот же класс файла —
 # кеш, который можно стереть в любой момент, и промах стоит одной лишней
 # пробы. Пустая строка выключает признак вовсе.
-SENDQ_FILE = os.environ.get("CCFZF_SENDQ_FILE")
-if SENDQ_FILE is None:
-    SENDQ_FILE = os.path.join(
-        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
-        "ccfzf", "sendq.json")
+SENDQ_FILE = cache_file("CCFZF_SENDQ_FILE", "sendq.json")
 
 
 def _read_bytes(path):
@@ -4016,21 +4005,10 @@ def proc_zellij(pid):
     return zellij_env_name(proc_env(pid)) or None
 
 
-def hook_stamps(path=STATUS_DIR):
-    """{id сессии: когда её хук писал в последний раз}.
-
-    Берётся mtime файла, а не поле `updated` внутри: расходятся они меньше чем
-    на секунду (замерено 2026-08-06: 0.3 с и 0.7 с), а один scandir по каталогу
-    стоит долей миллисекунды против того, чтобы открыть и разобрать каждый файл.
-    Разница в секунду здесь ни на что не влияет — отметки сравниваются между
-    собой и со сроком в две минуты.
-
-    Каталог чужой: его наполняют хуки, и в нём лежат ещё .status.json и
-    .meta.json. Всё, что не похоже на `<uuid>.state.json`, пропускается молча,
-    как и пропавший каталог: без хуков ccfzf работает как раньше.
-    """
+def _sid_mtimes(path, tail):
+    """{id сессии: mtime `<uuid><tail>`} — один scandir; чужие имена и
+    пропавший каталог пропускаются молча."""
     out = {}
-    tail = ".state.json"
     try:
         with os.scandir(path) as it:
             for entry in it:
@@ -4046,6 +4024,22 @@ def hook_stamps(path=STATUS_DIR):
     except OSError:
         pass
     return out
+
+
+def hook_stamps(path=STATUS_DIR):
+    """{id сессии: когда её хук писал в последний раз}.
+
+    Берётся mtime файла, а не поле `updated` внутри: расходятся они меньше чем
+    на секунду (замерено 2026-08-06: 0.3 с и 0.7 с), а один scandir по каталогу
+    стоит долей миллисекунды против того, чтобы открыть и разобрать каждый файл.
+    Разница в секунду здесь ни на что не влияет — отметки сравниваются между
+    собой и со сроком в две минуты.
+
+    Каталог чужой: его наполняют хуки, и в нём лежат ещё .status.json и
+    .meta.json. Всё, что не похоже на `<uuid>.state.json`, пропускается молча,
+    как и пропавший каталог: без хуков ccfzf работает как раньше.
+    """
+    return _sid_mtimes(path, ".state.json")
 
 
 def boot_id():
@@ -4083,6 +4077,32 @@ def darwin_sysctl(name):
 _METAS = {}
 
 
+def _sid_json(path, tail):
+    """{id сессии: dict из `<uuid><tail>`} — один scandir по каталогу.
+
+    Чужое имя, испорченный файл и не-dict внутри пропускаются молча, пропавший
+    каталог — пустой ответ.
+    """
+    try:
+        with os.scandir(path) as it:
+            names = [e.name for e in it if e.name.endswith(tail)]
+    except OSError:
+        return {}
+    out = {}
+    for name in names:
+        sid = name[:-len(tail)]
+        if not UUID_RE.match(sid):
+            continue
+        try:
+            with open(os.path.join(path, name), encoding="utf-8") as fh:
+                o = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(o, dict):
+            out[sid] = o
+    return out
+
+
 WAIT_KINDS = ("decision", "review", "external")
 
 
@@ -4097,25 +4117,8 @@ def waits_all(path=None):
     читателю показывать нечего. Наружу уходят только известные поля —
     `kind`, `ask`, `clearBy` (если есть) и `setAt`.
     """
-    path = path or STATUS_DIR
     out = {}
-    tail = ".wait.json"
-    try:
-        with os.scandir(path) as it:
-            names = [e.name for e in it if e.name.endswith(tail)]
-    except OSError:
-        return out
-    for name in names:
-        sid = name[:-len(tail)]
-        if not UUID_RE.match(sid):
-            continue
-        try:
-            with open(os.path.join(path, name), encoding="utf-8") as fh:
-                o = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(o, dict):
-            continue
+    for sid, o in _sid_json(path or STATUS_DIR, ".wait.json").items():
         kind, ask = o.get("kind"), o.get("ask")
         if kind not in WAIT_KINDS or not isinstance(ask, str) or not ask.strip():
             continue
@@ -4136,28 +4139,9 @@ def meta_all(path):
     Разбор здесь же, а не у читателя: испорченный файл и файл с чужим именем
     отбрасываются молча один раз, а не в каждом читателе по-своему.
     """
-    if path in _METAS:
-        return _METAS[path]
-    tail = ".meta.json"
-    out = {}
-    try:
-        with os.scandir(path) as it:
-            names = [e.name for e in it if e.name.endswith(tail)]
-    except OSError:
-        names = []
-    for name in names:
-        sid = name[:-len(tail)]
-        if not UUID_RE.match(sid):
-            continue
-        try:
-            with open(os.path.join(path, name), encoding="utf-8") as fh:
-                meta = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        if isinstance(meta, dict):
-            out[sid] = meta
-    _METAS[path] = out
-    return out
+    if path not in _METAS:
+        _METAS[path] = _sid_json(path, ".meta.json")
+    return _METAS[path]
 
 
 def pid_owners(path=STATUS_DIR, boot=None):
@@ -4315,27 +4299,11 @@ def closed_marks(path=STATUS_DIR):
     Файл кладёт `claude-wt session close`, когда процесс ребёнка уже вышел.
     Без него последняя отметка хука закрытой сессии ещё HOOK_LIVE_TTL была
     доводом о жизни (live_by_hook): ребёнок стоял `live` без процесса, и
-    `claude-wt waiting` числил его среди ждущих. Тот же каталог, тот же обход,
-    что у hook_stamps; уходит он той же недельной чисткой хука, что и тройка
+    `claude-wt waiting` числил его среди ждущих. Тот же каталог, тот же обход
+    (_sid_mtimes), что у hook_stamps; уходит он той же недельной чисткой хука, что и тройка
     файлов сессии.
     """
-    out = {}
-    tail = ".closed.json"
-    try:
-        with os.scandir(path) as it:
-            for entry in it:
-                if not entry.name.endswith(tail):
-                    continue
-                sid = entry.name[:-len(tail)]
-                if not UUID_RE.match(sid):
-                    continue
-                try:
-                    out[sid] = entry.stat().st_mtime
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    return out
+    return _sid_mtimes(path, ".closed.json")
 
 
 def live_by_hook(live, stamps, now, skip=None, ttl=HOOK_LIVE_TTL):
@@ -4894,8 +4862,7 @@ def project_rows(dirs, live, marks, age_of=None, todo_at=None, projects=(),
     своей записью строка была бы, а сессий за ней — нет.
     """
     gone = gone or dir_gone
-    kept = {p["cwd"].rstrip("/") for p in (projects if tracked is None else tracked) or []
-            if isinstance(p, dict) and isinstance(p.get("cwd"), str)}
+    kept = {r for r, _ in tracker_roots(projects if tracked is None else tracked)}
     agg = {}
     for entry in dirs:
         # Возраст считается один раз на каталог, а не на владельца: `owners_of`
@@ -5031,7 +4998,7 @@ DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task", "deploy")
 # Строка codex (codex_sessions) несёт ещё `vendor` и компактное `agent`: файлов
 # хуков состояния у codex нет, и менеджеру показать его состояние больше нечем.
 # Только у строк codex — у Claude дамп прежний, байт в байт.
-DUMP_CODEX_AGENT = ("state", "summary", "turnAt", "contextPct")
+DUMP_CODEX_AGENT = {"state": "", "summary": "", "turnAt": 0, "contextPct": 0}
 
 
 def dump_record(s):
@@ -5057,8 +5024,7 @@ def dump_record(s):
     if s.get("vendor") == "codex":
         out["vendor"] = "codex"
         if isinstance(s.get("agent"), dict):
-            out["agent"] = {k: s["agent"].get(k, "" if k in ("state", "summary") else 0)
-                            for k in DUMP_CODEX_AGENT}
+            out["agent"] = {k: s["agent"].get(k, d) for k, d in DUMP_CODEX_AGENT.items()}
     return out
 
 
@@ -5382,21 +5348,30 @@ def facts_for(path, mtime, cache, tail=None, head=None,
     return result
 
 
-def write_json(path, obj, indent=1):
-    """Atomically, and never at the cost of the run: a dump is a side effect."""
-    if not path:
-        return
-    path = os.path.expanduser(path)
+def atomic_write(path, fill, mkdir=False):
+    """Записать через временный файл и rename; OSError глотается, временный
+    файл убирается. `fill(fh)` пишет содержимое, `mkdir` — сперва создать
+    каталог."""
     tmp_path = path + ".%d.tmp" % os.getpid()
     try:
+        if mkdir:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(tmp_path, "w", encoding="utf-8") as fh:
-            json.dump(obj, fh, ensure_ascii=False, indent=indent)
+            fill(fh)
         os.replace(tmp_path, path)   # a reader never sees half a list
     except OSError:
         try:
             os.unlink(tmp_path)
         except OSError:
             pass
+
+
+def write_json(path, obj, indent=1):
+    """Atomically, and never at the cost of the run: a dump is a side effect."""
+    if not path:
+        return
+    atomic_write(os.path.expanduser(path),
+                 lambda fh: json.dump(obj, fh, ensure_ascii=False, indent=indent))
 
 
 def env_int(name, default):
@@ -5455,20 +5430,15 @@ def state_defaults(limit=""):
     молча — а расхождение это выглядело бы пустым списком сессий.
     """
     home = os.path.expanduser("~")
-
-    def unset_only(name, default):
-        value = os.environ.get(name)
-        return default if value is None else value
-
     return [
         os.environ.get("FZF_MARKS_FILE") or os.path.join(home, ".fzf-marks"),
-        unset_only("CCFZF_WINDOWS_FILE",
-                   os.path.join(home, ".ccfzf.sessions.claude-wt.json")),
-        unset_only("CCFZF_SESSIONS_FILE", os.path.join(home, ".ccfzf.sessions.json")),
+        env_unset_only("CCFZF_WINDOWS_FILE",
+                       os.path.join(home, ".ccfzf.sessions.claude-wt.json")),
+        env_unset_only("CCFZF_SESSIONS_FILE", os.path.join(home, ".ccfzf.sessions.json")),
         limit,
-        unset_only("CCFZF_WINDOWS_DIR", os.path.join(home, ".ccfzf", "windows")),
-        unset_only("CCFZF_COMMENTS_FILE", os.path.join(home, ".ccfzf.comments.json")),
-        unset_only("CCFZF_CHILDREN_DIR", os.path.join(home, ".ccfzf", "children")),
+        env_unset_only("CCFZF_WINDOWS_DIR", os.path.join(home, ".ccfzf", "windows")),
+        env_unset_only("CCFZF_COMMENTS_FILE", os.path.join(home, ".ccfzf.comments.json")),
+        env_unset_only("CCFZF_CHILDREN_DIR", os.path.join(home, ".ccfzf", "children")),
     ]
 
 
@@ -5478,18 +5448,14 @@ def vaults_config_default():
     Отдельно от `state_defaults`, а не восьмым её элементом: тот кладёт свои
     семь перед `--if-changed`, а этот аргумент режим читает после него.
     """
-    value = os.environ.get("CCFZF_VAULTS_CONFIG")
-    if value is not None:
-        return value
-    return os.path.join(os.path.expanduser("~"), ".claude", "vaults-config.md")
+    return env_unset_only("CCFZF_VAULTS_CONFIG",
+                          os.path.join(os.path.expanduser("~"), ".claude", "vaults-config.md"))
 
 
 def autocompact_default():
     """Умолчание CCFZF_AUTOCOMPACT_FILE для дороги без bash — как в шапке."""
-    value = os.environ.get("CCFZF_AUTOCOMPACT_FILE")
-    if value is not None:
-        return value
-    return os.path.join(os.path.expanduser("~"), ".ccfzf.autocompact.json")
+    return env_unset_only("CCFZF_AUTOCOMPACT_FILE",
+                          os.path.join(os.path.expanduser("~"), ".ccfzf.autocompact.json"))
 
 
 def session_target(sid, live, procs, registry):
@@ -5763,8 +5729,9 @@ class DockCandidates:
         return next(iter(full)) if len(full) == 1 else None
 
 
-def read_dock_journal(path):
-    out = []
+def iter_jsonl(path):
+    """dict-записи файла JSONL по строке; битая строка пропускается, OSError
+    обрывает чтение — прочитанное до него остаётся у вызывающего."""
     try:
         with open(os.path.expanduser(path), encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -5772,13 +5739,17 @@ def read_dock_journal(path):
                     r = json.loads(line)
                 except ValueError:
                     continue
-                if (isinstance(r, dict) and isinstance(r.get("at"), (int, float))
-                        and isinstance(r.get("cmd"), str) and isinstance(r.get("cwd"), str)
-                        and r.get("phase") in ("start", "done")):
-                    out.append(r)
+                if isinstance(r, dict):
+                    yield r
     except OSError:
-        pass
-    return out
+        return
+
+
+def read_dock_journal(path):
+    return [r for r in iter_jsonl(path)
+            if isinstance(r.get("at"), (int, float))
+            and isinstance(r.get("cmd"), str) and isinstance(r.get("cwd"), str)
+            and r.get("phase") in ("start", "done")]
 
 
 def dock_entries(log_path, seed_path):
@@ -5845,19 +5816,10 @@ def _iso_sec(ts):
 def _autocompact_marks(typed_log):
     """{sid: [atSec]} намерений автокомпакта пикера (журнал session compact)."""
     out = {}
-    try:
-        with open(os.path.expanduser(typed_log), encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if (isinstance(r, dict) and r.get("command") == "compact"
-                        and r.get("result") == "sending" and r.get("step") == "enter"
-                        and isinstance(r.get("atSec"), (int, float))):
-                    out.setdefault(r.get("id"), []).append(r["atSec"])
-    except OSError:
-        pass
+    for r in iter_jsonl(typed_log):
+        if (r.get("command") == "compact" and r.get("result") == "sending"
+                and r.get("step") == "enter" and isinstance(r.get("atSec"), (int, float))):
+            out.setdefault(r.get("id"), []).append(r["atSec"])
     return out
 
 
@@ -5972,19 +5934,9 @@ def dock_seed(projects_dir, cands, typed_log, now, days=DOCK_SKILLS_DAYS, owner_
 
 
 def write_jsonl(path, rows):
-    path = os.path.expanduser(path)
-    tmp_path = path + ".%d.tmp" % os.getpid()
-    try:
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            for r in rows:
-                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-        os.replace(tmp_path, path)
-    except OSError:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+    atomic_write(os.path.expanduser(path),
+                 lambda fh: fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+                 mkdir=True)
 
 
 mode = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -6161,7 +6113,7 @@ elif mode == "dump":
         facts = {}
         # `leaf` — так же, как `headId` и `deploy`: файл пишут оба режима.
         parents = parent_ids(children_dir, cache, facts)
-        sessions = []
+        rows = []
         for path, mtime, cwd, fresh_title in [(p, m, c, None) for p, m, c in picked] + extra:
             sid = sid_of(path)
             if fresh_title is not None:
@@ -6185,7 +6137,7 @@ elif mode == "dump":
             # Владелец и worktree — так же, как в `state`: файл пишут оба
             # режима, и поле, которое знает один, пропадало бы после другого.
             owner = project_owner(cwd, window_projects, marks)
-            sessions.append(dump_record({
+            rows.append({
                 "id": sid, "cwd": cwd, "title": f["title"],
                 "mtime": mtime, "live": sid in live,
                 "kind": agent.get("kind", "interactive"),
@@ -6196,15 +6148,14 @@ elif mode == "dump":
                 "worktree": worktree_field(cwd),
                 "headId": heads.get(sid, {}).get("headId", ""),
                 "task": pick_task(vault_tasks.get(f.get("title") or "")) or "",
-                "deploy": deploys.get(sid, []) if sid in live else [],
                 "leaf": sid not in parents,
-            }))
+            })
         # Codex-участники шины - после Claude: их строки свои, и строки Claude
         # от них не меняются.
         codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
         for r in codex_rows:
             r["leaf"] = r["id"] not in parents
-        sessions += [dump_record(r) for r in put_deploy(codex_rows, deploys)]
+        sessions = [dump_record(r) for r in put_deploy(rows + codex_rows, deploys)]
         total += len(codex_rows)
         if facts != cache:
             save_facts(FACTS_FILE, facts)
@@ -6555,7 +6506,9 @@ elif mode == "state":
         answer = {"unchanged": True, "fingerprint": fingerprint, "generated": now}
     else:
         answer["fingerprint"] = fingerprint
-    json.dump(answer, sys.stdout, ensure_ascii=False, separators=(",", ":"))
+    # dumps, а не dump: тот же текст, но dump идёт медленным кодером на
+    # python (C-кодер у json только для разового dumps), ~8 мс на полном ответе.
+    sys.stdout.write(json.dumps(answer, ensure_ascii=False, separators=(",", ":")))
 
 elif mode == "codex-target":
     # Для `--session`: продолжает ли он codex-участника шины. Три строки:
@@ -6734,7 +6687,8 @@ if ((state_only)); then
 fi
 
 index="$tmp/index.json"
-rows=$(py projects "$MARKS" "$index" "$WINDOWS_FILE" "$WINDOWS_DIR")
+list_projects() { py projects "$MARKS" "$index" "$WINDOWS_FILE" "$WINDOWS_DIR"; }
+rows=$(list_projects)
 [[ -n $rows ]] || { echo "ccfzf: no marks and no sessions found" >&2; exit 1; }
 
 # Border, height and layout are left to FZF_DEFAULT_OPTS.
@@ -6831,7 +6785,7 @@ if [[ -n $codex_cmd ]]; then
     cd "$codex_dir"
     exec "$SHELL" -ic "$(in_dir "$codex_dir" "$codex_cmd")"
   fi
-  rows=$(py projects "$MARKS" "$index" "$WINDOWS_FILE" "$WINDOWS_DIR")
+  rows=$(list_projects)
   all_rows=$rows
   dump_state
   picked=$(awk -F'\t' -v p="$codex_dir" '$1 == p { print; exit }' <<<"$rows")
@@ -7006,7 +6960,7 @@ sys.exit(os.waitstatus_to_exitcode(status))'
       exec "$SHELL" -ic "$(in_dir "$dir" "$cmd")"
     fi
   fi
-  rows=$(py projects "$MARKS" "$index" "$WINDOWS_FILE" "$WINDOWS_DIR")
+  rows=$(list_projects)
   all_rows=$rows
   dump_state
   picked=$(awk -F'\t' -v p="$dir" '$1 == p { print; exit }' <<<"$rows")
@@ -7145,7 +7099,7 @@ while :; do
   else
     (cd "$dir" && exec "$SHELL") || true
   fi
-  rows=$(py projects "$MARKS" "$index" "$WINDOWS_FILE" "$WINDOWS_DIR")
+  rows=$(list_projects)
   all_rows=$rows
   dump_state                                  # sessions changed under us
   picked=$(awk -F'\t' -v p="$proj_path" '$1 == p { print; exit }' <<<"$rows")

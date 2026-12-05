@@ -5,13 +5,12 @@
 """
 import json
 import os
-import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
-from test_state_mode import A, B, _facts_env, build_home, run_dump, run_state
+from test_state_mode import A, B, build_home, run_block, run_dump, run_state
 
 CC = harness.load()
 
@@ -250,13 +249,5 @@ def test_the_python_block_finds_the_default_config_itself():
         vault = os.path.join(tmp, "vault")
         write(os.path.join(vault, "tasks.md"), "- [x] Закрытая\n\t- Сессия t0\n")
         write(os.path.join(tmp, ".claude", "vaults-config.md"), config_text(("x", vault)))
-        py = os.path.join(tmp, "ccfzf.py")
-        with open(py, "w", encoding="utf-8") as fh:
-            fh.write(harness.block())
-        env = dict(os.environ)
-        env.update(_facts_env(tmp, ""))
-        r = subprocess.run([sys.executable, py, "--state"],
-                           capture_output=True, text=True, env=env)
-        assert r.returncode == 0, r.stderr
-        task = json.loads(r.stdout)["sessions"][0]["task"]
+        task = run_block(tmp, "", "--state")["sessions"][0]["task"]
         assert task == {"text": "Закрытая", "done": True, "vault": "vault"}, task

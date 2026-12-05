@@ -13,16 +13,11 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
+from harness import write_jsonl as _write  # noqa: E402
 
 CC = harness.load()
 
 AT = "2026-08-21T22:04:29.000Z"
-
-
-def _write(path, records):
-    with open(path, "w", encoding="utf-8") as fh:
-        for r in records:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
 def _assistant(blocks, stop_reason="tool_use"):

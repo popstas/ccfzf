@@ -15,11 +15,10 @@
 import re
 import unicodedata
 
-from segment import number_words
+from segment import LAT, chunks, has_letters, spell_numbers
 
 # Латиница с диакритикой (café, Ünicode) - тоже латиница: буквы до U+024F.
 LAT_WORD = re.compile(r"[A-Za-zÀ-ÖØ-öø-ɏ]+(?:'[A-Za-zÀ-ÖØ-öø-ɏ]+)*")
-LAT = re.compile(r"[A-Za-z]")
 
 LETTERS = {
     "a": "эй", "b": "би", "c": "си", "d": "ди", "e": "и", "f": "эф", "g": "джи",
@@ -127,9 +126,7 @@ def _tail_mark(url):
 def numbers(text):
     """Числа - словами по-русски: 2.15 → «два точка пятнадцать», 0001 - по цифрам;
     #84 → «номер восемьдесят четыре» (знак # модель выбросила бы)."""
-    text = re.sub(r"#\s*(?=\d)", " номер ", text)
-    text = re.sub(r"(?<=\d)[.,](?=\d)", " точка ", text)
-    return re.sub(r"\d+", lambda m: f" {number_words(m.group(0), 'ru')} ", text)
+    return spell_numbers(re.sub(r"#\s*(?=\d)", " номер ", text), "ru")
 
 
 def spell(word):
@@ -268,6 +265,4 @@ def to_cyrillic(text):
 
 def plan(text):
     """Текст → [("ru", кусок)]: весь текст одной ru-моделью, длинный - кусками."""
-    from segment import chunks, has_letters
-
     return [("ru", c) for c in chunks(to_cyrillic(text)) if has_letters(c)]

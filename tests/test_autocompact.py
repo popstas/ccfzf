@@ -4,7 +4,6 @@
 здесь, на машине агрегатора, по образцу комментария: пикеры всех машин читают
 его из `--state` и ставят по ssh (`ccfzf --auto-compact <id> on|off`).
 """
-import datetime
 import json
 import os
 import re
@@ -15,6 +14,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
+from harness import stamp as _stamp  # noqa: E402
+import test_state_mode as SM  # noqa: E402
 
 CC = harness.load()
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ccfzf")
@@ -114,11 +115,6 @@ def test_cli_does_not_need_fzf():
 
 # ── --state ────────────────────────────────────────────────────────────────
 
-def _stamp(at):
-    return datetime.datetime.fromtimestamp(
-        at, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-
-
 def build_home(tmp, sids):
     cwd = os.path.join(tmp, "proj")
     os.makedirs(cwd, exist_ok=True)
@@ -140,20 +136,8 @@ def build_home(tmp, sids):
 
 
 def run_state(tmp, ac_path, *extra):
-    env = dict(os.environ)
-    env.update({
-        "HOME": tmp,
-        "FZF_MARKS_FILE": os.path.join(tmp, "no-marks"),
-        "CCFZF_SESSIONS_FILE": os.path.join(tmp, "dump.json"),
-        "CCFZF_PROJECTS_FILE": "",
-        "CCFZF_WINDOWS_FILE": "",
-        "CCFZF_FACTS_FILE": os.path.join(tmp, "facts.json"),
-        "XDG_CACHE_HOME": os.path.join(tmp, "cache"),
-        "CCFZF_AUTOCOMPACT_FILE": ac_path,
-    })
-    r = subprocess.run(["bash", SRC, "--state", *extra], capture_output=True, text=True, env=env)
-    assert r.returncode == 0, (r.returncode, r.stderr)
-    return json.loads(r.stdout)
+    return SM.run_state(tmp, os.path.join(tmp, "dump.json"), *extra,
+                        env_extra={"CCFZF_AUTOCOMPACT_FILE": ac_path})
 
 
 def test_state_marks_only_the_off_session():

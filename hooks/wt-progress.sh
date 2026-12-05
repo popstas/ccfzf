@@ -63,6 +63,26 @@ emit() {
   printf '{"terminalSequence":"%s","suppressOutput":true}\n' "$body"
 }
 
+# Полоса прогресса вкладки (OSC 9;4): выкл, работа, вопрос (+bell), сбой
+# (bell, выкл), неизвестно.
+BAR_OFF=$'\033]9;4;0;0\007'
+BAR_BUSY=$'\033]9;4;1;100\007'
+BAR_ASK=$'\033]9;4;4;22\007'
+BAR_ASK_BELL=$'\033]9;4;4;22\007\007'
+BAR_FAIL=$'\007\033]9;4;0;0\007'
+BAR_UNKNOWN=$'\033]9;4;3;0\007'
+
+# Каталог этого скрипта (рядом лежат choices.py, codeblocks.py и прочие).
+hook_dir() { dirname "$(readlink -f "${BASH_SOURCE[0]}")"; }
+
+# «состояние updated» прошлой записи сессии, пусто - записи нет.
+prev_state() { jq -r '"\(.state // "") \(.updated // 0)"' "$state_dir/$1.state.json" 2>/dev/null || true; }
+
+# Текст heredoc в переменную ИМЯ без запуска `cat`: `read` - встроенная, а
+# `$(cat <<...)` стоил форка и exec на каждом событии хука. Хвостовой `\n`
+# срезается, как его срезал `$(...)`.
+heredoc() { IFS= read -r -d '' "$1" || true; printf -v "$1" '%s' "${!1%$'\n'}"; }
+
 # Несколько полей одного JSON - одним запуском jq.
 #
 #   jq_fields ФАЙЛ ИМЯ РЕЖИМ ВЫРАЖЕНИЕ ЗАПАСНОЕ [ИМЯ РЕЖИМ ВЫРАЖЕНИЕ ЗАПАСНОЕ]...
@@ -158,7 +178,7 @@ jq_legacy() {
 # своя ширина — в списке сессий её больше сотни знаков, на панели вдвое меньше,
 # — и обрезают они сами, многоточием по месту. Двести знаков стоят только как
 # страховка от ответа, начинающегося простынёй в один абзац.
-summary_program=$(cat <<'JQ'
+heredoc summary_program <<'JQ'
 def strip_md:
   gsub("`"; "")
   | gsub("\\*\\*"; "")
@@ -187,7 +207,6 @@ split("\n")
   else ((.[0:200] | sub("[[:space:]]+[^[:space:]]*$"; "")) | sub("[[:space:][:punct:]]+$"; "")) + "…"
   end
 JQ
-)
 
 # Последний запрос человека — одной строкой, без обёрток slash-команд и без
 # ANSI. Сырой текст приходит в stdin на UserPromptSubmit (поле `prompt`); из
@@ -197,7 +216,7 @@ JQ
 # tool_result в type=user — это не запрос, а ответ инструмента; их отбрасываем.
 # Мусор вроде toolu_… /tmp/claude-… и Compacted — тоже: иначе в списке сессий
 # вместо «что спросили» оказывается служебная строка.
-prompt_program=$(cat <<'JQ'
+heredoc prompt_program <<'JQ'
 def strip_md:
   gsub("`"; "")
   | gsub("\\*\\*"; "")
@@ -252,11 +271,10 @@ split("\n")
   else ((.[0:200] | sub("[[:space:]]+[^[:space:]]*$"; "")) | sub("[[:space:][:punct:]]+$"; "")) + "…"
   end
 JQ
-)
 
 # Тот же unwrap/обрезка, но для строки из stdin UserPromptSubmit — без разбора
 # jsonl. Держим рядом с prompt_program, чтобы правила не разъехались.
-normalize_prompt_program=$(cat <<'JQ'
+heredoc normalize_prompt_program <<'JQ'
 def unwrap:
   if test("<command-args>") then
     (capture("<command-args>(?<a>[\\s\\S]*?)</command-args>").a // .)
@@ -276,7 +294,6 @@ $p | unwrap
   else ((.[0:200] | sub("[[:space:]]+[^[:space:]]*$"; "")) | sub("[[:space:][:punct:]]+$"; "")) + "…"
   end
 JQ
-)
 
 # Ход закрыт: последний ответ агента в хвосте помечен `end_turn`.
 #
@@ -285,7 +302,7 @@ JQ
 # отличается от финального ответа только этим полем: у него stop_reason
 # "tool_use". Для сводки внутри хода это и нужно (см. SUMMARY_TTL), а на stop —
 # ровно то, что нельзя показывать: ход ещё не кончился.
-turn_closed_program=$(cat <<'JQ'
+heredoc turn_closed_program <<'JQ'
 split("\n")
 | map(fromjson? // empty)
 | map(select(.type == "assistant"))
@@ -294,13 +311,12 @@ split("\n")
 | (last // null)
 | if . != null and (.message.stop_reason == "end_turn") then "1" else "0" end
 JQ
-)
 
 # Тот же фильтр «только текст, который написал сам агент», что и у
 # summary_program, — отдельно, для pr_from_transcript: ей не нужна ни
 # markdown-зачистка, ни выбор последнего абзаца, только сырой текст ответов
 # одним куском, чтобы поймать ссылку, если она разбита строками.
-assistant_text_program=$(cat <<'JQ'
+heredoc assistant_text_program <<'JQ'
 split("\n")
 | map(fromjson? // empty)
 | map(select(.type == "assistant"))
@@ -308,40 +324,46 @@ split("\n")
 | map(select(length > 0))
 | join("\n")
 JQ
-)
 
 # Транскрипты бывают на мегабайты, поэтому читается хвост. Окно растёт, а не
 # берётся сразу большим: замерено, что у сессии со свежими служебными записями
 # (deferred_tools_delta, agent_listing_delta и подобные весом в десятки
 # килобайт) в первые 64 КБ не попадает ни одного ответа, и нужен следующий шаг.
 # Обычно же хватает первого.
-summarize_transcript() {
+# jq -Rs по хвосту файла: последние ОКНО байт без первой (обрезанной) строки,
+# а файл не больше окна - целиком.
+#   tail_jq ФАЙЛ РАЗМЕР ОКНО ПРОГРАММА
+tail_jq() {
+  if [ "$2" -gt "$3" ]; then
+    tail -c "$3" "$1" 2>/dev/null | tail -n +2 | jq -Rs -r "$4" 2>/dev/null || true
+  else
+    # 2>/dev/null раньше <: файл мог пропасть после проверки, и ошибку
+    # открытия bash печатает сам, до перенаправления.
+    jq -Rs -r "$4" 2>/dev/null <"$1" || true
+  fi
+}
+
+# Первый непустой ответ ПРОГРАММЫ по растущему окну хвоста: 64 КБ, 256 КБ, 1 МБ.
+#   grow_jq ФАЙЛ ПРОГРАММА
+grow_jq() {
   local file="$1" size out win
   [ -n "$file" ] && [ -f "$file" ] || return 0
   size="$(stat -c %s "$file" 2>/dev/null || echo 0)"
   for win in 65536 262144 1048576; do
-    if [ "$size" -gt "$win" ]; then
-      out="$(tail -c "$win" "$file" 2>/dev/null | tail -n +2 \
-        | jq -Rs -r "$summary_program" 2>/dev/null || true)"
-    else
-      out="$(jq -Rs -r "$summary_program" <"$file" 2>/dev/null || true)"
-    fi
+    out="$(tail_jq "$file" "$size" "$win" "$2")"
     [ -n "$out" ] && { printf '%s' "$out"; return 0; }
     [ "$size" -le "$win" ] && break
   done
   return 0
 }
 
+summarize_transcript() { grow_jq "$1" "$summary_program"; }
+
 turn_closed() {
   local file="$1" size out
   [ -n "$file" ] && [ -f "$file" ] || return 1
   size="$(stat -c %s "$file" 2>/dev/null || echo 0)"
-  if [ "$size" -gt 65536 ]; then
-    out="$(tail -c 65536 "$file" 2>/dev/null | tail -n +2 \
-      | jq -Rs -r "$turn_closed_program" 2>/dev/null || true)"
-  else
-    out="$(jq -Rs -r "$turn_closed_program" <"$file" 2>/dev/null || true)"
-  fi
+  out="$(tail_jq "$file" "$size" 65536 "$turn_closed_program")"
   [ "$out" = "1" ]
 }
 
@@ -388,22 +410,7 @@ normalize_prompt() {
   jq -nr --arg p "$raw" "$normalize_prompt_program" 2>/dev/null || true
 }
 
-prompt_from_transcript() {
-  local file="$1" size out win
-  [ -n "$file" ] && [ -f "$file" ] || return 0
-  size="$(stat -c %s "$file" 2>/dev/null || echo 0)"
-  for win in 65536 262144 1048576; do
-    if [ "$size" -gt "$win" ]; then
-      out="$(tail -c "$win" "$file" 2>/dev/null | tail -n +2 \
-        | jq -Rs -r "$prompt_program" 2>/dev/null || true)"
-    else
-      out="$(jq -Rs -r "$prompt_program" <"$file" 2>/dev/null || true)"
-    fi
-    [ -n "$out" ] && { printf '%s' "$out"; return 0; }
-    [ "$size" -le "$win" ] && break
-  done
-  return 0
-}
+prompt_from_transcript() { grow_jq "$1" "$prompt_program"; }
 
 # Ссылка на PR из хвоста транскрипта. Ищется тем же чтением, что и сводка, и
 # только там же: PR агент называет в ответе, а ответы — в хвосте. Берётся
@@ -422,11 +429,7 @@ pr_from_transcript() {
   local file="$1" size
   [ -n "$file" ] && [ -f "$file" ] || return 0
   size="$(stat -c %s "$file" 2>/dev/null || echo 0)"
-  if [ "$size" -gt 262144 ]; then
-    tail -c 262144 "$file" 2>/dev/null | tail -n +2
-  else
-    cat "$file" 2>/dev/null
-  fi | jq -Rs -r "$assistant_text_program" 2>/dev/null \
+  tail_jq "$file" "$size" 262144 "$assistant_text_program" \
      | grep -oE 'https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[0-9]+' \
      | tail -n 1 || true
   return 0
@@ -520,7 +523,7 @@ pr_map_put() {
 choices_from_answer() {
   local text="$in_answer" script out
   [ -n "$text" ] || return 0
-  script="${CHOICES_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/choices.py}"
+  script="${CHOICES_PY:-$(hook_dir)/choices.py}"
   # Вывод упавшего или прерванного разбора не берём, даже если он похож на целый.
   out="$(printf '%s' "$text" | timeout 2 python3 -I "$script" --free --asked "$1" 2>/dev/null)" || return 0
   printf '%s' "$out"
@@ -541,7 +544,7 @@ code_blocks_from_answer() {
   local file="$1" text="$in_answer" script
   printf '[]' >"$file" 2>/dev/null || return 0
   case "$text" in *'```'* | *'~~~'*) ;; *) return 0 ;; esac
-  script="${CODEBLOCKS_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/codeblocks.py}"
+  script="${CODEBLOCKS_PY:-$(hook_dir)/codeblocks.py}"
   if printf '%s' "$text" | timeout 2 python3 -I "$script" >"$file.new" 2>/dev/null; then
     mv -f "$file.new" "$file" 2>/dev/null || true
   fi
@@ -558,7 +561,7 @@ code_blocks_from_answer() {
 save_state() {
   local state="$1" message="${2:-}"
   local session_id transcript cwd target tmp now stamp
-  now="$(date +%s)"
+  printf -v now '%(%s)T' -1
   # `updated` — это «агент сказал что-то новое»: с ним пикер и менеджер
   # сравнивают отметку взгляда (seenSinceUpdate, markHolds), и всякая запись
   # со свежим `now` делает сессию непросмотренной. Событию без новостей
@@ -578,7 +581,7 @@ save_state() {
   transcript="$in_transcript"
   cwd="$in_cwd"
 
-  mkdir -p "$state_dir" 2>/dev/null || return 0
+  [ -d "$state_dir" ] || mkdir -p "$state_dir" 2>/dev/null || return 0
   target="$state_dir/$session_id.state.json"
   tmp="$target.$$"
 
@@ -1208,7 +1211,7 @@ dock_skills_log() {
   [ -n "$lines" ] || return 0
   mkdir -p "$(dirname "$log")" 2>/dev/null || true
   printf '%s\n' "$lines" >>"$log" 2>/dev/null || return 0
-  ccfzf="${CCFZF_BIN:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../ccfzf}"
+  ccfzf="${CCFZF_BIN:-$(hook_dir)/../ccfzf}"
   [ -f "$ccfzf" ] || return 0
   (setsid bash "$ccfzf" --dock-skills </dev/null >/dev/null 2>&1 &) 2>/dev/null || true
   return 0
@@ -1234,7 +1237,7 @@ divergence_log() {
   case "${START_TURN_FROM:-${TURN_ORIGIN:-}}" in human | head) ;; *) return 0 ;; esac
   log="${CCFZF_DIVERGENCE_LOG-$HOME/.ccfzf/decisions/divergence.jsonl}"
   if [ "$TURN_ORIGIN" = human ] && [ -n "$log" ] && [[ "$in_prompt" =~ ^[[:space:]]*[0-9] ]]; then
-    script="${DIVERGENCE_PY:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/divergence.py}"
+    script="${DIVERGENCE_PY:-$(hook_dir)/divergence.py}"
     printf '%s' "$in_prompt" | timeout 2 python3 -I "$script" --prompt-file - --asked "$asked" \
       --session "$sid" --cwd "$in_cwd" --log "$log" >/dev/null 2>&1 || true
   fi
@@ -1452,7 +1455,7 @@ command_program='(.prompt | strings) as $p
 # остаётся.
 in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id=""
 in_hook="" in_trigger="" in_message="" in_answer="" in_question="" in_command=""
-in_prompt_norm="" in_question_norm=""
+in_prompt_norm="" in_question_norm="" in_source=""
 JF_SLOW=""
 jq_fields "" \
   in_session_id r '.session_id // empty' '' \
@@ -1467,6 +1470,7 @@ jq_fields "" \
   in_answer r '.last_assistant_message | strings' '' \
   in_question r '[.tool_input.questions[]?.question // empty] | first // empty' '' \
   in_command r "$command_program" '' \
+  in_source r '.source // empty' '' \
   in_prompt_norm n "def norm(\$p): $normalize_prompt_program; _jf_r(.prompt // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
   in_question_norm n "def norm(\$p): $normalize_prompt_program; _jf_r([.tool_input.questions[]?.question // empty] | first // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
   || true
@@ -1507,12 +1511,12 @@ case "$event" in
     # context_estimate).
     if [ "$hook" = "PostCompact" ] && [ -n "$sid" ]; then
       CLAUDE_WT_STATE_DIR="$state_dir" bash \
-        "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/claude-wt-statusline.sh" \
+        "$(hook_dir)/claude-wt-statusline.sh" \
         --compact "$sid" "$in_transcript" </dev/null >/dev/null 2>&1 || true
     fi
     keep="$state_dir/$sid.precompact"
     if [ "$hook" = "PreCompact" ] && [ -n "$sid" ]; then
-      prev="$(jq -r '"\(.state // "") \(.updated // 0)"' "$state_dir/$sid.state.json" 2>/dev/null || true)"
+      prev="$(prev_state "$sid")"
       trigger="$in_trigger"
       if [ "$trigger" = "manual" ] && autocompact_sent "$sid"; then trigger=autocompact; fi
       case "${prev%% *}" in
@@ -1543,12 +1547,12 @@ case "$event" in
       else
         rm -f -- "$state_dir/$sid.autocompact" 2>/dev/null || true
       fi
-      if [ "$prev" = "question" ]; then emit "$(printf '\033]9;4;4;22\007')"
-      else emit "$(printf '\033]9;4;0;0\007')"; fi
+      if [ "$prev" = "question" ]; then emit "$BAR_ASK"
+      else emit "$BAR_OFF"; fi
       exit 0
     fi
     save_state active || true
-    emit "$(printf '\033]9;4;1;100\007')"
+    emit "$BAR_BUSY"
     ;;
 
   start|tool-start|tool-done)
@@ -1567,7 +1571,7 @@ case "$event" in
       prune_state || true; wait_clear_on_prompt || true; dock_skills_log || true
       divergence_log || true
     fi
-    emit "$(printf '\033]9;4;1;100\007')"
+    emit "$BAR_BUSY"
     ;;
 
   session)
@@ -1579,7 +1583,7 @@ case "$event" in
     # (сжатие ведёт PostCompact). Состояние idle с `updated` 0 — «ждёт ввода,
     # нового не сказано»: не мигает и непросмотренной не становится.
     sid="$in_session_id"
-    source_kind="$(jq -r '.source // empty' <<<"$input" 2>/dev/null || true)"
+    source_kind="$in_source"
     if [ -n "$sid" ] && [ "$in_hook" = "SessionStart" ] && [ ! -f "$state_dir/$sid.state.json" ]; then
       case "$source_kind" in
         startup | clear) FRESH=true QUIET=false save_state idle || true ;;
@@ -1605,28 +1609,28 @@ case "$event" in
         # запись вовсе: там нечего менять, а event `compact` после ручного
         # /compact превратился бы в `attention` и снова позвал бы.
         sid="$in_session_id"
-        prev="$(jq -r '"\(.state // "") \(.updated // 0)"' "$state_dir/$sid.state.json" 2>/dev/null || true)"
+        prev="$(prev_state "$sid")"
         # Первое уведомление после автокомпакта из review (метка с PostCompact)
         # — тоже мимо записи: автокомпакт состояние просмотра не меняет.
         if [ -n "$sid" ] && [ -f "$state_dir/$sid.autocompact" ]; then
           rm -f -- "$state_dir/$sid.autocompact" 2>/dev/null || true
           if [ "${prev%% *}" = "review" ]; then
-            emit "$(printf '\033]9;4;0;0\007')"
+            emit "$BAR_OFF"
             exit 0
           fi
         fi
         if [ "${prev%% *}" = "idle" ]; then
-          emit "$(printf '\033]9;4;0;0\007')"
+          emit "$BAR_OFF"
           exit 0
         fi
         keep_at=""
         [ "${prev%% *}" = "review" ] && keep_at="${prev#* }"
         KEEP_UPDATED="$keep_at" QUIET="$(quiet_verdict idle)" save_state idle "$msg" || true
-        emit "$(printf '\033]9;4;0;0\007')"          # простой → обычный
+        emit "$BAR_OFF"          # простой → обычный
         ;;
       *)
         QUIET=false save_state question "$msg" || true
-        emit "$(printf '\033]9;4;4;22\007\007')"     # внимание → жёлтый + bell
+        emit "$BAR_ASK_BELL"     # внимание → жёлтый + bell
         ;;
     esac
     ;;
@@ -1636,7 +1640,7 @@ case "$event" in
     # (quiet), решается до записи: менеджер звонит и мигает по первой же
     # версии review, переправлять её поздно.
     QUIET="$(quiet_verdict review 1)" save_state review || true
-    emit "$(printf '\033]9;4;0;0\007')"
+    emit "$BAR_OFF"
     ;;
 
   fail)
@@ -1645,11 +1649,11 @@ case "$event" in
     # Для списка сессий это тот же «ждёт проверки»: агент встал, к нему надо
     # вернуться — тем более после ошибки.
     QUIET=false save_state review || true
-    emit "$(printf '\007\033]9;4;0;0\007')"
+    emit "$BAR_FAIL"
     ;;
 
   *)
     save_state unknown || true
-    emit "$(printf '\033]9;4;3;0\007')"
+    emit "$BAR_UNKNOWN"
     ;;
 esac

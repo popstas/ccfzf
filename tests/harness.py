@@ -76,3 +76,28 @@ def run(argv):
     finally:
         sys.argv = saved
     return out.getvalue(), err.getvalue()
+
+
+# --- Общие построители транскриптов -----------------------------------------
+
+
+def stamp(at):
+    """ISO-метка Claude Code (`...Z`) для секунд эпохи."""
+    import datetime
+    return datetime.datetime.fromtimestamp(
+        at, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def human(at, text="сделай так"):
+    """Реплика человека в транскрипте."""
+    return {"type": "user", "timestamp": stamp(at),
+            "message": {"role": "user", "content": text}}
+
+
+def write_jsonl(path, records):
+    """Записи транскрипта по строке, кириллица как есть (ensure_ascii=False):
+    хвост читается по байтам, и экранированная запись была бы другой длины."""
+    import json
+    with open(path, "w", encoding="utf-8") as fh:
+        for r in records:
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
