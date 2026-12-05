@@ -3,8 +3,9 @@
 // Свои коды выхода: 0 чисто (и только MINOR), 1 есть CRITICAL/MAJOR, 2 сбой ревьюера или ошибка аргументов,
 // 127 codex не найден. Поэтому команда идёт мимо общего разбора и вывода claude-wt (там 1 - отказ) и сама
 // печатает результат. Грабли (docs/claude-wt.md, "review"): stdin codex - /dev/null; промпт - одним аргументом
-// argv после `--`, без шелла; stderr codex - в файл, находки только из stdout; свой потолок времени.
-import { spawn, execFileSync } from 'node:child_process';
+// argv после `--`, без шелла; stderr codex - в файл, находки только из stdout; свой потолок времени; база в промпте -
+// полным SHA.
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -47,8 +48,13 @@ function parseArgs(argv) {
 // Тег - в начале строки (допускаются маркер списка и разметка: `- **MAJOR**:`), слово в прозе - не находка.
 const TAG = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?[*_`]*(CRITICAL|MAJOR|MINOR)[*_`]*\s*:[*_`]*\s*(.*)$/;
 // `file:line[-end][:col]` и разделитель перед описанием (` - `, ` — `, `: ` или пробел).
-const LOC = /^`?([^\s`]+?):(\d+)(?:[-–]\d+)?(?::\d+)?`?(?::\s*|\s+(?:[-–—]+\s+)?)(.*)$/;
+const LOC = /^`?([^`]+?):(\d+)(?:[-–]\d+)?(?::\d+)?`?(?::\s*|\s+(?:[-–—]+\s+)?)(.*)$/;
+// Путь с пробелом - только похожий на путь (есть / или расширение), иначе «the retry at step:3» стал бы файлом.
+const looksLikePath = (f) => !/\s/.test(f) || f.includes('/') || /\.\w+$/.test(f);
 export const MARKER = 'NO ISSUES FOUND';
+// Маркер - только отдельной строкой (разметка вокруг и точка в конце допустимы): «could not report NO ISSUES
+// FOUND» в прозе - не вердикт.
+const isMarker = (line) => line.trim().replace(/^[*_`]+|[*_`]+$/g, '').replace(/\.$/, '') === MARKER;
 
 export function parseFindings(text) {
   const findings = [];
@@ -58,14 +64,15 @@ export function parseFindings(text) {
     if (!m) continue;
     const severity = m[1];
     const rest = m[2].trim();
-    const l = LOC.exec(rest);
+    const m2 = LOC.exec(rest);
+    const l = m2 && looksLikePath(m2[1]) ? m2 : null;
     // Не разобрался file:line - находка всё равно считается: иначе MAJOR выпал бы из гейта.
     findings.push(l
       ? { severity, file: l[1], line: Number(l[2]), description: l[3].trim() }
       : { severity, file: null, line: null, description: rest });
     counts[severity.toLowerCase()]++;
   }
-  return { findings, counts, marker: String(text ?? '').includes(MARKER) };
+  return { findings, counts, marker: String(text ?? '').split('\n').some(isMarker) };
 }
 
 // ---- git
@@ -91,13 +98,13 @@ function defaultBase(top) {
 
 // ---- промпт
 
-export function defaultPrompt({ base, contextFile }) {
+export function defaultPrompt({ base, contextFile, dirty = false }) {
   const intent = contextFile
     ? `Read the intent at ${contextFile} (a PR description or a plan) before evaluating findings — this lets you distinguish intentional design decisions from real defects. `
     : '';
   return `First read these project guidance files if present: AGENTS.md, CLAUDE.md, docs/adr/. They hold the project's rules and the decisions already taken.
 
-Review code changes. Run \`git diff ${base}...HEAD\` to see changes. Read source files for context. ${intent}Check for: bugs, security issues, race conditions, error handling, code quality. Run the project's tests if that is possible in this read-only sandbox; a test that fails only because the sandbox forbids writing files, sockets or network is not a finding. Do not modify any file.
+Review code changes. Run \`git diff ${base}...HEAD\` to see changes. Read source files for context. ${intent}${dirty ? 'The working copy has uncommitted changes: they are not part of the change under review. Judge the committed code (`git show HEAD:<file>`), and do not let the uncommitted edits hide or excuse a defect of HEAD. ' : ''}Check for: bugs, security issues, race conditions, error handling, code quality. Run the project's tests if that is possible in this read-only sandbox; a test that fails only because the sandbox forbids writing files, sockets or network is not a finding. Do not modify any file.
 
 Tag each finding with severity:
 - CRITICAL: bugs causing crashes, data loss, security holes, race conditions
@@ -219,12 +226,20 @@ async function review(o, env) {
 
   const base = o.base ?? defaultBase(top);
   if (!base) return fail('no default branch of origin (origin/HEAD, origin/main, origin/master); pass --base <ref>');
-  if (base.startsWith('-') || !gitOk(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], top)) {
-    return fail(`base not found: ${base}`);
-  }
-  if (gitOk(['diff', '--quiet', `${base}...HEAD`], top)) return fail(`nothing to review: no changes between ${base} and HEAD`);
+  // В промпт - полный SHA, не имя: имя ref может нести `$` и обратные кавычки, а codex выполнит строку шеллом.
+  let baseSha;
+  try {
+    if (base.startsWith('-')) throw new Error('starts with -');
+    baseSha = git(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], top);
+  } catch { return fail(`base not found: ${base}`); }
+  // diff --quiet: 1 - есть изменения, 0 - нечего ревьюить, прочее - git не смог (нет merge base в shallow clone):
+  // тогда и codex не получит diff.
+  const d = spawnSync('git', ['diff', '--quiet', `${baseSha}...HEAD`], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
+  if (d.status === 0) return fail(`nothing to review: no changes between ${base} and HEAD`);
+  if (d.status !== 1) return fail(`git diff ${base}...HEAD failed (${d.status ?? d.signal}): ${(d.stderr || d.error?.message || '').trim()}`);
   const warnings = [];
-  if (git(['status', '--porcelain', '--untracked-files=no'], top)) warnings.push('uncommitted changes are not reviewed: only commits up to HEAD');
+  const dirty = Boolean(git(['status', '--porcelain', '--untracked-files=no'], top));
+  if (dirty) warnings.push('uncommitted changes are not reviewed: only commits up to HEAD');
 
   let prompt;
   if (o['prompt-file']) {
@@ -238,7 +253,7 @@ async function review(o, env) {
         if (!statSync(contextFile).isFile()) return fail(`--context-file is not a file: ${contextFile}`);
       } catch (e) { return fail(`--context-file: ${e.message}`); }
     }
-    prompt = defaultPrompt({ base, contextFile });
+    prompt = defaultPrompt({ base: baseSha, contextFile, dirty });
   }
 
   const model = o.model ?? (env.CODEX_MODEL || DEFAULTS.model);
@@ -247,7 +262,9 @@ async function review(o, env) {
     'exec', '--sandbox', 'read-only',
     '-m', model,
     '-c', `model_reasoning_effort=${effort}`,
-    '-c', 'stream_idle_timeout_ms=3600000',
+    // `-c stream_idle_timeout_ms=...` из cc-thingz не ставим: codex 0.172 корневой ключ не знает (`--strict-config`:
+    // unknown configuration field) и молча игнорирует, а у встроенного провайдера openai его не переопределить
+    // (model_providers.openai - reserved). Потолок времени - свой --timeout.
     '--', prompt,
   ];
   const childEnv = { ...env };
@@ -261,7 +278,7 @@ async function review(o, env) {
   const seconds = Math.round((Date.now() - t0) / 100) / 10;
   if (run.stdout) writeFileSync(join(dir, 'codex.stdout'), run.stdout);
   const verdict = judge({ ...run, timeoutMin });
-  return { ...verdict, stderrFile, seconds, base, model, effort, warnings, stdout: run.stdout };
+  return { ...verdict, stderrFile, seconds, base, baseSha, model, effort, warnings, stdout: run.stdout };
 }
 
 export default async function run(argv, env, { usage = '' } = {}) {

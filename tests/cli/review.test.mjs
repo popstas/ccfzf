@@ -103,10 +103,10 @@ test('parseFindings: строки SEVERITY: file:line - description', () => {
   assert.equal(r.findings[2].file, 'docs/claude-wt.md');
 });
 
-test('parseFindings: тег без file:line тоже находка (file и line - null), маркер ищется в строке', () => {
+test('parseFindings: тег без file:line тоже находка (file и line - null), маркер в прозе - не маркер', () => {
   const r = parseFindings('Summary.\n- **MAJOR**: `cli/a.mjs:10-14` — races with the writer\nMAJOR: the whole design is off\nAll tests passed. NO ISSUES FOUND in docs.\n');
   assert.equal(r.counts.major, 2);
-  assert.equal(r.marker, true);
+  assert.equal(r.marker, false);
   assert.deepEqual(r.findings[0], { severity: 'MAJOR', file: 'cli/a.mjs', line: 10, description: 'races with the writer' });
   assert.deepEqual(r.findings[1], { severity: 'MAJOR', file: null, line: null, description: 'the whole design is off' });
 });
@@ -124,6 +124,22 @@ test('parseFindings: настоящий вывод codex по #86 (пустые 
   assert.ok(r.findings.every((f) => f.file && Number.isInteger(f.line)), JSON.stringify(r.findings));
   assert.equal(r.findings[5].file, 'cli/claude-wt.mjs');
   assert.match(r.findings[0].description, /Fix: /);
+});
+
+test('parseFindings: маркер - отдельной строкой, разметка вокруг и точка в конце допустимы', () => {
+  for (const t of ['NO ISSUES FOUND', '  NO ISSUES FOUND.  ', '**NO ISSUES FOUND**', '`NO ISSUES FOUND.`']) {
+    assert.equal(parseFindings(`Checked.\n${t}\n`).marker, true, t);
+  }
+  for (const t of ['I could not complete the review or report NO ISSUES FOUND', 'NO ISSUES FOUND yet, the review stopped']) {
+    assert.equal(parseFindings(`${t}\n`).marker, false, t);
+  }
+});
+
+test('parseFindings: путь с пробелом сохраняет file:line, «слово:число» в прозе - не путь', () => {
+  const r = parseFindings('MINOR: docs/my notes.md:7 - typo\nMINOR: `My Docs/a b.txt:3` — stale\nMAJOR: the retry at step:3 fails twice\n');
+  assert.deepEqual(r.findings[0], { severity: 'MINOR', file: 'docs/my notes.md', line: 7, description: 'typo' });
+  assert.deepEqual(r.findings[1], { severity: 'MINOR', file: 'My Docs/a b.txt', line: 3, description: 'stale' });
+  assert.deepEqual(r.findings[2], { severity: 'MAJOR', file: null, line: null, description: 'the retry at step:3 fails twice' });
 });
 
 // ---- коды выхода
@@ -216,7 +232,7 @@ test('таймаут - codex убит, exit 2', async () => {
 test('stdin codex - /dev/null, а не унаследованный канал', async () => {
   const r = await review([], { stdout: CLEAN });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.got.stdinPath, '/dev/null');
+  if (process.platform === 'linux') assert.equal(r.got.stdinPath, '/dev/null');
   assert.equal(r.got.stdin, '');
 });
 
@@ -230,14 +246,14 @@ test('промпт - одним аргументом после --, $ и обр�
   assert.equal(r.got.argv[r.got.argv.length - 2], '--');
 });
 
-test('аргументы codex: exec --sandbox read-only, модель, effort, stream_idle_timeout_ms', async () => {
+test('аргументы codex: exec --sandbox read-only, модель, effort; без stream_idle_timeout_ms (codex 0.172 его не знает)', async () => {
   const r = await review([], { stdout: CLEAN });
   const a = r.got.argv;
   assert.deepEqual(a.slice(0, 3), ['exec', '--sandbox', 'read-only']);
   const pairs = a.map((x, i) => `${x} ${a[i + 1]}`);
   assert.ok(pairs.includes('-m gpt-6.2-astra'), a.join(' '));
   assert.ok(pairs.includes('-c model_reasoning_effort=high'), a.join(' '));
-  assert.ok(pairs.includes('-c stream_idle_timeout_ms=3600000'), a.join(' '));
+  assert.ok(!a.some((x) => x.includes('stream_idle_timeout_ms')), a.join(' '));
   assert.equal(r.got.cwd, repo);
 });
 
@@ -273,7 +289,7 @@ test('промпт по умолчанию: AGENTS.md и docs/adr/, diff от в
   const p = promptOf(r.got);
   assert.match(p, /AGENTS\.md/);
   assert.match(p, /docs\/adr\//);
-  assert.ok(p.includes('git diff origin/main...HEAD'), p);
+  assert.ok(p.includes(`git diff ${git('rev-parse', 'origin/main').trim()}...HEAD`), p);
   assert.match(p, /SEVERITY: file:line - description/);
   assert.match(p, /NO ISSUES FOUND/);
   assert.match(p, /fix/i);
@@ -282,7 +298,7 @@ test('промпт по умолчанию: AGENTS.md и docs/adr/, diff от в
 
 test('--base: diff от неё; несуществующая база - exit 2 до запуска codex', async () => {
   const r = await review(['--base', 'base-tag'], { stdout: CLEAN });
-  assert.ok(promptOf(r.got).includes('git diff base-tag...HEAD'));
+  assert.ok(promptOf(r.got).includes(`git diff ${git('rev-parse', 'base-tag').trim()}...HEAD`));
   const bad = await review(['--json', '--base', 'no-such-ref'], { stdout: CLEAN });
   assert.equal(bad.status, 2);
   assert.equal(bad.got, null, 'codex не запускался');
@@ -334,4 +350,44 @@ test('--prompt-file вместе с --context-file - exit 2: путь к нам�
   const r = await review(['--json', '--prompt-file', p, '--context-file', join(root, 'ctx.md')], { stdout: CLEAN });
   assert.equal(r.status, 2);
   assert.equal(r.got, null);
+});
+
+test('маркер в прозе без тегов - сбой ревьюера, exit 2, а не «чисто»', async () => {
+  const r = await review(['--json'], { stdout: 'I could not complete the review or report NO ISSUES FOUND\n' });
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.json.verdict, 'error');
+});
+
+test('база в промпте - полным SHA: `$` и скобки в имени ref не попадают в шелл-команду codex', async () => {
+  const name = 'b$(id)`id`$HOME';
+  git('branch', name, 'base-tag');
+  const r = await review(['--json', '--base', name], { stdout: CLEAN });
+  assert.equal(r.status, 0, r.stderr);
+  const p = promptOf(r.got);
+  assert.ok(!p.includes('$(id)') && !p.includes('$HOME'), p);
+  assert.ok(p.includes(`git diff ${git('rev-parse', 'base-tag').trim()}...HEAD`), p);
+  assert.equal(r.json.base, name);
+  assert.equal(r.json.baseSha, git('rev-parse', 'base-tag').trim());
+});
+
+test('git diff не смог (нет merge base) - exit 2 с диагностикой git, codex не запускался', async () => {
+  const tree = git('rev-parse', 'HEAD^{tree}').trim();
+  const orphan = git('commit-tree', tree, '-m', 'unrelated').trim();
+  git('tag', 'orphan-tag', orphan);
+  const r = await review(['--json', '--base', 'orphan-tag'], { stdout: CLEAN });
+  assert.equal(r.status, 2);
+  assert.equal(r.got, null);
+  assert.match(r.json.error, /git diff orphan-tag\.\.\.HEAD failed \(128\): .*merge base/);
+});
+
+test('незакоммиченные правки - строка в промпте и предупреждение', async () => {
+  writeFileSync(join(repo, 'a.txt'), 'one\ntwo\ndirty\n');
+  try {
+    const r = await review([], { stdout: CLEAN });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(promptOf(r.got), /uncommitted changes: they are not part of the change under review/);
+    assert.match(r.stderr, /uncommitted changes are not reviewed/);
+  } finally { git('checkout', '--', 'a.txt'); }
+  const clean = await review([], { stdout: CLEAN });
+  assert.doesNotMatch(promptOf(clean.got), /uncommitted/);
 });

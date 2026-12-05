@@ -585,9 +585,13 @@ CRITICAL: cli/lib/commands/deploy.mjs:238 - lock released before ssh. Fix: reche
 
 Severities: `CRITICAL` (crash, data loss, security hole, race), `MAJOR` (incorrect
 behavior, missing error handling, broken contract), `MINOR` (style, doc drift,
-nits). Nothing found: `NO ISSUES FOUND`. Only committed changes are reviewed: with
-uncommitted ones there is a warning on stderr. No changes between the base and HEAD
-is exit 2 without starting codex.
+nits). Nothing found: `NO ISSUES FOUND`, on a line of its own (in a sentence it is
+not the verdict). Only committed changes are reviewed: with uncommitted ones there is
+a warning on stderr and a line in the prompt telling codex they are not part of the
+change. The base goes into the prompt as its full SHA, never as a name (a ref name
+may hold `$` or backquotes, and codex runs the line in a shell). No changes between
+the base and HEAD, or a `git diff` that fails (no merge base in a shallow clone), is
+exit 2 without starting codex.
 
 - `--base` - the base of the diff; the default branch of origin (`origin/HEAD`,
   else `origin/main`, `origin/master`).
@@ -603,7 +607,7 @@ is exit 2 without starting codex.
 Output: codex's stdout as it is, and a summary on stderr (verdict, counts, time,
 the file with codex's stderr). `--json` gives one line `{verdict, code, counts:
 {critical, major, minor}, findings: [{severity, file, line, description}],
-stderrFile, seconds, base, model, effort, warnings}` and `error` on a failure; a
+stderrFile, seconds, base, baseSha, model, effort, warnings}` and `error` on a failure; a
 finding whose `file:line` can't be read still counts, with `file` and `line` null.
 `verdict` is `clean`, `issues`, `error` or `not-found`. The prompt, codex's stdout
 and stderr stay in `$TMPDIR/claude-wt-review-*/`.
@@ -614,15 +618,18 @@ Exit codes are its own, not the table below:
 |---|---|
 | 0 | clean: `NO ISSUES FOUND`, or only `MINOR` findings |
 | 1 | `CRITICAL` or `MAJOR` found (with `NO ISSUES FOUND` too: findings win) |
-| 2 | the reviewer failed: empty stdout, codex exited non-zero, output with neither tags nor the marker, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review |
+| 2 | the reviewer failed: empty stdout, codex exited non-zero, output with neither tags nor the marker line, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed |
 | 127 | codex not found (`PATH`, or `CODEX_BIN`) |
 
 The pitfalls it handles, from cc-thingz: codex's stdin is `/dev/null` (`codex exec`
 reads stdin even with a prompt argument and would hang on an inherited pipe); the
 prompt is one argv element after `--`, no shell, so `$` and backquotes stay as they
 are; codex's stderr goes to a file and findings are read from stdout only (codex
-echoes the prompt, with the words CRITICAL and MAJOR, to stderr);
-`-c stream_idle_timeout_ms=3600000`. The bus labels (`CLAUDE_WT_AGENT*`,
+echoes the prompt, with the words CRITICAL and MAJOR, to stderr). cc-thingz also
+passes `-c stream_idle_timeout_ms=3600000`; `review` doesn't: codex 0.172 doesn't
+know a top-level key of that name (`--strict-config` says "unknown configuration
+field") and ignores it, and the built-in `openai` provider can't be overridden
+(`model_providers.openai` is reserved). The ceiling is `--timeout`. The bus labels (`CLAUDE_WT_AGENT*`,
 `CLAUDE_WT_SPAWN_ID`) are not passed to codex: the reviewer never joins the bus.
 A verdict of codex is advice: CRITICAL and MAJOR findings are checked before
 fixing, and the merge is decided by the coord.
