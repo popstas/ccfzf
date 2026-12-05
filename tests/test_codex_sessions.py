@@ -342,11 +342,12 @@ def test_dump_codex_row_has_the_dump_fields_and_compact_agent(w):
         assert s["shell"] is False and s["kind"] == "interactive", s
         assert s["agent"] == {"state": "review", "summary": "Готово: тесты зелёные", "turnAt": 1000,
                               "contextPct": 25}, s["agent"]
-        assert set(s) <= set(CC["DUMP_KEEP"]) | set(CC["DUMP_OPTIONAL"]) | {"vendor", "agent"}, s
+        assert set(s) <= set(CC["DUMP_KEEP"]) | set(CC["DUMP_OPTIONAL"]) | {"vendor", "agent", "leaf"}, s
+        assert s["leaf"] is True, s
         # У строк Claude ни vendor, ни agent, набор полей прежний.
         for sid in (A, B):
             assert "vendor" not in rows[sid] and "agent" not in rows[sid], rows[sid]
-            assert set(rows[sid]) <= set(CC["DUMP_KEEP"]) | set(CC["DUMP_OPTIONAL"]), rows[sid]
+            assert set(rows[sid]) <= set(CC["DUMP_KEEP"]) | set(CC["DUMP_OPTIONAL"]) | {"leaf"}, rows[sid]
 
 
 def _dump_written_by_state(w):

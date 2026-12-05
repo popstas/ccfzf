@@ -51,6 +51,10 @@
 #                                    puts head/headId on those sessions' rows,
 #                                    the sessions dump gets headId
 #                                    (default ~/.ccfzf/children, empty — off)
+#   CCFZF_HEADS_DIR                  head marks of `claude-wt head mark`; --state
+#                                    and the sessions dump count a marked session
+#                                    not a leaf (`leaf`) (default ~/.ccfzf/heads,
+#                                    empty — default)
 #   CCFZF_DEPLOY_DIR                 deploy target claims of `claude-wt deploy`;
 #                                    --state and the sessions dump put `deploy`
 #                                    on the live holder's row
@@ -1122,6 +1126,12 @@ def agent_of(sid, transcript="", turn_at=0, tail=None, mtime=0, now=None):
         "pr_url": state.get("pr_url", ""),
         "costUsd": num(status.get("costUsd", state.get("costUsd", 0))),
         "contextPct": num(status.get("contextPct", state.get("contextPct", 0))),
+        # Модель сессии — сырой model.id из входа статуслайна. Как и проценты,
+        # сначала status.json: его переписывает перерисовка после /model, а
+        # state.json — только следующее событие хука. Семейство считается от
+        # выбранного id, чтобы пара не разошлась (model_family).
+        **model_fields(status.get("model") if isinstance(status.get("model"), str)
+                       and status.get("model") else state.get("model")),
         # Только из state.json, и ни max(), ни откат на статуслайн здесь
         # неверны: `updated` у status.json — это время последней перерисовки
         # строки, а она идёт по таймеру (statusLine.refreshInterval), пока
@@ -1952,6 +1962,93 @@ def read_children(path, sids):
             got["headId"] = head_id
         if got:
             out[sid] = got
+    return out
+
+
+MODEL_FAMILY_RE = re.compile(r"^claude-([A-Za-z]+)-")
+
+
+def model_family(model):
+    """Семейство модели по её id: слово после `claude-` в нижнем регистре.
+
+    `claude-opus-5-5[1m]` → `opus`, `claude-fable-5-2` → `fable`; любое другое
+    слово — как есть. Не разобралось (`claude-3-5-sonnet-…`, чужой id) — `""`,
+    и поля нет. То же правило — в wt-progress.sh (jq): там его пишут в
+    state.json для менеджера.
+    """
+    m = MODEL_FAMILY_RE.match(model) if isinstance(model, str) else None
+    return m.group(1).lower() if m else ""
+
+
+def model_fields(model):
+    """`{model, modelFamily}` записи агента — только непустые."""
+    if not isinstance(model, str) or not model.strip():
+        return {}
+    fam = model_family(model)
+    return {"model": model, **({"modelFamily": fam} if fam else {})}
+
+
+def heads_dir():
+    """Каталог меток head — тот же, что у `claude-wt head mark` и claude-wt-new
+    (`CCFZF_HEADS_DIR`, по умолчанию ~/.ccfzf/heads)."""
+    return (os.environ.get("CCFZF_HEADS_DIR")
+            or os.path.join(os.path.expanduser("~"), ".ccfzf", "heads"))
+
+
+def parent_ids(children_dir, cache=None, facts=None, marks_dir=None):
+    """Сессии, у которых есть дети: id → для поля `leaf` (False у них).
+
+    Ребёнок — запись claude-wt-new с `headId` этой сессии, любая, и закрытого
+    ребёнка тоже: каталог никто не чистит. Сессия с меткой head (`~/.ccfzf/heads/<id>.json`)
+    не лист и без детей — метку ставит сама голова, ещё никого не открыв.
+
+    В отличие от read_children нужен каждый файл каталога: обратного указателя
+    у головы нет. Разбор (несколько сотен записей, ~5 мс) лежит в памятке по
+    mtime каталога, как у codex_heads_by_agent: claude-wt-new и хук пишут
+    записи через rename, и mtime каталога сдвигается. Проверка та же, что у
+    read_children: имя файла и `sessionId` внутри сходятся, `headId` — UUID.
+    """
+    out = set()
+    d = os.path.expanduser(children_dir) if children_dir else ""
+    if d:
+        try:
+            dir_mtime = os.path.getmtime(d)
+        except OSError:
+            dir_mtime = None
+        if dir_mtime is not None:
+            old = (cache or {}).get("parent-ids") or {}
+            if (old.get("dir") == d and old.get("mtime") == dir_mtime
+                    and isinstance(old.get("ids"), list)):
+                ids = old["ids"]
+            else:
+                found = set()
+                try:
+                    names = os.listdir(d)
+                except OSError:
+                    names = []
+                for name in names:
+                    sid = name[:-5] if name.endswith(".json") else ""
+                    if not UUID_RE.match(sid):
+                        continue
+                    try:
+                        with open(os.path.join(d, name), encoding="utf-8") as fh:
+                            rec = json.load(fh)
+                    except (OSError, ValueError):
+                        continue
+                    if not isinstance(rec, dict) or rec.get("sessionId") != sid:
+                        continue
+                    head_id = rec.get("headId")
+                    if isinstance(head_id, str) and UUID_RE.match(head_id):
+                        found.add(head_id)
+                ids = sorted(found)
+            if facts is not None:
+                facts["parent-ids"] = {"dir": d, "mtime": dir_mtime, "ids": ids}
+            out.update(ids)
+    try:
+        names = os.listdir(marks_dir if marks_dir is not None else heads_dir())
+    except OSError:
+        names = []
+    out.update(n[:-5] for n in names if n.endswith(".json") and UUID_RE.match(n[:-5]))
     return out
 
 
@@ -4932,6 +5029,14 @@ def dump_record(s):
     молча отданный читателю индекс без title стирается целиком.
     """
     out = {k: s[k] for k in DUMP_KEEP}
+    # `leaf` — у сессии нет детей и метки head (parent_ids): по нему менеджер
+    # решает, рисовать ли букву модели на карточке. Логический всегда, даже
+    # `true`, — по той же причине, что `shell`: ccfzf прошлой версии поля не
+    # пишет. Не в DUMP_KEEP только потому, что строку без ответа (её собрал не
+    # режим `state`/`dump`) ронять незачем. Модель сюда не едет: менеджер
+    # берёт её из state.json.
+    if isinstance(s.get("leaf"), bool):
+        out["leaf"] = s["leaf"]
     for k in DUMP_OPTIONAL:
         if s.get(k):
             out[k] = s[k]
@@ -5064,8 +5169,10 @@ def state_record(s):
             v = state_agent(v)
         # `autoCompact` бывает только ложью (выключен), и ложь — весь смысл
         # поля: пустым её считать нельзя.
+        # `leaf` — булев всегда: `false` и есть ответ «у сессии есть дети».
         if (k in STATE_REQUIRED or (k == "pid" and s.get("live"))
-                or (k == "autoCompact" and v is False) or not _empty(v)):
+                or (k == "autoCompact" and v is False)
+                or (k == "leaf" and isinstance(v, bool)) or not _empty(v)):
             out[k] = v
     return out
 
@@ -6038,6 +6145,8 @@ elif mode == "dump":
 
         cache = load_facts(FACTS_FILE)
         facts = {}
+        # `leaf` — так же, как `headId` и `deploy`: файл пишут оба режима.
+        parents = parent_ids(children_dir, cache, facts)
         sessions = []
         for path, mtime, cwd, fresh_title in [(p, m, c, None) for p, m, c in picked] + extra:
             sid = sid_of(path)
@@ -6074,10 +6183,13 @@ elif mode == "dump":
                 "headId": heads.get(sid, {}).get("headId", ""),
                 "task": pick_task(vault_tasks.get(f.get("title") or "")) or "",
                 "deploy": deploys.get(sid, []) if sid in live else [],
+                "leaf": sid not in parents,
             }))
         # Codex-участники шины - после Claude: их строки свои, и строки Claude
         # от них не меняются.
         codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
+        for r in codex_rows:
+            r["leaf"] = r["id"] not in parents
         sessions += [dump_record(r) for r in put_deploy(codex_rows, deploys)]
         total += len(codex_rows)
         if facts != cache:
@@ -6179,6 +6291,8 @@ elif mode == "state":
 
     cache = load_facts(FACTS_FILE)
     facts = {}
+    # У каких сессий есть дети (или метка head) — для поля `leaf`.
+    parents = parent_ids(children_dir, cache, facts)
     sessions = []
     for path, mtime, cwd, fresh_title in [(p, m, c, None) for p, m, c in picked] + extra:
         sid = sid_of(path)
@@ -6265,6 +6379,13 @@ elif mode == "state":
             # сессии-руководителя, `headId` — её id. Ключей нет у обычной
             # сессии. Не `parent`: тот у фоновых форков, см. read_children.
             **heads.get(sid, {}),
+            # Лист дерева сессий: детей нет ни одного (записи claude-wt-new с
+            # `headId` этой сессии, и закрытые тоже) и метки head нет. По нему
+            # карточки исполнителей решают, рисовать ли букву модели
+            # (`agent.modelFamily`); какие листья брать — решает читатель.
+            # Булев всегда, даже `true`: ccfzf прошлой версии поля не пишет, и
+            # «нет поля» читатель обязан отличать от ответа.
+            "leaf": sid not in parents,
             "title": f["title"], "gist": (f["gist"] or f["doing"])[:200],
             "doing": f["doing"],
             "mtime": mtime, "age": ago(mtime, now),
@@ -6313,6 +6434,7 @@ elif mode == "state":
     # комментарий - как у Claude: менеджер привязывает окно codex по заголовку.
     codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
     for r in codex_rows:
+        r["leaf"] = r["id"] not in parents
         wins = windows.get(r["id"])
         if wins:
             r["window"], r["windows"] = wins[0], wins
