@@ -66,12 +66,19 @@ context_estimate() {
 save_status() {
   command -v jq >/dev/null 2>&1 || return 0
 
-  local id target tmp prev now tokens transcript est=""
+  local id target tmp prev now tokens transcript model est="" line=""
   # Разделитель \x1f, а не таб: таб для read — пробельный, и пустое поле
   # посередине схлопнулось бы, сдвинув транскрипт на место токенов.
-  IFS=$'\x1f' read -r id tokens transcript < <(jq -r '[(.session_id // ""),
+  #
+  # `model` — сырой model.id (claude-sonnet-5-5, claude-opus-5-5[1m]): по нему
+  # карточки исполнителей рисуют букву модели. Статуслайн перерисовывается и
+  # после /model, так смена модели по ходу сессии доезжает сама. Хуку модели не
+  # дают, и `--hook`/`--compact` ниже её не трогают.
+  IFS=$'\x1f' read -r id tokens transcript model < <(jq -r '[(.session_id // ""),
       (.context_window.total_input_tokens // "" | tostring),
-      (.transcript_path // "")] | join("\u001f")' <<<"$input" 2>/dev/null) || true
+      (.transcript_path // ""),
+      ((.model | objects | .id) // "" | strings | gsub("[\u0000-\u001f\"\\\\]"; ""))] | join("\u001f")' \
+      <<<"$input" 2>/dev/null) || true
   [ -n "$id" ] || return 0
 
   mkdir -p "$state_dir" 2>/dev/null || return 0
@@ -79,7 +86,15 @@ save_status() {
 
   now="$(date +%s)"
   prev="$(stat -c %Y "$target" 2>/dev/null || echo 0)"
-  [ $((now - prev)) -ge "$MIN_AGE" ] || return 0
+  if [ $((now - prev)) -lt "$MIN_AGE" ]; then
+    # Свежий файл не переписывается — кроме смены модели: /model перерисовывает
+    # строку один раз, и без этого исключения новая модель ждала бы следующей
+    # перерисовки (refreshInterval). Проверка без запуска процессов: jq -c
+    # пишет поле ровно так, `"model":"<id>"`.
+    [ -n "$model" ] || return 0
+    IFS= read -r line <"$target" 2>/dev/null || true
+    case "$line" in *"\"model\":\"$model\""*) return 0 ;; esac
+  fi
 
   tmp="$target.$$"
   # Округление здесь, а не у того, кто показывает: доллары нужны с точностью до
@@ -95,7 +110,7 @@ save_status() {
   # Ноль токенов при известном окне — не пустой контекст, а счётчики, которые
   # Claude Code обнулил до следующего запроса (см. context_estimate).
   [ "$tokens" = 0 ] && est="$(context_estimate "$transcript")"
-  if jq -c --argjson now "$now" --arg est "$est" '
+  if jq -c --argjson now "$now" --arg est "$est" --arg model "$model" '
       (.context_window // {}) as $c
       | (($c.context_window_size // 0)) as $size
       | (($c.total_input_tokens // 0) + ($c.total_output_tokens // 0)) as $used
@@ -106,7 +121,8 @@ save_status() {
           contextPct: (if $size > 0 then ($used / $size * 100 | round) else 0 end),
           contextSize: $size,
           updated: $now
-        }' <<<"$input" >"$tmp" 2>/dev/null; then
+        }
+      | if $model != "" then .model = $model else . end' <<<"$input" >"$tmp" 2>/dev/null; then
     # Атомарно, как и всё остальное в этом каталоге: читатель на стороне
     # Windows никогда не увидит половину записи.
     mv -f "$tmp" "$target" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
