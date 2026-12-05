@@ -958,14 +958,3 @@ def test_docs_fragment_matches_installer():
         assert json.loads(block) == printed
     finally:
         h.close()
-
-
-def test_sleep_ms_takes_the_value_like_the_old_arithmetic():
-    """QUIET_POLL_MS и STOP_POLL_MS делятся целиком, как прежний
-    `$((QUIET_POLL_MS / 1000))`: `200+300` - полсекунды, а не 200.5 с."""
-    src = (HOOKS / "wt-progress.sh").read_text(encoding="utf-8")
-    line = next(l for l in src.splitlines() if l.startswith("sleep_ms() {"))
-    script = 'sleep() { printf "%s\\n" "$1"; }\n' + line + '\nsleep_ms 1500\nsleep_ms "200+300"\nsleep_ms 50\n'
-    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.split() == ["1.500", "0.500", "0.050"], r.stdout

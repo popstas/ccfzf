@@ -142,7 +142,6 @@ def test_session_record_drops_an_empty_project_type():
     assert rec["projectCwd"] == "/m/vault" and "projectType" not in rec, rec
 
 
-SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ccfzf")
 SID = "dddddddd-1111-2222-3333-444444444444"
 
 

@@ -75,11 +75,6 @@ BAR_UNKNOWN=$'\033]9;4;3;0\007'
 # Каталог этого скрипта (рядом лежат choices.py, codeblocks.py и прочие).
 hook_dir() { dirname "$(readlink -f "${BASH_SOURCE[0]}")"; }
 
-# sleep на МИЛЛИСЕКУНД без лишнего подпроцесса на printf.
-# Значение - по имени переменной, как в прежнем `$((QUIET_POLL_MS / 1000))`:
-# подставленное текстом `200+300` поделилось бы не целиком.
-sleep_ms() { local ms="$1" t; printf -v t '%d.%03d' "$((ms / 1000))" "$((ms % 1000))"; sleep "$t"; }
-
 # «состояние updated» прошлой записи сессии, пусто - записи нет.
 prev_state() { jq -r '"\(.state // "") \(.updated // 0)"' "$state_dir/$1.state.json" 2>/dev/null || true; }
 
@@ -398,7 +393,7 @@ summarize_after_turn() {
   size="$(stat -c %s "$file" 2>/dev/null || echo 0)"
   if turn_closed "$file"; then closed=1; fi
   while [ "$closed" = 0 ] && [ "$waited" -lt "$STOP_WAIT_MS" ]; do
-    sleep_ms "$STOP_POLL_MS"
+    sleep "$(printf '%d.%03d' "$((STOP_POLL_MS / 1000))" "$((STOP_POLL_MS % 1000))")"
     waited=$((waited + STOP_POLL_MS))
     size_now="$(stat -c %s "$file" 2>/dev/null || echo 0)"
     if [ "$size_now" != "$size" ]; then
@@ -1415,7 +1410,7 @@ quiet_verdict() {
     rc=0; active_descendant "$sid" || rc=$?
     [ "$rc" = 0 ] && { echo true; return 0; }
     [ "$rc" = 1 ] && [ "$recheck" = "1" ] && [ "$waited" -lt "$QUIET_RECHECK_MS" ] || break
-    sleep_ms "$QUIET_POLL_MS"
+    sleep "$(printf '%d.%03d' "$((QUIET_POLL_MS / 1000))" "$((QUIET_POLL_MS % 1000))")"
     waited=$((waited + QUIET_POLL_MS))
   done
   echo false
