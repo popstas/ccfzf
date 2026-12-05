@@ -4,14 +4,15 @@
 """
 import json
 import os
-import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 from test_state_mode import (
-    A, B, C, SRC, _facts_env, build_home, fresh_session, run_dump, run_state)
+    A, B, C, SRC, build_home, fresh_session, run_block, run_dump, run_state)
+
+from test_deploy_field import dump_rows  # noqa: E402
 
 CC = harness.load()
 HEAD_ID = "cccccccc-1111-2222-3333-444444444444"
@@ -23,11 +24,6 @@ def write_child(d, sid, **rec):
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, sid + ".json"), "w", encoding="utf-8") as fh:
         json.dump(dict({"sessionId": sid, "name": "t-child"}, **rec), fh)
-
-
-def dump_rows(path):
-    with open(path, encoding="utf-8") as fh:
-        return {s["id"]: s for s in json.load(fh)["sessions"]}
 
 
 def test_state_names_the_head_of_a_child():
@@ -80,15 +76,7 @@ def test_the_python_block_finds_the_default_directory_itself():
     with tempfile.TemporaryDirectory() as tmp:
         build_home(tmp, [A])
         write_child(os.path.join(tmp, ".ccfzf", "children"), A, head="h")
-        py = os.path.join(tmp, "ccfzf.py")
-        with open(py, "w", encoding="utf-8") as fh:
-            fh.write(harness.block())
-        env = dict(os.environ)
-        env.update(_facts_env(tmp, ""))
-        r = subprocess.run([sys.executable, py, "--state"],
-                           capture_output=True, text=True, env=env)
-        assert r.returncode == 0, r.stderr
-        assert json.loads(r.stdout)["sessions"][0]["head"] == "h"
+        assert run_block(tmp, "", "--state")["sessions"][0]["head"] == "h"
 
 
 def test_read_children_whitelists():

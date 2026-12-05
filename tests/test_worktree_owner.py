@@ -48,12 +48,17 @@ def repo(path):
     return path
 
 
-def fresh(tmp):
-    """Чистая память и кэш, память — во временном каталоге."""
-    CC["WORKTREES_FILE"] = os.path.join(tmp, "mem", "worktrees.json")
+def _reset_process():
+    """Новый процесс: ни кэша, ни памяти worktree."""
     CC["WT_CACHE"].clear()
     CC["WT_MEMORY"].clear()
     CC["WT_MEMORY_LOADED"][0] = False
+
+
+def fresh(tmp):
+    """Чистая память и кэш, память — во временном каталоге."""
+    CC["WORKTREES_FILE"] = os.path.join(tmp, "mem", "worktrees.json")
+    _reset_process()
 
 
 def test_a_worktree_knows_its_main_repo_and_branch():
@@ -130,9 +135,7 @@ def test_a_removed_worktree_is_remembered():
         git(main, "worktree", "remove", "--force", wt)
         assert not os.path.exists(wt)
         # Новый процесс: ни кэша, ни памяти в нём ещё нет — только файл.
-        CC["WT_CACHE"].clear()
-        CC["WT_MEMORY"].clear()
-        CC["WT_MEMORY_LOADED"][0] = False
+        _reset_process()
         assert CC["worktree_of"](wt) == {"path": wt, "branch": "gone", "main": main}
         assert CC["worktree_of"](os.path.join(wt, "sub"))["path"] == wt
 
@@ -147,18 +150,10 @@ def test_memory_is_not_rewritten_on_every_call():
         git(main, "worktree", "add", "-q", "-b", "feat", wt)
         CC["worktree_of"](wt)
         before = os.stat(CC["WORKTREES_FILE"]).st_mtime_ns
-        CC["WT_CACHE"].clear()
-        CC["WT_MEMORY"].clear()
-        CC["WT_MEMORY_LOADED"][0] = False
+        _reset_process()
         time.sleep(0.01)
         CC["worktree_of"](wt)
         assert os.stat(CC["WORKTREES_FILE"]).st_mtime_ns == before
-
-
-def _reset_process():
-    CC["WT_CACHE"].clear()
-    CC["WT_MEMORY"].clear()
-    CC["WT_MEMORY_LOADED"][0] = False
 
 
 def test_asking_about_a_removed_worktree_keeps_its_memory_alive():

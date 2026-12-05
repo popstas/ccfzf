@@ -71,6 +71,18 @@ def run_state(tmp, dump_path, *extra, env_extra=None):
     return json.loads(r.stdout)
 
 
+def run_block(tmp, dump_path, *argv):
+    """Python-блок отдельным процессом — так его зовёт пикер на Windows."""
+    py = os.path.join(tmp, "ccfzf.py")
+    with open(py, "w", encoding="utf-8") as fh:
+        fh.write(harness.block())
+    env = dict(os.environ)
+    env.update(_facts_env(tmp, dump_path))
+    r = subprocess.run([sys.executable, py, *argv], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    return json.loads(r.stdout)
+
+
 def run_dump(tmp, dump_path, env_extra=None):
     # Тот же общий facts.json (CCFZF_FACTS_FILE), что и у run_state — оба
     # режима пишут одну памятку, и находки второго круга ревью ровно про то,
@@ -399,18 +411,9 @@ def test_the_state_alias_needs_no_paths():
         build_home(tmp, [A])
         dump = os.path.join(tmp, "dump.json")
         by_wrapper = run_state(tmp, dump)
-
-        py = os.path.join(tmp, "ccfzf.py")
-        with open(py, "w", encoding="utf-8") as fh:
-            fh.write(harness.block())
-        env = dict(os.environ)
-        env.update(_facts_env(tmp, dump))
-        r = subprocess.run([sys.executable, py, "--state"],
-                           capture_output=True, text=True, env=env)
-        assert r.returncode == 0, (r.returncode, r.stderr)
-        got = json.loads(r.stdout)
+        got = run_block(tmp, dump, "--state")
         assert ([s["id"] for s in got["sessions"]]
-                == [s["id"] for s in by_wrapper["sessions"]]), r.stdout
+                == [s["id"] for s in by_wrapper["sessions"]]), got
 
 
 def test_the_answer_is_utf8_whatever_the_console_wants():

@@ -5,13 +5,13 @@
 каталог и формат у обеих сессий одинаковые, — а читателю он нужен, чтобы
 вернуть человека туда, откуда он ушёл.
 """
-import json
 import os
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
+from harness import write_jsonl as _write  # noqa: E402
 
 CC = harness.load()
 
@@ -21,12 +21,6 @@ NO_STATE = {"state": "", "question": ""}
 
 
 DESKTOP = "claude-desktop"
-
-
-def _write(path, records):
-    with open(path, "w", encoding="utf-8") as fh:
-        for r in records:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
 def _say(text, entrypoint=None):

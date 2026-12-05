@@ -9,7 +9,6 @@
 человеческих 5. Приняв результат инструмента за реплику, ход считался бы от
 последнего вызова grep — то есть не считался бы вовсе.
 """
-import datetime
 import json
 import os
 import sys
@@ -17,6 +16,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
+from harness import stamp as _stamp, human as _human, write_jsonl as _write  # noqa: E402
 
 CC = harness.load()
 
@@ -27,16 +27,6 @@ NO_STATE = {"state": "", "question": ""}
 
 HUMAN_AT = 1785958000
 TOOL_AT = 1785958900
-
-
-def _stamp(at):
-    return datetime.datetime.fromtimestamp(
-        at, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _human(at, text="сделай так"):
-    return {"type": "user", "timestamp": _stamp(at),
-            "message": {"role": "user", "content": text}}
 
 
 def _tool_result(at):
@@ -61,12 +51,6 @@ def _slash_command(at):
             "message": {"role": "user",
                         "content": "<command-message>do</command-message>\n"
                                    "<command-name>/do</command-name>"}}
-
-
-def _write(path, records):
-    with open(path, "w", encoding="utf-8") as fh:
-        for r in records:
-            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
 def _tail(records):

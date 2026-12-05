@@ -13,7 +13,6 @@
 
 Записи в фикстурах — того вида, какой снят с живой сессии e586230b 2026-11-20.
 """
-import datetime
 import json
 import os
 import sys
@@ -21,21 +20,12 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
+from harness import stamp as _stamp, human as _human  # noqa: E402
 
 CC = harness.load()
 
 HUMAN_AT = 1785958000
 T1, T2, T3, T4 = HUMAN_AT + 60, HUMAN_AT + 120, HUMAN_AT + 180, HUMAN_AT + 240
-
-
-def _stamp(at):
-    return datetime.datetime.fromtimestamp(
-        at, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _human(at, text="сделай так"):
-    return {"type": "user", "timestamp": _stamp(at),
-            "message": {"role": "user", "content": text}}
 
 
 def _answer(at, stop="end_turn", text="готово"):

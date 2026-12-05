@@ -8,13 +8,13 @@
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
+import test_state_mode as SM  # noqa: E402
 
 CC = harness.load()
 NOW = 1785958293
@@ -156,16 +156,8 @@ def _session_in(tmp, cwd):
 
 
 def _state(tmp, wdir):
-    env = dict(os.environ)
-    env.update({"HOME": tmp, "FZF_MARKS_FILE": os.path.join(tmp, "no-marks"),
-                "CCFZF_SESSIONS_FILE": os.path.join(tmp, "dump.json"),
-                "CCFZF_PROJECTS_FILE": "", "CCFZF_WINDOWS_FILE": "",
-                "CCFZF_WINDOWS_DIR": wdir,
-                "CCFZF_FACTS_FILE": os.path.join(tmp, "facts.json"),
-                "XDG_CACHE_HOME": os.path.join(tmp, "cache")})
-    r = subprocess.run(["bash", SRC, "--state"], capture_output=True, text=True, env=env)
-    assert r.returncode == 0, (r.returncode, r.stderr)
-    return json.loads(r.stdout)
+    return SM.run_state(tmp, os.path.join(tmp, "dump.json"),
+                        env_extra={"CCFZF_WINDOWS_DIR": wdir})
 
 
 def test_state_glues_the_ancestor_project_and_its_type_to_the_session():

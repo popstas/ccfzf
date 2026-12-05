@@ -16,7 +16,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
-from test_state_mode import A, B, SRC, _facts_env, build_home, run_state
+from test_state_mode import A, B, SRC, _facts_env, build_home, run_block, run_state
 
 NS = harness.load()
 state_fingerprint = NS["state_fingerprint"]
@@ -28,18 +28,6 @@ def run_raw(tmp, dump_path, *extra, env_extra=None):
     env.update(_facts_env(tmp, dump_path))
     env.update(env_extra or {})
     return subprocess.run(["bash", SRC, *extra], capture_output=True, text=True, env=env)
-
-
-def run_block(tmp, dump_path, *argv):
-    """Python-блок отдельным процессом — так его зовёт пикер на Windows."""
-    py = os.path.join(tmp, "ccfzf.py")
-    with open(py, "w", encoding="utf-8") as fh:
-        fh.write(harness.block())
-    env = dict(os.environ)
-    env.update(_facts_env(tmp, dump_path))
-    r = subprocess.run([sys.executable, py, *argv], capture_output=True, text=True, env=env)
-    assert r.returncode == 0, (r.returncode, r.stderr)
-    return json.loads(r.stdout)
 
 
 def write_window(tmp, sid, **win):

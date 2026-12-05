@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_hooks import HOOKS, SID, SUPPORTED
 from test_autocompact_hook import CompactWorld, finished
 from test_quiet_hook import CHILD_PID, HEAD_PID, IDLE_NOTICE, World, peer
+from test_choices_hook import stop
 import test_state_mode as SM
 
 sys.path.insert(0, str(HOOKS))
@@ -29,10 +30,6 @@ except ImportError:
 
 IDLE = "Claude is waiting for your input"
 ANSWER = "Промпт для продолжения:\n\n```text\nпродолжи задачу X\n```\n\nи команда:\n\n~~~bash\nmake test\n~~~\n"
-
-
-def stop(w, answer, env=None):
-    return w.hook("stop", env=env, hook_event_name="Stop", last_assistant_message=answer)
 
 
 # ---- разбор оград (codeblocks.py) ----
