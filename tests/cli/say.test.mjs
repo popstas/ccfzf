@@ -186,6 +186,14 @@ test('синтез завис — таймаут, запрос без audio', as
   assert.match(r.o.why, /Silero timeout after/);
 });
 
+test('нет .venv (Python не найден) — SAPI с причиной', async () => {
+  const r = await run(['say', 'привет', '--machine', 'box-a'], QUEUED, { env: { CLAUDE_WT_TTS_PYTHON: '/nonexistent/.venv/bin/python' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal('audio' in r.requests[0].body, false);
+  assert.equal(r.o.fallback, 'sapi');
+  assert.match(r.o.why, /cannot start \/nonexistent\/\.venv\/bin\/python: ENOENT/);
+});
+
 test('CLAUDE_WT_TTS=off — без синтеза, SAPI', async () => {
   const r = await run(['say', 'привет', '--machine', 'box-a'], QUEUED, { env: { CLAUDE_WT_TTS: 'off' } });
   assert.equal(r.status, 0, r.stderr);

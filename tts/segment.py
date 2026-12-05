@@ -6,7 +6,7 @@
 - split: кириллица → "ru", латиница → "en"; цифры, пробелы и знаки
   прилипают к предыдущему отрезку (в начале текста - к следующему);
 - normalize: числа словами на языке отрезка (с ведущим нулём - по цифрам),
-  латинские аббревиатуры (PR, ADR) и слова без гласных (nb, v) - по буквам;
+  заглавные аббревиатуры до 3 букв (PR, ADR) и слова без гласных (nb, v, HTTP) - по буквам;
 - chunks: отрезок длиннее лимита модели делится по концам предложений, потом
   по запятым и пробелам; ничего не теряется.
 Регистр не меняется, текст не переводится.
@@ -86,13 +86,14 @@ def normalize(text, lang):
     if lang == "en":
         def word(m):
             w = m.group(0)
-            if 2 <= len(w) <= 6 and w.isupper():
-                return _spell(w)
-            if not (set(w) & _VOWELS):  # nb, v - нечего читать словом
-                return _spell(w)
+            letters = w.replace("'", "")
+            # Короткая аббревиатура (PR, ADR, CLI) или нечитаемое словом (nb, v, HTTP) - по буквам;
+            # длинные заглавные (README, ERROR) en-модель читает словом.
+            if (len(letters) <= 3 and letters.isupper() and len(letters) >= 2) or not (set(letters) & _VOWELS):
+                return _spell(letters)
             return w
 
-        text = re.sub(r"[A-Za-z]+", word, text)
+        text = re.sub(r"[A-Za-z]+(?:'[A-Za-z]+)*", word, text)  # don't - одно слово
     text = re.sub(r"[ \t]+([.,!?;:…])", r"\1", text)
     return re.sub(r"[ \t]{2,}", " ", text).strip()
 

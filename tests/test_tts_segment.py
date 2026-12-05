@@ -3,6 +3,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tts"))
+import pytest  # noqa: E402
+
+pytest.importorskip("num2words")  # ставит cli/scripts/voice-setup.sh
 import segment  # noqa: E402
 
 CHECK = "Запускаю deploy на production, проверь pull request в GitHub, ADR 0001"
@@ -46,6 +49,12 @@ def test_abbreviations_and_vowelless_words_are_spelled_with_letter_names():
     assert segment.normalize("nb", "en") == "en bee"
     assert segment.normalize("GitHub deploy", "en") == "GitHub deploy"
     assert segment.normalize("OK", "en") == "oh kay"
+    assert segment.normalize("HTTP", "en") == "aitch tee tee pee"
+
+
+def test_long_capitals_and_contractions_stay_words():
+    assert segment.normalize("README, ERROR, POST", "en") == "README, ERROR, POST"
+    assert segment.normalize("don't, it's, I'll", "en") == "don't, it's, I'll"
 
 
 def test_no_space_before_punctuation_after_a_number():

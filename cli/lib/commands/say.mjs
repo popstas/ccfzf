@@ -20,6 +20,9 @@ import { synth as silero } from '../tts-silero.mjs';
 // Лимит текста у менеджера (windows11-manager, /claude-wt/say): длиннее — отказ
 // до синтеза, чтобы не синтезировать то, что не примут. Текст не режется.
 export const MAX_TEXT = 2000;
+// mp3 на 2000 символов — около 1,6 МБ (2,1 МБ в base64): 5 с общего таймаута на
+// такое тело мало, ждём не меньше этого.
+export const AUDIO_POST_TIMEOUT_MS = 30000;
 
 export function sayText(args, opts, readStdin = () => readFileSync(0, 'utf8')) {
   if (opts.stdin && args.length) return { error: 'give the text one way: <text> or --stdin' };
@@ -82,7 +85,8 @@ export default async function say(args, opts, env, { readStdin, synth = silero }
   } else {
     warnings.push(`Silero failed, the manager will read the text with SAPI: ${a.error}`);
   }
-  const r = await post(m.url, '/claude-wt/say', body, { timeoutMs: timeoutMs(env) });
+  const ms = body.audio ? Math.max(timeoutMs(env), AUDIO_POST_TIMEOUT_MS) : timeoutMs(env);
+  const r = await post(m.url, '/claude-wt/say', body, { timeoutMs: ms });
   const res = answer(r);
   const out = { ...base, url: m.url, audio, warnings: warnings.length ? warnings : undefined };
   if (res.code !== EXIT.OK) {

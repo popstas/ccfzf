@@ -437,8 +437,9 @@ answered `{ok: true, queued: true, position}` (`position` 1 is playing now) or
   `xenia`), Latin to the en model (`en_44`, the female voice closest to xenia in
   pitch); digits, spaces and marks stick to the segment before them. Numbers are
   read as words in their segment's language (with a leading zero, digit by digit:
-  `0001` is "zero zero zero one"); Latin abbreviations and words without vowels
-  (`PR`, `ADR`, `nb`) are spelled with letter names ("pee ar"). Segments are joined
+  `0001` is "zero zero zero one"); capital abbreviations up to 3 letters and words
+  without vowels (`PR`, `ADR`, `nb`, `HTTP`) are spelled with letter names ("pee ar"); longer
+  capitals (`README`, `ERROR`) and contractions (`don't`) stay words. Segments are joined
   with 100 ms pauses into one mp3 (ffmpeg; wav when ffmpeg fails). The pure part
   is `tts/segment.py`.
 - **Fallback.** When synthesis fails (no `.venv` or model, a Silero error, 60 s
@@ -449,7 +450,9 @@ answered `{ok: true, queued: true, position}` (`position` 1 is playing now) or
 - **Answer** (`--json`): `host`, `via` (which rule chose the machine), `url`,
   `queued`, `position`, `fallback`, `why`, `audio` (`format`, `bytes`, `duration`,
   `synth` seconds, `voices`; never the base64). Exit 3 (timeout, connection
-  lost) means the text may already be queued: a retry may speak it twice.
+  lost) means the text may already be queued: a retry may speak it twice. With
+  audio the request waits at least 30 s (`CLAUDE_WT_TIMEOUT_MS` if longer): 2000
+  characters make about 1.6 MB of mp3 and 20-35 s of synthesis.
 
 Setup on pc-virt, once: `cli/scripts/voice-setup.sh` makes `.venv` (an existing
 one is kept), installs CPU torch and `tts/requirements.txt`, downloads the Silero
@@ -475,7 +478,7 @@ PR, pull request, nb, ADR). It answers `{ok: true, text, language}` or
 throws. `config` is the bot's parsed env file: `STT_URL`, `STT_LANGUAGE` (`ru`;
 `auto` lets the service detect), `STT_PROMPT` (`""` for none), `STT_TIMEOUT_MS`
 (60000). The service belongs to another project: one request at a time, no
-retries here.
+retries here. It needs Node 20.3 or newer (`AbortSignal.any`).
 
 ## Session and head commands
 
