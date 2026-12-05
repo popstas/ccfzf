@@ -31,6 +31,10 @@ const BUSY = {
   'input-busy': 'в поле ввода уже есть текст',
 };
 
+// Пометка распознанного голосового в начале напечатанного: head в окне
+// отличает голос от набранного (решение Стаса 05.12).
+export const VOICE_MARK = '🎤 ';
+
 export const TEXTS = {
   help: 'Отвечаю на вопросы сессий claude-wt.\n'
     + '- Кнопка под уведомлением - ответ в его сессию.\n'
@@ -235,7 +239,7 @@ export function createBot(deps) {
     const text = String(res.text ?? '').trim();
     if (!text) return say(TEXTS.voiceEmpty, { replyTo });
     await say(TEXTS.voiceText(text), { replyTo, sessionId });
-    enqueue(sessionId, text, { replyTo, kind: 'voice' });
+    enqueue(sessionId, VOICE_MARK + text, { replyTo, kind: 'voice' });
     return null;
   }
 

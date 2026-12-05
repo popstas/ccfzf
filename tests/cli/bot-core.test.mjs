@@ -9,7 +9,7 @@ import { TEST_TMP } from './tmp.mjs';
 import { fakeTelegram, msgUpdate, cbUpdate, TOKEN, USER, STRANGER } from './tg-fake.mjs';
 import { createApi } from '../../cli/lib/bot/api.mjs';
 import { createStore } from '../../cli/lib/bot/store.mjs';
-import { createBot, TEXTS } from '../../cli/lib/bot/core.mjs';
+import { createBot, TEXTS, VOICE_MARK } from '../../cli/lib/bot/core.mjs';
 import { sttLoader } from '../../cli/lib/bot/stt.mjs';
 
 const S1 = '11111111-1111-4111-8111-111111111111';
@@ -313,9 +313,11 @@ test('голос → распознанный текст → печать в с�
     s.notice(10, { sessionId: S2, sessionName: NAMES[S2] });
     s.notice(11);
     await s.run(msgUpdate({ voice: VOICE, reply: 10 }));
-    assert.deepEqual(s.typed, [{ id: S2, text: 'сделай 1a', kind: 'voice' }]);
+    assert.deepEqual(s.typed, [{ id: S2, text: '🎤 сделай 1a', kind: 'voice' }]);
+    assert.equal(VOICE_MARK, '🎤 ');
     const t = s.texts();
-    assert.deepEqual(t.slice(-3), [TEXTS.voiceWait, TEXTS.voiceText('сделай 1a'), TEXTS.sent('child-two', 'сделай 1a')]);
+    // «Распознал» — без пометки, в сессию — с ней.
+    assert.deepEqual(t.slice(-3), [TEXTS.voiceWait, TEXTS.voiceText('сделай 1a'), TEXTS.sent('child-two', '🎤 сделай 1a')]);
     assert.equal(seen.length, 1);
     assert.equal(seen[0].config.token, undefined, 'провайдеру — конфиг без токена');
     assert.ok(seen[0].signal);

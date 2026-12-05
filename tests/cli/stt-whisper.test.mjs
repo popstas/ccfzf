@@ -54,6 +54,7 @@ test('успех: POST /asr, multipart audio_file с байтами файла, 
     assert.equal(q.url.searchParams.get('output'), 'json');
     assert.equal(q.url.searchParams.get('language'), 'ru');
     assert.equal(q.url.searchParams.get('initial_prompt'), DEFAULT_PROMPT);
+    for (const term of ['head-session', 'coord', 'worktree', 'ADR']) assert.ok(DEFAULT_PROMPT.includes(term), term);
     assert.match(q.type, /^multipart\/form-data; boundary=/);
     const body = q.body.toString('latin1');
     assert.match(body, /name="audio_file"; filename="voice\.ogg"/);
