@@ -10,7 +10,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-export const DEFAULTS = { model: 'gpt-6.2-astra', effort: 'high', timeoutMin: 15 };
+export const DEFAULTS = { model: 'gpt-6.2-sol', effort: 'high', timeoutMin: 15 };
 const CODE = { CLEAN: 0, ISSUES: 1, ERROR: 2, NOT_FOUND: 127 };
 const VALUE_FLAGS = new Set(['--base', '--model', '--effort', '--prompt-file', '--context-file', '--timeout']);
 // Метки, с которыми codex SessionStart-хук ставит codex в шину (cli/lib/bus/adapters/codex*.mjs). Ревьюер не
