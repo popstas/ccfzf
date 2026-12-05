@@ -55,7 +55,7 @@ export function fakeBus({ wake = 'push', dir = tempDir('bus-fake-'), ...override
     dir,
     adapters: { fake: adapter },
     env: { CCFZF_BUS_DIR: dir },
-    now: () => 1_700_000_000_000,
+    now: () => T0,
     procOf: (pid) => procs.get(pid) ?? null,
   };
   return { bus, procs, calls, cleanup: () => removeTree(dir) };
