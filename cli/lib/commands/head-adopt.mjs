@@ -5,18 +5,16 @@
 // Пишет ~/.ccfzf/children/<sid>.json как claude-wt-new, плюс adopted:true; перепривязка от другого head
 // сохраняет прежнего в prevHeadId/prevHead. Окна не двигаются.
 // Вывод и коды — как у head-adopt.mjs скилла head-session: {ok, results:[...]}; 0 — без отказов, 1 — отказ / не head.
-import { readdirSync, writeFileSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson } from '../sources.mjs';
+import { jsonFiles, readJson, UUID } from '../sources.mjs';
 import { ancestors } from '../lineage.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_HEAD = 'head-adopt только из head-сессии: вызови head-mark';
 const fail = (error, extra = {}) => exit(1, { ok: false, error, ...extra });
 // "@x", как пользователь пишет в /head-session; sessionId сравниваются в нижнем регистре.
 const norm = (t) => { const s = t.replace(/^@/, ''); return UUID.test(s) ? s.toLowerCase() : s; };
-const listJson = (dir) => { try { return readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return []; } };
 
 export default async function headAdopt(argv, env) {
   const p = legacyPaths(env);
@@ -29,7 +27,7 @@ export default async function headAdopt(argv, env) {
   const me = env.CLAUDE_CODE_SESSION_ID;
   if (!me) fail(NOT_HEAD, { why: 'CLAUDE_CODE_SESSION_ID missing' });
   if (readJson(join(p.headsDir, `${me}.json`))?.sessionId !== me) fail(NOT_HEAD, { why: 'no head mark' });
-  const registry = listJson(p.sessionsDir).map((f) => readJson(join(p.sessionsDir, f))).filter(Boolean);
+  const registry = jsonFiles(p.sessionsDir).map((f) => readJson(join(p.sessionsDir, f))).filter(Boolean);
   const self = registry.find((r) => r.sessionId === me);
   if (!self) fail(NOT_HEAD, { why: 'head mark of a session that is not alive' });
   const myName = self.name;
@@ -66,6 +64,8 @@ export default async function headAdopt(argv, env) {
     }
     const prev = readJson(join(p.childrenDir, `${s.sessionId}.json`));
     if (prev?.headId === me) return { ...base, already: true };
+    // Прежний head - и в записи, и в ответе.
+    const rebound = prev?.headId ? { prevHeadId: prev.headId, prevHead: prev.head ?? null } : {};
     writeAtomic(s.sessionId, {
       sessionId: s.sessionId,
       name: s.name,
@@ -74,9 +74,9 @@ export default async function headAdopt(argv, env) {
       cwd: s.cwd,
       createdAt: Math.floor(Date.now() / 1000),
       adopted: true,
-      ...(prev?.headId && { prevHeadId: prev.headId, prevHead: prev.head ?? null }),
+      ...rebound,
     });
-    return { ...base, adopted: true, ...(prev?.headId && { prevHeadId: prev.headId, prevHead: prev.head ?? null }) };
+    return { ...base, adopted: true, ...rebound };
   }
 
   // Запись для --release ищется по sessionId, по живому имени или по имени в моих записях (сессии может уже не быть).
@@ -84,7 +84,7 @@ export default async function headAdopt(argv, env) {
     const t = norm(target);
     let sid = UUID.test(t) ? t : findLive(t).session?.sessionId;
     if (!sid) {
-      const mine = listJson(p.childrenDir)
+      const mine = jsonFiles(p.childrenDir)
         .map((f) => readJson(join(p.childrenDir, f))).filter((c) => c?.headId === me && c.name === t);
       if (mine.length === 1) sid = mine[0].sessionId;
       else return { target, refused: true, why: mine.length ? `ambiguous name ${target}: pass sessionId` : `no record for ${target}` };

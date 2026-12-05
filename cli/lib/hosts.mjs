@@ -2,7 +2,8 @@
 // действующих на все окна сессии сразу (session unread/seen, window icon/badge).
 import { EXIT } from './out.mjs';
 
-const lc = (x) => String(x ?? '').toLowerCase();
+// Сравнение имён без регистра; null и undefined - пустая строка.
+export const lc = (x) => String(x ?? '').toLowerCase();
 
 // Машины окон сессии, без повторов, в порядке ответа агрегатора.
 export function windowHosts(state, id) {

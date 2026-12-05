@@ -8,14 +8,15 @@ import { join } from 'node:path';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 
-const HOOK = 'session-rename/pending-title-hook.sh';
+// Хук ищем по имени файла: путь к скиллу в настройках бывает любым.
+const HOOK = 'pending-title-hook';
 const fail = (error, extra = {}) => exit(1, { ok: false, error, ...extra });
 
 // Подключён ли хук хоть в одном файле настроек, который читает Claude Code? Без него очередь не читают.
 function hookRegistered(p, args) {
   const files = [join(p.home, '.claude', 'settings.json'), join(p.home, '.claude', 'settings.local.json')];
   if (typeof args.settings === 'string') files.push(args.settings);
-  return files.some((f) => { try { const t = readFileSync(f, 'utf8'); return t.includes(HOOK) || t.includes('pending-title-hook'); } catch { return false; } });
+  return files.some((f) => { try { const t = readFileSync(f, 'utf8'); return t.includes(HOOK); } catch { return false; } });
 }
 
 export default async function sessionRename(argv, env) {

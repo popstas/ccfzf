@@ -3,6 +3,7 @@
 // записей children. Правила группировки пикера здесь не повторяются: агенту
 // нужна раскладка своей группы, а не совпадение с горячей клавишей до порядка.
 import { EXIT } from '../out.mjs';
+import { lc } from '../hosts.mjs';
 import { context, ownTarget, manager } from '../act.mjs';
 import { descendants, codexAgentId } from '../lineage.mjs';
 import { post, answer, timeoutMs } from '../manager.mjs';
@@ -25,7 +26,6 @@ export default async function windowLayout(args, opts, env) {
   }
   const byId = new Map(pic.sessions.map((s) => [s.id, s]));
   // Кого не взяли и почему: агент должен видеть, что ребёнок выпал, а не гадать.
-  const lc = (x) => String(x ?? '').toLowerCase();
   const kids = [];
   const skipped = [];
   for (const id of [...descendants(head.id, pic.p.childrenDir, pic.children)].filter((x) => !spawnOf.has(x)).sort((a, b) => (created.get(a) ?? 0) - (created.get(b) ?? 0))) {

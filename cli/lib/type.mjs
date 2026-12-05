@@ -1,9 +1,9 @@
 // Чистые части `claude-wt session type`: проверка текста и готовности ребёнка,
 // разбор экрана (поле ввода Claude Code), сборка скрипта PowerShell для nb,
 // разбор его ответа, строка журнала. Сеть и файлы — в commands/session-type.mjs.
-import { appendFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { readJson } from './sources.mjs';
+import { jsonFiles, readJson } from './sources.mjs';
 
 export const MAX_TEXT = 16000;
 
@@ -25,8 +25,7 @@ export function checkText(text) {
 
 // Запись реестра ~/.claude/sessions/<pid>.json сессии id: самая свежая.
 export function registryRecord(sessionsDir, id) {
-  let files = [];
-  try { files = readdirSync(sessionsDir).filter((f) => f.endsWith('.json')); } catch {}
+  const files = jsonFiles(sessionsDir);
   let best = null;
   for (const f of files) {
     const r = readJson(join(sessionsDir, f));
