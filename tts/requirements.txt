@@ -1,0 +1,5 @@
+# Silero TTS для claude-wt say. Ставит cli/scripts/voice-setup.sh: torch - отдельно
+# с CPU-индекса (с PyPI пришла бы сборка с CUDA на гигабайты), остальное - отсюда.
+numpy>=1.26
+scipy>=1.11
+num2words>=0.5.13
