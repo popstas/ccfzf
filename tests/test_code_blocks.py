@@ -262,7 +262,7 @@ def test_parser_runs_only_on_stop_with_a_fence():
         calls = w.root / "calls"
         stub = w.root / "stub.py"
         env = {"CODEBLOCKS_PY": str(stub)}
-        # Хук зовёт `python3 -I -S <файл>`: заглушка отмечает вызов и исполняет
+        # Хук зовёт `python3 -I <файл>`: заглушка отмечает вызов и исполняет
         # настоящий разбор.
         stub.write_text("import os, runpy, sys\nopen(%r, 'a').write('x')\n"
                         "sys.argv = [%r]\nrunpy.run_path(%r, run_name='__main__')\n"
@@ -280,6 +280,24 @@ def test_parser_runs_only_on_stop_with_a_fence():
         w.hook("start", env=env, hook_event_name="UserPromptSubmit", prompt=IDLE_NOTICE)
         stop(w, "Принял.", env=env)
         assert calls.read_text() == "x", "без оград python не запускается и в ходе извне"
+    finally:
+        w.close()
+
+
+@hooks_only
+def test_override_parser_runs_isolated_but_with_site():
+    """CODEBLOCKS_PY (и CHOICES_PY, DIVERGENCE_PY) - скрипт пользователя: ему
+    нужны установленные пакеты, поэтому `python3 -I`, но без `-S`."""
+    w = World()
+    try:
+        flags = w.root / "flags"
+        stub = w.root / "stub.py"
+        stub.write_text("import runpy, sys\nopen(%r, 'w').write('%%d %%d' %% "
+                        "(sys.flags.isolated, sys.flags.no_site))\n"
+                        "sys.argv = [%r]\nrunpy.run_path(%r, run_name='__main__')\n"
+                        % (str(flags), str(HOOKS / "codeblocks.py"), str(HOOKS / "codeblocks.py")))
+        st = stop(w, ANSWER, env={"CODEBLOCKS_PY": str(stub)})
+        assert flags.read_text() == "1 0" and len(st["codeBlocks"]) == 2
     finally:
         w.close()
 

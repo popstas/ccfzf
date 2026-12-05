@@ -340,7 +340,9 @@ tail_jq() {
   if [ "$2" -gt "$3" ]; then
     tail -c "$3" "$1" 2>/dev/null | tail -n +2 | jq -Rs -r "$4" 2>/dev/null || true
   else
-    jq -Rs -r "$4" <"$1" 2>/dev/null || true
+    # 2>/dev/null раньше <: файл мог пропасть после проверки, и ошибку
+    # открытия bash печатает сам, до перенаправления.
+    jq -Rs -r "$4" 2>/dev/null <"$1" || true
   fi
 }
 
@@ -526,7 +528,7 @@ choices_from_answer() {
   [ -n "$text" ] || return 0
   script="${CHOICES_PY:-$(hook_dir)/choices.py}"
   # Вывод упавшего или прерванного разбора не берём, даже если он похож на целый.
-  out="$(printf '%s' "$text" | timeout 2 python3 -I -S "$script" --free --asked "$1" 2>/dev/null)" || return 0
+  out="$(printf '%s' "$text" | timeout 2 python3 -I "$script" --free --asked "$1" 2>/dev/null)" || return 0
   printf '%s' "$out"
 }
 
@@ -546,7 +548,7 @@ code_blocks_from_answer() {
   printf '[]' >"$file" 2>/dev/null || return 0
   case "$text" in *'```'* | *'~~~'*) ;; *) return 0 ;; esac
   script="${CODEBLOCKS_PY:-$(hook_dir)/codeblocks.py}"
-  if printf '%s' "$text" | timeout 2 python3 -I -S "$script" >"$file.new" 2>/dev/null; then
+  if printf '%s' "$text" | timeout 2 python3 -I "$script" >"$file.new" 2>/dev/null; then
     mv -f "$file.new" "$file" 2>/dev/null || true
   fi
   rm -f "$file.new" 2>/dev/null || true
@@ -1239,7 +1241,7 @@ divergence_log() {
   log="${CCFZF_DIVERGENCE_LOG-$HOME/.ccfzf/decisions/divergence.jsonl}"
   if [ "$TURN_ORIGIN" = human ] && [ -n "$log" ] && [[ "$in_prompt" =~ ^[[:space:]]*[0-9] ]]; then
     script="${DIVERGENCE_PY:-$(hook_dir)/divergence.py}"
-    printf '%s' "$in_prompt" | timeout 2 python3 -I -S "$script" --prompt-file - --asked "$asked" \
+    printf '%s' "$in_prompt" | timeout 2 python3 -I "$script" --prompt-file - --asked "$asked" \
       --session "$sid" --cwd "$in_cwd" --log "$log" >/dev/null 2>&1 || true
   fi
   [ -e "$asked" ] && { rm -f -- "$asked" 2>/dev/null || true; }
