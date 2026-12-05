@@ -586,10 +586,12 @@ CRITICAL: cli/lib/commands/deploy.mjs:238 - lock released before ssh. Fix: reche
 Severities: `CRITICAL` (crash, data loss, security hole, race), `MAJOR` (incorrect
 behavior, missing error handling, broken contract), `MINOR` (style, doc drift,
 nits). Nothing found: `NO ISSUES FOUND`, on a line of its own (in a sentence it is
-not the verdict). Only committed changes are reviewed: with uncommitted ones there is
-a warning on stderr and a line in the prompt telling codex they are not part of the
-change. The base goes into the prompt as its full SHA, never as a name (a ref name
-may hold `$` or backquotes, and codex runs the line in a shell). No changes between
+not the verdict; markup and a full stop around it are fine). Only the commit HEAD
+pointed at when the review started is reviewed: with uncommitted changes or
+untracked files there is a warning on stderr and a line in the prompt telling codex
+they are not part of the change, and a HEAD that moved during the review is a
+warning. The base and HEAD go into the prompt as full SHAs, never as names (a ref
+name may hold `$` or backquotes, and codex runs the line in a shell). No changes between
 the base and HEAD, or a `git diff` that fails (no merge base in a shallow clone), is
 exit 2 without starting codex.
 
@@ -602,12 +604,13 @@ exit 2 without starting codex.
   is not reported as a defect.
 - `--prompt-file` - your own prompt instead of the default (then name the intent
   file in it yourself: `--context-file` with it is exit 2).
-- `--timeout` - minutes, 15 by default; then codex (its process group) is killed.
+- `--timeout` - minutes, 15 by default (at most 35791, the limit of a Node timer);
+  then codex (its process group) is killed.
 
 Output: codex's stdout as it is, and a summary on stderr (verdict, counts, time,
 the file with codex's stderr). `--json` gives one line `{verdict, code, counts:
 {critical, major, minor}, findings: [{severity, file, line, description}],
-stderrFile, seconds, base, baseSha, model, effort, warnings}` and `error` on a failure; a
+stderrFile, seconds, base, baseSha, headSha, model, effort, warnings}` and `error` on a failure; a
 finding whose `file:line` can't be read still counts, with `file` and `line` null.
 `verdict` is `clean`, `issues`, `error` or `not-found`. The prompt, codex's stdout
 and stderr stay in `$TMPDIR/claude-wt-review-*/`.

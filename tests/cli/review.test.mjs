@@ -16,7 +16,13 @@ const GIT = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).t
 
 let root; let repo; let fakeBin; let gitOnlyBin; let n = 0;
 
-const git = (...args) => execFileSync(GIT, args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } });
+// git фикстур - без GIT_* вызывающего (тесты из git-хука унаследовали бы GIT_DIR/GIT_INDEX_FILE и писали бы
+// в чужой checkout) и со своим HOME.
+const gitEnv = () => ({
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_'))),
+  HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null',
+});
+const git = (...args) => execFileSync(GIT, args, { cwd: repo, encoding: 'utf8', env: gitEnv() });
 
 before(() => {
   root = mkdtempSync(join(TEST_TMP, 'claude-wt-review-'));
@@ -127,7 +133,7 @@ test('parseFindings: настоящий вывод codex по #86 (пустые 
 });
 
 test('parseFindings: маркер - отдельной строкой, разметка вокруг и точка в конце допустимы', () => {
-  for (const t of ['NO ISSUES FOUND', '  NO ISSUES FOUND.  ', '**NO ISSUES FOUND**', '`NO ISSUES FOUND.`']) {
+  for (const t of ['NO ISSUES FOUND', '  NO ISSUES FOUND.  ', '**NO ISSUES FOUND**', '`NO ISSUES FOUND.`', '**NO ISSUES FOUND**.', '**NO ISSUES FOUND.**']) {
     assert.equal(parseFindings(`Checked.\n${t}\n`).marker, true, t);
   }
   for (const t of ['I could not complete the review or report NO ISSUES FOUND', 'NO ISSUES FOUND yet, the review stopped']) {
@@ -289,7 +295,7 @@ test('промпт по умолчанию: AGENTS.md и docs/adr/, diff от в
   const p = promptOf(r.got);
   assert.match(p, /AGENTS\.md/);
   assert.match(p, /docs\/adr\//);
-  assert.ok(p.includes(`git diff ${git('rev-parse', 'origin/main').trim()}...HEAD`), p);
+  assert.ok(p.includes(`git diff ${git('rev-parse', 'origin/main').trim()}...${git('rev-parse', 'HEAD').trim()}`), p);
   assert.match(p, /SEVERITY: file:line - description/);
   assert.match(p, /NO ISSUES FOUND/);
   assert.match(p, /fix/i);
@@ -298,7 +304,7 @@ test('промпт по умолчанию: AGENTS.md и docs/adr/, diff от в
 
 test('--base: diff от неё; несуществующая база - exit 2 до запуска codex', async () => {
   const r = await review(['--base', 'base-tag'], { stdout: CLEAN });
-  assert.ok(promptOf(r.got).includes(`git diff ${git('rev-parse', 'base-tag').trim()}...HEAD`));
+  assert.ok(promptOf(r.got).includes(`git diff ${git('rev-parse', 'base-tag').trim()}...${git('rev-parse', 'HEAD').trim()}`));
   const bad = await review(['--json', '--base', 'no-such-ref'], { stdout: CLEAN });
   assert.equal(bad.status, 2);
   assert.equal(bad.got, null, 'codex не запускался');
@@ -307,7 +313,8 @@ test('--base: diff от неё; несуществующая база - exit 2 �
 
 test('--context-file: абсолютный путь в промпте с просьбой прочитать до оценки', async () => {
   writeFileSync(join(repo, 'intent.md'), 'PR description');
-  const r = await review(['--context-file', 'intent.md'], { stdout: CLEAN });
+  let r;
+  try { r = await review(['--context-file', 'intent.md'], { stdout: CLEAN }); } finally { rmSync(join(repo, 'intent.md')); }
   assert.equal(r.status, 0, r.stderr);
   assert.ok(promptOf(r.got).includes(join(repo, 'intent.md')));
   const missing = await review(['--context-file', 'nope.md'], { stdout: CLEAN });
@@ -365,7 +372,7 @@ test('база в промпте - полным SHA: `$` и скобки в им
   assert.equal(r.status, 0, r.stderr);
   const p = promptOf(r.got);
   assert.ok(!p.includes('$(id)') && !p.includes('$HOME'), p);
-  assert.ok(p.includes(`git diff ${git('rev-parse', 'base-tag').trim()}...HEAD`), p);
+  assert.ok(p.includes(`git diff ${git('rev-parse', 'base-tag').trim()}...${git('rev-parse', 'HEAD').trim()}`), p);
   assert.equal(r.json.base, name);
   assert.equal(r.json.baseSha, git('rev-parse', 'base-tag').trim());
 });
@@ -385,9 +392,34 @@ test('незакоммиченные правки - строка в промпт
   try {
     const r = await review([], { stdout: CLEAN });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(promptOf(r.got), /uncommitted changes: they are not part of the change under review/);
-    assert.match(r.stderr, /uncommitted changes are not reviewed/);
+    assert.match(promptOf(r.got), /uncommitted changes or untracked files: they are not part of the change under review/);
+    assert.match(r.stderr, /uncommitted changes and untracked files are not reviewed/);
   } finally { git('checkout', '--', 'a.txt'); }
   const clean = await review([], { stdout: CLEAN });
   assert.doesNotMatch(promptOf(clean.got), /uncommitted/);
+});
+
+test('неотслеживаемый файл - тоже грязное дерево: строка в промпте', async () => {
+  writeFileSync(join(repo, 'new-module.mjs'), 'export default 1;\n');
+  try {
+    const r = await review([], { stdout: CLEAN });
+    assert.match(promptOf(r.got), /uncommitted changes or untracked files/);
+  } finally { rmSync(join(repo, 'new-module.mjs')); }
+});
+
+test('HEAD в промпте и JSON - SHA, снятый до запуска', async () => {
+  const head = git('rev-parse', 'HEAD').trim();
+  const r = await review(['--json'], { stdout: CLEAN });
+  assert.equal(r.json.headSha, head);
+  const p = promptOf(r.got);
+  assert.ok(p.includes(`...${head}\``), p);
+  assert.ok(p.includes(`git show ${head}:<file>`), p);
+  assert.ok(!p.includes('...HEAD'), p);
+});
+
+test('--timeout выше предела таймера Node - exit 2, codex не запускался', async () => {
+  const r = await review(['--json', '--timeout', '36000'], { stdout: CLEAN });
+  assert.equal(r.status, 2);
+  assert.equal(r.got, null);
+  assert.match(r.json.error, /at most 35791 minutes/);
 });

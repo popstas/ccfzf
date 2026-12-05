@@ -16,6 +16,7 @@ const VALUE_FLAGS = new Set(['--base', '--model', '--effort', '--prompt-file', '
 // Метки, с которыми codex SessionStart-хук ставит codex в шину (cli/lib/bus/adapters/codex*.mjs). Ревьюер не
 // член шины: унаследуй он их от `claude-wt agent codex`, встал бы в шину под именем той сессии.
 const BUS_ENV = ['CLAUDE_WT_AGENT', 'CLAUDE_WT_AGENT_NAME', 'CLAUDE_WT_SPAWN_ID', 'CLAUDE_WT_AGENT_FLAGS'];
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const KILL_GRACE_MS = 5000; // SIGTERM -> SIGKILL
 const PIPE_GRACE_MS = 2000; // codex вышел, а stdout держит внук
 
@@ -52,9 +53,9 @@ const LOC = /^`?([^`]+?):(\d+)(?:[-–]\d+)?(?::\d+)?`?(?::\s*|\s+(?:[-–—]+\
 // Путь с пробелом - только похожий на путь (есть / или расширение), иначе «the retry at step:3» стал бы файлом.
 const looksLikePath = (f) => !/\s/.test(f) || f.includes('/') || /\.\w+$/.test(f);
 export const MARKER = 'NO ISSUES FOUND';
-// Маркер - только отдельной строкой (разметка вокруг и точка в конце допустимы): «could not report NO ISSUES
-// FOUND» в прозе - не вердикт.
-const isMarker = (line) => line.trim().replace(/^[*_`]+|[*_`]+$/g, '').replace(/\.$/, '') === MARKER;
+// Маркер - только отдельной строкой (разметка вокруг и точка в конце - внутри или снаружи разметки - допустимы):
+// «could not report NO ISSUES FOUND» в прозе - не вердикт.
+const isMarker = (line) => line.replace(/^[\s*_`]+|[\s*_`.]+$/g, '') === MARKER;
 
 export function parseFindings(text) {
   const findings = [];
@@ -98,13 +99,13 @@ function defaultBase(top) {
 
 // ---- промпт
 
-export function defaultPrompt({ base, contextFile, dirty = false }) {
+export function defaultPrompt({ base, head, contextFile, dirty = false }) {
   const intent = contextFile
     ? `Read the intent at ${contextFile} (a PR description or a plan) before evaluating findings — this lets you distinguish intentional design decisions from real defects. `
     : '';
   return `First read these project guidance files if present: AGENTS.md, CLAUDE.md, docs/adr/. They hold the project's rules and the decisions already taken.
 
-Review code changes. Run \`git diff ${base}...HEAD\` to see changes. Read source files for context. ${intent}${dirty ? 'The working copy has uncommitted changes: they are not part of the change under review. Judge the committed code (`git show HEAD:<file>`), and do not let the uncommitted edits hide or excuse a defect of HEAD. ' : ''}Check for: bugs, security issues, race conditions, error handling, code quality. Run the project's tests if that is possible in this read-only sandbox; a test that fails only because the sandbox forbids writing files, sockets or network is not a finding. Do not modify any file.
+Review code changes of commit ${head}. Run \`git diff ${base}...${head}\` to see changes. Read source files for context; where the working copy may differ from ${head}, read the file as committed: \`git show ${head}:<file>\`. ${intent}${dirty ? `The working copy has uncommitted changes or untracked files: they are not part of the change under review. Judge the committed code of ${head}, and do not let the uncommitted edits or untracked files hide or excuse a defect of the commit. ` : ''}Check for: bugs, security issues, race conditions, error handling, code quality. Run the project's tests if that is possible in this read-only sandbox; a test that fails only because the sandbox forbids writing files, sockets or network is not a finding. Do not modify any file.
 
 Tag each finding with severity:
 - CRITICAL: bugs causing crashes, data loss, security holes, race conditions
@@ -220,6 +221,8 @@ async function review(o, env) {
 
   const timeoutMin = o.timeout === undefined ? DEFAULTS.timeoutMin : Number(o.timeout);
   if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) return fail(`--timeout must be minutes above 0, got: ${o.timeout}`);
+  // setTimeout берёт не больше 2^31-1 мс (~24.8 суток), больше - срабатывает через 1 мс и убил бы codex сразу.
+  if (timeoutMin * 60000 > MAX_TIMER_MS) return fail(`--timeout must be at most ${Math.floor(MAX_TIMER_MS / 60000)} minutes, got: ${o.timeout}`);
   if (o['prompt-file'] && o['context-file']) {
     return fail('--context-file goes into the default prompt; with --prompt-file name the file in your own prompt');
   }
@@ -232,14 +235,17 @@ async function review(o, env) {
     if (base.startsWith('-')) throw new Error('starts with -');
     baseSha = git(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], top);
   } catch { return fail(`base not found: ${base}`); }
+  // HEAD - тоже SHA, снятый до запуска: коммит или checkout во время ревью не подменят ревизию в промпте.
+  const headSha = git(['rev-parse', '--verify', 'HEAD^{commit}'], top);
   // diff --quiet: 1 - есть изменения, 0 - нечего ревьюить, прочее - git не смог (нет merge base в shallow clone):
   // тогда и codex не получит diff.
-  const d = spawnSync('git', ['diff', '--quiet', `${baseSha}...HEAD`], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
+  const d = spawnSync('git', ['diff', '--quiet', `${baseSha}...${headSha}`], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
   if (d.status === 0) return fail(`nothing to review: no changes between ${base} and HEAD`);
   if (d.status !== 1) return fail(`git diff ${base}...HEAD failed (${d.status ?? d.signal}): ${(d.stderr || d.error?.message || '').trim()}`);
   const warnings = [];
-  const dirty = Boolean(git(['status', '--porcelain', '--untracked-files=no'], top));
-  if (dirty) warnings.push('uncommitted changes are not reviewed: only commits up to HEAD');
+  // Неотслеживаемые (не игнорируемые) файлы - тоже грязь: неотслеживаемый модуль закроет импорт, которого нет в коммите.
+  const dirty = Boolean(git(['status', '--porcelain'], top));
+  if (dirty) warnings.push('uncommitted changes and untracked files are not reviewed: only commits up to HEAD');
 
   let prompt;
   if (o['prompt-file']) {
@@ -253,7 +259,7 @@ async function review(o, env) {
         if (!statSync(contextFile).isFile()) return fail(`--context-file is not a file: ${contextFile}`);
       } catch (e) { return fail(`--context-file: ${e.message}`); }
     }
-    prompt = defaultPrompt({ base: baseSha, contextFile, dirty });
+    prompt = defaultPrompt({ base: baseSha, head: headSha, contextFile, dirty });
   }
 
   const model = o.model ?? (env.CODEX_MODEL || DEFAULTS.model);
@@ -278,7 +284,10 @@ async function review(o, env) {
   const seconds = Math.round((Date.now() - t0) / 100) / 10;
   if (run.stdout) writeFileSync(join(dir, 'codex.stdout'), run.stdout);
   const verdict = judge({ ...run, timeoutMin });
-  return { ...verdict, stderrFile, seconds, base, baseSha, model, effort, warnings, stdout: run.stdout };
+  let headNow = null;
+  try { headNow = git(['rev-parse', '--verify', 'HEAD^{commit}'], top); } catch { /* HEAD пропал - тоже сдвиг */ }
+  if (headNow !== headSha) warnings.push(`HEAD moved during the review: the verdict is about ${headSha}, HEAD is now ${headNow ?? 'unknown'}`);
+  return { ...verdict, stderrFile, seconds, base, baseSha, headSha, model, effort, warnings, stdout: run.stdout };
 }
 
 export default async function run(argv, env, { usage = '' } = {}) {
