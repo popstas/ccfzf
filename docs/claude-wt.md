@@ -754,6 +754,7 @@ A snapshot that lists no sessions by id is refused: an empty list means
 | 1 | refused; the reason is on stderr and in `error` with `--json` |
 | 2 | not found: session, window, snapshot or machine |
 | 3 | outcome unknown (timeout, or the connection dropped after the request was sent). `focus`, `layout`, `place`, `session unread`, `session seen`, `window icon`, `window badge` and `window taskbar` are safe to retry; `snapshot restore`, `session open` and `session spawn` are not — they could open a second window; `session type` only after `--check` (see above); `session compact` never (`reason: unknown`) |
+| 4 | `deploy claim --wait` gave up after `--timeout`: `timedOut: true`, out of the queue, nothing claimed; safe to run again |
 
 ## Bus mail between agents
 

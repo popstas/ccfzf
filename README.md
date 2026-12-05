@@ -200,7 +200,7 @@ claude-wt review --context-file pr.md   # code review of the branch by codex exe
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.
 
-Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown; `review` has its own (`1` findings, `2` reviewer failed). `hooks/install.sh` links it into `~/bin/`.
+Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown, `4` `deploy claim --wait` timed out; `review` has its own (`1` findings, `2` reviewer failed). `hooks/install.sh` links it into `~/bin/`.
 
 → Commands, ownership rules, where a command goes, the session commands: [docs/claude-wt.md](docs/claude-wt.md).
 

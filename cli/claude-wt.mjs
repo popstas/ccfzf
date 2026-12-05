@@ -160,8 +160,9 @@ Options:
   --reply-to ID     msg send: the letter answers this letter id
   --reply-within M  msg send: tell me if no reply comes in M minutes
   --ack             msg read: take the letters out of the mailbox
-  --wait            msg read: wait for letters and take them
-  --timeout S       msg read --wait: give up after S seconds (empty list, exit 0)
+  --wait            msg read: wait for letters and take them; deploy claim: queue for a held target
+  --timeout S       msg read --wait: give up after S seconds (empty list, exit 0); deploy claim --wait:
+                    give up after S seconds (default 3600, exit 4)
   --name N          msg join, agent codex: the name other members see (Claude shows its own session name first)
   --resume ID       agent codex: run codex resume ID
   --prompt-file F   agent codex: the first prompt from this file instead of READY (session spawn's intro)
