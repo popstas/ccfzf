@@ -257,7 +257,7 @@ test('аргументы codex: exec --sandbox read-only, модель, effort; 
   const a = r.got.argv;
   assert.deepEqual(a.slice(0, 3), ['exec', '--sandbox', 'read-only']);
   const pairs = a.map((x, i) => `${x} ${a[i + 1]}`);
-  assert.ok(pairs.includes('-m gpt-6.2-astra'), a.join(' '));
+  assert.ok(pairs.includes('-m gpt-6.2-sol'), a.join(' '));
   assert.ok(pairs.includes('-c model_reasoning_effort=high'), a.join(' '));
   assert.ok(!a.some((x) => x.includes('stream_idle_timeout_ms')), a.join(' '));
   assert.equal(r.got.cwd, repo);

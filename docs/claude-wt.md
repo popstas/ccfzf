@@ -628,7 +628,7 @@ exit 2 without starting codex.
 
 - `--base` - the base of the diff; the default branch of origin (`origin/HEAD`,
   else `origin/main`, `origin/master`).
-- `--model`, `--effort` - `gpt-6.2-astra` and `high` by default; env `CODEX_MODEL`,
+- `--model`, `--effort` - `gpt-6.2-sol` and `high` by default; env `CODEX_MODEL`,
   `CODEX_EFFORT` replace the default, a flag beats env.
 - `--context-file` - the intent (a PR description, a plan): its absolute path goes
   into the prompt, codex reads it before judging findings, so a deliberate choice
@@ -1335,7 +1335,7 @@ live machine: `CCFZF_BIN` (default `ccfzf`), `CLAUDE_BIN` (`claude`),
 and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
 (`~/.claude/claude-wt`), for `deploy` `CCFZF_DEPLOY_DIR` (`~/.ccfzf/deploy`) and
 `CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `review` `CODEX_BIN` (`codex`),
-`CODEX_MODEL` (`gpt-6.2-astra`) and `CODEX_EFFORT` (`high`). The session
+`CODEX_MODEL` (`gpt-6.2-sol`) and `CODEX_EFFORT` (`high`). The session
 commands read `~/.claude/sessions` and `~/.ccfzf/prompts` under `HOME`, and
 keep the overrides of their scripts: `SESSION_RENAME_DIR` (the rename queue)
 and `SPAWN_TEST_HEAD_MODE` (tests only: the head's permission mode instead of

@@ -75,7 +75,7 @@ Code review of the branch by codex (docs/claude-wt.md, "review"; run from the br
                                          codex exec --sandbox read-only on git diff <base>...HEAD (base: the default
                                          branch of origin). Findings on stdout as codex printed them, one per line
                                          "SEVERITY: file:line - description"; --json: one line {verdict, counts,
-                                         findings, stderrFile, seconds}. Model gpt-6.2-astra, effort high (env
+                                         findings, stderrFile, seconds}. Model gpt-6.2-sol, effort high (env
                                          CODEX_MODEL, CODEX_EFFORT; a flag beats env), timeout 15 min. --context-file:
                                          the intent (PR description, plan) for codex to read first. Its own exit codes:
                                          0 clean or MINOR only, 1 CRITICAL/MAJOR found, 2 reviewer failed or bad
