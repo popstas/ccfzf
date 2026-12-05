@@ -1,0 +1,281 @@
+// claude-wt review: разовое ревью ветки через `codex exec --sandbox read-only`. Промпт - по codex-review.md из
+// cc-thingz (формат `SEVERITY: file:line - description`, маркер NO ISSUES FOUND), вердикт - по stdout codex.
+// Свои коды выхода: 0 чисто (и только MINOR), 1 есть CRITICAL/MAJOR, 2 сбой ревьюера или ошибка аргументов,
+// 127 codex не найден. Поэтому команда идёт мимо общего разбора и вывода claude-wt (там 1 - отказ) и сама
+// печатает результат. Грабли (docs/claude-wt.md, "review"): stdin codex - /dev/null; промпт - одним аргументом
+// argv после `--`, без шелла; stderr codex - в файл, находки только из stdout; свой потолок времени.
+import { spawn, execFileSync } from 'node:child_process';
+import { closeSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+export const DEFAULTS = { model: 'gpt-6.2-astra', effort: 'high', timeoutMin: 15 };
+const CODE = { CLEAN: 0, ISSUES: 1, ERROR: 2, NOT_FOUND: 127 };
+const VALUE_FLAGS = new Set(['--base', '--model', '--effort', '--prompt-file', '--context-file', '--timeout']);
+// Метки, с которыми codex SessionStart-хук ставит codex в шину (cli/lib/bus/adapters/codex*.mjs). Ревьюер не
+// член шины: унаследуй он их от `claude-wt agent codex`, встал бы в шину под именем той сессии.
+const BUS_ENV = ['CLAUDE_WT_AGENT', 'CLAUDE_WT_AGENT_NAME', 'CLAUDE_WT_SPAWN_ID', 'CLAUDE_WT_AGENT_FLAGS'];
+const KILL_GRACE_MS = 5000; // SIGTERM -> SIGKILL
+const PIPE_GRACE_MS = 2000; // codex вышел, а stdout держит внук
+
+function parseArgs(argv) {
+  const o = { json: argv.includes('--json') };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--json') continue;
+    if (a === '-h' || a === '--help') { o.help = true; continue; }
+    const eq = a.indexOf('=');
+    const flag = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
+    if (!VALUE_FLAGS.has(flag)) {
+      return { ...o, error: a.startsWith('-') ? `unknown option: ${a}` : `review takes no arguments, got: ${a}` };
+    }
+    let v;
+    if (flag !== a) v = a.slice(eq + 1);
+    else {
+      v = argv[i + 1];
+      if (v === undefined || v.startsWith('--')) return { ...o, error: `${a} needs a value` };
+      i++;
+    }
+    if (v === '') return { ...o, error: `${flag} needs a value` };
+    o[flag.slice(2)] = v;
+  }
+  return o;
+}
+
+// ---- разбор вывода codex
+
+// Тег - в начале строки (допускаются маркер списка и разметка: `- **MAJOR**:`), слово в прозе - не находка.
+const TAG = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?[*_`]*(CRITICAL|MAJOR|MINOR)[*_`]*\s*:[*_`]*\s*(.*)$/;
+// `file:line[-end][:col]` и разделитель перед описанием (` - `, ` — `, `: ` или пробел).
+const LOC = /^`?([^\s`]+?):(\d+)(?:[-–]\d+)?(?::\d+)?`?(?::\s*|\s+(?:[-–—]+\s+)?)(.*)$/;
+export const MARKER = 'NO ISSUES FOUND';
+
+export function parseFindings(text) {
+  const findings = [];
+  const counts = { critical: 0, major: 0, minor: 0 };
+  for (const raw of String(text ?? '').split('\n')) {
+    const m = TAG.exec(raw.trimEnd());
+    if (!m) continue;
+    const severity = m[1];
+    const rest = m[2].trim();
+    const l = LOC.exec(rest);
+    // Не разобрался file:line - находка всё равно считается: иначе MAJOR выпал бы из гейта.
+    findings.push(l
+      ? { severity, file: l[1], line: Number(l[2]), description: l[3].trim() }
+      : { severity, file: null, line: null, description: rest });
+    counts[severity.toLowerCase()]++;
+  }
+  return { findings, counts, marker: String(text ?? '').includes(MARKER) };
+}
+
+// ---- git
+
+function git(args, cwd) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+function gitOk(args, cwd) {
+  try { git(args, cwd); return true; } catch { return false; }
+}
+
+// Ветка по умолчанию origin: origin/HEAD, иначе origin/main, origin/master.
+function defaultBase(top) {
+  try {
+    const head = git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], top);
+    if (head) return head;
+  } catch { /* origin/HEAD не задан */ }
+  for (const b of ['origin/main', 'origin/master']) {
+    if (gitOk(['rev-parse', '--verify', '--quiet', `${b}^{commit}`], top)) return b;
+  }
+  return null;
+}
+
+// ---- промпт
+
+export function defaultPrompt({ base, contextFile }) {
+  const intent = contextFile
+    ? `Read the intent at ${contextFile} (a PR description or a plan) before evaluating findings — this lets you distinguish intentional design decisions from real defects. `
+    : '';
+  return `First read these project guidance files if present: AGENTS.md, CLAUDE.md, docs/adr/. They hold the project's rules and the decisions already taken.
+
+Review code changes. Run \`git diff ${base}...HEAD\` to see changes. Read source files for context. ${intent}Check for: bugs, security issues, race conditions, error handling, code quality. Run the project's tests if that is possible in this read-only sandbox; a test that fails only because the sandbox forbids writing files, sockets or network is not a finding. Do not modify any file.
+
+Tag each finding with severity:
+- CRITICAL: bugs causing crashes, data loss, security holes, race conditions
+- MAJOR: real correctness issues — incorrect behavior, missing error handling, broken contracts
+- MINOR: style, documentation drift, doc/code inconsistencies, nits, optional improvements
+
+Format each finding on its own single line as: \`SEVERITY: file:line - description\`. For each finding propose a concrete fix at the end of its description, on the same line: \`... Fix: <what to change>\`.
+
+If nothing found: ${MARKER}.
+`;
+}
+
+// ---- запуск codex
+
+function runCodex({ bin, args, cwd, env, timeoutMs, stderrFile }) {
+  return new Promise((done) => {
+    const errFd = openSync(stderrFile, 'w');
+    let child;
+    try {
+      // stdin 'ignore' - это /dev/null: codex exec читает stdin и с промптом в argv, а унаследованный открытый
+      // канал держал бы его вечно. detached - своя группа процессов, чтобы по таймауту убить и внуков.
+      child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', errFd], detached: true });
+    } catch (e) {
+      closeSync(errFd);
+      done({ spawnError: e, stdout: '' });
+      return;
+    }
+    closeSync(errFd);
+    const chunks = [];
+    const r = { stdout: '', exitCode: null, signal: null, timedOut: false, interrupted: null, spawnError: null };
+    let exited = false;
+    let ended = false;
+    let finished = false;
+    const timers = [];
+    const killGroup = (sig) => {
+      try { process.kill(-child.pid, sig); } catch { /* группы уже нет */ }
+    };
+    const stop = (sig) => {
+      killGroup('SIGTERM');
+      timers.push(setTimeout(() => killGroup('SIGKILL'), KILL_GRACE_MS));
+      return sig;
+    };
+    const onSignal = (sig) => { r.interrupted = stop(sig); };
+    const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+    for (const s of SIGNALS) process.on(s, onSignal);
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      for (const t of timers) clearTimeout(t);
+      for (const s of SIGNALS) process.off(s, onSignal);
+      if (r.timedOut || r.interrupted) killGroup('SIGKILL');
+      child.stdout?.destroy();
+      r.stdout = Buffer.concat(chunks).toString('utf8');
+      done(r);
+    };
+    timers.push(setTimeout(() => { r.timedOut = true; stop(); }, timeoutMs));
+    child.on('error', (e) => { r.spawnError = e; finish(); });
+    child.stdout.on('data', (d) => chunks.push(d));
+    child.stdout.on('end', () => { ended = true; if (exited) finish(); });
+    child.on('exit', (code, signal) => {
+      exited = true;
+      r.exitCode = code;
+      r.signal = signal;
+      if (ended) finish();
+      else timers.push(setTimeout(finish, PIPE_GRACE_MS));
+    });
+  });
+}
+
+// ---- вердикт и вывод
+
+export function judge(run) {
+  if (run.spawnError?.code === 'ENOENT') return { code: CODE.NOT_FOUND, verdict: 'not-found', error: 'codex not found in PATH (or CODEX_BIN)' };
+  if (run.spawnError) return { code: CODE.ERROR, verdict: 'error', error: `codex did not start: ${run.spawnError.message}` };
+  if (run.timedOut) return { code: CODE.ERROR, verdict: 'error', error: `timeout: codex killed after ${run.timeoutMin} min` };
+  if (run.interrupted) return { code: CODE.ERROR, verdict: 'error', error: `interrupted by ${run.interrupted}: codex killed` };
+  if (run.exitCode !== 0) {
+    return { code: CODE.ERROR, verdict: 'error', error: `codex exited with ${run.exitCode ?? `signal ${run.signal}`}` };
+  }
+  if (!run.stdout.trim()) return { code: CODE.ERROR, verdict: 'error', error: 'codex printed nothing: empty stdout' };
+  const p = parseFindings(run.stdout);
+  const out = { counts: p.counts, findings: p.findings };
+  if (p.counts.critical + p.counts.major > 0) return { code: CODE.ISSUES, verdict: 'issues', ...out };
+  if (p.marker || p.findings.length) return { code: CODE.CLEAN, verdict: 'clean', ...out };
+  return { code: CODE.ERROR, verdict: 'error', error: `codex output has neither findings nor ${MARKER}`, ...out };
+}
+
+const EMPTY = { counts: { critical: 0, major: 0, minor: 0 }, findings: [] };
+
+function emit(res, { json, stdout = '' }) {
+  const r = { ...EMPTY, stderrFile: null, seconds: 0, ...res };
+  if (json) {
+    const { code, verdict, counts, findings, stderrFile, seconds, error, ...rest } = r;
+    process.stdout.write(`${JSON.stringify({ verdict, code, counts, findings, stderrFile, seconds, ...(error && { error }), ...rest })}\n`);
+  } else if (stdout) {
+    process.stdout.write(stdout.endsWith('\n') ? stdout : `${stdout}\n`);
+  }
+  for (const w of r.warnings ?? []) process.stderr.write(`claude-wt review: warning: ${w}\n`);
+  if (r.error) process.stderr.write(`claude-wt review: ${r.error}\n`);
+  if (r.stderrFile) {
+    const c = r.counts;
+    process.stderr.write(`claude-wt review: ${r.verdict} - critical ${c.critical}, major ${c.major}, minor ${c.minor} in ${r.seconds} s; codex stderr: ${r.stderrFile}\n`);
+  }
+  return r.code;
+}
+
+const fail = (error) => ({ code: CODE.ERROR, verdict: 'error', error });
+
+async function review(o, env) {
+  const cwd = process.cwd();
+  let top;
+  try { top = git(['rev-parse', '--show-toplevel'], cwd); } catch { return fail(`not a git repository: ${cwd}`); }
+
+  const timeoutMin = o.timeout === undefined ? DEFAULTS.timeoutMin : Number(o.timeout);
+  if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) return fail(`--timeout must be minutes above 0, got: ${o.timeout}`);
+  if (o['prompt-file'] && o['context-file']) {
+    return fail('--context-file goes into the default prompt; with --prompt-file name the file in your own prompt');
+  }
+
+  const base = o.base ?? defaultBase(top);
+  if (!base) return fail('no default branch of origin (origin/HEAD, origin/main, origin/master); pass --base <ref>');
+  if (base.startsWith('-') || !gitOk(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], top)) {
+    return fail(`base not found: ${base}`);
+  }
+  if (gitOk(['diff', '--quiet', `${base}...HEAD`], top)) return fail(`nothing to review: no changes between ${base} and HEAD`);
+  const warnings = [];
+  if (git(['status', '--porcelain', '--untracked-files=no'], top)) warnings.push('uncommitted changes are not reviewed: only commits up to HEAD');
+
+  let prompt;
+  if (o['prompt-file']) {
+    try { prompt = readFileSync(resolve(cwd, o['prompt-file']), 'utf8'); } catch (e) { return fail(`--prompt-file: ${e.message}`); }
+    if (!prompt.trim()) return fail(`--prompt-file is empty: ${o['prompt-file']}`);
+  } else {
+    let contextFile = null;
+    if (o['context-file']) {
+      contextFile = resolve(cwd, o['context-file']);
+      try {
+        if (!statSync(contextFile).isFile()) return fail(`--context-file is not a file: ${contextFile}`);
+      } catch (e) { return fail(`--context-file: ${e.message}`); }
+    }
+    prompt = defaultPrompt({ base, contextFile });
+  }
+
+  const model = o.model ?? (env.CODEX_MODEL || DEFAULTS.model);
+  const effort = o.effort ?? (env.CODEX_EFFORT || DEFAULTS.effort);
+  const args = [
+    'exec', '--sandbox', 'read-only',
+    '-m', model,
+    '-c', `model_reasoning_effort=${effort}`,
+    '-c', 'stream_idle_timeout_ms=3600000',
+    '--', prompt,
+  ];
+  const childEnv = { ...env };
+  for (const k of BUS_ENV) delete childEnv[k];
+
+  const dir = mkdtempSync(join(tmpdir(), 'claude-wt-review-'));
+  writeFileSync(join(dir, 'prompt.md'), prompt);
+  const stderrFile = join(dir, 'codex.stderr');
+  const t0 = Date.now();
+  const run = await runCodex({ bin: env.CODEX_BIN || 'codex', args, cwd: top, env: childEnv, timeoutMs: timeoutMin * 60000, stderrFile });
+  const seconds = Math.round((Date.now() - t0) / 100) / 10;
+  if (run.stdout) writeFileSync(join(dir, 'codex.stdout'), run.stdout);
+  const verdict = judge({ ...run, timeoutMin });
+  return { ...verdict, stderrFile, seconds, base, model, effort, warnings, stdout: run.stdout };
+}
+
+export default async function run(argv, env, { usage = '' } = {}) {
+  const o = parseArgs(argv);
+  if (o.help && !o.error) {
+    process.stdout.write(usage);
+    return CODE.CLEAN;
+  }
+  let res;
+  try {
+    res = o.error ? fail(o.error) : await review(o, env);
+  } catch (e) {
+    res = fail(e.message);
+  }
+  const { stdout, ...rest } = res;
+  return emit(rest, { json: o.json, stdout });
+}

@@ -32,6 +32,8 @@ claude-wt session type <child> --check   show your child's input box, type nothi
 claude-wt session compact <session> [--min-idle <min>] [--dry-run]
                                          /compact into an idle session's empty input box (the picker's auto-compact)
 claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]   speak the text on a machine (Silero, SAPI fallback)
+claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--timeout <min>] [--json]
+                                         a code review of the branch by codex exec --sandbox read-only
 
 claude-wt session find --session-id <id> [--timeout s] [--interval s] | --name <n> | --list [--cwd c]
 claude-wt session rename --session-id <id> --to <name> | --cancel [--settings f]
@@ -563,6 +565,68 @@ Read-decide-write is under a per-target `flock` (`~/.ccfzf/deploy/locks/`, the b
 lock helper), the write is a temp file and a rename: of two `claim`s at once exactly
 one wins.
 
+### `review`: a code review of the branch by codex
+
+```
+claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f]
+                 [--context-file f] [--timeout <min>] [--json]
+```
+
+A one-off review of the current branch, run from its working copy: `codex exec
+--sandbox read-only` with a prompt after `codex-review.md` of cc-thingz. codex
+first reads `AGENTS.md`, `CLAUDE.md` and `docs/adr/` (it reads only `AGENTS.md` by
+itself), then `git diff <base>...HEAD`, runs the project's tests if the read-only
+sandbox lets it (a failure caused by the sandbox is not a finding) and prints each
+finding on one line with a fix at the end:
+
+```
+CRITICAL: cli/lib/commands/deploy.mjs:238 - lock released before ssh. Fix: recheck under the lock
+```
+
+Severities: `CRITICAL` (crash, data loss, security hole, race), `MAJOR` (incorrect
+behavior, missing error handling, broken contract), `MINOR` (style, doc drift,
+nits). Nothing found: `NO ISSUES FOUND`. Only committed changes are reviewed: with
+uncommitted ones there is a warning on stderr. No changes between the base and HEAD
+is exit 2 without starting codex.
+
+- `--base` - the base of the diff; the default branch of origin (`origin/HEAD`,
+  else `origin/main`, `origin/master`).
+- `--model`, `--effort` - `gpt-6.2-astra` and `high` by default; env `CODEX_MODEL`,
+  `CODEX_EFFORT` replace the default, a flag beats env.
+- `--context-file` - the intent (a PR description, a plan): its absolute path goes
+  into the prompt, codex reads it before judging findings, so a deliberate choice
+  is not reported as a defect.
+- `--prompt-file` - your own prompt instead of the default (then name the intent
+  file in it yourself: `--context-file` with it is exit 2).
+- `--timeout` - minutes, 15 by default; then codex (its process group) is killed.
+
+Output: codex's stdout as it is, and a summary on stderr (verdict, counts, time,
+the file with codex's stderr). `--json` gives one line `{verdict, code, counts:
+{critical, major, minor}, findings: [{severity, file, line, description}],
+stderrFile, seconds, base, model, effort, warnings}` and `error` on a failure; a
+finding whose `file:line` can't be read still counts, with `file` and `line` null.
+`verdict` is `clean`, `issues`, `error` or `not-found`. The prompt, codex's stdout
+and stderr stay in `$TMPDIR/claude-wt-review-*/`.
+
+Exit codes are its own, not the table below:
+
+| Code | Meaning |
+|---|---|
+| 0 | clean: `NO ISSUES FOUND`, or only `MINOR` findings |
+| 1 | `CRITICAL` or `MAJOR` found (with `NO ISSUES FOUND` too: findings win) |
+| 2 | the reviewer failed: empty stdout, codex exited non-zero, output with neither tags nor the marker, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review |
+| 127 | codex not found (`PATH`, or `CODEX_BIN`) |
+
+The pitfalls it handles, from cc-thingz: codex's stdin is `/dev/null` (`codex exec`
+reads stdin even with a prompt argument and would hang on an inherited pipe); the
+prompt is one argv element after `--`, no shell, so `$` and backquotes stay as they
+are; codex's stderr goes to a file and findings are read from stdout only (codex
+echoes the prompt, with the words CRITICAL and MAJOR, to stderr);
+`-c stream_idle_timeout_ms=3600000`. The bus labels (`CLAUDE_WT_AGENT*`,
+`CLAUDE_WT_SPAWN_ID`) are not passed to codex: the reviewer never joins the bus.
+A verdict of codex is advice: CRITICAL and MAJOR findings are checked before
+fixing, and the merge is decided by the coord.
+
 ## Session and head commands
 
 `session find`, `session rename`, `session close`, `session spawn`, `head mark`
@@ -605,6 +669,8 @@ A snapshot that lists no sessions by id is refused: an empty list means
 "every session of the snapshot" to the manager.
 
 ## Exit codes
+
+`review` has its own codes (1 means findings there, not a refusal), see above.
 
 | Code | Meaning |
 |---|---|
@@ -1227,7 +1293,8 @@ live machine: `CCFZF_BIN` (default `ccfzf`), `CLAUDE_BIN` (`claude`),
 `waiting` `GH_BIN` (`gh`), `CLAUDE_WT_CACHE_DIR` (`$XDG_CACHE_HOME/claude-wt`)
 and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
 (`~/.claude/claude-wt`), for `deploy` `CCFZF_DEPLOY_DIR` (`~/.ccfzf/deploy`) and
-`CLAUDE_WT_SSH` (`ssh`, for `deploy check`). The session
+`CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `review` `CODEX_BIN` (`codex`),
+`CODEX_MODEL` (`gpt-6.2-astra`) and `CODEX_EFFORT` (`high`). The session
 commands read `~/.claude/sessions` and `~/.ccfzf/prompts` under `HOME`, and
 keep the overrides of their scripts: `SESSION_RENAME_DIR` (the rename queue)
 and `SPAWN_TEST_HEAD_MODE` (tests only: the head's permission mode instead of

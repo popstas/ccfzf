@@ -68,6 +68,17 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
   Targets: pc-virt:ccfzf, nb:windows11-manager, nb:ccfzf-picker, mac:ccfzf-picker, mac:macos-windows-manager;
   an unknown target - exit 2 with the list
 
+Code review of the branch by codex (docs/claude-wt.md, "review"; run from the branch's working copy):
+  review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--timeout <min>] [--json]
+                                         codex exec --sandbox read-only on git diff <base>...HEAD (base: the default
+                                         branch of origin). Findings on stdout as codex printed them, one per line
+                                         "SEVERITY: file:line - description"; --json: one line {verdict, counts,
+                                         findings, stderrFile, seconds}. Model gpt-6.2-astra, effort high (env
+                                         CODEX_MODEL, CODEX_EFFORT; a flag beats env), timeout 15 min. --context-file:
+                                         the intent (PR description, plan) for codex to read first. Its own exit codes:
+                                         0 clean or MINOR only, 1 CRITICAL/MAJOR found, 2 reviewer failed or bad
+                                         arguments, 127 codex not found
+
 Telegram bot @popstas_claude_wt_bot (docs/claude-wt.md, "Telegram bot"; config ~/.config/claude-wt-bot.env):
   notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
                                          send a message to Stas through the bot; numbered questions get answer
@@ -275,6 +286,8 @@ async function legacy(argv) {
 }
 
 async function main(argv) {
+  // review: свои коды выхода (1 - есть находки, а не отказ), разбор и вывод - в самой команде.
+  if (argv[0] === 'review') return (await cmd('review')())(argv.slice(1), process.env, { usage: USAGE });
   if (argv.length >= 2 && Object.hasOwn(LEGACY, `${argv[0]} ${argv[1]}`)) return legacy(argv);
   const parsed = parseArgs(argv);
   if (parsed.error) {
