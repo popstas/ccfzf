@@ -27,7 +27,7 @@ import { liveAgents } from '../legacy.mjs';
 import { descendants } from '../lineage.mjs';
 import { withLock } from '../bus/store.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
-import { whoAmI } from '../bus/identity.mjs';
+import { asSelf, whoAmI } from '../bus/identity.mjs';
 import { currentMember, visibleName } from '../bus/members.mjs';
 import { processState } from '../bus/proc.mjs';
 
@@ -42,6 +42,8 @@ export const TARGETS = {
 export const MANUAL = 'manual';
 const CODEX = 'codex';
 const SSH_TIMEOUT_MS = 15000;
+const GIT_REPO_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX', 'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM']);
 
 // Флаги каждого действия: чужой флаг (release --dry-run, claim --force) — отказ до любых изменений.
 const FLAGS = {
@@ -69,18 +71,20 @@ function readClaim(env, target) {
   }
   let o = null;
   try { o = JSON.parse(raw); } catch { /* битый — ниже */ }
-  if (!o || typeof o !== 'object' || Array.isArray(o) || typeof o.sessionId !== 'string' || !o.sessionId) {
+  // Запись другой цели в этом файле — тоже битая: её target выбрал бы файл для следующей записи.
+  if (!o || typeof o !== 'object' || Array.isArray(o) || typeof o.sessionId !== 'string' || !o.sessionId || o.target !== target) {
     throw new ClaimUnreadable(`the claim of ${target} is broken (${file}); fix or remove it by hand`);
   }
   return o;
 }
 
-function writeClaim(env, rec) {
+// Файл выбирает цель вызова (под её блокировкой), а не поле записи.
+function writeClaim(env, target, rec) {
   const dir = dirOf(env);
   mkdirSync(dir, { recursive: true });
-  const file = fileOf(env, rec.target);
-  const tmp = join(dir, `.${rec.target}.${process.pid}.tmp`);
-  writeFileSync(tmp, `${JSON.stringify(rec)}\n`);
+  const file = fileOf(env, target);
+  const tmp = join(dir, `.${target}.${process.pid}.tmp`);
+  writeFileSync(tmp, `${JSON.stringify({ ...rec, target })}\n`);
   renameSync(tmp, file);
 }
 
@@ -104,35 +108,47 @@ function codexMember(ctx, id) {
   return m && m.tool === CODEX ? m : null;
 }
 
-// Кто вызывает: {id, agent?, name?} или {fail}.
-function caller(opts, ctx) {
-  const { env } = ctx;
-  if (typeof opts.session === 'string' && opts.session.trim()) {
-    const id = opts.session.trim();
-    let m = null;
-    try { m = codexMember(ctx, id); } catch { /* не codex — как раньше */ }
-    return m ? { id, agent: CODEX, name: visibleName(busOf(ctx), m) } : { id };
-  }
-  if (env.CLAUDE_CODE_SESSION_ID) return { id: env.CLAUDE_CODE_SESSION_ID };
+const hasCodexSigns = (env) => Boolean(env.CODEX_THREAD_ID) || env.CLAUDE_WT_AGENT === CODEX;
+
+// codex-вызывающий по дереву процессов: участник шины, которого обслуживает именно это окно (asSelf шины:
+// тот же pid, время запуска и загрузка, тред не сменился). {id, agent, name}, {fail} или null — не codex.
+async function codexCaller(ctx) {
+  const bus = busOf(ctx);
   let who;
-  try { who = whoAmI(busOf(ctx)); } catch (e) { who = { error: e.message }; }
-  if (who.tool === CODEX) {
+  try { who = whoAmI(bus); } catch (e) { who = { error: e.message }; }
+  if (who.tool !== CODEX) {
+    // Признаки codex есть, а сессию не узнали: не manual — иначе два codex стали бы одним держателем.
+    return hasCodexSigns(ctx.env)
+      ? { fail: `run from codex, but ${who.error ?? 'the nearest agent process is not a codex session'}; refusing to act as manual (inside the codex sandbox commands run in their own pid namespace, where the codex window is not visible: claim from outside the sandbox)` }
+      : null;
+  }
+  const r = await asSelf(bus, who, (m) => m);
+  if (r.error) return { fail: `codex session ${who.id} cannot hold a deploy claim (its liveness is checked on the bus): ${r.error}` };
+  return { id: who.id, agent: CODEX, name: visibleName(bus, r.value) };
+}
+
+// Кто вызывает: {id, agent?, name?} или {fail}.
+async function caller(opts, ctx) {
+  const { env } = ctx;
+  const explicit = typeof opts.session === 'string' && opts.session.trim() ? opts.session.trim() : null;
+  // Из codex — только своим тредом: --session другого id из окна codex — отказ (и чужой /proc
+  // песочницы не решает за codex, жив ли другой держатель).
+  if (!env.CLAUDE_CODE_SESSION_ID && hasCodexSigns(env)) {
+    const c = await codexCaller(ctx);
+    if (c && !c.fail && explicit && explicit !== c.id) return { fail: `--session ${explicit} from codex session ${c.id}: codex acts only as itself` };
+    if (c) return c;
+  }
+  if (explicit) {
     let m;
     try {
-      m = codexMember(ctx, who.id);
+      m = codexMember(ctx, explicit);
     } catch (e) {
-      return { fail: `codex session ${who.id}: cannot read its bus member (${e.message}); refusing to claim without a liveness check` };
+      return { fail: `--session ${explicit}: cannot read its bus member (${e.message}); refusing to guess whether it is codex` };
     }
-    if (!m || m.id !== who.id) {
-      return { fail: `codex session ${who.id} is not a member of the bus: a deploy claim needs a session whose liveness can be checked; start codex with claude-wt agent codex (session spawn --agent codex does it)` };
-    }
-    return { id: who.id, agent: CODEX, name: visibleName(busOf(ctx), m) };
+    return m ? { id: explicit, agent: CODEX, name: visibleName(busOf(ctx), m) } : { id: explicit };
   }
-  // Признаки codex есть, а сессию не узнали: не manual — иначе два codex стали бы одним держателем.
-  if (env.CODEX_THREAD_ID || env.CLAUDE_WT_AGENT === CODEX) {
-    return { fail: `run from codex, but ${who.error ?? 'the nearest agent process is not a codex session'}; refusing to act as manual` };
-  }
-  return { id: MANUAL };
+  if (env.CLAUDE_CODE_SESSION_ID) return { id: env.CLAUDE_CODE_SESSION_ID };
+  return (await codexCaller(ctx)) ?? { id: MANUAL };
 }
 
 // Живые сессии Claude один раз на вызов: список или null (claude agents не ответил — живость не определить).
@@ -172,6 +188,10 @@ function liveness(rec, ctx) {
   if (!snap.agents) return { alive: true, aliveUnknown: true };
   const a = snap.agents.find((x) => x.sessionId === rec.sessionId);
   if (a) return { alive: true, name: a.name ?? rec.name };
+  // Без agent, но id — участник codex (захват через --session или до этой версии): живость codex.
+  let m = null;
+  try { m = codexMember(ctx, rec.sessionId); } catch { return { alive: true, aliveUnknown: true }; }
+  if (m) return codexLiveness(rec, ctx);
   if (Date.parse(rec.updated) >= snap.at) return { alive: true };
   return { alive: false };
 }
@@ -244,10 +264,13 @@ function prepare(action, args, opts, env) {
   if (a.fail) return a;
   const t = targetOf(opts);
   if (t.fail) return t;
-  return { target: t.target, ctx: { env, at: Date.now() } };
+  // Снимок claude agents (до 15 с) — до блокировки цели: claim ждёт её 10 с.
+  const ctx = { env, at: Date.now() };
+  snapOf(ctx);
+  return { target: t.target, ctx };
 }
-function whoCalls(opts, ctx, target) {
-  const me = caller(opts, ctx);
+async function whoCalls(opts, ctx, target) {
+  const me = await caller(opts, ctx);
   return me.fail ? { fail: { code: EXIT.REFUSED, error: me.fail, target } } : { me };
 }
 const nameOf = (me, ctx) => (me.id === MANUAL ? MANUAL : (me.name ?? snapOf(ctx).agents?.find((a) => a.sessionId === me.id)?.name ?? null));
@@ -263,7 +286,7 @@ export async function claim(args, opts, env) {
     if (!/^[0-9]+$/.test(String(opts.pr)) || Number(opts.pr) < 1) return { code: EXIT.REFUSED, error: '--pr must be a PR number', target };
     pr = Number(opts.pr);
   }
-  const w = whoCalls(opts, ctx, target);
+  const w = await whoCalls(opts, ctx, target);
   if (w.fail) return w.fail;
   const { me } = w;
   const myName = nameOf(me, ctx);
@@ -288,7 +311,7 @@ export async function claim(args, opts, env) {
     } else {
       extra.created = true;
     }
-    writeClaim(env, rec);
+    writeClaim(env, target, rec);
     return { code: EXIT.OK, target, claim: rec, ...extra, text: `${target}: claimed by ${rec.name ?? me.id} for ${branch}` };
   });
 }
@@ -297,7 +320,7 @@ export async function release(args, opts, env) {
   const p = prepare('release', args, opts, env);
   if (p.fail) return p.fail;
   const { target, ctx } = p;
-  const w = whoCalls(opts, ctx, target);
+  const w = await whoCalls(opts, ctx, target);
   if (w.fail) return w.fail;
   const { me } = w;
   const force = opts.force === true;
@@ -333,11 +356,14 @@ function remoteHead(target, env) {
   const t = TARGETS[target];
   let bin;
   let argv;
+  let runEnv = env;
   if (t.os === 'local') {
     const home = env.HOME || homedir();
     const path = t.path.replace(/^~(?=\/|$)/, home);
     bin = 'git';
     argv = ['-C', path, 'rev-parse', '--abbrev-ref', 'HEAD'];
+    // GIT_DIR и компания (вызов из git-хука) git ставит выше -C: прочёл бы чужой репозиторий.
+    runEnv = Object.fromEntries(Object.entries(env).filter(([k]) => !GIT_REPO_ENV.has(k)));
   } else {
     const cmd = t.os === 'win'
       ? `cd /d ${t.path} && git rev-parse --abbrev-ref HEAD`
@@ -345,7 +371,7 @@ function remoteHead(target, env) {
     bin = env.CLAUDE_WT_SSH || 'ssh';
     argv = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', t.host, cmd];
   }
-  const r = spawnSync(bin, argv, { encoding: 'utf8', timeout: SSH_TIMEOUT_MS, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = spawnSync(bin, argv, { encoding: 'utf8', timeout: SSH_TIMEOUT_MS, env: runEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   const where = t.host ? `${t.host}:${t.path}` : t.path;
   const why = String(r.stderr ?? '').trim().split(/\r?\n/).slice(-1)[0] || r.error?.message || (r.signal ? `killed by ${r.signal}` : `exit code ${r.status}`);
   if (r.error || r.signal || (t.os !== 'local' && r.status === 255)) {
@@ -362,7 +388,7 @@ export async function check(args, opts, env) {
   const { target, ctx } = p;
   const branch = branchOf(opts);
   if (!branch) return { code: EXIT.REFUSED, error: '--branch <branch> is required', target };
-  const w = whoCalls(opts, ctx, target);
+  const w = await whoCalls(opts, ctx, target);
   if (w.fail) return w.fail;
   const { me } = w;
   const kids = descendantsOf(me, ctx);
@@ -379,7 +405,7 @@ export async function check(args, opts, env) {
     // Захват потомка (или свой под старым id треда codex): вызывающий становится держателем.
     const now = new Date().toISOString();
     const rec = recordOf(me, nameOf(me, ctx), { ...dropAgent(cur), ...(mine ? {} : { since: now }), updated: now });
-    writeClaim(env, rec);
+    writeClaim(env, target, rec);
     return { claim: rec, ...(mine ? {} : { takenFrom: holder }) };
   });
   if (r.code !== undefined) return r;
@@ -391,7 +417,8 @@ export async function check(args, opts, env) {
   const h = remoteHead(target, env);
   const moved = await locked(env, target, () => {
     const cur = readClaim(env, target);
-    if (cur && cur.sessionId === r.claim.sessionId && cur.branch === r.claim.branch && cur.since === r.claim.since) return null;
+    // Любая запись после первого чтения (ветка туда и обратно, новый PR) меняет updated: сверяем всю запись.
+    if (cur && JSON.stringify(cur) === JSON.stringify({ ...r.claim, target })) return null;
     const holder = cur ? holderOf(cur, liveness(cur, ctx)) : null;
     const now = holder ? `held by ${heldBy(holder)}` : 'not claimed';
     return { code: EXIT.REFUSED, error: `${target}: the claim changed while the working copy was checked, now ${now}`, target, holder };

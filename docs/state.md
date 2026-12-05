@@ -102,8 +102,10 @@ the `locks` subdirectory, broken JSON, a record whose `target` is not its file
 name and the `manual` holder are skipped. `pr` and `since` are as in the
 record (`pr` a number or `null`). Only the holder's own row carries it, and
 only while the row is `live`: a closed session's row has no key, and neither
-have its ancestors. The picker draws the deploy mark in the context circle
-by it; the dump carries the same field.
+have its ancestors. A codex holder's claim may still carry the thread id from
+before `/clear` while its row has the new one: the claim goes to the row at the
+end of the bus members' `movedTo` chain. The picker draws the deploy mark in the
+context circle by it; the dump carries the same field.
 
 `leaf` is `true` when the session has no children: no record in
 `CCFZF_CHILDREN_DIR` (`~/.ccfzf/children/*.json`) names it as `headId`, a

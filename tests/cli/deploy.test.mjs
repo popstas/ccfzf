@@ -391,6 +391,7 @@ test('нечитаемый или битый файл захвата — не «
       ['битый JSON', () => writeFileSync(file, '{"sessionId": "eeee')],
       ['без sessionId', () => writeFileSync(file, '{"target":"x"}')],
       ['пустой', () => writeFileSync(file, '')],
+      ['запись другой цели', () => writeFileSync(file, JSON.stringify({ target: 'nb:ccfzf-picker', sessionId: DEAD, branch: 'x', since: OLD, updated: OLD }))],
     ]) {
       mkdirSync(x.dir, { recursive: true });
       make();
@@ -577,7 +578,7 @@ test('codex вне шины и codex, чью сессию не узнать, —
   try {
     const r = dep(['claim', '--target', T, '--branch', 'feat/c3'], fromCodex(x, CX3, T3));
     assert.equal(r.status, 1, r.stdout);
-    assert.match(r.json.error, /codex session 019ae000-0000-7000-8000-0000000000c3 is not a member of the bus.*claude-wt agent codex/);
+    assert.match(r.json.error, /codex session 019ae000-0000-7000-8000-0000000000c3 cannot hold a deploy claim .*not a member.*claude-wt agent codex/);
     assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
     // Переменные codex есть, а окна codex в дереве нет.
     x.proc.parent(1);
@@ -608,5 +609,101 @@ test('предок берёт захват codex-ребёнка (agentId в за
     const g = dep(['claim', '--target', T, '--branch', 'master'], x.as(HEAD));
     assert.equal(g.status, 0, g.stderr);
     assert.equal(g.json.takenFrom.sessionId, T1B);
+  } finally { x.w.cleanup(); }
+});
+
+// --- Ревью codex этой ветки ---
+
+test('check: держатель обновил свой захват во время пробы (тот же держатель и ветка) — отказ', () => {
+  const x = env();
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/a', '--pr', '1'], x.as(A));
+    const hook = `CLAUDE_CODE_SESSION_ID=${A} '${process.execPath}' '${CLI}' deploy claim --target ${T} --branch feat/a --pr 2 > /dev/null`;
+    const r = dep(['check', '--target', T, '--branch', 'feat/a'], x.as(A, { FAKE_BRANCH: 'feat/a', FAKE_SSH_HOOK: hook }));
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.json.error, /claim changed while the working copy was checked/);
+    assert.equal(x.record().pr, 2);
+  } finally { x.w.cleanup(); }
+});
+
+test('check pc-virt:ccfzf: GIT_DIR/GIT_WORK_TREE вызывающего не подменяют рабочую копию', () => {
+  const x = env();
+  try {
+    const repo = join(x.w.dir, 'projects', 'shell', 'ccfzf');
+    const other = join(x.w.dir, 'other');
+    for (const [dir, br] of [[repo, 'feat/local'], [other, 'feat/other']]) {
+      mkdirSync(dir, { recursive: true });
+      const g = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'ignore' });
+      g('init', '-q', '-b', br);
+      g('commit', '-q', '--allow-empty', '-m', 'x');
+    }
+    dep(['claim', '--target', 'pc-virt:ccfzf', '--branch', 'feat/other'], x.as(A));
+    const r = dep(['check', '--target', 'pc-virt:ccfzf', '--branch', 'feat/other'], x.as(A, { GIT_DIR: join(other, '.git'), GIT_WORK_TREE: other, GIT_INDEX_FILE: join(other, '.git', 'index') }));
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(r.json.head, 'feat/local');
+  } finally { x.w.cleanup(); }
+});
+
+test('codex: тред обслуживает другой процесс — отказ; --session чужого id из codex — отказ', () => {
+  const x = env();
+  try {
+    member(x, T1, CX2); // запись треда T1 за окном CX2, а вызывают из CX1
+    x.proc.codex(CX2);
+    const r = dep(['claim', '--target', T, '--branch', 'feat/c1'], fromCodex(x, CX1, T1));
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.json.error, /cannot hold a deploy claim .*served by another process/);
+    member(x, T1, CX1);
+    const s = dep(['claim', '--target', T, '--branch', 'feat/c1', '--session', A], fromCodex(x, CX1, T1));
+    assert.equal(s.status, 1, s.stdout);
+    assert.match(s.json.error, /codex acts only as itself/);
+    assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
+    const own = dep(['claim', '--target', T, '--branch', 'feat/c1', '--session', T1], fromCodex(x, CX1, T1));
+    assert.equal(own.status, 0, own.stderr);
+    assert.equal(own.json.claim.agent, 'codex');
+  } finally { x.w.cleanup(); }
+});
+
+test('захват codex без agent (через --session, до этой версии): живость по шине, не по claude agents', () => {
+  const x = env();
+  try {
+    member(x, T1, CX1);
+    x.proc.codex(CX1);
+    x.put({ sessionId: T1, name: 'cx', branch: 'feat/c1', pr: null, since: OLD, updated: OLD });
+    const r = dep(['claim', '--target', T, '--branch', 'feat/b'], x.as(B));
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(r.json.holder.alive, true);
+    x.proc.gone(CX1);
+    assert.equal(dep(['claim', '--target', T, '--branch', 'feat/b'], x.as(B)).status, 0);
+    // --session codex-треда получает agent: "codex".
+    member(x, T2, CX2);
+    x.proc.codex(CX2);
+    dep(['release', '--target', T], x.as(B));
+    const s = dep(['claim', '--target', T, '--branch', 'feat/c2', '--session', T2], x.as(null));
+    assert.equal(s.status, 0, s.stderr);
+    assert.equal(s.json.claim.agent, 'codex');
+  } finally { x.w.cleanup(); }
+});
+
+test('--session, чью запись в шине не прочесть, — отказ, а не захват как Claude', () => {
+  const x = env();
+  try {
+    mkdirSync(join(x.bus, 'members'), { recursive: true });
+    writeFileSync(join(x.bus, 'members', `${T3}.json`), '{broken');
+    const r = dep(['claim', '--target', T, '--branch', 'feat/x', '--session', T3], x.as(null));
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.json.error, /cannot read its bus member/);
+    assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
+  } finally { x.w.cleanup(); }
+});
+
+test('ошибка разбора до слова группы: значение общего флага — не группа', () => {
+  const x = env();
+  try {
+    const d = runCli(['--bogus', 'deploy', 'status'], x.as(A));
+    assert.equal(d.status, 1);
+    assert.match(JSON.parse(d.stdout).error, /unknown option: --bogus/);
+    const w = runCli(['--url', 'deploy', '--bogus', 'wait', 'show'], x.as(A));
+    assert.equal(w.status, 1);
+    assert.equal(w.stdout, '', 'группа wait, не deploy');
   } finally { x.w.cleanup(); }
 });

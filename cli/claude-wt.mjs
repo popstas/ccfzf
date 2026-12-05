@@ -224,6 +224,17 @@ function parseArgs(argv) {
   return { pos, opts };
 }
 
+// Первое позиционное слово до разбора (ошибка разбора случилась раньше него): значения общих флагов — не слова.
+function firstWord(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--') return argv[i + 1];
+    if (VALUE_FLAGS.has(a)) i++;
+    else if (!a.startsWith('-') || a === '-') return a;
+  }
+  return undefined;
+}
+
 // "<group> <action>" → модуль команды; грузится лениво, чтобы справка не тянула остальное.
 const cmd = (file, name = 'default') => async () => (await import(`./lib/commands/${file}.mjs`))[name];
 const COMMANDS = {
@@ -294,7 +305,7 @@ async function main(argv) {
   const parsed = parseArgs(argv);
   // Группы с JSON всегда (deploy): ошибка разбора и неизвестная подкоманда — тоже одна JSON-строка
   // в stdout, иначе скрипт выкатки получит пустой вывод. Справка — в stderr.
-  const group = parsed.pos?.[0] ?? argv.find((a) => !a.startsWith('-'));
+  const group = parsed.pos?.[0] ?? firstWord(argv);
   const refuse = (error) => {
     if (!ALWAYS_JSON.has(group)) {
       process.stderr.write(`claude-wt: ${error}\n${USAGE}`);
