@@ -423,3 +423,121 @@ test('--timeout выше предела таймера Node - exit 2, codex не
   assert.equal(r.got, null);
   assert.match(r.json.error, /at most 35791 minutes/);
 });
+
+// ---- --plan: ревью плана до раздачи задач
+
+// Репозиторий из одного коммита и без origin: ни базы, ни diff - ревью плана они не нужны.
+function soloRepo() {
+  const dir = join(root, `solo-${++n}`);
+  mkdirSync(dir);
+  const g = (...args) => execFileSync(GIT, args, { cwd: dir, encoding: 'utf8', env: gitEnv() });
+  g('init', '-q', '-b', 'main');
+  g('config', 'user.email', 't@t');
+  g('config', 'user.name', 't');
+  writeFileSync(join(dir, 'a.txt'), 'one\n');
+  g('add', '.');
+  g('commit', '-q', '-m', 'only');
+  return { dir, g };
+}
+
+const PLAN = '# Plan\n\n1. Change readState() in cli/lib/state.mjs\n2. Ship it\n';
+
+test('--plan: без origin и diff проходит, план - абсолютным путём, пункты проверки, неотслеживаемый план не грязь', async () => {
+  const { dir, g } = soloRepo();
+  writeFileSync(join(dir, 'plan.md'), PLAN);
+  const r = await review(['--json', '--plan', 'plan.md'], { stdout: CLEAN, cwd: dir });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.json.verdict, 'clean');
+  assert.equal(r.json.plan, join(dir, 'plan.md'));
+  assert.equal(r.json.headSha, g('rev-parse', 'HEAD').trim());
+  assert.ok(!('base' in r.json) && !('baseSha' in r.json), JSON.stringify(r.json));
+  assert.deepEqual(r.json.warnings, []);
+  assert.doesNotMatch(r.stderr, /uncommitted/);
+  const p = promptOf(r.got);
+  assert.ok(p.includes(`implementation plan at ${join(dir, 'plan.md')}`), p);
+  for (const re of [/AGENTS\.md/, /docs\/adr\//, /wrong assumptions about the code/, /missing steps and dependencies/,
+    /data and race risks/, /no verification/, /contradictions with AGENTS\.md/, /SEVERITY: file:line - description/,
+    /NO ISSUES FOUND/, /Fix: /, /do not print NO ISSUES FOUND/]) assert.match(p, re);
+  assert.doesNotMatch(p, /git diff/);
+  assert.equal(r.got.cwd, dir);
+  assert.deepEqual(r.got.argv.slice(0, 3), ['exec', '--sandbox', 'read-only']);
+});
+
+test('--plan: пустой diff с базой по умолчанию - не ошибка', async () => {
+  const head = git('rev-parse', 'HEAD').trim();
+  git('update-ref', 'refs/remotes/origin/main', head);
+  const plan = join(root, 'plan-empty-diff.md');
+  writeFileSync(plan, PLAN);
+  try {
+    const r = await review(['--json', '--plan', plan], { stdout: CLEAN });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.json.plan, plan);
+  } finally { git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'base-tag').trim()); }
+});
+
+test('--plan: коды выхода как у ревью кода - 0 чисто или MINOR, 1 CRITICAL/MAJOR, 2 сбой ревьюера', async () => {
+  const plan = join(root, 'plan-codes.md');
+  writeFileSync(plan, PLAN);
+  const minor = await review(['--json', '--plan', plan], { stdout: `MINOR: ${plan}:3 - vague step. Fix: name the file\n` });
+  assert.equal(minor.status, 0, minor.stderr);
+  assert.deepEqual(minor.json.findings[0], { severity: 'MINOR', file: plan, line: 3, description: 'vague step. Fix: name the file' });
+  const blocking = await review(['--json', '--plan', plan], { stdout: BLOCKING });
+  assert.equal(blocking.status, 1, blocking.stderr);
+  assert.equal(blocking.json.verdict, 'issues');
+  assert.deepEqual(blocking.json.counts, { critical: 1, major: 1, minor: 1 });
+  const junk = await review(['--json', '--plan', plan], { stdout: 'I could not read the plan file.\n' });
+  assert.equal(junk.status, 2);
+  assert.equal(junk.json.verdict, 'error');
+  const failed = await review(['--json', '--plan', plan], { stdout: CLEAN, exit: 3 });
+  assert.equal(failed.status, 2);
+});
+
+test('--plan: нет файла, каталог, пустой план - exit 2 с ошибкой, codex не запускался', async () => {
+  const empty = join(root, 'plan-blank.md');
+  writeFileSync(empty, ' \n\n');
+  for (const [arg, re] of [['nope-plan.md', /--plan: ENOENT/], [root, /--plan is not a file/], [empty, /--plan is empty/]]) {
+    const r = await review(['--json', '--plan', arg], { stdout: CLEAN });
+    assert.equal(r.status, 2, arg);
+    assert.equal(r.got, null, arg);
+    assert.match(r.json.error, re, arg);
+  }
+  if (process.getuid?.() !== 0) {
+    const locked = join(root, 'plan-locked.md');
+    writeFileSync(locked, PLAN);
+    chmodSync(locked, 0o000);
+    const r = await review(['--json', '--plan', locked], { stdout: CLEAN });
+    assert.equal(r.status, 2);
+    assert.equal(r.got, null);
+    assert.match(r.json.error, /--plan: EACCES/);
+  }
+  const bare = await review(['--plan'], { stdout: CLEAN });
+  assert.equal(bare.status, 2);
+  assert.match(bare.stderr, /--plan needs a value/);
+});
+
+test('--plan вместе с --context-file: оба пути в промпте; нет файла намерения - exit 2', async () => {
+  const plan = join(root, 'plan-ctx.md');
+  const ctx = join(root, 'task-ctx.md');
+  writeFileSync(plan, PLAN);
+  writeFileSync(ctx, 'The task');
+  const r = await review(['--plan', plan, '--context-file', ctx], { stdout: CLEAN });
+  assert.equal(r.status, 0, r.stderr);
+  const p = promptOf(r.got);
+  assert.ok(p.includes(plan) && p.includes(`intent at ${ctx}`), p);
+  const missing = await review(['--json', '--plan', plan, '--context-file', join(root, 'no-ctx.md')], { stdout: CLEAN });
+  assert.equal(missing.status, 2);
+  assert.equal(missing.got, null);
+});
+
+test('--plan с --prompt-file или --base - exit 2, codex не запускался', async () => {
+  const plan = join(root, 'plan-flags.md');
+  const own = join(root, 'own-prompt.md');
+  writeFileSync(plan, PLAN);
+  writeFileSync(own, 'review it');
+  for (const args of [['--prompt-file', own], ['--base', 'base-tag']]) {
+    const r = await review(['--json', '--plan', plan, ...args], { stdout: CLEAN });
+    assert.equal(r.status, 2, args.join(' '));
+    assert.equal(r.got, null, args.join(' '));
+    assert.match(r.json.error, /with --plan|--plan uses/, args.join(' '));
+  }
+});
