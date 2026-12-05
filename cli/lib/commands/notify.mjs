@@ -9,8 +9,13 @@
 //
 // Шапка `[имя сессии]` (по sessionId из реестра, агент её не задаёт): Стас
 // видит, куда уйдёт ответ. Пронумерованные вопросы (hooks/choices.py
-// --questions) — кнопки `1a`, `1b`…; первая строка с `ADR NNNN` — «Вето»;
-// у head-сессии (метка ~/.ccfzf/heads/<id>.json) — «📱 /rc».
+// --questions, по исходному тексту) — кнопки `1a`, `1b`…; первая строка с
+// `ADR NNNN` — «Вето». Remote Control head — командой боту `/rc [имя]`, кнопки
+// нет; метка head (~/.ccfzf/heads/<id>.json) пишется в запись для старых кнопок.
+//
+// Текст — markdown агента, уходит HTML (parse_mode HTML, bot/format.mjs).
+// Telegram не разобрал HTML (400 can't parse entities) — та же часть уходит
+// исходным текстом без parse_mode.
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -21,7 +26,8 @@ import { registryRecord } from '../type.mjs';
 import { loadConfig } from '../bot/config.mjs';
 import { apiBase, createApi } from '../bot/api.mjs';
 import { botDir, createStore, OP_ID, SESSION_ID } from '../bot/store.mjs';
-import { keyboard, splitText, storeQuestions, vetoOf, withHeader } from '../bot/message.mjs';
+import { headerOf, keyboard, storeQuestions, vetoOf } from '../bot/message.mjs';
+import { isParseError, renderParts } from '../bot/format.mjs';
 
 const USAGE = 'usage: notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)';
 const CHOICES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'hooks', 'choices.py');
@@ -85,7 +91,7 @@ export default async function notify(args, opts, env) {
     questions: q.questions ?? [], selected: {}, answer: null,
     veto: vetoOf(text), vetoSent: false,
   };
-  const parts = splitText(withHeader(name, text));
+  const parts = renderParts(text, { header: headerOf(name, text) });
 
   if (!store.claimOp(op, { state: 'sending', sessionId: session, at: Date.now() })) {
     return refuse(`op ${op} is being sent by another call`, EXIT.UNKNOWN);
@@ -96,7 +102,16 @@ export default async function notify(args, opts, env) {
     for (let i = 0; i < parts.length; i++) {
       const last = i === parts.length - 1;
       const kb = last ? keyboard(record) : null;
-      const m = await api.call('sendMessage', { chat_id: config.userId, text: parts[i], ...(kb ? { reply_markup: kb } : {}) });
+      const base = { chat_id: config.userId, ...(kb ? { reply_markup: kb } : {}) };
+      const { html, plain } = parts[i];
+      let m;
+      try {
+        m = await api.call('sendMessage', html === null ? { ...base, text: plain } : { ...base, text: html, parse_mode: 'HTML' });
+      } catch (e) {
+        if (html === null || !isParseError(e)) throw e;
+        warnings.push(`part ${i + 1}: ${e.message}; sent as plain text`);
+        m = await api.call('sendMessage', { ...base, text: plain });
+      }
       ids.push(m.message_id);
     }
   } catch (e) {
@@ -116,8 +131,8 @@ export default async function notify(args, opts, env) {
   store.putOp(op, { state: 'sent', sessionId: session, messageId: main, messageIds: ids, at });
 
   // Прошлое уведомление этой сессии — старый контекст: его кнопки ответа на
-  // вопросы снимаются, поздний `1a` не уйдёт в новый вопрос. «Вето» и «/rc»
-  // остаются (keyboard).
+  // вопросы снимаются, поздний `1a` не уйдёт в новый вопрос. «Вето» остаётся
+  // (keyboard).
   const prevId = store.getSessionLast(session)?.messageId;
   store.putSessionLast(session, { messageId: main, at });
   const old = prevId && prevId !== main ? store.getMessage(prevId) : null;

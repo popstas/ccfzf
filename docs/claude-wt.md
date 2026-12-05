@@ -1046,8 +1046,24 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
 - **Header.** The first line is `[<session name>]`, the name taken from the
   Claude Code registry by `--session`. Stas sees where his answer will go. If
   the text already starts with the session name (`wt-bot-head: ...`), no
-  header is added. The text goes as plain text (no `parse_mode`). Text over the
-  Telegram limit is split by lines, and the buttons go on the last part.
+  header is added. Text over the Telegram limit is split by lines, and the
+  buttons go on the last part.
+- **Formatting.** The agent's markdown goes as Telegram HTML (`parse_mode:
+  HTML`, `cli/lib/bot/format.mjs`, no dependencies): `**x**` and `__x__` bold,
+  `*x*` and `_x_` italic, `` `x` `` code, fenced blocks `<pre>` (with the
+  language), `[text](https://…)` links, `#` headings a bold line. `&`, `<`, `>`
+  are escaped, the header too. Lists (`- `) stay text. Anything doubtful stays
+  as is: `snake_case`, `2*3`, `tests/**/*.mjs`, `__init__.py`. Code is never
+  put inside bold (Telegram does not allow it): ``**a `x`**`` becomes bold `a`
+  next to code `x`. Blank lines between paragraphs are kept as they are: put
+  an empty line between paragraphs in the text itself. The text is split
+  before the conversion, each part converted on its own; a code block cut by
+  a part border is closed in one part and opened again in the next. A part
+  whose HTML would go over 4096 is split smaller. If Telegram answers `400
+  can't parse entities`, the same part goes again as the original text
+  without `parse_mode`, and the result carries a warning. MarkdownV2 was
+  rejected: its escaping breaks on arbitrary agent text. Questions and
+  `ADR NNNN` are parsed from the original text.
 - **Answer buttons.** Numbered questions (the format of Stas's questions:
   `**1.**` at the start of a line, options `- a) ...` one per line) are
   parsed by `hooks/choices.py --questions`, the same parser the board buttons
@@ -1060,13 +1076,14 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
 - **A newer notification retires the old answer buttons.** A new
   notification from the same session takes the answer buttons (`1a`, ✅,
   **Отправить**) off its previous one, so a late `1a` does not answer a
-  question the session no longer asks. **Вето** and **📱 /rc** stay: the ADR
-  number still holds, and /rc goes to the head anyway. A press on a retired
-  answer button is not typed.
+  question the session no longer asks. **Вето** stays: the ADR number still
+  holds. A press on a retired answer button is not typed.
 - **Veto.** `ADR NNNN` on the first line adds a **Вето** button that types
   `вето NNNN`.
-- **/rc.** A message from a head session (a mark in `~/.ccfzf/heads/`) gets a
-  **📱 /rc** button.
+- **/rc.** There is no /rc button (Stas, 05.12): Remote Control for a head is
+  the `/rc [name]` command to the bot. The record of a message from a head
+  session (a mark in `~/.ccfzf/heads/`) still says `head`, so the **📱 /rc**
+  button on older messages keeps working.
 - `--session` must be a session id (UUID) with a live record in
   `~/.claude/sessions`, otherwise the result is exit 2. Who calls `notify` is not
   checked, so scripts without a session of their own can use it too. The header
@@ -1095,8 +1112,9 @@ started (tests, a manual check).
   Voice messages longer than 2 minutes are refused without downloading.
   Recognition runs one message at a time and does not hold up other updates.
   See [Speech recognition](#speech-recognition) below.
-- **/rc.** The button, or `/rc [name]`, types `/remote-control` into a head
-  and presses Enter. The session then shows up in the Claude app, Code tab;
+- **/rc.** `/rc [name]` (or the **📱 /rc** button on an older message) types
+  `/remote-control` into a head and presses Enter. The session then shows up
+  in the Claude app, Code tab;
   the bot does not look for the URL. Without a name it goes to the head of the
   last notification: the session itself if it is a head, otherwise its head
   from the children registry. Only a session with a head mark is typed into.

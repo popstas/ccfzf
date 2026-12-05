@@ -58,13 +58,14 @@ test('вопросы из choices.py: мусор отбрасывается', ()
   assert.deepEqual(storeQuestions(null), []);
 });
 
-test('клавиатура: после ответа остаётся только /rc', () => {
+test('клавиатура: кнопки /rc нет и у head; после ответа и вето — пусто', () => {
   const rec = { questions: [{ n: 1, options: ['a', 'b'] }], head: true, veto: '0001', answer: { text: '1a' }, vetoSent: true };
-  assert.deepEqual(keyboard(rec), { inline_keyboard: [[{ text: '📱 /rc', callback_data: 'rc' }]] });
+  assert.equal(keyboard(rec), null);
+  assert.deepEqual(keyboard({ questions: [], head: true, veto: '0001' }), { inline_keyboard: [[{ text: 'Вето', callback_data: 'v' }]] });
   assert.equal(keyboard({ questions: [] }), null);
-  // Снятое новым уведомлением: без кнопок ответа, «Вето» и «/rc» на месте.
+  // Снятое новым уведомлением: без кнопок ответа, «Вето» на месте.
   const retired = { questions: [{ n: 1, options: ['a', 'b'] }, { n: 2, options: ['a', 'b'] }], head: true, veto: '0001', retired: true };
-  assert.deepEqual(keyboard(retired).inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['v'], ['rc']]);
+  assert.deepEqual(keyboard(retired).inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['v']]);
   assert.equal(keyboard({ questions: [{ n: 1, options: ['a', 'b'] }], retired: true }), null);
 });
 

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { runCliAsync, world, now } from './helpers.mjs';
 import { loadState, trackers, CHILDREN, HEADS, HEAD, CHILD1 } from './fixtures.mjs';
 import { fakeTelegram, msgUpdate, cbUpdate, TOKEN, USER, STRANGER } from './tg-fake.mjs';
+import { renderParts } from '../../cli/lib/bot/format.mjs';
 
 const RULE = '─'.repeat(60);
 const screen = (box) => ['● Done.', '', `${RULE} .child-one ─`, `❯ ${box}`, RULE, ''].join('\r\n');
@@ -123,8 +124,9 @@ test('notify: шапка с именем, кнопки по вопросам, п
   assert.equal(r.o.questions, 2);
   const [call] = s.tg.of('sendMessage');
   assert.equal(String(call.body.chat_id), String(USER));
-  assert.equal(call.body.text, `[.child-one]\n\n${text}`);
-  assert.equal(call.body.parse_mode, undefined, 'plain text');
+  // Markdown → HTML; пустые строки между абзацами на месте.
+  assert.equal(call.body.parse_mode, 'HTML');
+  assert.equal(call.body.text, '[.child-one]\n\n<b>1.</b> Мержим?\n- a) Да (рекомендую)\n- b) Нет\n\n<b>2.</b> Куда?\n- a) main\n- b) dev\n- c) обе');
   const kb = call.body.reply_markup.inline_keyboard;
   assert.deepEqual(kb.map((row) => row.map((b) => b.callback_data)), [['p:1a', 'p:1b'], ['p:2a', 'p:2b', 'p:2c'], ['s']]);
   assert.equal(kb[0][0].text, '1a ⭐');
@@ -147,16 +149,55 @@ test('notify: имя уже в начале текста — шапка не д�
   assert.deepEqual(call.reply_markup.inline_keyboard.map((row) => row.map((b) => b.text)), [['1a', '1b']]);
 }));
 
-test('notify: ADR в первой строке — «Вето», от head — «📱 /rc»; без вопросов кнопок ответа нет', () => withSetup({}, async (s) => {
+test('notify: ADR в первой строке — «Вето», у head кнопки /rc нет; без вопросов кнопок ответа нет', () => withSetup({}, async (s) => {
   const r = await s.notify('ADR 0002: бот пишет в любую сессию\n\nПодробности ниже.', 'op-adr', HEAD);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.o.veto, '0002');
   assert.equal(r.o.head, true);
   const kb = s.tg.of('sendMessage')[0].body.reply_markup.inline_keyboard;
-  assert.deepEqual(kb.map((row) => row.map((b) => [b.text, b.callback_data])), [[['Вето', 'v']], [['📱 /rc', 'rc']]]);
+  assert.deepEqual(kb.map((row) => row.map((b) => [b.text, b.callback_data])), [[['Вето', 'v']]]);
+  // Метка head в записи остаётся: по ней callback `rc` со старых сообщений.
+  assert.equal(JSON.parse(readFileSync(join(s.botDir, 'msg', `${r.o.messageId}.json`), 'utf8')).head, true);
   const plain = await s.notify('Просто текст.', 'op-plain');
   assert.equal(plain.status, 0);
   assert.equal(s.tg.of('sendMessage')[1].body.reply_markup, undefined);
+}));
+
+test('notify: 400 can\'t parse entities — та же часть простым текстом, кнопки на месте', () => withSetup({}, async (s) => {
+  const para = (i) => `Абзац ${i}: **жирный** и a < b & c ${'x'.repeat(80)}`;
+  const text = `${Array.from({ length: 60 }, (_, i) => para(i)).join('\n\n')}\n\n**1.** Мержим?\n- a) Да\n- b) Нет`;
+  // HTML длиннее исходника: частей может быть больше, чем по длине текста.
+  const n = renderParts(text, { header: '[.child-one]\n\n' }).length;
+  assert.ok(n >= 2);
+  for (let i = 0; i < n - 1; i++) s.tg.fail('sendMessage', null); // эти части уходят HTML
+  s.tg.fail('sendMessage', { status: 400, body: { ok: false, error_code: 400, description: "Bad Request: can't parse entities: unsupported start tag" } });
+  const r = await s.notify(text, 'op-fallback');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.o.result, 'sent');
+  assert.equal(r.o.messageIds.length, n);
+  assert.equal(r.o.questions, 1, 'вопросы — по исходному тексту');
+  assert.match(r.o.warnings.join('\n'), new RegExp(`part ${n}: .*can't parse entities.*plain text`));
+  const calls = s.tg.of('sendMessage').map((c) => c.body);
+  assert.equal(calls.length, n + 1);
+  assert.ok(calls.slice(0, n).every((c) => c.parse_mode === 'HTML' && c.text.length <= 4096));
+  assert.ok(calls[0].text.startsWith('[.child-one]\n\nАбзац 0: <b>жирный</b> и a &lt; b &amp; c'));
+  const [failed, last] = calls.slice(n - 1);
+  assert.equal(last.parse_mode, undefined);
+  // Повтор — исходный markdown той же части (хвост текста), с теми же кнопками.
+  assert.ok(text.endsWith(last.text));
+  assert.ok(last.text.includes('a < b & c'));
+  assert.deepEqual(last.reply_markup, failed.reply_markup);
+  assert.deepEqual(last.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)), [['p:1a', 'p:1b']]);
+  const op = JSON.parse(readFileSync(join(s.botDir, 'ops', 'op-fallback.json'), 'utf8'));
+  assert.equal(op.state, 'sent');
+}));
+
+test('notify: другой отказ Telegram при HTML — не повтор простым текстом', () => withSetup({}, async (s) => {
+  s.tg.fail('sendMessage', { status: 400, body: { ok: false, error_code: 400, description: 'Bad Request: chat not found' } });
+  const r = await s.notify('**Текст**');
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /chat not found/);
+  assert.equal(s.tg.of('sendMessage').length, 1);
 }));
 
 test('notify: отказ Telegram — метка снята, повтор шлёт; обрыв — код 3, повтор не шлёт', () => withSetup({}, async (s) => {
@@ -253,7 +294,7 @@ test('bot: кнопка из очереди, а бот до этого не оп
   assert.match(s.tg.of('answerCallbackQuery')[0].body.text, /Нажми ещё раз/);
 }));
 
-test('notify: новое уведомление сессии снимает кнопки ответа у её прошлого, «Вето» и «/rc» остаются', () => withSetup({ responses: typing('1a') }, async (s) => {
+test('notify: новое уведомление сессии снимает кнопки ответа у её прошлого, «Вето» остаётся', () => withSetup({ responses: typing('1a') }, async (s) => {
   const a = await s.notify('ADR 0003: решение\n\n**1.** Мержим?\n- a) Да\n- b) Нет', 'op-a', HEAD);
   const other = await s.notify('**1.** Чужой вопрос?\n- a) Да\n- b) Нет', 'op-other', CHILD1);
   assert.equal(other.o.retired, undefined, 'уведомление другой сессии не трогает');
@@ -263,7 +304,7 @@ test('notify: новое уведомление сессии снимает кн
   assert.equal(b.o.retired, a.o.messageId);
   const [edit] = s.tg.of('editMessageReplyMarkup');
   assert.equal(edit.body.message_id, a.o.messageId);
-  assert.deepEqual(edit.body.reply_markup.inline_keyboard.map((row) => row.map((x) => x.callback_data)), [['v'], ['rc']]);
+  assert.deepEqual(edit.body.reply_markup.inline_keyboard.map((row) => row.map((x) => x.callback_data)), [['v']]);
   const rec = JSON.parse(readFileSync(join(s.botDir, 'msg', `${a.o.messageId}.json`), 'utf8'));
   assert.equal(rec.retired, true);
   // Поздний ответ на старый вопрос не печатается.

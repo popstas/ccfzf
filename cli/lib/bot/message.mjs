@@ -11,13 +11,14 @@ const CHUNK = 4000;
 // Шапка `[имя]`: Стас видит, в какую сессию уйдёт ответ. Если текст уже
 // начинается с имени сессии (`wt-bot-head: ...`), шапка не дублируется. Имя —
 // целым словом: у сессии `wt-bot` текст `wt-bot-head: …` шапку получает.
-export function withHeader(name, text) {
-  if (!name) return text;
+export function headerOf(name, text) {
+  if (!name) return '';
   const first = String(text).replace(/^\s+/, '');
   const after = first.slice(name.length, name.length + 1);
-  if (first.startsWith(name) && (after === '' || after === ':' || /\s/.test(after))) return text;
-  return `[${name}]\n\n${text}`;
+  if (first.startsWith(name) && (after === '' || after === ':' || /\s/.test(after))) return '';
+  return `[${name}]\n\n`;
 }
+export const withHeader = (name, text) => `${headerOf(name, text)}${text}`;
 
 // Первая строка с `ADR NNNN` → номер для кнопки «Вето».
 export function vetoOf(text) {
@@ -60,8 +61,10 @@ export function keyboard(rec) {
   const qs = rec.questions ?? [];
   const multi = qs.length > 1;
   // retired — новое уведомление той же сессии: ответ на старые вопросы ушёл бы
-  // в новый контекст, поэтому кнопок ответа нет. «Вето» и «/rc» остаются:
-  // номер ADR в силе и позже, /rc всё равно идёт в head.
+  // в новый контекст, поэтому кнопок ответа нет. «Вето» остаётся: номер ADR в
+  // силе и позже. Кнопки «/rc» нет (решение Стаса 05.12): Remote Control —
+  // командой `/rc [имя]`; callback `rc` со старых сообщений по-прежнему
+  // разбирается (parseData, core.mjs).
   if (!rec.answer && !rec.retired && qs.length) {
     for (const q of qs) {
       rows.push(q.options.map((l) => {
@@ -73,7 +76,6 @@ export function keyboard(rec) {
     if (multi) rows.push([btn('Отправить', 's')]);
   }
   if (rec.veto && !rec.vetoSent) rows.push([btn('Вето', 'v')]);
-  if (rec.head) rows.push([btn('📱 /rc', 'rc')]);
   return rows.length ? { inline_keyboard: rows } : null;
 }
 
