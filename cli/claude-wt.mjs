@@ -57,10 +57,12 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          claim a deploy target before putting a branch on its live working copy;
                                          held by another live session - exit 1 with "holder"; a dead holder's
                                          claim is taken over ("replaced"); a descendant's - by its ancestor
-                                         ("takenFrom"). No session (a terminal) - the holder is "manual"
+                                         ("takenFrom"). codex: the bus member of its window (claude-wt agent
+                                         codex), not on the bus - exit 1. No session (a terminal) - "manual"
   deploy release --target <t> [--session <id>] [--force]
-                                         let your claim go (after the target is back on master); someone
-                                         else's - exit 1, --force only for a manual release
+                                         let your claim go (after the target is back on master, main for
+                                         pc-virt:ccfzf); someone else's - exit 1; a manual claim (and anyone
+                                         else's, by hand) goes only with --force
   deploy check --target <t> --branch <b> [--session <id>] [--no-remote]
                                          before the merge: the claim is yours for this branch, and the working
                                          copy on the target is on it (ssh; unreachable - headVerified: false)
@@ -211,12 +213,12 @@ function parseArgs(argv) {
     else if (group().bool.includes(a)) opts[a.slice(2)] = true;
     else if (takesValue(a)) {
       const v = argv[i + 1];
-      if (v === undefined || v.startsWith('--')) return { error: `${a} needs a value` };
+      if (v === undefined || v.startsWith('--')) return { error: `${a} needs a value`, pos };
       set(a, v);
       i++;
     } else if (a.startsWith('--') && a.includes('=') && takesValue(a.slice(0, a.indexOf('=')))) {
       set(a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1));
-    } else if (a.startsWith('-') && a !== '-') return { error: `unknown option: ${a}` };
+    } else if (a.startsWith('-') && a !== '-') return { error: `unknown option: ${a}`, pos };
     else pos.push(a);
   }
   return { pos, opts };
@@ -290,10 +292,19 @@ async function main(argv) {
   if (argv[0] === 'review') return (await cmd('review')())(argv.slice(1), process.env, { usage: USAGE });
   if (argv.length >= 2 && Object.hasOwn(LEGACY, `${argv[0]} ${argv[1]}`)) return legacy(argv);
   const parsed = parseArgs(argv);
-  if (parsed.error) {
-    process.stderr.write(`claude-wt: ${parsed.error}\n${USAGE}`);
-    return EXIT.REFUSED;
-  }
+  // Группы с JSON всегда (deploy): ошибка разбора и неизвестная подкоманда — тоже одна JSON-строка
+  // в stdout, иначе скрипт выкатки получит пустой вывод. Справка — в stderr.
+  const group = parsed.pos?.[0] ?? argv.find((a) => !a.startsWith('-'));
+  const refuse = (error) => {
+    if (!ALWAYS_JSON.has(group)) {
+      process.stderr.write(`claude-wt: ${error}\n${USAGE}`);
+      return EXIT.REFUSED;
+    }
+    const code = emit({ code: EXIT.REFUSED, error }, { json: true });
+    process.stderr.write(USAGE);
+    return code;
+  };
+  if (parsed.error) return refuse(parsed.error);
   const { pos, opts } = parsed;
   if (opts.help || pos.length === 0 || (pos.length === 1 && pos[0] === 'help')) {
     process.stdout.write(USAGE);
@@ -302,10 +313,7 @@ async function main(argv) {
   const has = (k) => Object.hasOwn(COMMANDS, k);
   const key = has(pos[0]) ? pos[0] : `${pos[0]} ${pos[1] ?? ''}`.trim();
   const load = has(key) ? COMMANDS[key] : null;
-  if (!load) {
-    process.stderr.write(`claude-wt: unknown command: ${pos.join(' ')}\n${USAGE}`);
-    return EXIT.REFUSED;
-  }
+  if (!load) return refuse(`unknown command: ${pos.join(' ')}`);
   const rest = pos.slice(key.split(' ').length);
   const run = await load();
   let result;
