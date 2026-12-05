@@ -37,6 +37,14 @@ Commands:
                                          (the picker's auto-compact; any session, no caller needed; WezTerm
                                          over ssh; refused if auto-compact is off for it, or it was idle less
                                          than <min> minutes since its last cached reply). Logged to typed.jsonl
+  say (<text> | --stdin) [--machine HOST | --url URL] [--id <id>]
+                                         speak the text on a machine: Silero synthesizes it here (ru + en),
+                                         the manager queues and plays it; synthesis failed - the manager
+                                         reads it with SAPI (fallback: "sapi"). Machine: --url, --machine,
+                                         env CLAUDE_WT_MACHINE, the window of this session, the only live
+                                         manager - else exit 2 with the list. id (for the manager's log):
+                                         --id or this session's id. Exit 3: the text may already be queued,
+                                         a retry may speak it twice
   stats models [--since YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
                                          how often heads pick a model for their children: launches of
                                          executors with --model, --no-advisor, --effort (coord and codex
@@ -107,7 +115,8 @@ Options:
                     stats models: the journal to read
   --dry-run         session compact: every check and the probe, nothing typed or logged
   --to MEMBER       msg send: a recipient; repeat for more
-  --stdin           msg send: read the letter from stdin
+  --stdin           msg send: read the letter from stdin; say: read the text from stdin
+  --id ID           say: the id the manager logs (default: this session's id)
   --reply-to ID     msg send: the letter answers this letter id
   --reply-within M  msg send: tell me if no reply comes in M minutes
   --ack             msg read: take the letters out of the mailbox
@@ -141,6 +150,7 @@ const GROUP_FLAGS = {
   stats: { value: ['--since', '--by', '--file'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin'] },
   bot: { value: [], list: [], bool: ['--once'] },
+  say: { value: ['--id'], list: [], bool: ['--stdin'] },
 };
 const NO_GROUP = { value: [], list: [], bool: [] };
 
@@ -212,6 +222,7 @@ const COMMANDS = {
   'stats models': cmd('stats', 'models'),
   notify: cmd('notify'),
   bot: cmd('bot'),
+  say: cmd('say'),
 };
 
 // Команды, переехавшие из скриптов скиллов: argv им — как скрипту, мимо общего

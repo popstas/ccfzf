@@ -378,10 +378,13 @@ test('голосовые по одному, остальные апдейты н
 });
 
 test('STT=whisper без модуля провайдера — понятная ошибка, не падение', async () => {
-  const load = sttLoader({ stt: 'whisper' }, {});
+  const load = sttLoader({ stt: 'whisper' }, { CLAUDE_WT_BOT_STT_MODULE: join(TEST_TMP, 'no-such-stt-provider.mjs') });
   const r = await load();
   assert.equal(r.ok, false);
   assert.match(r.error, /not installed|failed to load/);
+  // Без переопределения грузится настоящий cli/lib/stt-whisper.mjs.
+  const real = await sttLoader({ stt: 'whisper' }, {})();
+  assert.equal(real.ok, true);
   const dir = mkdtempSync(join(TEST_TMP, 'claude-wt-stt-'));
   try {
     const mod = join(dir, 'fake-stt.mjs');

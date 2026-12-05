@@ -31,6 +31,7 @@ claude-wt session type <child> <text> [--enter]  type into your child's input bo
 claude-wt session type <child> --check   show your child's input box, type nothing
 claude-wt session compact <session> [--min-idle <min>] [--dry-run]
                                          /compact into an idle session's empty input box (the picker's auto-compact)
+claude-wt say (<text> | --stdin) [--machine HOST | --url URL]   speak the text on a machine (Silero, SAPI fallback)
 
 claude-wt session find --session-id <id> [--timeout s] [--interval s] | --name <n> | --list [--cwd c]
 claude-wt session rename --session-id <id> --to <name> | --cancel [--settings f]
@@ -410,6 +411,74 @@ those separately and leaves them out of "with `--model`" and "with `--effort`". 
 child whose transcript or records are missing gets no line (the reason is counted in
 the script's summary). The script writes only to `--out`, refuses the live journal,
 and reads `~/.ccfzf/worktrees.json` for worktrees that are gone.
+
+### `say`: speak a text on a machine
+
+```
+claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--id <id>] [--json]
+```
+
+speaks the text on the machine of a window manager. The voice is made here, on
+pc-virt, by Silero TTS (CPU), and the manager only plays it:
+`POST /claude-wt/say {text, id?, audio?: {format: "mp3"|"wav", data: <base64>}}`,
+answered `{ok: true, queued: true, position}` (`position` 1 is playing now) or
+`{ok: false, error}`.
+
+- **Text.** The words of `<text>` joined by spaces, or stdin with `--stdin`
+  (one trailing newline dropped). It is sent as given: never cut, case kept.
+  More than 2000 characters (the manager's limit) is refused before synthesis.
+- **Machine**, the first that is there: `--url`, `--machine`, env
+  `CLAUDE_WT_MACHINE`, the machine of this session's window, the only machine
+  with a fresh tracker that has http. Otherwise exit 2 with the list of machines.
+  The machine is found before synthesis, so "no machine" answers at once.
+- **id** goes to the manager's log: `--id`, else this session's id, else none.
+- **Synthesis** (`cli/lib/tts-silero.mjs` runs `tts/silero_say.py` from the
+  repo's `.venv`): the text is cut by script, Cyrillic to the ru model (voice
+  `xenia`), Latin to the en model (`en_44`, the female voice closest to xenia in
+  pitch); digits, spaces and marks stick to the segment before them. Numbers are
+  read as words in their segment's language (with a leading zero, digit by digit:
+  `0001` is "zero zero zero one"); capital abbreviations up to 3 letters and words
+  without vowels (`PR`, `ADR`, `nb`, `HTTP`) are spelled with letter names ("pee ar"); longer
+  capitals (`README`, `ERROR`) and contractions (`don't`) stay words. Segments are joined
+  with 100 ms pauses into one mp3 (ffmpeg; wav when ffmpeg fails). The pure part
+  is `tts/segment.py`.
+- **Fallback.** When synthesis fails (no `.venv` or model, a Silero error, 60 s
+  timeout) the request goes without `audio` and the manager reads the text with
+  Windows SAPI: exit 0, `fallback: "sapi"` and `why` in the answer, a warning on
+  stderr. The manager may also refuse the audio and read SAPI itself; it says so
+  with `fallback: "sapi", why`, shown the same way.
+- **Answer** (`--json`): `host`, `via` (which rule chose the machine), `url`,
+  `queued`, `position`, `fallback`, `why`, `audio` (`format`, `bytes`, `duration`,
+  `synth` seconds, `voices`; never the base64). Exit 3 (timeout, connection
+  lost) means the text may already be queued: a retry may speak it twice. With
+  audio the request waits at least 30 s (`CLAUDE_WT_TIMEOUT_MS` if longer): 2000
+  characters make about 1.6 MB of mp3 and 20-35 s of synthesis.
+
+Setup on pc-virt, once: `cli/scripts/voice-setup.sh` makes `.venv` (an existing
+one is kept), installs CPU torch and `tts/requirements.txt`, downloads the Silero
+models to `~/.cache/claude-wt/silero` and synthesizes a check phrase;
+`--check` only synthesizes. Running it again downloads nothing. The synthesis
+never downloads. Settings, all env: `SILERO_DIR`, `SILERO_RU_MODEL`
+(`v5_1_ru.pt`), `SILERO_EN_MODEL` (`v3_en.pt`), `SILERO_RU_SPEAKER` (`xenia`),
+`SILERO_EN_SPEAKER` (`en_44`), `CLAUDE_WT_TTS_TIMEOUT_MS` (60000),
+`CLAUDE_WT_TTS=off` (no synthesis, always SAPI), and for tests
+`CLAUDE_WT_TTS_PYTHON`, `CLAUDE_WT_TTS_SCRIPT`.
+
+### Voice messages to text (for the bot)
+
+`cli/lib/stt-whisper.mjs` is not a command: the Telegram bot imports it with
+`STT=whisper`. `transcribe(filePath, {signal, config})` sends the file to the
+whisper-asr-webservice (faster_whisper, model small) at `STT_URL`
+(`http://home.popstas.ru:5773`): `POST /asr`, multipart field `audio_file`,
+`task=transcribe&encode=true&output=json&vad_filter=true&language=ru` and an
+`initial_prompt` with the terms Stas mixes into Russian (Head, coord, worktree,
+PR, pull request, nb, ADR). It answers `{ok: true, text, language}` or
+`{ok: false, error}` with a short reason (`STT HTTP 500`, `STT timeout after 60 s`,
+`STT unreachable: ECONNREFUSED`, `no speech recognized`, `aborted`); it never
+throws. `config` is the bot's parsed env file: `STT_URL`, `STT_LANGUAGE` (`ru`;
+`auto` lets the service detect), `STT_PROMPT` (`""` for none), `STT_TIMEOUT_MS`
+(60000). The service belongs to another project: one request at a time, no
+retries here. It needs Node 20.3 or newer (`AbortSignal.any`).
 
 ## Session and head commands
 
@@ -999,7 +1068,7 @@ TELEGRAM_BOT_TOKEN=<token of @popstas_claude_wt_bot>
 TELEGRAM_ALLOWED_USER_ID=<Stas's numeric Telegram user id>
 STT=none
 # STT=whisper
-# STT_URL=<speech recognition service URL>
+# STT_URL=http://home.popstas.ru:5773   (the default)
 ```
 
 Without the file, or with a missing or malformed key, both commands stop with
@@ -1023,6 +1092,7 @@ export async function transcribe(filePath, { signal, config } = {})
 
 `filePath` is the voice message downloaded from Telegram (ogg/opus). `config`
 is the parsed config without the token; the provider reads `STT_URL` itself.
+The whisper provider and its keys: ["Voice messages to text"](#voice-messages-to-text-for-the-bot).
 `{ok: false}` is shown to Stas as "Распознавание недоступно: <error>" and
 nothing is typed.
 
