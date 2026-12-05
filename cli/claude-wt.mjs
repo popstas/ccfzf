@@ -172,6 +172,8 @@ Exit codes:
      in the box is not typed twice, --enter only presses Enter); anything else — leave it to the human
 `;
 
+// Флаги без значения у любой команды: имя в opts - без «--».
+const GLOBAL_BOOL = new Set(['--json', '--enter', '--check', '--dry-run', '--clear', '--tree']);
 // Флаги со значением и без; позиционные — всё остальное по порядку.
 const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--kind', '--ask', '--clear-by', '--min-idle']);
 
@@ -203,12 +205,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { pos.push(...argv.slice(i + 1)); break; }
-    if (a === '--json') opts.json = true;
-    else if (a === '--enter') opts.enter = true;
-    else if (a === '--check') opts.check = true;
-    else if (a === '--dry-run') opts['dry-run'] = true;
-    else if (a === '--clear') opts.clear = true;
-    else if (a === '--tree') opts.tree = true;
+    if (GLOBAL_BOOL.has(a)) opts[a.slice(2)] = true;
     else if (a === '-h' || a === '--help') opts.help = true;
     else if (group().bool.includes(a)) opts[a.slice(2)] = true;
     else if (takesValue(a)) {

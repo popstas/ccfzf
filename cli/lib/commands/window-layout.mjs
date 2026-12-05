@@ -22,7 +22,8 @@ export default async function windowLayout(args, opts, env) {
   // codex-ребёнок: окно - по agentId, место в порядке - от его записи, а spawn-id окна не имеет и в skipped не идёт.
   const spawnOf = new Set();
   for (const c of pic.children) {
-    if (codexAgentId(c)) { created.set(codexAgentId(c), Number(c.createdAt) || 0); spawnOf.add(c.sessionId); }
+    const agentId = codexAgentId(c);
+    if (agentId) { created.set(agentId, Number(c.createdAt) || 0); spawnOf.add(c.sessionId); }
   }
   const byId = new Map(pic.sessions.map((s) => [s.id, s]));
   // Кого не взяли и почему: агент должен видеть, что ребёнок выпал, а не гадать.

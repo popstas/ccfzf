@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createdAtMs } from '../lib/commands/session-spawn.mjs';
 import { projectOf, statLine, statsFile } from '../lib/stats.mjs';
+import { jsonFiles, readJson } from '../lib/sources.mjs';
 
 const INTRO = 'Ты дочерняя сессия head-сессии';
 const FORK_INTRO = 'Ты НЕ head. Ты дочерняя сессия-форк';
@@ -36,7 +37,6 @@ function parseArgs(argv) {
   return opts;
 }
 
-const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return undefined; } };
 const family = (m) => FAMILY.exec(String(m ?? ''))?.[1];
 
 function text(content) {
@@ -102,8 +102,7 @@ function main() {
   const skip = (why) => { skipped[why] = (skipped[why] ?? 0) + 1; };
   const rows = [];
   let records = 0;
-  let files = [];
-  try { files = readdirSync(childrenDir).filter((f) => f.endsWith('.json')); } catch {}
+  const files = jsonFiles(childrenDir);
   for (const f of files) {
     records++;
     const rec = readJson(join(childrenDir, f));

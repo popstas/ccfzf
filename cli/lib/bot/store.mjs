@@ -5,16 +5,15 @@
 //   sessions/<id>.json    — последнее уведомление сессии: новое снимает его кнопки;
 //   offset.json           — offset getUpdates и время последнего опроса.
 // notify и bot — разные процессы: каждый файл пишется атомарно (tmp + rename).
-import { mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { readJson as read, UUID } from '../sources.mjs';
 
 export const botDir = (env) => env.CLAUDE_WT_BOT_DIR || join(env.HOME || homedir(), '.ccfzf', 'bot');
 
 export const OP_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const read = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+export const SESSION_ID = UUID;
 
 export function createStore(dir) {
   const sub = (d) => { const p = join(dir, d); mkdirSync(p, { recursive: true, mode: 0o700 }); return p; };

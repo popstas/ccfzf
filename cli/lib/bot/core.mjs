@@ -116,6 +116,13 @@ export function createBot(deps) {
   const redraw = (rec) => api.call('editMessageReplyMarkup', {
     chat_id: userId, message_id: rec.messageId, reply_markup: keyboard(rec) ?? { inline_keyboard: [] },
   }).catch((e) => log({ event: 'edit-failed', error: e.message }));
+  // Печать не удалась: вернуть кнопки - снять пометку с самой свежей записи сообщения.
+  const undo = (rec, patch) => {
+    const cur = store.getMessage(rec.messageId) ?? rec;
+    Object.assign(cur, patch);
+    store.putMessage(cur);
+    return redraw(cur);
+  };
 
   // --- очередь печати: по сессии, по порядку ---
 
@@ -321,7 +328,7 @@ export function createBot(deps) {
       await toast(cq, TEXTS.sending(`вето ${rec.veto}`));
       enqueue(rec.sessionId, `вето ${rec.veto}`, {
         replyTo: rec.messageId, kind: 'veto', name: rec.sessionName,
-        onFail: () => { const cur = store.getMessage(rec.messageId) ?? rec; cur.vetoSent = false; store.putMessage(cur); return redraw(cur); },
+        onFail: () => undo(rec, { vetoSent: false }),
       });
       return null;
     }
@@ -343,7 +350,7 @@ export function createBot(deps) {
     await toast(cq, TEXTS.sending(text));
     enqueue(rec.sessionId, text, {
       replyTo: rec.messageId, kind: 'answer', name: rec.sessionName,
-      onFail: () => { const cur = store.getMessage(rec.messageId) ?? rec; cur.answer = null; store.putMessage(cur); return redraw(cur); },
+      onFail: () => undo(rec, { answer: null }),
     });
     return null;
   }
