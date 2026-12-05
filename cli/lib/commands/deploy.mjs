@@ -3,24 +3,33 @@
 // захват держит одна живая сессия, другая туда не выкатывает и получает отказ с
 // именем держателя. Состояние — ~/.ccfzf/deploy/<цель>.json на pc-virt (CCFZF_DEPLOY_DIR).
 //
-// Захват — {target, sessionId, name, branch, pr, since, updated}. Без сессии (Стас
-// из терминала) держатель `manual`: живой всегда, снимает его только release --force.
-// Живость — `claude agents --json`, как у session find/close; не ответил — живой
-// (лучше отказать, чем затереть). Захват потомка (по записям children) предок берёт
-// без --force: ветку выкатывает исполнитель, а мерж и выкатку master делает coord.
+// Захват — {target, sessionId, name, branch, pr, since, updated[, agent]}. Кто вызывает:
+// --session, иначе CLAUDE_CODE_SESSION_ID, иначе codex по дереву процессов (whoAmI шины:
+// ближайший процесс агента — окно codex, id — его тред, agent: "codex"), иначе `manual`
+// (Стас из терминала): живой всегда, снимает его только release --force. codex вне шины
+// отказ: его живость не проверить, а `manual` у двух codex — один держатель на двоих.
+// Живость Claude — `claude agents --json`, как у session find/close; не ответил — живой
+// (лучше отказать, чем затереть). Живость codex — процесс его участника шины (по цепочке
+// movedTo после /clear); не узнали — живой. Захват потомка (по записям children) предок
+// берёт без --force: ветку выкатывает исполнитель, а мерж и выкатку master делает coord.
 //
 // Чтение-решение-запись — под flock на цель (withLock шины: снимается и смертью
-// процесса), запись — temp + rename, поэтому читатели без блокировки (status, check
-// после решения) полу-записи не видят. Из двух одновременных claim выигрывает один.
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// процесса), запись — temp + rename, поэтому читатели без блокировки (status) полу-записи
+// не видят. Из двух одновременных claim выигрывает один. Нечитаемый или битый файл захвата
+// — отказ без изменений: свободна цель только без файла.
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
-import { paths, readJson } from '../sources.mjs';
+import { paths } from '../sources.mjs';
 import { liveAgents } from '../legacy.mjs';
 import { descendants } from '../lineage.mjs';
 import { withLock } from '../bus/store.mjs';
+import { openBus } from '../bus/adapters/index.mjs';
+import { asSelf, whoAmI } from '../bus/identity.mjs';
+import { currentMember, visibleName } from '../bus/members.mjs';
+import { processState } from '../bus/proc.mjs';
 
 // Цели: <машина>:<репо>. Пути — из скриптов выкатки (deploy-pc.sh, deploy-win.sh, deploy-mac.sh).
 export const TARGETS = {
@@ -31,35 +40,118 @@ export const TARGETS = {
   'mac:macos-windows-manager': { host: 'mac.popstas.pro', os: 'posix', path: '~/projects/js/macos-windows-manager' },
 };
 export const MANUAL = 'manual';
+const CODEX = 'codex';
 const SSH_TIMEOUT_MS = 15000;
+const GIT_REPO_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX', 'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM']);
+
+// Флаги каждого действия: чужой флаг (release --dry-run, claim --force) — отказ до любых изменений.
+const FLAGS = {
+  claim: ['target', 'branch', 'pr', 'session'],
+  release: ['target', 'session', 'force'],
+  check: ['target', 'branch', 'session', 'no-remote'],
+  status: ['target'],
+};
 
 const dirOf = (env) => env.CCFZF_DEPLOY_DIR || join(env.HOME || homedir(), '.ccfzf', 'deploy');
 const fileOf = (env, target) => join(dirOf(env), `${target}.json`);
 const lockName = (target) => `deploy-${target.replace(/:/g, '.')}`;
-const readClaim = (env, target) => {
-  const o = readJson(fileOf(env, target));
-  return o && typeof o === 'object' && typeof o.sessionId === 'string' ? o : null;
-};
 
-function writeClaim(env, rec) {
+// Захват цели: запись или null (файла нет). Иначе ClaimUnreadable: нечитаемый или битый файл
+// — не «свободно», следующий claim затёр бы чужой захват.
+class ClaimUnreadable extends Error {}
+function readClaim(env, target) {
+  const file = fileOf(env, target);
+  let raw;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw new ClaimUnreadable(`cannot read the claim of ${target} (${file}: ${e.code ?? e.message}); fix or remove it by hand`);
+  }
+  let o = null;
+  try { o = JSON.parse(raw); } catch { /* битый — ниже */ }
+  // Запись другой цели в этом файле — тоже битая: её target выбрал бы файл для следующей записи.
+  if (!o || typeof o !== 'object' || Array.isArray(o) || typeof o.sessionId !== 'string' || !o.sessionId || o.target !== target) {
+    throw new ClaimUnreadable(`the claim of ${target} is broken (${file}); fix or remove it by hand`);
+  }
+  return o;
+}
+
+// Файл выбирает цель вызова (под её блокировкой), а не поле записи.
+function writeClaim(env, target, rec) {
   const dir = dirOf(env);
   mkdirSync(dir, { recursive: true });
-  const file = fileOf(env, rec.target);
-  const tmp = join(dir, `.${rec.target}.${process.pid}.tmp`);
-  writeFileSync(tmp, `${JSON.stringify(rec)}\n`);
+  const file = fileOf(env, target);
+  const tmp = join(dir, `.${target}.${process.pid}.tmp`);
+  writeFileSync(tmp, `${JSON.stringify({ ...rec, target })}\n`);
   renameSync(tmp, file);
 }
 
 // Под блокировкой цели; каталог блокировок — <dir>/locks, файлы блокировок не удаляются (см. withLock).
-const locked = (env, target, fn) => withLock({ dir: dirOf(env), env }, lockName(target), fn);
-
-// Кто вызывает: --session, иначе CLAUDE_CODE_SESSION_ID, иначе manual.
-function caller(opts, env) {
-  if (typeof opts.session === 'string' && opts.session.trim()) return opts.session.trim();
-  return env.CLAUDE_CODE_SESSION_ID || MANUAL;
+// Нечитаемый захват — отказ с причиной, остальные исключения идут дальше.
+async function locked(env, target, fn) {
+  try {
+    return await withLock({ dir: dirOf(env), env }, lockName(target), fn);
+  } catch (e) {
+    if (e instanceof ClaimUnreadable) return { code: EXIT.REFUSED, error: e.message, target };
+    throw e;
+  }
 }
 
-// Живые сессии один раз на вызов: список или null (claude agents не ответил — живость не определить).
+// Шина один раз на вызов: дерево процессов (кто вызывает) и участники codex (живость).
+const busOf = (ctx) => (ctx.bus ??= openBus(ctx.env));
+
+// Участник шины codex с этим id (конец цепочки movedTo) или null. Исключение — запись не прочесть.
+function codexMember(ctx, id) {
+  const m = currentMember(busOf(ctx), id);
+  return m && m.tool === CODEX ? m : null;
+}
+
+const hasCodexSigns = (env) => Boolean(env.CODEX_THREAD_ID) || env.CLAUDE_WT_AGENT === CODEX;
+
+// codex-вызывающий по дереву процессов: участник шины, которого обслуживает именно это окно (asSelf шины:
+// тот же pid, время запуска и загрузка, тред не сменился). {id, agent, name}, {fail} или null — не codex.
+async function codexCaller(ctx) {
+  const bus = busOf(ctx);
+  let who;
+  try { who = whoAmI(bus); } catch (e) { who = { error: e.message }; }
+  if (who.tool !== CODEX) {
+    // Признаки codex есть, а сессию не узнали: не manual — иначе два codex стали бы одним держателем.
+    return hasCodexSigns(ctx.env)
+      ? { fail: `run from codex, but ${who.error ?? 'the nearest agent process is not a codex session'}; refusing to act as manual (inside the codex sandbox commands run in their own pid namespace, where the codex window is not visible: claim from outside the sandbox)` }
+      : null;
+  }
+  const r = await asSelf(bus, who, (m) => m);
+  if (r.error) return { fail: `codex session ${who.id} cannot hold a deploy claim (its liveness is checked on the bus): ${r.error}` };
+  return { id: who.id, agent: CODEX, name: visibleName(bus, r.value) };
+}
+
+// Кто вызывает: {id, agent?, name?} или {fail}.
+async function caller(opts, ctx) {
+  const { env } = ctx;
+  const explicit = typeof opts.session === 'string' && opts.session.trim() ? opts.session.trim() : null;
+  // Из codex — только своим тредом: --session другого id из окна codex — отказ (и чужой /proc
+  // песочницы не решает за codex, жив ли другой держатель).
+  if (!env.CLAUDE_CODE_SESSION_ID && hasCodexSigns(env)) {
+    const c = await codexCaller(ctx);
+    if (c && !c.fail && explicit && explicit !== c.id) return { fail: `--session ${explicit} from codex session ${c.id}: codex acts only as itself` };
+    if (c) return c;
+  }
+  if (explicit) {
+    let m;
+    try {
+      m = codexMember(ctx, explicit);
+    } catch (e) {
+      return { fail: `--session ${explicit}: cannot read its bus member (${e.message}); refusing to guess whether it is codex` };
+    }
+    return m ? { id: explicit, agent: CODEX, name: visibleName(busOf(ctx), m) } : { id: explicit };
+  }
+  if (env.CLAUDE_CODE_SESSION_ID) return { id: env.CLAUDE_CODE_SESSION_ID };
+  return (await codexCaller(ctx)) ?? { id: MANUAL };
+}
+
+// Живые сессии Claude один раз на вызов: список или null (claude agents не ответил — живость не определить).
 function snapshot(env) {
   const at = Date.now();
   try {
@@ -69,13 +161,37 @@ function snapshot(env) {
     return { at, agents: null };
   }
 }
+const snapOf = (ctx) => (ctx.snap ??= snapshot(ctx.env));
 
-// Жив ли держатель. Захват моложе снимка — держатель только что был жив, не судим.
-function liveness(rec, snap) {
+// Жив ли держатель-codex: процесс его участника шины. Не узнали (запись не прочесть, процесс
+// не прочесть) — живой. После /clear тот же процесс держит новый id: currentId.
+function codexLiveness(rec, ctx) {
+  let m;
+  try { m = codexMember(ctx, rec.sessionId); } catch { return { alive: true, aliveUnknown: true }; }
+  if (m) {
+    let st;
+    try { st = processState(m, busOf(ctx).procOf); } catch { st = 'unknown'; }
+    const name = visibleName(busOf(ctx), m);
+    const cur = m.id !== rec.sessionId ? { currentId: m.id } : {};
+    if (st === 'alive') return { alive: true, name, ...cur };
+    if (st !== 'gone') return { alive: true, aliveUnknown: true, name, ...cur };
+  }
+  if (Date.parse(rec.updated) >= ctx.at) return { alive: true };
+  return { alive: false };
+}
+
+// Жив ли держатель. Захват моложе начала вызова — держатель только что был жив, не судим.
+function liveness(rec, ctx) {
   if (rec.sessionId === MANUAL) return { alive: true };
+  if (rec.agent === CODEX) return codexLiveness(rec, ctx);
+  const snap = snapOf(ctx);
   if (!snap.agents) return { alive: true, aliveUnknown: true };
   const a = snap.agents.find((x) => x.sessionId === rec.sessionId);
   if (a) return { alive: true, name: a.name ?? rec.name };
+  // Без agent, но id — участник codex (захват через --session или до этой версии): живость codex.
+  let m = null;
+  try { m = codexMember(ctx, rec.sessionId); } catch { return { alive: true, aliveUnknown: true }; }
+  if (m) return codexLiveness(rec, ctx);
   if (Date.parse(rec.updated) >= snap.at) return { alive: true };
   return { alive: false };
 }
@@ -83,6 +199,7 @@ function liveness(rec, snap) {
 const holderOf = (rec, live = {}) => ({
   name: live.name ?? rec.name ?? null,
   sessionId: rec.sessionId,
+  ...(rec.agent ? { agent: rec.agent } : {}),
   branch: rec.branch ?? null,
   pr: rec.pr ?? null,
   since: rec.since ?? null,
@@ -90,12 +207,46 @@ const holderOf = (rec, live = {}) => ({
   ...(live.aliveUnknown ? { aliveUnknown: true } : {}),
 });
 
-// Потомки вызывающего по записям children; у manual потомков нет.
-const descendantsOf = (me, env) => (me === MANUAL ? new Set() : descendants(me, paths(env).childrenDir));
+// Потомки вызывающего по записям children; у manual потомков нет. У codex-ребёнка в записи
+// id треда на момент вступления, после /clear тот же процесс держит другой id — его тоже.
+function descendantsOf(me, ctx) {
+  if (me.id === MANUAL) return new Set();
+  const kids = descendants(me.id, paths(ctx.env).childrenDir);
+  for (const id of [...kids]) {
+    try {
+      const m = codexMember(ctx, id);
+      if (m && m.id !== id) kids.add(m.id);
+    } catch { /* не прочли — не потомок по этому id */ }
+  }
+  return kids;
+}
+
+// Свой ли захват: тот же id или (codex после /clear) id, к которому ведёт цепочка держателя.
+const isMine = (cur, me, live) => cur.sessionId === me.id || (live.currentId !== undefined && live.currentId === me.id);
+const isKid = (cur, kids, live) => kids.has(cur.sessionId) || (live.currentId !== undefined && kids.has(live.currentId));
+
+// Запись захвата от имени вызывающего: поле agent — только у codex.
+function recordOf(me, name, fields) {
+  return { ...fields, sessionId: me.id, name, ...(me.agent ? { agent: me.agent } : {}) };
+}
+function dropAgent(cur) {
+  const { agent: _agent, ...rest } = cur;
+  return rest;
+}
 
 const heldBy = (h) => `${h.name ?? '?'} (${h.sessionId})${h.branch ? `, branch ${h.branch}` : ''}${h.pr ? `, PR #${h.pr}` : ''}${h.since ? `, since ${h.since}` : ''}`;
 
-// Общий разбор: цель обязательна и известна.
+// Общий разбор: только флаги этого действия, без лишних слов, цель обязательна и известна.
+function argsOf(action, args, opts) {
+  const allowed = new Set([...FLAGS[action], 'json']);
+  const extra = Object.keys(opts).filter((k) => !allowed.has(k));
+  if (extra.length) {
+    return { fail: { code: EXIT.REFUSED, error: `deploy ${action} does not take ${extra.map((k) => `--${k}`).join(', ')}; nothing changed` } };
+  }
+  if (args.length) return { fail: { code: EXIT.REFUSED, error: `deploy ${action} takes no arguments: ${args.join(' ')}; nothing changed` } };
+  return { ok: true };
+}
+
 function targetOf(opts) {
   const list = Object.keys(TARGETS);
   if (typeof opts.target !== 'string' || !opts.target) return { fail: { code: EXIT.REFUSED, error: '--target <target> is required', targets: list } };
@@ -107,10 +258,27 @@ function branchOf(opts) {
   return typeof opts.branch === 'string' && opts.branch.trim() ? opts.branch.trim() : null;
 }
 
-export async function claim(_args, opts, env) {
+// Разбор и вызывающий до блокировки: {target, me, ctx} или {fail}.
+function prepare(action, args, opts, env) {
+  const a = argsOf(action, args, opts);
+  if (a.fail) return a;
   const t = targetOf(opts);
-  if (t.fail) return t.fail;
-  const { target } = t;
+  if (t.fail) return t;
+  // Снимок claude agents (до 15 с) — до блокировки цели: claim ждёт её 10 с.
+  const ctx = { env, at: Date.now() };
+  snapOf(ctx);
+  return { target: t.target, ctx };
+}
+async function whoCalls(opts, ctx, target) {
+  const me = await caller(opts, ctx);
+  return me.fail ? { fail: { code: EXIT.REFUSED, error: me.fail, target } } : { me };
+}
+const nameOf = (me, ctx) => (me.id === MANUAL ? MANUAL : (me.name ?? snapOf(ctx).agents?.find((a) => a.sessionId === me.id)?.name ?? null));
+
+export async function claim(args, opts, env) {
+  const p = prepare('claim', args, opts, env);
+  if (p.fail) return p.fail;
+  const { target, ctx } = p;
   const branch = branchOf(opts);
   if (!branch) return { code: EXIT.REFUSED, error: '--branch <branch> is required', target };
   let pr = null;
@@ -118,55 +286,59 @@ export async function claim(_args, opts, env) {
     if (!/^[0-9]+$/.test(String(opts.pr)) || Number(opts.pr) < 1) return { code: EXIT.REFUSED, error: '--pr must be a PR number', target };
     pr = Number(opts.pr);
   }
-  const me = caller(opts, env);
-  const snap = snapshot(env);
-  const myName = me === MANUAL ? MANUAL : (snap.agents?.find((a) => a.sessionId === me)?.name ?? null);
-  const kids = descendantsOf(me, env);
+  const w = await whoCalls(opts, ctx, target);
+  if (w.fail) return w.fail;
+  const { me } = w;
+  const myName = nameOf(me, ctx);
+  const kids = descendantsOf(me, ctx);
 
   return locked(env, target, () => {
     const cur = readClaim(env, target);
     const now = new Date().toISOString();
-    const rec = { target, sessionId: me, name: myName, branch, pr, since: now, updated: now };
+    const rec = recordOf(me, myName, { target, branch, pr, since: now, updated: now });
     const extra = {};
-    if (cur && cur.sessionId === me) {
+    const live = cur ? liveness(cur, ctx) : null;
+    if (cur && isMine(cur, me, live)) {
       rec.since = cur.since ?? now;
       if (!rec.name) rec.name = cur.name ?? null;
       extra.updated = true;
-    } else if (cur && kids.has(cur.sessionId)) {
-      extra.takenFrom = holderOf(cur, liveness(cur, snap));
+    } else if (cur && isKid(cur, kids, live)) {
+      extra.takenFrom = holderOf(cur, live);
     } else if (cur) {
-      const live = liveness(cur, snap);
       const holder = holderOf(cur, live);
       if (live.alive) return { code: EXIT.REFUSED, error: `${target} is held by ${heldBy(holder)}`, target, holder };
       extra.replaced = { ...holder, reason: 'holder session is not live' };
     } else {
       extra.created = true;
     }
-    writeClaim(env, rec);
-    return { code: EXIT.OK, target, claim: rec, ...extra, text: `${target}: claimed by ${rec.name ?? me} for ${branch}` };
+    writeClaim(env, target, rec);
+    return { code: EXIT.OK, target, claim: rec, ...extra, text: `${target}: claimed by ${rec.name ?? me.id} for ${branch}` };
   });
 }
 
-export async function release(_args, opts, env) {
-  const t = targetOf(opts);
-  if (t.fail) return t.fail;
-  const { target } = t;
-  const me = caller(opts, env);
+export async function release(args, opts, env) {
+  const p = prepare('release', args, opts, env);
+  if (p.fail) return p.fail;
+  const { target, ctx } = p;
+  const w = await whoCalls(opts, ctx, target);
+  if (w.fail) return w.fail;
+  const { me } = w;
   const force = opts.force === true;
-  const kids = descendantsOf(me, env);
-  // Живость нужна только для ответа об отказе; снимок — до блокировки.
-  const snap = snapshot(env);
+  const kids = descendantsOf(me, ctx);
 
   return locked(env, target, () => {
     const cur = readClaim(env, target);
     if (!cur) return { code: EXIT.OK, target, released: null, text: `${target}: not claimed, nothing to release` };
-    const holder = holderOf(cur, liveness(cur, snap));
+    const live = liveness(cur, ctx);
+    const holder = holderOf(cur, live);
     const drop = () => rmSync(fileOf(env, target), { force: true });
-    if (cur.sessionId === me) {
+    // manual снимает только --force, и из терминала тоже: «свой» у manual — любой без сессии.
+    const manual = cur.sessionId === MANUAL;
+    if (!manual && isMine(cur, me, live)) {
       drop();
       return { code: EXIT.OK, target, released: holder, text: `${target}: released` };
     }
-    if (kids.has(cur.sessionId)) {
+    if (!manual && isKid(cur, kids, live)) {
       drop();
       return { code: EXIT.OK, target, released: holder, takenFrom: holder, text: `${target}: released (taken from ${holder.name ?? holder.sessionId})` };
     }
@@ -174,7 +346,8 @@ export async function release(_args, opts, env) {
       drop();
       return { code: EXIT.OK, target, released: holder, forced: true, text: `${target}: released by force, holder was ${heldBy(holder)}` };
     }
-    return { code: EXIT.REFUSED, error: `${target} is held by ${heldBy(holder)}; only the holder releases it (--force for a manual release)`, target, holder };
+    const why = manual ? 'a manual claim goes only with release --force' : 'only the holder releases it (--force for a manual release)';
+    return { code: EXIT.REFUSED, error: `${target} is held by ${heldBy(holder)}; ${why}`, target, holder };
   });
 }
 
@@ -183,11 +356,14 @@ function remoteHead(target, env) {
   const t = TARGETS[target];
   let bin;
   let argv;
+  let runEnv = env;
   if (t.os === 'local') {
     const home = env.HOME || homedir();
     const path = t.path.replace(/^~(?=\/|$)/, home);
     bin = 'git';
     argv = ['-C', path, 'rev-parse', '--abbrev-ref', 'HEAD'];
+    // GIT_DIR и компания (вызов из git-хука) git ставит выше -C: прочёл бы чужой репозиторий.
+    runEnv = Object.fromEntries(Object.entries(env).filter(([k]) => !GIT_REPO_ENV.has(k)));
   } else {
     const cmd = t.os === 'win'
       ? `cd /d ${t.path} && git rev-parse --abbrev-ref HEAD`
@@ -195,7 +371,7 @@ function remoteHead(target, env) {
     bin = env.CLAUDE_WT_SSH || 'ssh';
     argv = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', t.host, cmd];
   }
-  const r = spawnSync(bin, argv, { encoding: 'utf8', timeout: SSH_TIMEOUT_MS, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = spawnSync(bin, argv, { encoding: 'utf8', timeout: SSH_TIMEOUT_MS, env: runEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   const where = t.host ? `${t.host}:${t.path}` : t.path;
   const why = String(r.stderr ?? '').trim().split(/\r?\n/).slice(-1)[0] || r.error?.message || (r.signal ? `killed by ${r.signal}` : `exit code ${r.status}`);
   if (r.error || r.signal || (t.os !== 'local' && r.status === 255)) {
@@ -206,36 +382,48 @@ function remoteHead(target, env) {
   return branch ? { branch } : { warning: `empty answer from ${where}: not verified` };
 }
 
-export async function check(_args, opts, env) {
-  const t = targetOf(opts);
-  if (t.fail) return t.fail;
-  const { target } = t;
+export async function check(args, opts, env) {
+  const p = prepare('check', args, opts, env);
+  if (p.fail) return p.fail;
+  const { target, ctx } = p;
   const branch = branchOf(opts);
   if (!branch) return { code: EXIT.REFUSED, error: '--branch <branch> is required', target };
-  const me = caller(opts, env);
-  const kids = descendantsOf(me, env);
-  const snap = snapshot(env);
+  const w = await whoCalls(opts, ctx, target);
+  if (w.fail) return w.fail;
+  const { me } = w;
+  const kids = descendantsOf(me, ctx);
 
   const r = await locked(env, target, () => {
     const cur = readClaim(env, target);
     if (!cur) return { code: EXIT.REFUSED, error: `${target} is not claimed: run deploy claim first`, target, holder: null };
-    const holder = holderOf(cur, liveness(cur, snap));
-    const mineOrKid = cur.sessionId === me || kids.has(cur.sessionId);
-    if (!mineOrKid) return { code: EXIT.REFUSED, error: `${target} is held by ${heldBy(holder)}, not by you`, target, holder };
+    const live = liveness(cur, ctx);
+    const holder = holderOf(cur, live);
+    const mine = isMine(cur, me, live);
+    if (!mine && !isKid(cur, kids, live)) return { code: EXIT.REFUSED, error: `${target} is held by ${heldBy(holder)}, not by you`, target, holder };
     if (cur.branch !== branch) return { code: EXIT.REFUSED, error: `${target} is claimed for branch ${cur.branch}, not ${branch}`, target, holder };
-    if (cur.sessionId === me) return { claim: cur };
-    // Захват потомка: предок становится держателем.
+    if (cur.sessionId === me.id) return { claim: cur };
+    // Захват потомка (или свой под старым id треда codex): вызывающий становится держателем.
     const now = new Date().toISOString();
-    const myName = me === MANUAL ? MANUAL : (snap.agents?.find((a) => a.sessionId === me)?.name ?? null);
-    const rec = { ...cur, sessionId: me, name: myName, since: now, updated: now };
-    writeClaim(env, rec);
-    return { claim: rec, takenFrom: holder };
+    const rec = recordOf(me, nameOf(me, ctx), { ...dropAgent(cur), ...(mine ? {} : { since: now }), updated: now });
+    writeClaim(env, target, rec);
+    return { claim: rec, ...(mine ? {} : { takenFrom: holder }) };
   });
   if (r.code !== undefined) return r;
 
   const out = { code: EXIT.OK, target, claim: r.claim, ...(r.takenFrom ? { takenFrom: r.takenFrom } : {}) };
   if (opts['no-remote'] === true) return { ...out, headVerified: false, remote: 'skipped', text: `${target}: claimed by you for ${branch} (working copy not checked)` };
+  // Проба — без блокировки (ssh до 15 с, а claim ждёт блокировку 10 с); после неё захват
+  // перечитываем под блокировкой: пока шла проба, его мог взять предок или снять держатель.
   const h = remoteHead(target, env);
+  const moved = await locked(env, target, () => {
+    const cur = readClaim(env, target);
+    // Любая запись после первого чтения (ветка туда и обратно, новый PR) меняет updated: сверяем всю запись.
+    if (cur && JSON.stringify(cur) === JSON.stringify({ ...r.claim, target })) return null;
+    const holder = cur ? holderOf(cur, liveness(cur, ctx)) : null;
+    const now = holder ? `held by ${heldBy(holder)}` : 'not claimed';
+    return { code: EXIT.REFUSED, error: `${target}: the claim changed while the working copy was checked, now ${now}`, target, holder };
+  });
+  if (moved) return moved;
   if (h.warning) return { ...out, headVerified: false, head: null, warnings: [h.warning], text: `${target}: claimed by you for ${branch}; ${h.warning}` };
   if (h.branch !== branch) {
     return { code: EXIT.REFUSED, error: `${target}: the working copy is on ${h.branch}, not ${branch}`, target, claim: r.claim, headVerified: true, head: h.branch, ...(r.takenFrom ? { takenFrom: r.takenFrom } : {}) };
@@ -243,17 +431,32 @@ export async function check(_args, opts, env) {
   return { ...out, headVerified: true, head: h.branch, text: `${target}: claimed by you, working copy on ${branch}` };
 }
 
-export async function status(_args, opts, env) {
+export async function status(args, opts, env) {
+  const a = argsOf('status', args, opts);
+  if (a.fail) return a.fail;
   let list = Object.keys(TARGETS);
   if (opts.target !== undefined) {
     const t = targetOf(opts);
     if (t.fail) return t.fail;
     list = [t.target];
   }
-  const claims = list.map((target) => ({ target, rec: readClaim(env, target) }));
-  const snap = claims.some((c) => c.rec && c.rec.sessionId !== MANUAL) ? snapshot(env) : { at: Date.now(), agents: [] };
-  const rows = claims.map(({ target, rec }) => ({ target, holder: rec ? holderOf(rec, liveness(rec, snap)) : null }));
-  const warnings = snap.agents === null ? ['claude agents --json failed: holders count as alive'] : undefined;
-  const text = rows.map((r) => `${r.target}: ${r.holder ? `${heldBy(r.holder)}${r.holder.alive ? '' : ' [not live]'}` : 'free'}`).join('\n');
-  return { code: EXIT.OK, targets: rows, ...(warnings ? { warnings } : {}), text };
+  const ctx = { env, at: Date.now() };
+  const claims = list.map((target) => {
+    try {
+      return { target, rec: readClaim(env, target) };
+    } catch (e) {
+      if (e instanceof ClaimUnreadable) return { target, rec: null, error: e.message };
+      throw e;
+    }
+  });
+  const rows = claims.map(({ target, rec, error }) => (error
+    ? { target, holder: null, error }
+    : { target, holder: rec ? holderOf(rec, liveness(rec, ctx)) : null }));
+  const warnings = ctx.snap?.agents === null ? ['claude agents --json failed: holders count as alive'] : undefined;
+  const errors = rows.filter((r) => r.error).map((r) => r.error);
+  const text = rows.map((r) => `${r.target}: ${r.error ? `UNREADABLE: ${r.error}` : r.holder ? `${heldBy(r.holder)}${r.holder.alive ? '' : ' [not live]'}` : 'free'}`).join('\n');
+  // Нечитаемый захват — не «свободно»: exit 1, остальные цели всё равно в targets.
+  return {
+    code: errors.length ? EXIT.REFUSED : EXIT.OK, targets: rows, ...(errors.length ? { error: errors.join('; ') } : {}), ...(warnings ? { warnings } : {}), text,
+  };
 }

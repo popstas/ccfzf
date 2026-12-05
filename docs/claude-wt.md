@@ -507,7 +507,7 @@ retries here. It needs Node 20.3 or newer (`AbortSignal.any`).
 
 A branch goes onto a live working copy (nb, the mac, the main ccfzf checkout) and
 stays there for hours, until it is checked and merged, and the target then goes back
-to master. `claude-wt deploy` is the lock for that time: while one live session's
+to master (`pc-virt:ccfzf` goes back to `main`: this repo's trunk is `main`). `claude-wt deploy` is the lock for that time: while one live session's
 branch is on a target, another session doesn't deploy there and gets the holder's
 name instead ([ADR 0002](adr/0002-deploy-claim.md)).
 
@@ -519,7 +519,9 @@ claude-wt deploy status  [--target <t>]
 ```
 
 The answer is one JSON line on stdout always, `--json` or not (the deploy scripts
-read it); a refusal also goes to stderr.
+read it), errors of the arguments and an unknown action too; a refusal also goes to
+stderr. Each action takes only its own flags: anything else (`release --dry-run`,
+`claim --force`) or an extra word is exit 1 and nothing changes.
 
 Targets are `<machine>:<repo>`, a table in `cli/lib/commands/deploy.mjs`:
 
@@ -533,15 +535,34 @@ Targets are `<machine>:<repo>`, a table in `cli/lib/commands/deploy.mjs`:
 
 An unknown target is exit 2 with the list in `targets`.
 
-- **The caller** is `--session`, else `CLAUDE_CODE_SESSION_ID`, else `manual` (Stas
-  in a terminal). A `manual` claim counts as alive always; only `release --force`
-  removes it.
+- **The caller** is `--session`, else `CLAUDE_CODE_SESSION_ID`, else a codex session
+  found by the process tree (the bus's `whoAmI`: the nearest agent process is a codex
+  window, the id is its thread, `CODEX_THREAD_ID`), else `manual` (Stas in a terminal).
+  A codex caller must be the bus member its window serves (codex started by
+  `claude-wt agent codex`, which `session spawn --agent codex` does; the same check
+  as the bus's own commands: pid, start time, boot, the thread not changed): its claim
+  gets `agent: "codex"`, and its liveness is the process of that member. A codex that
+  is not on the bus, whose thread another process serves, or a process with
+  `CODEX_THREAD_ID` / `CLAUDE_WT_AGENT=codex` whose session can't be told, is exit 1,
+  not `manual` (two codex sessions would share one holder). Inside the codex sandbox
+  commands run in their own pid namespace, the codex window is not visible there, so
+  a sandboxed codex is refused (`claim from outside the sandbox`): a codex child of
+  `session spawn --agent codex` in its sandbox takes no claim, its head (coord)
+  deploys its branch. A codex outside the sandbox (`danger-full-access`) claims as
+  itself. From codex,
+  `--session` is only its own thread. A `--session` id that is a codex bus member
+  gets `agent: "codex"` too; a bus record for it that can't be read is exit 1. A `manual` claim
+  counts as alive always; only `release --force` removes it, from a terminal too.
 - **`claim`**: a free target or your own (the branch and PR are updated, `since`
   kept) is exit 0. A target held by another live session is exit 1 with `holder`
   (`name`, `sessionId`, `branch`, `pr`, `since`, `alive`). A holder that is not
-  live (not in `claude agents --json`) loses the claim: exit 0 with `replaced`.
-  When `claude agents` fails, the holder counts as alive (`aliveUnknown: true`),
-  better a refusal than a claim overwritten.
+  live (not in `claude agents --json`; for codex - its bus member's process is
+  proven gone; a claim without `agent` whose id is a codex bus member is checked as
+  codex) loses the claim: exit 0 with `replaced`. When `claude agents` fails,
+  or the codex process can't be read, the holder counts as alive
+  (`aliveUnknown: true`), better a refusal than a claim overwritten. After `/clear`
+  a codex window has a new thread id: the bus's `movedTo` chain leads to it, and
+  the claim stays that window's own.
 - **An ancestor takes a descendant's claim without `--force`** (by the head tree, the
   records in `~/.ccfzf/children`): the executor deploys its branch, coord merges and
   deploys master. `claim`, `release` and `check` of the ancestor pass, it becomes the
@@ -553,12 +574,22 @@ An unknown target is exit 2 with the list in `targets`.
 - **`check`**, before the merge: the claim is yours (or a descendant's) for this
   branch, else exit 1 with the reason. Then the branch of the working copy on the
   target: `git rev-parse --abbrev-ref HEAD` there (ssh with `BatchMode=yes` and
-  `ConnectTimeout=5`; on Windows `cd /d <path> && git ...`; for `pc-virt` locally).
+  `ConnectTimeout=5`; on Windows `cd /d <path> && git ...`; for `pc-virt` locally,
+  without the caller's `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like, which
+  would point git at another repository).
   Another branch there is exit 1 with `head`. A machine that doesn't answer (the mac
   asleep) or a git error is not a failure: `headVerified: false` and a warning.
-  `--no-remote` checks the claim only.
+  The probe runs outside the lock (ssh takes up to 15 s); after it the claim is read
+  again under the lock, and if it changed meanwhile in any way (an ancestor took it,
+  it was released, the holder rewrote it) the answer is exit 1 with the new `holder`. `--no-remote` checks the
+  claim only.
 - **`status`**: `targets`, each with its `holder` or `null`, and whether the holder
   is alive.
+- **A claim file that can't be read or is broken** (including one that names
+  another target inside) is not a free target: `claim`,
+  `release` and `check` are exit 1 and leave it as is; `status` shows the target
+  with `error` and is exit 1. Fix or remove the file by hand. A target is free only
+  when its file doesn't exist.
 
 State: `~/.ccfzf/deploy/<target>.json` on pc-virt, where every deploy runs from.
 Read-decide-write is under a per-target `flock` (`~/.ccfzf/deploy/locks/`, the bus

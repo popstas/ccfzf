@@ -161,6 +161,23 @@ def test_read_deploy_whitelists_fields():
         assert CC["read_deploy"](os.path.join(d, "нет")) == {}
 
 
+def test_codex_claim_follows_moved_to_after_clear():
+    """codex после /clear: захват под старым id треда, строка окна — под новым."""
+    old, new = "019ae000-0000-7000-8000-0000000000c1", "019ae000-0000-7000-8000-0000000001c1"
+    with tempfile.TemporaryDirectory() as tmp:
+        d, bus = os.path.join(tmp, "deploy"), os.path.join(tmp, "bus")
+        os.makedirs(os.path.join(bus, "members"))
+        for rec in ({"id": old, "tool": "codex", "movedTo": new}, {"id": new, "tool": "codex"}):
+            with open(os.path.join(bus, "members", rec["id"] + ".json"), "w", encoding="utf-8") as fh:
+                json.dump(rec, fh)
+        write_claim(d, "mac:ccfzf-picker", old, agent="codex")
+        write_claim(d, "nb:ccfzf-picker", new, agent="codex")
+        write_claim(d, "pc-virt:ccfzf", A)
+        got = CC["read_deploy"](d, bus)
+        assert sorted(got) == sorted([new, A]), got
+        assert [c["target"] for c in got[new]] == ["mac:ccfzf-picker", "nb:ccfzf-picker"]
+
+
 def test_put_deploy_only_on_live_rows():
     claims = {A: [{"target": "t", "branch": None, "pr": None, "since": None}]}
     rows = [{"id": A, "live": False}, {"id": B, "live": True}]

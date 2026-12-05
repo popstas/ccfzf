@@ -2063,7 +2063,7 @@ def deploy_dir():
             or os.path.join(os.path.expanduser("~"), ".ccfzf", "deploy"))
 
 
-def read_deploy(path=None):
+def read_deploy(path=None, bus=None):
     """Захваты целей выкатки: id сессии-держателя → [{target, branch, pr, since}].
 
     Записи кладёт `claude-wt deploy claim` (ADR 0002), по файлу на цель:
@@ -2075,6 +2075,10 @@ def read_deploy(path=None):
     подкаталог `locks`, битый JSON, запись, назвавшая внутри другую цель, и
     держатель `manual` (Стас из терминала): строки сессии у него нет. Живость
     держателя здесь не проверяется — её знает строка вывода, см. put_deploy.
+
+    Держатель-codex после /clear: строка окна — под новым id треда, а захват —
+    под старым, пока codex его не перепишет. Ключ — конец цепочки movedTo
+    участников шины (`bus`, по умолчанию каталог шины CLI).
     """
     path = path or deploy_dir()
     try:
@@ -2104,6 +2108,16 @@ def read_deploy(path=None):
             "pr": pr if isinstance(pr, int) and not isinstance(pr, bool) else None,
             "since": rec["since"] if isinstance(rec.get("since"), str) else None,
         })
+    if out:
+        members = read_codex_members(bus or codex_bus_dir())
+        moved = {}
+        for sid, claims in out.items():
+            cur, seen = sid, {sid}
+            while (members.get(cur) or {}).get("movedTo") and members[cur]["movedTo"] not in seen:
+                cur = members[cur]["movedTo"]
+                seen.add(cur)
+            moved.setdefault(cur, []).extend(claims)
+        out = moved
     for claims in out.values():
         claims.sort(key=lambda c: c["target"])
     return out
