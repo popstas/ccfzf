@@ -11,32 +11,10 @@
 // (`--machine`/`--url`: тогда заданное ляжет там и встанет с окном). Повтор
 // безопасен.
 import { EXIT } from '../out.mjs';
-import { context, ownTarget, manager } from '../act.mjs';
-import { post, answer, timeoutMs } from '../manager.mjs';
-import { windowHosts, worst } from '../hosts.mjs';
+import { context, ownTarget } from '../act.mjs';
+import { notApplied, setOnHost, setOnHosts } from '../window-set.mjs';
 
 const ROUTE = { icon: '/claude-wt/window-icon', badge: '/claude-wt/window-badge' };
-
-async function setOne(kind, id, name, host, trackers, opts, env) {
-  const mg = manager(host, trackers, opts);
-  if (mg.fail) return { host, ...mg.fail };
-  const { url } = mg.m;
-  const r = await post(url, ROUTE[kind], { id, [kind]: name }, { timeoutMs: timeoutMs(env) });
-  const res = answer(r);
-  const out = { host: mg.m.host ?? host, url };
-  if (res.code !== EXIT.OK) {
-    const error = r.status === 404 && !res.body?.reason ? `manager has no ${ROUTE[kind]} (old manager?)` : res.error;
-    return { ...out, code: res.code, error };
-  }
-  const b = res.body;
-  return {
-    ...out,
-    code: EXIT.OK,
-    [kind]: typeof b[kind] === 'string' ? b[kind] : null,
-    applied: b.applied === true,
-    ...(b.applied === true ? {} : { reason: b.reason || 'not applied' }),
-  };
-}
 
 async function set(kind, args, opts, env) {
   const ctx = context(env);
@@ -49,31 +27,19 @@ async function set(kind, args, opts, env) {
   }
   const s = t.session;
   const base = { id: s.id, title: s.title };
-  const trackers = ctx.trackers();
-  const hosts = opts.url !== undefined || opts.machine !== undefined
-    ? [opts.machine ?? s.window?.host ?? null]
-    : windowHosts(ctx.pic.state, s.id);
-  if (!hosts.length) return { ...base, code: EXIT.NOT_FOUND, error: 'no window' };
-
-  // Каждая машина — своя попытка, независимо от исхода соседних.
-  const results = [];
-  for (const host of hosts) results.push(await setOne(kind, s.id, name ?? null, host, trackers, opts, env));
-
-  const code = worst(results.map((r) => r.code));
-  const out = { ...base, code, results };
-  const failed = results.filter((r) => r.code !== EXIT.OK);
-  if (failed.length) {
-    const why = failed.map((r) => `${r.host ?? '?'}: ${r.error}`).join('; ');
-    return { ...out, error: results.length > 1 ? why : failed[0].error };
-  }
+  const body = { id: s.id, [kind]: name ?? null };
+  const r = await setOnHosts({
+    ctx, s, base, opts, one: (host, trackers) => setOnHost({ route: ROUTE[kind], key: kind, body, host, trackers, opts, env }),
+  });
+  if (r.fail) return r.fail;
+  const { out, results } = r;
   const who = s.title ?? s.id;
   const what = name ? `${kind} ${name}` : kind;
-  const pending = results.filter((r) => !r.applied);
-  if (!pending.length) {
-    const where = results.map((r) => r.host).join(', ');
+  const why = notApplied(results);
+  if (!why) {
+    const where = results.map((x) => x.host).join(', ');
     return { ...out, text: name ? `set ${what} for ${who} on ${where}` : `cleared ${what} for ${who} on ${where}` };
   }
-  const why = pending.map((r) => `${r.host}: ${r.reason}`).join('; ');
   return { ...out, text: `saved ${what} for ${who}, not applied on ${why}` };
 }
 

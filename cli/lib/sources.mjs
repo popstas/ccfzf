@@ -24,9 +24,12 @@ export function paths(env = process.env) {
   };
 }
 
+// id сессии Claude Code (UUID, регистр любой).
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 
-function jsonFiles(dir) {
+export function jsonFiles(dir) {
   try { return readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return []; }
 }
 

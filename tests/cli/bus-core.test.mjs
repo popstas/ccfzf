@@ -18,13 +18,12 @@ import {
 import { register, removeMember, getMember } from '../../cli/lib/bus/members.mjs';
 import { withLock, tryLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, closeFdUnder, breakFile, isRoot, BREAKS, BAD_RECORDS,
-  watchListing,
+  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, closeFdUnder,
+  breakFile, isRoot, BREAKS, BAD_RECORDS, watchListing, T0, memberPath, ls, notRoot,
 } from './bus-fake.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LIB = join(HERE, '..', '..', 'cli', 'lib', 'bus');
-const T0 = 1_700_000_000_000;
 const A = 'aaaaaa01-0000';
 const B = 'bbbbbb02-0000';
 const C = 'cccccc03-0000';
@@ -50,10 +49,8 @@ async function setup(t, opts) {
 }
 
 const boxPath = (bus, id) => join(bus.dir, 'mail', id);
-const ls = (dir) => { try { return readdirSync(dir).sort(); } catch { return []; } };
 const idsIn = (bus, id) => peek(bus, id).letters.map((l) => l.id);
 const readExp = (bus, id) => JSON.parse(readFileSync(join(bus.dir, 'expect', `${id}.json`), 'utf8'));
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
 const ev = (bus, kind) => journalLines(bus).filter((l) => l.ev === kind);
 const letter = (id, to, over = {}) => ({
   id, from: { id: A, tool: 'fake', name: 'worker' }, to, ts: 0, body: `текст ${id}`, ...over,
@@ -62,11 +59,6 @@ const addWaiter = (bus, id, proc) => writeJson(join(bus.dir, 'waiters', `${id}.j
   pid: proc.pid, pidStarted: proc.started, boot: proc.boot,
 });
 const msgIdOf = (text) => /^\[claude-wt mail ([^\]]+)\]/.exec(text)?.[1];
-const notRoot = (t) => {
-  if (process.getuid?.() !== 0) return true;
-  t.skip('root обходит права файлов');
-  return false;
-};
 // Всё состояние, кроме журнала и файлов блокировок.
 const state = (bus) => Object.fromEntries(filesUnder(bus.dir)
   .filter((f) => !f.includes('/locks/') && !f.endsWith('journal.jsonl'))

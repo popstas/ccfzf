@@ -43,11 +43,14 @@ import {
   accessSync, constants as fsc, realpathSync, renameSync, statSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { readJson, readTrackers } from '../sources.mjs';
+import { readJson, readTrackers, UUID } from '../sources.mjs';
+import { lc } from '../hosts.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { ancestors, sessionCwd } from '../lineage.mjs';
 import { managerFor } from '../manager.mjs';
-import { exit, legacyPaths, LegacyExit } from '../legacy.mjs';
+import {
+  exit, legacyPaths, LegacyExit, liveAgents,
+} from '../legacy.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { withLock } from '../bus/store.mjs';
 import { appendStat, statLine } from '../stats.mjs';
@@ -56,7 +59,6 @@ const ROUTE = '/claude-wt/session-new';
 // Столько после записи ребёнка он может ещё стартовать: имя занято, хотя в claude agents его нет. session close по
 // тому же сроку решает, можно ли стереть спутники незапущенного ребёнка.
 export const ISSUED_NAME_TTL_MS = 10 * 60 * 1000;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // То же правило, что у claude-wt-new: строку, которую он не примет, он остановит (код 2).
 const CHANNEL = /^server:[a-z0-9][a-z0-9-]{0,40}$/;
 // Имя модели уходит в argv claude: алиас, полный id, суффикс окна вроде [1m]. Тот же знак у claude-wt-new.
@@ -99,9 +101,15 @@ function head(p, env) {
 // Откуда профиль терминала для ребёнка вне claudeWt.projects: ближайший из head, его родителя, …,
 // чей cwd — проект машины окна.
 function profileCwd(p, me, projects) {
+  const fit = (c) => Boolean(c) && projects.includes(c);
+  if (fit(me.cwd)) return me.cwd;
+  // cwd предков - лениво, до первого подходящего: у каждого промаха полный проход по реестру.
   const dirs = { headsDir: p.headsDir, childrenDir: p.childrenDir, sessionsDir: p.sessionsDir };
-  const chain = [me.cwd, ...ancestors(me.headId, p.childrenDir).map((id) => sessionCwd(id, dirs))];
-  return chain.find((c) => c && projects.includes(c));
+  for (const id of ancestors(me.headId, p.childrenDir)) {
+    const c = sessionCwd(id, dirs);
+    if (fit(c)) return c;
+  }
+  return undefined;
 }
 
 // Режима прав нет ни в окружении, ни в реестре; транскрипт пишет его в каждую запись пользователя.
@@ -135,7 +143,7 @@ export function createdAtMs(c) {
 // --- уникальное имя: живые сессии + недавно выданные, но, может, ещё не записанные ---
 function takenNames(p, env) {
   const taken = new Set();
-  const live = JSON.parse(execFileSync(p.claudeBin, ['agents', '--json'], { encoding: 'utf8', timeout: 15000, env }));
+  const live = liveAgents(p, env);
   for (const s of live) if (s.name) taken.add(s.name);
   let files = [];
   try { files = readdirSync(p.childrenDir); } catch {}
@@ -159,7 +167,6 @@ function uniqueName(base, taken) {
 // Выбор машины — свой (у spawn нет окна-ориентира: берётся свежайший трекер), адрес — managerFor.
 function managerUrl(p, args) {
   const trackers = readTrackers(p.windowsDir); // --url работает и на машине без трекеров
-  const lc = (x) => String(x ?? '').toLowerCase();
   if (typeof args.url === 'string') {
     const m = managerFor({ url: args.url, trackers });
     if (m.error) fail(m.error);
@@ -255,8 +262,12 @@ function sideArgs(args, positional) {
   }
   // --effort=x, -effort x или "--effort x" одним словом (zsh не делит $X без кавычек) разбор молча
   // пропустил бы, и ребёнок стартовал бы на умолчании. Значения других флагов не смотрим: там это текст.
-  const words = [...Object.keys(args).filter((k) => k !== 'effort').map((k) => `--${k}`), ...positional];
-  const stray = words.find((w) => /(^|\s)--?effort\b/.test(w));
+  // Слово, где флаг key склеен с другим или с «=»: имена прочих флагов и позиционные слова.
+  const strayWord = (key) => {
+    const re = new RegExp(`(^|\\s)--?${key}\\b`);
+    return [...Object.keys(args).filter((k) => k !== key).map((k) => `--${k}`), ...positional].find((w) => re.test(w));
+  };
+  const stray = strayWord('effort');
   if (stray !== undefined) fail(`--effort and its level must be two separate words, got: "${stray}"`);
   let effort;
   if (args.effort !== undefined) {
@@ -268,8 +279,7 @@ function sideArgs(args, positional) {
   // Флаг, как --fork: разбор съел бы следующее слово значением. --no-advisor=1, -no-advisor и флаг, склеенный
   // с другим в одно слово, разбор молча пропустил бы, и ребёнок стартовал бы с advisor.
   if (args['no-advisor'] !== undefined && args['no-advisor'] !== true) fail(`--no-advisor takes no value, got: ${args['no-advisor']}`);
-  const glued = [...Object.keys(args).filter((k) => k !== 'no-advisor').map((k) => `--${k}`), ...positional]
-    .find((w) => /(^|\s)--?no-advisor\b/.test(w));
+  const glued = strayWord('no-advisor');
   if (glued !== undefined) fail(`--no-advisor must be a word of its own, got: "${glued}"`);
   return { agent, sessionId, mcpText, channels, fork: args.fork === true, model, effort, noAdvisor: args['no-advisor'] === true };
 }
@@ -285,59 +295,51 @@ function wrapperText(env, flag) {
   try { return { path, text: readFileSync(path, 'utf8') }; } catch (e) { fail(`${flag}: cannot read ${path}: ${e.code ?? e.message}`); }
 }
 
-// Без <sid>.fork ребёнок стартовал бы пустым под вступлением форка.
-function requireForkSupport(env) {
-  const w = wrapperText(env, '--fork');
-  if (w.missing) fail('--fork: claude-wt-new не найден в PATH, поддержку форка не проверить');
-  if (!w.text.includes('$sid.fork')) {
-    fail('--fork: этот claude-wt-new не умеет форк, ребёнок стартовал бы пустым', {
-      why: `${w.path} не читает <sid>.fork: нужен claude-wt-new из ccfzf с PR #27 (popstas/ccfzf, feat/fork-child)`,
-    });
-  }
-}
-
-// Без <sid>.model ребёнок молча стартовал бы на модели по умолчанию.
-function requireModelSupport(env) {
-  const w = wrapperText(env, '--model');
-  if (w.missing) fail('--model: claude-wt-new is not in PATH, cannot check that it passes the model on');
-  if (!w.text.includes('$sid.model')) {
-    fail('--model: this claude-wt-new does not pass a model on, the child would start on the default one', {
-      why: `${w.path} does not read <sid>.model: update claude-wt-new from popstas/ccfzf`,
-    });
-  }
-}
-
-// Без <sid>.effort ребёнок молча стартовал бы на effort по умолчанию.
-function requireEffortSupport(env) {
-  const w = wrapperText(env, '--effort');
-  if (w.missing) fail('--effort: claude-wt-new is not in PATH, cannot check that it passes the effort on');
-  if (!w.text.includes('$sid.effort')) {
-    fail('--effort: this claude-wt-new does not pass an effort on, the child would start on the default one', {
-      why: `${w.path} does not read <sid>.effort: update claude-wt-new from popstas/ccfzf`,
-    });
-  }
-}
-
-// Без <sid>.no-advisor ребёнок молча стартовал бы с advisor.
-function requireNoAdvisorSupport(env) {
-  const w = wrapperText(env, '--no-advisor');
-  if (w.missing) fail('--no-advisor: claude-wt-new is not in PATH, cannot check that it turns the advisor off');
-  if (!w.text.includes('$sid.no-advisor')) {
-    fail('--no-advisor: this claude-wt-new does not turn the advisor off, the child would start with it', {
-      why: `${w.path} does not read <sid>.no-advisor: update claude-wt-new from popstas/ccfzf`,
-    });
-  }
-}
-
-// Без <sid>.agent старая обёртка открыла бы обычного Claude под именем *-codex. Фразу «не умеет `--agent`»
+// Флаги, которые claude-wt-new должен уметь передать ребёнку через <sid>.<ext>, в порядке проверки.
+// Без файла ребёнок молча стартовал бы без флага: fork - пустым под вступлением форка, model и effort - на
+// умолчании, no-advisor - с advisor, agent - обычным Claude под именем *-codex. Фразу «не умеет `--agent`»
 // ждёт скилл head-session: по ней он говорит пользователю запустить codex самому.
-function requireAgentSupport(env) {
-  const w = wrapperText(env, '--agent');
-  if (w.missing) fail('--agent: claude-wt-new is not in PATH, cannot check that it starts codex: считаем, что он не умеет `--agent`');
-  if (!w.text.includes('$sid.agent')) {
-    fail('--agent: этот claude-wt-new не умеет `--agent`, ребёнок стартовал бы обычным Claude', {
-      why: `${w.path} does not read <sid>.agent: update claude-wt-new from popstas/ccfzf`,
-    });
+const updateWhy = (ext) => (path) => `${path} does not read <sid>.${ext}: update claude-wt-new from popstas/ccfzf`;
+const WRAPPER_FLAGS = [
+  {
+    on: 'fork', ext: 'fork',
+    missing: '--fork: claude-wt-new не найден в PATH, поддержку форка не проверить',
+    old: '--fork: этот claude-wt-new не умеет форк, ребёнок стартовал бы пустым',
+    why: (path) => `${path} не читает <sid>.fork: нужен claude-wt-new из ccfzf с PR #27 (popstas/ccfzf, feat/fork-child)`,
+  },
+  {
+    on: 'model', ext: 'model',
+    missing: '--model: claude-wt-new is not in PATH, cannot check that it passes the model on',
+    old: '--model: this claude-wt-new does not pass a model on, the child would start on the default one',
+    why: updateWhy('model'),
+  },
+  {
+    on: 'effort', ext: 'effort',
+    missing: '--effort: claude-wt-new is not in PATH, cannot check that it passes the effort on',
+    old: '--effort: this claude-wt-new does not pass an effort on, the child would start on the default one',
+    why: updateWhy('effort'),
+  },
+  {
+    on: 'noAdvisor', ext: 'no-advisor',
+    missing: '--no-advisor: claude-wt-new is not in PATH, cannot check that it turns the advisor off',
+    old: '--no-advisor: this claude-wt-new does not turn the advisor off, the child would start with it',
+    why: updateWhy('no-advisor'),
+  },
+  {
+    on: 'agent', ext: 'agent',
+    missing: '--agent: claude-wt-new is not in PATH, cannot check that it starts codex: считаем, что он не умеет `--agent`',
+    old: '--agent: этот claude-wt-new не умеет `--agent`, ребёнок стартовал бы обычным Claude',
+    why: updateWhy('agent'),
+  },
+];
+
+function requireWrapperSupport(env, side) {
+  let w; // обёртку ищем и читаем один раз: файл тот же для всех флагов
+  for (const f of WRAPPER_FLAGS) {
+    if (!side[f.on]) continue;
+    w ??= wrapperText(env, `--${f.ext}`);
+    if (w.missing) fail(f.missing);
+    if (!w.text.includes(`$sid.${f.ext}`)) fail(f.old, { why: f.why(w.path) });
   }
 }
 
@@ -504,11 +506,7 @@ async function spawnChild(argv, env) {
   const p = legacyPaths(env);
   const zone = zoneArg(args);
   const side = sideArgs(args, positional);
-  if (side.fork) requireForkSupport(env);
-  if (side.model) requireModelSupport(env);
-  if (side.effort) requireEffortSupport(env);
-  if (side.noAdvisor) requireNoAdvisorSupport(env);
-  if (side.agent) requireAgentSupport(env);
+  requireWrapperSupport(env, side);
   requireHead(p, env);
   const cwd = resolve(typeof args.cwd === 'string' ? args.cwd : process.cwd());
   const promptSrc = args['prompt-file'];
@@ -622,18 +620,22 @@ async function spawnChild(argv, env) {
   };
   mkdirSync(p.promptsDir, { recursive: true, mode: 0o700 });
   chmodSync(p.promptsDir, 0o700);
-  writeFileSync(promptFile, introText, { mode: 0o600 });
-  if (taskFile) writeFileSync(taskFile, promptText, { mode: 0o600 });
-  if (mcpConfig) writeFileSync(mcpConfig, side.mcpText, { mode: 0o600 });
-  if (channelsFile) writeFileSync(channelsFile, side.channels.map((c) => `${c}\n`).join(''), { mode: 0o600 });
-  // claude-wt-new смотрит только на наличие; id head внутри — для человека, читающего каталог.
-  if (forkFile) writeFileSync(forkFile, `${me.headId}\n`, { mode: 0o600 });
-  if (modelFile) writeFileSync(modelFile, `${side.model}\n`, { mode: 0o600 });
-  if (effortFile) writeFileSync(effortFile, `${side.effort}\n`, { mode: 0o600 });
-  // claude-wt-new смотрит только на наличие; строка внутри — для человека, читающего каталог.
-  if (noAdvisorFile) writeFileSync(noAdvisorFile, 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1\n', { mode: 0o600 });
-  if (agentFile) writeFileSync(agentFile, `${side.agent}\n`, { mode: 0o600 });
-  const dropCopies = () => { for (const f of [promptFile, taskFile, mcpConfig, channelsFile, forkFile, modelFile, effortFile, noAdvisorFile, agentFile]) if (f) rmSync(f, { force: true }); };
+  // Файлы промпта: какие пишем, в том же порядке и удаляем. Текст - функцией: файла может не быть.
+  const copies = [
+    [promptFile, () => introText],
+    [taskFile, () => promptText],
+    [mcpConfig, () => side.mcpText],
+    [channelsFile, () => side.channels.map((c) => `${c}\n`).join('')],
+    // claude-wt-new смотрит только на наличие; id head внутри — для человека, читающего каталог.
+    [forkFile, () => `${me.headId}\n`],
+    [modelFile, () => `${side.model}\n`],
+    [effortFile, () => `${side.effort}\n`],
+    // claude-wt-new смотрит только на наличие; строка внутри — для человека, читающего каталог.
+    [noAdvisorFile, () => 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1\n'],
+    [agentFile, () => `${side.agent}\n`],
+  ].filter(([f]) => f);
+  for (const [f, text] of copies) writeFileSync(f, text(), { mode: 0o600 });
+  const dropCopies = () => { for (const [f] of copies) rmSync(f, { force: true }); };
   const unknown = (code) => {
     const statWarning = record('unknown');
     return {

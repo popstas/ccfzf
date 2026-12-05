@@ -28,6 +28,9 @@ function parseName(name) {
   try { return { ts: Number(m[1]), id: checkId(m[2]) }; } catch { return null; }
 }
 
+// Порядок ящика: старые первыми, при равном ts - по id.
+const byTsId = (a, b) => (a.ts - b.ts) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
 // Чем шина продолжает имя письма `<ts>-<id>.json`, когда файл испорчен:
 // - карантин (quarantine в store.mjs): `.bad`, а если это имя занято - `.<6 знаков hex>.bad`;
 // - перенос такого файла под занятым именем (variants): номер от 1 до FREE_TRIES перед `.bad`;
@@ -101,7 +104,7 @@ function listBox(bus, id, lock, strict = lock === HELD) {
     }
     out.push(entry);
   }
-  return out.sort((a, b) => (a.ts - b.ts) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return out.sort(byTsId);
 }
 
 // Одно ли это письмо, если не смотреть на to и ts. Один send кладёт всем получателям письма с одним id,
@@ -185,7 +188,7 @@ export function peek(bus, id, limit = LIMITS.batch, { strict = false } = {}) {
 // Каталога нет - пусто, не перечислить - исключение.
 export function letterIds(bus, id) {
   const names = listDir(bus, mailDir(bus, id), { strict: true }).map(parseName).filter(Boolean);
-  names.sort((a, b) => (a.ts - b.ts) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  names.sort(byTsId);
   return [...new Set(names.map((n) => n.id))];
 }
 
@@ -509,10 +512,11 @@ function moveUnderNextTs(bus, src, dst, name, source, names) {
 
 // Имя для не-письма: `<имя>.<n>`. У `.bad` номер идёт перед расширением, чтобы оно осталось `.bad`.
 const FREE_TRIES = 1000;
-function variants(name) {
+function* variants(name) {
+  yield name;
   const bad = name.endsWith('.bad');
   const stem = bad ? name.slice(0, -4) : name;
-  return [name, ...Array.from({ length: FREE_TRIES }, (_, i) => `${stem}.${i + 1}${bad ? '.bad' : ''}`)];
+  for (let i = 1; i <= FREE_TRIES; i += 1) yield `${stem}.${i}${bad ? '.bad' : ''}`;
 }
 
 // Не письмо переносится под своим именем, а если оно занято другим файлом - под свободным.

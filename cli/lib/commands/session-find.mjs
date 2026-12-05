@@ -4,9 +4,8 @@
 //   session find --list [--cwd <path>]
 // Место окна (windowHost, monitor, zone, slot) — из ~/.ccfzf/windows/*.json, null, если нет.
 // Вывод и коды — как у find.mjs скилла session-find: 0 найдено, 2 нет (после таймаута), 1 ошибка.
-import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson } from '../sources.mjs';
+import { jsonFiles, readJson } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { legacyPaths, liveAgents } from '../legacy.mjs';
 
@@ -22,8 +21,7 @@ function registry(p, pid) {
 // Где стоит окно: демон окон пишет ~/.ccfzf/windows/<host>.json, окна — по sessionId.
 // monitor/zone/slot появились с зонами head; в старых файлах их нет — null.
 function placement(p, sessionId) {
-  let files = [];
-  try { files = readdirSync(p.windowsDir).filter((f) => f.endsWith('.json')); } catch {}
+  const files = jsonFiles(p.windowsDir);
   let best = null;
   for (const f of files) {
     const o = readJson(join(p.windowsDir, f));

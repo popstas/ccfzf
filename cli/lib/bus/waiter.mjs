@@ -18,10 +18,10 @@ import {
   LIMITS, ackLetters, letterIds, peek,
 } from './mailbox.mjs';
 import { dropExpects, dueExpects } from './expect.mjs';
-import { cleanName, renderLetter, renderNotice } from './render.mjs';
 import {
-  aboutLetter, errorText, REASON_MAX, waiterAlive,
-} from './core.mjs';
+  cleanName, errorMessage, errorText, REASON_MAX, renderLetter, renderNotice,
+} from './render.mjs';
+import { aboutLetter, waiterAlive } from './core.mjs';
 import { realSleep } from './adapters/common.mjs';
 
 // Весь текст одного выхода, вместе с разделителями. Одно письмо уходит целиком, даже если оно больше.
@@ -189,7 +189,7 @@ function prepare(w) {
 
 // Текст писем из ошибки write вырезаем: она идёт в журнал.
 function writeError(e, text, items) {
-  let msg = String(e?.message ?? e);
+  let msg = errorMessage(e);
   const parts = [text, ...items.map((i) => i.text), ...items.map((i) => i.letter?.body)];
   for (const part of parts.filter((p) => typeof p === 'string' && p !== '').sort((a, b) => b.length - a.length)) {
     msg = msg.replaceAll(part, '[letter]');

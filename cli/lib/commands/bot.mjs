@@ -20,9 +20,9 @@ import { apiBase, createApi } from '../bot/api.mjs';
 import { botDir, createStore } from '../bot/store.mjs';
 import { createBot, STALE_MS } from '../bot/core.mjs';
 import { sttLoader } from '../bot/stt.mjs';
+import { realSleep } from '../bus/adapters/common.mjs';
 
 const ALLOWED_UPDATES = ['message', 'callback_query'];
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function liveDeps(env, config) {
   const p = paths(env);
@@ -90,7 +90,7 @@ export default async function bot(args, opts, env) {
       polling = false;
       log({ event: 'poll-failed', error: e.message, ...(e.code === 409 ? { hint: 'another bot instance is polling' } : {}) });
       if (once) return { code: EXIT.REFUSED, error: e.message };
-      await sleep(e.retryAfter ? e.retryAfter * 1000 : backoff);
+      await realSleep(e.retryAfter ? e.retryAfter * 1000 : backoff);
       backoff = Math.min(backoff * 2, 60000);
       continue;
     }

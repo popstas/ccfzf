@@ -9,10 +9,12 @@ import { procOf, PROC_UNKNOWN } from '../../cli/lib/bus/proc.mjs';
 import { put as putLetter } from '../../cli/lib/bus/mailbox.mjs';
 import { register } from '../../cli/lib/bus/members.mjs';
 import { writeJson } from '../../cli/lib/bus/store.mjs';
-import { failRead, fakeBus, fakeProc, isRoot, treeOf } from './bus-fake.mjs';
+import {
+  failRead, fakeBus, fakeProc, isRoot, treeOf, T0, DAY, memberPath, readRec,
+} from './bus-fake.mjs';
 
-export const DAY = 24 * 3600 * 1000;
-export const T0 = 1_700_000_000_000;
+export { T0, DAY, memberPath, readRec };
+
 export const BOOT = 'boot-1';
 export const GONE = { status: 'stored', reason: 'process gone' };
 export const A = 'aaaaaa01-0000'; // id проверяемого участника U меньше остальных, кроме старого id: он в проходе раньше
@@ -131,8 +133,6 @@ export const GLOBAL = { ...BOOT_BREAKS, ...ROOT_BREAKS };
 export const recordOf = (pid, over = {}) => ({
   pid, pidStarted: started(pid), boot: BOOT, ...over,
 });
-export const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
-export const readRec = (bus, id) => JSON.parse(readFileSync(memberPath(bus, id), 'utf8'));
 export const letter = (id, to) => ({
   id, from: { id: A, tool: 'fake', name: 'sender' }, to, ts: 0, body: `текст ${id}`,
 });

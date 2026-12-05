@@ -5,7 +5,7 @@
 import { PROC_UNKNOWN, processState } from './proc.mjs';
 import { checkId, withLock } from './store.mjs';
 import {
-  chainEnd, joinBus, listMembers, MEMBERS_UNREADABLE, removeMember, sameServed,
+  chainEndIn, joinBus, listMembers, MEMBERS_UNREADABLE, removeMember, sameServed,
 } from './members.mjs';
 import { errorMessage } from './render.mjs';
 
@@ -91,8 +91,7 @@ export function standing(bus, who) {
   if (!rec) throw new Refusal(notMember(who));
   if (rec.movedTo != null) {
     // Нынешний id по цепочке movedTo из уже прочитанного списка; цикл или пропавшее звено - null (как в joinBus).
-    const byId = new Map(all.map((m) => [m.id, m]));
-    throw new Refusal(`session ${who.id} has moved to ${chainEnd(bus, rec, (id) => byId.get(id))?.id ?? 'a session that is gone'}`);
+    throw new Refusal(`session ${who.id} has moved to ${chainEndIn(bus, all, rec)?.id ?? 'a session that is gone'}`);
   }
   if (!sameServed(rec, who.tool, who.proc)) {
     // Процесс снят или закрыт: вступить снова можно. Живой или непрочитанный другой процесс адрес не отдаёт.

@@ -12,12 +12,11 @@
 // 'unknown', pid, signal, why}: признака «занят» у codex нет, --force ему не нужен.
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson } from '../sources.mjs';
+import { readJson, UUID } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { createdAtMs, ISSUED_NAME_TTL_MS } from './session-spawn.mjs';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOT_HEAD = 'session-close только из head-сессии: вызови /head-session';
 const out = (ok, o) => exit(ok ? 0 : 1, { ok, ...o });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

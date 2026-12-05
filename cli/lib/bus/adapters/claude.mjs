@@ -3,7 +3,7 @@
 // CLAUDE_CODE_SESSION_ID id не выбирает: он может только дать отказ, если разговор сменился. CODEX_THREAD_ID
 // и другие чужие переменные не читаются вовсе.
 import {
-  lstatSync, readFileSync, readdirSync, writeSync,
+  lstatSync, readdirSync, writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -17,7 +17,7 @@ import { isFullProc } from '../proc.mjs';
 import { errorCode } from '../render.mjs';
 import { runWaiter, worthWaiting } from '../waiter.mjs';
 import {
-  RETRY_PAUSES_MS, realSleep, SOURCES, text,
+  RETRY_PAUSES_MS, realSleep, reasonOf, text,
 } from './common.mjs';
 import { paths } from '../../sources.mjs';
 import { readWait } from '../../commands/wait.mjs';
@@ -32,8 +32,7 @@ const sessionsDir = (env) => paths(env ?? {}).sessionsDir;
 // или числом) и годный sessionId. Иначе null: файла нет, он битый, это фоновая сессия или другой запуск.
 function sessionRecord(env, pid, started) {
   if (!Number.isInteger(pid) || pid <= 0 || started == null) return null;
-  let rec;
-  try { rec = JSON.parse(readFileSync(join(sessionsDir(env), `${pid}.json`), 'utf8')); } catch { return null; }
+  const rec = readJson(join(sessionsDir(env), `${pid}.json`));
   if (!isObject(rec)) return null;
   if (rec.kind !== 'interactive') return null;
   if ((typeof rec.procStart !== 'string' && typeof rec.procStart !== 'number') || String(rec.procStart) !== String(started)) return null;
@@ -115,7 +114,7 @@ function startWaiter(bus, member, opts) {
 // 1 + RETRY_PAUSES_MS.length попыток. Перед каждым повтором процесс читается заново (findProc: цепочка родителей и запись реестра того же
 // запуска). Если раньше процесс был прочитан целиком, новый должен совпасть по pid и времени запуска.
 async function sessionStart(bus, { event, id, proc, at }, opts) {
-  const reason = SOURCES.has(event.source) ? event.source : 'unknown';
+  const reason = reasonOf(event.source);
   const pauses = opts.pauses ?? RETRY_PAUSES_MS;
   const sleep = opts.sleep ?? realSleep;
   const args = {

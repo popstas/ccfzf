@@ -13,11 +13,10 @@ import {
 import { send } from '../../cli/lib/bus/core.mjs';
 import { withLock } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, breakFile, filesUnder, isRoot, BREAKS, LIST_BREAKS,
+  fakeBus, fakeProc, breakFile, filesUnder, isRoot, BREAKS, LIST_BREAKS, T0, DAY, memberPath, readRec, notRoot,
+  afterRead,
 } from './bus-fake.mjs';
 
-const DAY = 24 * 3600 * 1000;
-const T0 = 1_700_000_000_000;
 const OLD = 'aaaaaa01-0000';
 const NEW = 'bbbbbb02-0000';
 const THIRD = 'cccccc03-0000';
@@ -32,8 +31,6 @@ function setup(t, opts) {
 }
 
 const reg = (bus, o) => register(bus, { tool: 'fake', cwd: '/w', reason: 'startup', ...o });
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
-const readRec = (bus, id) => JSON.parse(readFileSync(memberPath(bus, id), 'utf8'));
 const mailPath = (bus, id, f = '') => join(bus.dir, 'mail', id, f);
 const putMail = (bus, id, name, text = 'x') => {
   mkdirSync(mailPath(bus, id), { recursive: true });
@@ -478,6 +475,24 @@ test('prune: цепочка с пропавшим концом считаетс�
   assert.equal(readRec(bus, OLD).deadSince, T0);
 });
 
+test('prune: конец цепочки, вернувшийся после прохода по каталогу, читается с диска - старый адрес остаётся', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: NEW, proc });
+  const saved = readFileSync(memberPath(bus, NEW), 'utf8');
+  unlinkSync(memberPath(bus, NEW));
+  put(bus, rec(OLD, { movedTo: NEW, deadSince: T0 }));
+  bus.now = () => T0 + 8 * DAY;
+  // Запись NEW возвращают мимо блокировки сразу после того, как prune перечислил members/.
+  const undo = afterRead('readdirSync', join(bus.dir, 'members'), (n) => {
+    if (n === 1) writeFileSync(memberPath(bus, NEW), saved);
+  });
+  let removed;
+  try { removed = await prune(bus); } finally { undo(); }
+  assert.deepEqual(removed, []);
+  assert.equal(readRec(bus, OLD).movedTo, NEW);
+  assert.equal('deadSince' in readRec(bus, OLD), false);
+});
+
 test('перевод строки и управляющие символы в имени заменены пробелом, длина до 80', async (t) => {
   const { bus, proc, procs } = setup(t);
   const r = await reg(bus, { id: OLD, proc, name: '  a\nb\r\tc\u0000d\u007fe\u0085f\u2028g\u2029h  ' });
@@ -760,11 +775,6 @@ function stuckBox(bus, id) {
   chmodSync(box, 0o500);
   return () => { try { chmodSync(box, 0o700); } catch { /* ящика уже нет */ } };
 }
-const notRoot = (t) => {
-  if (process.getuid?.() !== 0) return true;
-  t.skip('root обходит права файлов');
-  return false;
-};
 
 test('сбой удаления ящика: запись остаётся, остальные просроченные убраны, следующий проход заканчивает', async (t) => {
   if (!notRoot(t)) return;

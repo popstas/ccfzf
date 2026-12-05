@@ -9,6 +9,19 @@ import { syncBuiltinESMExports } from 'node:module';
 import { TEST_TMP } from './tmp.mjs';
 import { join, relative } from 'node:path';
 
+// Общее у тестов шины: начало времени fakeBus, сутки, пути и чтение записей участников.
+export const T0 = 1_700_000_000_000;
+export const DAY = 24 * 3600 * 1000;
+export const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
+export const readRec = (bus, id) => JSON.parse(readFileSync(memberPath(bus, id), 'utf8'));
+export const ls = (dir) => { try { return readdirSync(dir).sort(); } catch { return []; } };
+// Под root права файлов не работают: такие тесты пропускаются.
+export const notRoot = (t) => {
+  if (process.getuid?.() !== 0) return true;
+  t.skip('root обходит права файлов');
+  return false;
+};
+
 // Процесс с полями из procOf; по умолчанию живой интерактивный процесс fake.
 export function fakeProc(pid, over = {}) {
   return {
@@ -42,7 +55,7 @@ export function fakeBus({ wake = 'push', dir = tempDir('bus-fake-'), ...override
     dir,
     adapters: { fake: adapter },
     env: { CCFZF_BUS_DIR: dir },
-    now: () => 1_700_000_000_000,
+    now: () => T0,
     procOf: (pid) => procs.get(pid) ?? null,
   };
   return { bus, procs, calls, cleanup: () => removeTree(dir) };

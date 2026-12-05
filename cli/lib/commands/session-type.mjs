@@ -20,18 +20,17 @@
 // или в нём ровно этот текст — повтор той же команды безопасен: стоящий в поле
 // текст второй раз не печатается, с --enter нажимается только Enter.
 import { spawnSync } from 'node:child_process';
-import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
+import { lc } from '../hosts.mjs';
 import { context, ownTarget, offMachine } from '../act.mjs';
-import { readJson } from '../sources.mjs';
+import { jsonFiles, readJson } from '../sources.mjs';
 import {
   checkText, registryRecord, readiness, pickPane, inputBox, boxHasText, boxIsText,
   sshCommand, stdinFor, payload, parseOut, sshNotConnected, journal,
 } from '../type.mjs';
 
 const SSH_TIMEOUT_MS = 45000;
-const lc = (x) => String(x ?? '').toLowerCase();
 
 export function where(env) {
   const home = env.HOME;
@@ -46,8 +45,7 @@ export function where(env) {
 // Запись окна сессии в файле трекера её машины: {pid, app, title} и куда ssh.
 // where, trackerWindow и call зовёт и session compact.
 export function trackerWindow(windowsDir, host, id) {
-  let files = [];
-  try { files = readdirSync(windowsDir).filter((f) => f.endsWith('.json')); } catch {}
+  const files = jsonFiles(windowsDir);
   let best = null;
   for (const f of files) {
     const o = readJson(join(windowsDir, f));

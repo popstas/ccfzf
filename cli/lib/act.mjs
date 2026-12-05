@@ -1,6 +1,7 @@
 // Общий вход команд действия: есть ли вызывающая сессия, кто цель, своя ли она.
 import { EXIT } from './out.mjs';
 import { readAgents, readTrackers } from './sources.mjs';
+import { lc } from './hosts.mjs';
 import { resolveSession, resolveError } from './resolve.mjs';
 import { picture } from './commands/tree.mjs';
 import { managerFor } from './manager.mjs';
@@ -36,7 +37,6 @@ export function manager(host, trackers, opts) {
 // Стаса), у place — ответил бы про чужое окно или ни про какое.
 // Адрес машины окна — её имя или http.host из её трекера; иначе не проверить — отказ.
 export function offMachine(host, trackers, opts) {
-  const lc = (x) => String(x ?? '').toLowerCase();
   if (opts.machine !== undefined && lc(opts.machine) !== lc(host)) {
     return `--machine ${opts.machine} is not the window's machine (${host})`;
   }

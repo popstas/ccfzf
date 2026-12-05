@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { join, dirname, relative } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { paths, readJson } from '../sources.mjs';
+import { errorMessage } from './render.mjs';
 
 export { readJson };
 
@@ -17,6 +18,11 @@ export function busDir(env = process.env) {
 
 // Объект JSON: не null и не массив.
 export const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// Закрыть файл, если открыт; ошибку закрытия глотаем (уже закрыт).
+function quietClose(fd) {
+  if (fd !== null) { try { closeSync(fd); } catch { /* уже закрыт */ } }
+}
 
 // id попадает в пути файлов, поэтому только безопасный алфавит (и без `$`-сюрпризов с \n).
 export function checkId(id) {
@@ -76,7 +82,7 @@ function writeText(file, data, { fsync = false } = {}) {
     closeSync(done);
     renameSync(tmp, file);
   } catch (e) {
-    if (fd !== null) { try { closeSync(fd); } catch { /* уже закрыт */ } }
+    quietClose(fd);
     try { unlinkSync(tmp); } catch { /* временного файла нет */ }
     throw e;
   }
@@ -123,7 +129,7 @@ export function journal(bus, entry) {
     fchmodSync(fd, 0o600);
     writeSync(fd, line);
   } catch { /* журнал вторичен */ } finally {
-    if (fd !== null) { try { closeSync(fd); } catch { /* уже закрыт */ } }
+    quietClose(fd);
   }
 }
 
@@ -146,7 +152,7 @@ function inJournalTail(bus, entry) {
   } catch (e) {
     return e.code !== 'ENOENT';
   } finally {
-    if (fd !== null) { try { closeSync(fd); } catch { /* уже закрыт */ } }
+    quietClose(fd);
   }
 }
 
@@ -261,7 +267,7 @@ function quarantineLocked(bus, file, rel, valid, lock) {
     release = tryLock(bus, lock);
   } catch (e) {
     // Нет flock или не открыть файл блокировки: читатель не должен падать, файл остаётся как есть.
-    journal(bus, { ev: 'lock-failed', path: rel, error: String(e?.message ?? e) });
+    journal(bus, { ev: 'lock-failed', path: rel, error: errorMessage(e) });
     return bad;
   }
   if (!release) return bad;
@@ -308,7 +314,7 @@ function closeLock(bus, name, fd) {
     closeSync(fd);
   } catch (e) {
     journal(bus, {
-      ev: 'lock-failed', path: relative(bus.dir, lockPath(bus, name)), error: String(e?.message ?? e), op: 'close',
+      ev: 'lock-failed', path: relative(bus.dir, lockPath(bus, name)), error: errorMessage(e), op: 'close',
     });
   }
 }
@@ -351,10 +357,16 @@ function lockAsync(fd, waitMs) {
     child.on('close', (code, signal) => {
       if (code === 0) finish(resolve);
       else if (code === BUSY) finish(reject, new Error('lock timeout'));
-      else finish(reject, flockFailure(signal ? `killed by ${signal}` : `exit code ${code}${err.trim() ? `: ${err.trim()}` : ''}`));
+      else finish(reject, flockFailure(flockExit(code, signal, err)));
     });
     child.stderr?.on('data', (d) => { if (err.length < 1024) err += d; });
   });
+}
+
+// Причина сбоя flock по его выходу: сигнал или код со stderr.
+function flockExit(code, signal, stderr) {
+  if (signal) return `killed by ${signal}`;
+  return `exit code ${code}${stderr.trim() ? `: ${stderr.trim()}` : ''}`;
 }
 
 // Сколько withLock ждёт блокировку, когда вызывающий срок не задал. CCFZF_BUS_LOCK_WAIT_MS из окружения
@@ -393,8 +405,5 @@ export function tryLock(bus, name) {
   }
   closeLock(bus, name, fd);
   if (r.status === BUSY) return null;
-  const why = r.error ? r.error.message
-    : r.signal ? `killed by ${r.signal}`
-      : `exit code ${r.status}${String(r.stderr || '').trim() ? `: ${String(r.stderr).trim()}` : ''}`;
-  throw flockFailure(why);
+  throw flockFailure(r.error ? r.error.message : flockExit(r.status, r.signal, String(r.stderr || '')));
 }

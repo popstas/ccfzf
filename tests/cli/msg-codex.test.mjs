@@ -31,10 +31,9 @@ import {
 } from './bus-guard.mjs';
 import { CLI } from './helpers.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, until, treeOf, journalLines, breakFile, lockWaiters,
+  fakeBus, fakeProc, gate, soon, until, treeOf, journalLines, breakFile, lockWaiters, T0, memberPath, ls,
 } from './bus-fake.mjs';
 
-const T0 = 1_700_000_000_000;
 const A = 'aaaaaa01-0000'; // отправитель fake (процесс 10), push
 const B = 'bbbbbb01-0000'; // отправитель wait (процесс 11): письма ждёт его приёмник
 const X = '11111111-1111-4111-8111-111111111111'; // разговор окна codex
@@ -58,8 +57,6 @@ const FIXTURE_ID = '00000000-0000-7000-8000-000000000001';
 const done = (promise) => soon(promise, 30000);
 const strip = ({ t, ...rest }) => rest;
 const ev = (bus, kind) => journalLines(bus).filter((l) => l.ev === kind).map(strip);
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
-const ls = (dir) => { try { return readdirSync(dir).sort(); } catch { return []; } };
 const box = (bus, id) => ls(join(bus.dir, 'mail', id)).filter((n) => /^\d+-[^.]+\.json$/.test(n))
   .map((n) => JSON.parse(readFileSync(join(bus.dir, 'mail', id, n), 'utf8')));
 const boxIds = (bus, id) => box(bus, id).map((l) => l.id);

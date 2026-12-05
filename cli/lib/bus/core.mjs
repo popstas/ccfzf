@@ -34,9 +34,6 @@ export const aboutLetter = (letter) => ({
   size: Buffer.byteLength(letter.body, 'utf8'),
 });
 
-// Текст ошибки и предел причины живут в render.mjs; отсюда их берут прежние импортёры.
-export { errorText, REASON_MAX };
-
 // Процесс участника, если это тот же процесс, что при записи. Проверка и снимок - одно чтение.
 function liveProc(bus, m) {
   let proc = null;

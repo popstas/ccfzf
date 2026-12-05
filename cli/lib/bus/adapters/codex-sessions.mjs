@@ -34,10 +34,10 @@ export function parseFlags(raw) {
   if (typeof raw !== 'string') return null;
   let v;
   try { v = JSON.parse(raw); } catch { return null; }
-  return Array.isArray(v) && v.every((f) => typeof f === 'string') ? v : null;
+  return validFlags(v) ? v : null;
 }
 
-const validFlags = (v) => Array.isArray(v) && v.every((f) => typeof f === 'string');
+export const validFlags = (v) => Array.isArray(v) && v.every((f) => typeof f === 'string');
 
 // Запись журнала или null. id - как у участника шины.
 function parseRecord(line) {
