@@ -9,33 +9,11 @@
 // отказывает, поэтому `auto` шлёт явный null. Цели — машины всех окон сессии;
 // окна нет — код 2. Повтор безопасен.
 import { EXIT } from '../out.mjs';
-import { context, ownTarget, manager } from '../act.mjs';
-import { post, answer, timeoutMs } from '../manager.mjs';
-import { windowHosts, worst } from '../hosts.mjs';
+import { context, ownTarget } from '../act.mjs';
+import { notApplied, setOnHost, setOnHosts } from '../window-set.mjs';
 
 const ROUTE = '/claude-wt/window-taskbar';
 const MODES = { hide: 'hidden', show: 'shown', auto: 'auto' };
-
-async function setOne(id, mode, host, trackers, opts, env) {
-  const mg = manager(host, trackers, opts);
-  if (mg.fail) return { host, ...mg.fail };
-  const { url } = mg.m;
-  const r = await post(url, ROUTE, { id, taskbar: mode === 'auto' ? null : mode }, { timeoutMs: timeoutMs(env) });
-  const res = answer(r);
-  const out = { host: mg.m.host ?? host, url };
-  if (res.code !== EXIT.OK) {
-    const error = r.status === 404 && !res.body?.reason ? `manager has no ${ROUTE} (old manager?)` : res.error;
-    return { ...out, code: res.code, error };
-  }
-  const b = res.body;
-  return {
-    ...out,
-    code: EXIT.OK,
-    taskbar: typeof b.taskbar === 'string' ? b.taskbar : null,
-    applied: b.applied === true,
-    ...(b.applied === true ? {} : { reason: b.reason || 'not applied' }),
-  };
-}
 
 export async function taskbar(args, opts, env) {
   const ctx = context(env);
@@ -48,28 +26,16 @@ export async function taskbar(args, opts, env) {
   }
   const s = t.session;
   const base = { id: s.id, title: s.title };
-  const trackers = ctx.trackers();
-  const hosts = opts.url !== undefined || opts.machine !== undefined
-    ? [opts.machine ?? s.window?.host ?? null]
-    : windowHosts(ctx.pic.state, s.id);
-  if (!hosts.length) return { ...base, code: EXIT.NOT_FOUND, error: 'no window' };
-
-  // Каждая машина — своя попытка, независимо от исхода соседних.
-  const results = [];
-  for (const host of hosts) results.push(await setOne(s.id, mode, host, trackers, opts, env));
-
-  const code = worst(results.map((r) => r.code));
-  const out = { ...base, code, results };
-  const failed = results.filter((r) => r.code !== EXIT.OK);
-  if (failed.length) {
-    const why = failed.map((r) => `${r.host ?? '?'}: ${r.error}`).join('; ');
-    return { ...out, error: results.length > 1 ? why : failed[0].error };
-  }
+  const body = { id: s.id, taskbar: mode === 'auto' ? null : mode };
+  const r = await setOnHosts({
+    ctx, s, base, opts, one: (host, trackers) => setOnHost({ route: ROUTE, key: 'taskbar', body, host, trackers, opts, env }),
+  });
+  if (r.fail) return r.fail;
+  const { out, results } = r;
   const who = s.title ?? s.id;
-  const pending = results.filter((r) => !r.applied);
-  if (!pending.length) {
-    return { ...out, text: `taskbar ${MODES[mode]} for ${who} on ${results.map((r) => r.host).join(', ')}` };
+  const why = notApplied(results);
+  if (!why) {
+    return { ...out, text: `taskbar ${MODES[mode]} for ${who} on ${results.map((x) => x.host).join(', ')}` };
   }
-  const why = pending.map((r) => `${r.host}: ${r.reason}`).join('; ');
   return { ...out, text: `saved taskbar ${mode} for ${who}, not applied on ${why}` };
 }

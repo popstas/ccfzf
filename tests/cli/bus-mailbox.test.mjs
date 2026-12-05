@@ -19,14 +19,12 @@ import {
   writeJson, withLock, readChecked, journal, HELD,
 } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, closeFdUnder, soon, watchListing,
+  fakeBus, fakeProc, closeFdUnder, soon, watchListing, T0, DAY, memberPath, notRoot,
 } from './bus-fake.mjs';
 
 const LIB = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'lib', 'bus');
 const MAILBOX = JSON.stringify(join(LIB, 'mailbox.mjs'));
 const STORE = JSON.stringify(join(LIB, 'store.mjs'));
-const T0 = 1_700_000_000_000;
-const DAY = 24 * 3600 * 1000;
 const OLD = 'aaaaaa01-0000';
 const NEW = 'bbbbbb02-0000';
 const THIRD = 'cccccc03-0000';
@@ -42,7 +40,6 @@ function setup(t) {
   return { ...f, proc };
 }
 
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
 const boxPath = (bus, id, f = '') => join(bus.dir, 'mail', id, f);
 const expectPath = (bus, msgId) => join(bus.dir, 'expect', `${msgId}.json`);
 const readExp = (bus, msgId) => JSON.parse(readFileSync(expectPath(bus, msgId), 'utf8'));
@@ -67,11 +64,6 @@ const readLetter = (bus, box, name) => JSON.parse(readFileSync(boxPath(bus, box,
 const writeRaw = (bus, box, name, text) => {
   mkdirSync(boxPath(bus, box), { recursive: true });
   writeFileSync(boxPath(bus, box, name), text);
-};
-const notRoot = (t) => {
-  if (process.getuid?.() !== 0) return true;
-  t.skip('root обходит права файлов');
-  return false;
 };
 const inode = (p) => { const s = lstatSync(p); return `${s.dev}:${s.ino}`; };
 

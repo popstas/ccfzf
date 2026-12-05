@@ -12,7 +12,8 @@ import { put as putLetter } from '../../cli/lib/bus/mailbox.mjs';
 import { PROC_UNKNOWN } from '../../cli/lib/bus/proc.mjs';
 import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  breakFile, fakeBus, fakeProc, gate, LIST_BREAKS, lockWaiters, onFsync, RECORD_BREAKS, SHORT_LOCK, soon, treeOf, until,
+  breakFile, fakeBus, fakeProc, gate, LIST_BREAKS, lockWaiters, onFsync, RECORD_BREAKS, SHORT_LOCK, soon,
+  treeOf, until, T0, DAY, memberPath, readRec,
 } from './bus-fake.mjs';
 
 const {
@@ -20,8 +21,6 @@ const {
 } = members;
 const arrive = (...args) => members.arrive(...args);
 
-const DAY = 24 * 3600 * 1000;
-const T0 = 1_700_000_000_000;
 const AT = T0 + 60_000;
 const P = 20; // процесс проверяемой сессии
 const A = 'aaaaaa01-0000'; // отправитель, процесс 10
@@ -38,8 +37,6 @@ const D3 = 'ffffff03-0000'; // приманка: тот же pid, другая �
 const GONE = { status: 'stored', reason: 'process gone' };
 const UNREADABLE = (e) => e instanceof Error && e.message === 'process unreadable';
 
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
-const readRec = (bus, id) => JSON.parse(readFileSync(memberPath(bus, id), 'utf8'));
 const has = (bus, id) => existsSync(memberPath(bus, id));
 const letter = (id, to) => ({
   id, from: { id: A, tool: 'fake', name: 'sender' }, to, ts: 0, body: `текст ${id}`,

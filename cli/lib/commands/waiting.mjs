@@ -175,8 +175,9 @@ export async function prStates(urls, env, now = Date.now() / 1000) {
 
 export function entryOf({ s, kind, prUrl, wait }, prs, now, rel) {
   const a = s.agent || {};
-  const pr = prUrl ? { url: prUrl, ...(({ state, reason }) => ({ state, ...(reason ? { reason } : {}) }))(prs.get(prUrl) || { state: 'unknown' }) } : null;
-  const prWaits = pr && pr.state !== 'MERGED' && pr.state !== 'CLOSED';
+  const st = prUrl ? prs.get(prUrl) || { state: 'unknown' } : null;
+  const pr = st ? { url: prUrl, state: st.state, ...(st.reason ? { reason: st.reason } : {}) } : null;
+  const prWaits = pr && !FINAL.has(pr.state);
   const k = kind || (prWaits ? 'pr' : null);
   if (!k) return null;
   const since = (k === 'declared' ? Number(wait.setAt) : 0) || Number(a.updated) || 0;

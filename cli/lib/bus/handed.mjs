@@ -11,7 +11,7 @@ import { errorMessage } from './render.mjs';
 
 // Запас к времени нового id: tool начинает ход не сразу после того, как принял письмо.
 export const SLACK_MS = 30000;
-const WEEK = 7 * 24 * 3600 * 1000;
+export const WEEK = 7 * 24 * 3600 * 1000;
 // Предел времени, которое умеет Date: иначе текст предупреждения не собрать.
 const DATE_MAX = 8.64e15;
 

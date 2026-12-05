@@ -65,6 +65,8 @@ export default async function say(args, opts, env, { readStdin, synth = silero }
   const p = paths(env);
   const trackers = opts.url !== undefined ? [] : readTrackers(p.windowsDir);
   const warnings = [];
+  // Предупреждения на момент ответа: список дополняется по ходу.
+  const warn = () => (warnings.length ? warnings : undefined);
   let callerHosts = [];
   const caller = env.CLAUDE_CODE_SESSION_ID || null;
   const needCaller = opts.url === undefined && opts.machine === undefined && !env.CLAUDE_WT_MACHINE && caller;
@@ -76,17 +78,17 @@ export default async function say(args, opts, env, { readStdin, synth = silero }
     }
   }
   const pick = pickMachine({ opts, env, trackers, callerHosts });
-  if (pick.error) return { code: pick.code, error: pick.error, warnings: warnings.length ? warnings : undefined };
-  const m = managerFor({ host: pick.host, trackers, url: opts.url, machine: undefined });
+  if (pick.error) return { code: pick.code, error: pick.error, warnings: warn() };
+  const m = managerFor({ host: pick.host, trackers, url: opts.url });
   const base = { host: m.host ?? pick.host, via: pick.source };
-  if (m.error) return { ...base, code: m.code, error: m.error, warnings: warnings.length ? warnings : undefined };
+  if (m.error) return { ...base, code: m.code, error: m.error, warnings: warn() };
   // Машина известна — теперь синтез (долгий): «нет машины» отвечает сразу.
   const body = { text: t.text };
   const id = opts.id ?? caller;
   if (id) body.id = id;
   const a = await synth(t.text, { env: venv });
   if (!a.ok && opts.voice !== undefined) {
-    return { ...base, code: EXIT.REFUSED, error: `voice ${opts.voice}: Silero failed, nothing sent: ${a.error}`, warnings: warnings.length ? warnings : undefined };
+    return { ...base, code: EXIT.REFUSED, error: `voice ${opts.voice}: Silero failed, nothing sent: ${a.error}`, warnings: warn() };
   }
   let audio = null;
   if (a.ok) {
@@ -98,7 +100,7 @@ export default async function say(args, opts, env, { readStdin, synth = silero }
   const ms = body.audio ? Math.max(timeoutMs(env), AUDIO_POST_TIMEOUT_MS) : timeoutMs(env);
   const r = await post(m.url, '/claude-wt/say', body, { timeoutMs: ms });
   const res = answer(r);
-  const out = { ...base, url: m.url, audio, warnings: warnings.length ? warnings : undefined };
+  const out = { ...base, url: m.url, audio, warnings: warn() };
   if (res.code !== EXIT.OK) {
     const error = r.status === 404 && !res.body?.error && !res.body?.reason ? 'manager has no /claude-wt/say (old manager?)' : res.error;
     return { ...out, code: res.code, error };

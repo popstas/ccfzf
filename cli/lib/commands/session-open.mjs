@@ -9,15 +9,15 @@
 // Исход неизвестен (таймаут, обрыв после отправки) — код 3, повторять нельзя:
 // повтор открыл бы второе окно.
 import { EXIT } from '../out.mjs';
-import { context, ownTarget } from '../act.mjs';
-import { managerFor, post, answer } from '../manager.mjs';
+import { lc } from '../hosts.mjs';
+import { context, manager, ownTarget } from '../act.mjs';
+import { post, answer } from '../manager.mjs';
 import { ancestors } from '../lineage.mjs';
 
 // Открытие идёт дольше подъёма (resume, restore): свой срок, если не задан явно.
 export const OPEN_TIMEOUT_MS = 20000;
 const UNKNOWN = 'outcome unknown — do not retry; check with tree in 30 s';
 
-const lc = (x) => String(x ?? '').toLowerCase();
 const noOpen = (host) => `${host} does not open sessions (openSession: false in its tracker)`;
 
 // Машины окон вызывающего и его предков, ближайшая первой.
@@ -29,12 +29,8 @@ function nearHosts(pic) {
 
 // Куда слать: {m} или {fail}. near — машины, рядом с которыми открывать прежде прочих.
 function where(trackers, opts, near = []) {
-  const pick = (args) => {
-    const m = managerFor({ trackers, ...args });
-    return m.error ? { fail: { code: m.code, error: m.error } } : { m };
-  };
   if (opts.url !== undefined) {
-    const r = pick({ url: opts.url, machine: opts.machine });
+    const r = manager(undefined, trackers, { url: opts.url, machine: opts.machine });
     if (r.fail) return r;
     const name = lc(new URL(r.m.url).hostname);
     const t = trackers.find((x) => lc(x.host) === name || lc(x.http?.host) === name);
@@ -44,7 +40,7 @@ function where(trackers, opts, near = []) {
   if (opts.machine !== undefined) {
     const mine = trackers.filter((t) => lc(t.host) === lc(opts.machine));
     if (mine.length && !mine.some((t) => t.openSession)) return { fail: { code: EXIT.REFUSED, error: noOpen(opts.machine) } };
-    return pick({ host: opts.machine });
+    return manager(opts.machine, trackers, {});
   }
   const live = trackers.filter((t) => t.http && t.fresh);
   const cands = live.filter((t) => t.openSession).sort((a, b) => b.generated - a.generated);
@@ -53,7 +49,7 @@ function where(trackers, opts, near = []) {
     return { fail: { code: EXIT.NOT_FOUND, error: 'no fresh tracker with an http manager (pass --machine or --url)' } };
   }
   const best = near.map((h) => cands.find((t) => lc(t.host) === lc(h))).find(Boolean) ?? cands[0];
-  return pick({ host: best.host });
+  return manager(best.host, trackers, {});
 }
 
 export default async function sessionOpen(args, opts, env) {

@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  existsSync, readFileSync, writeFileSync, readdirSync, chmodSync, mkdirSync, statSync,
+  existsSync, readFileSync, writeFileSync, chmodSync, mkdirSync, statSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,13 +20,12 @@ import {
 } from '../../cli/lib/bus/members.mjs';
 import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, breakFile, BREAKS,
+  fakeBus, fakeProc, gate, soon, pendingFor, until, journalLines, filesUnder, withKids, breakFile, BREAKS, T0,
+  DAY, memberPath, ls, notRoot,
 } from './bus-fake.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LIB = join(HERE, '..', '..', 'cli', 'lib', 'bus');
-const T0 = 1_700_000_000_000;
-const DAY = 24 * 3600 * 1000;
 const OLD = 'aaaaaa01-0000';
 const NEW = 'bbbbbb02-0000';
 const S1 = 'cccccc03-0000';
@@ -61,7 +60,6 @@ async function world(t, { plain = false, ...opts } = {}) {
   };
 }
 
-const ls = (dir) => { try { return readdirSync(dir).sort(); } catch { return []; } };
 const boxPath = (bus, id) => join(bus.dir, 'mail', id);
 const recPath = (bus, to, msgId) => join(bus.dir, 'handed', to, `${msgId}.json`);
 const readRec = (bus, to, msgId) => JSON.parse(readFileSync(recPath(bus, to, msgId), 'utf8'));
@@ -69,7 +67,6 @@ const handedOf = (bus, to) => ls(join(bus.dir, 'handed', to));
 const addRec = (bus, to, msgId, over = {}) => writeJson(recPath(bus, to, msgId), {
   msgId, from: S1, startedAt: T0, handedAt: T0, ...over,
 });
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
 const editMember = (bus, id, fn) => {
   const m = JSON.parse(readFileSync(memberPath(bus, id), 'utf8'));
   fn(m);
@@ -82,11 +79,6 @@ const letter = (id, over = {}) => ({
 });
 const held = (bus, fn) => withLock(bus, 'members', fn);
 const msgIdOf = (text) => /^\[claude-wt mail ([^\]]+)\]/.exec(text)?.[1];
-const notRoot = (t) => {
-  if (process.getuid?.() !== 0) return true;
-  t.skip('root обходит права файлов');
-  return false;
-};
 // Формула R29a, посчитанная отдельно от кода шины: список сортируется по кодам символов.
 const noticeId = (oldId, newId, sender, part, msgIds) => {
   const list = createHash('sha256').update([...msgIds].sort((a, b) => (a < b ? -1 : 1)).join('\n')).digest('hex');

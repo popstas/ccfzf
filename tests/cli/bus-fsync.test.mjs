@@ -14,11 +14,9 @@ import {
 } from '../../cli/lib/bus/members.mjs';
 import { writeJson } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, journalLines, failClose, onFsync, watchListing, treeOf, isRoot,
+  fakeBus, fakeProc, journalLines, failClose, onFsync, watchListing, treeOf, isRoot, T0, DAY, memberPath,
 } from './bus-fake.mjs';
 
-const DAY = 24 * 3600 * 1000;
-const T0 = 1_700_000_000_000;
 const A = 'aaaaaa01-0000';
 const B = 'bbbbbb02-0000';
 const C = 'cccccc03-0000'; // закрыт, отметки ещё нет: уборка её поставит
@@ -26,7 +24,6 @@ const D = 'dddddd04-0000'; // жив, но с отметкой: уборка е�
 const N = 'eeeeee05-0000';
 const Z = 'f2f2f202-0000'; // закрыт 8 суток назад: уборка удалит
 
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
 // У временного файла номер процесса и случайная часть каждый раз свои, их убираем.
 const shown = (path) => path.replace(/\.json\.\d+\.[0-9a-f]{8}\.tmp$/, '.json.tmp');
 // Все файлы в members/: имя -> текст.

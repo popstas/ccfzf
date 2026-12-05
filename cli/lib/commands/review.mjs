@@ -60,7 +60,8 @@ const isMarker = (line) => line.replace(/^[\s*_`]+|[\s*_`.]+$/g, '') === MARKER;
 export function parseFindings(text) {
   const findings = [];
   const counts = { critical: 0, major: 0, minor: 0 };
-  for (const raw of String(text ?? '').split('\n')) {
+  const lines = String(text ?? '').split('\n');
+  for (const raw of lines) {
     const m = TAG.exec(raw.trimEnd());
     if (!m) continue;
     const severity = m[1];
@@ -73,7 +74,7 @@ export function parseFindings(text) {
       : { severity, file: null, line: null, description: rest });
     counts[severity.toLowerCase()]++;
   }
-  return { findings, counts, marker: String(text ?? '').split('\n').some(isMarker) };
+  return { findings, counts, marker: lines.some(isMarker) };
 }
 
 // ---- git
@@ -143,12 +144,11 @@ function runCodex({ bin, args, cwd, env, timeoutMs, stderrFile }) {
     const killGroup = (sig) => {
       try { process.kill(-child.pid, sig); } catch { /* группы уже нет */ }
     };
-    const stop = (sig) => {
+    const stop = () => {
       killGroup('SIGTERM');
       timers.push(setTimeout(() => killGroup('SIGKILL'), KILL_GRACE_MS));
-      return sig;
     };
-    const onSignal = (sig) => { r.interrupted = stop(sig); };
+    const onSignal = (sig) => { r.interrupted = sig; stop(); };
     const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
     for (const s of SIGNALS) process.on(s, onSignal);
     const finish = () => {
@@ -177,20 +177,20 @@ function runCodex({ bin, args, cwd, env, timeoutMs, stderrFile }) {
 
 // ---- вердикт и вывод
 
+const fail = (error) => ({ code: CODE.ERROR, verdict: 'error', error });
+
 export function judge(run) {
   if (run.spawnError?.code === 'ENOENT') return { code: CODE.NOT_FOUND, verdict: 'not-found', error: 'codex not found in PATH (or CODEX_BIN)' };
-  if (run.spawnError) return { code: CODE.ERROR, verdict: 'error', error: `codex did not start: ${run.spawnError.message}` };
-  if (run.timedOut) return { code: CODE.ERROR, verdict: 'error', error: `timeout: codex killed after ${run.timeoutMin} min` };
-  if (run.interrupted) return { code: CODE.ERROR, verdict: 'error', error: `interrupted by ${run.interrupted}: codex killed` };
-  if (run.exitCode !== 0) {
-    return { code: CODE.ERROR, verdict: 'error', error: `codex exited with ${run.exitCode ?? `signal ${run.signal}`}` };
-  }
-  if (!run.stdout.trim()) return { code: CODE.ERROR, verdict: 'error', error: 'codex printed nothing: empty stdout' };
+  if (run.spawnError) return fail(`codex did not start: ${run.spawnError.message}`);
+  if (run.timedOut) return fail(`timeout: codex killed after ${run.timeoutMin} min`);
+  if (run.interrupted) return fail(`interrupted by ${run.interrupted}: codex killed`);
+  if (run.exitCode !== 0) return fail(`codex exited with ${run.exitCode ?? `signal ${run.signal}`}`);
+  if (!run.stdout.trim()) return fail('codex printed nothing: empty stdout');
   const p = parseFindings(run.stdout);
   const out = { counts: p.counts, findings: p.findings };
   if (p.counts.critical + p.counts.major > 0) return { code: CODE.ISSUES, verdict: 'issues', ...out };
   if (p.marker || p.findings.length) return { code: CODE.CLEAN, verdict: 'clean', ...out };
-  return { code: CODE.ERROR, verdict: 'error', error: `codex output has neither findings nor ${MARKER}`, ...out };
+  return { ...fail(`codex output has neither findings nor ${MARKER}`), ...out };
 }
 
 const EMPTY = { counts: { critical: 0, major: 0, minor: 0 }, findings: [] };
@@ -212,7 +212,6 @@ function emit(res, { json, stdout = '' }) {
   return r.code;
 }
 
-const fail = (error) => ({ code: CODE.ERROR, verdict: 'error', error });
 
 async function review(o, env) {
   const cwd = process.cwd();

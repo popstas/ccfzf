@@ -3,20 +3,22 @@
 // которое запустил claude-wt agent codex (метка CLAUDE_WT_AGENT=codex в окружении), и только SessionStart-хуком.
 // Какая это сессия в командах msg, говорит CODEX_THREAD_ID; CLAUDE_CODE_SESSION_ID codex не читает.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  checkId, journal, withLock, writeJson,
+  checkId, isObject, journal, readJson, withLock, writeJson,
 } from '../store.mjs';
-import { FLAGS_ENV, parseFlags, recordCodexSession } from './codex-sessions.mjs';
+import { paths } from '../../sources.mjs';
+import {
+  FLAGS_ENV, parseFlags, recordCodexSession, validFlags,
+} from './codex-sessions.mjs';
 import { currentMember, listMembers, register } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
 import {
-  RETRY_PAUSES_MS, realSleep, SOURCES, text,
+  RETRY_PAUSES_MS, realSleep, reasonOf, SOURCES, text,
 } from './common.mjs';
 
 // Первый промпт без задачи: SessionStart codex приходит только после первого промпта (проба 1).
@@ -138,7 +140,7 @@ export function cleanEnv(env) {
 // --- связь spawn-id с id codex ---
 
 // Записи детей - там же, где их пишет claude-wt-new (legacyPaths().childrenDir).
-const childrenDir = (env) => text(env?.CCFZF_CHILDREN_DIR) ?? join(text(env?.HOME) ?? homedir(), '.ccfzf', 'children');
+const childrenDir = (env) => paths(env ?? {}).childrenDir;
 
 // Запись ребёнка spawnId (claude-wt-new, agent: codex) получает agentId: id этого разговора codex. Записи нет,
 // она не codex или не того spawn-id - ничего. Уже записан другой id (переменная протекла в другой разговор, или
@@ -150,9 +152,8 @@ async function linkSpawn(bus, spawnId, id, opts = {}) {
   try {
     const file = join(childrenDir(bus.env), `${spawnId.toLowerCase()}.json`);
     await withLock(bus, 'children', () => {
-      let rec;
-      try { rec = JSON.parse(readFileSync(file, 'utf8')); } catch { return; }
-      if (rec === null || typeof rec !== 'object' || Array.isArray(rec)) return;
+      const rec = readJson(file);
+      if (!isObject(rec)) return;
       if (String(rec.sessionId).toLowerCase() !== spawnId.toLowerCase() || rec.agent !== TOOL) return;
       if (rec.agentId === id) return;
       if (rec.agentId !== undefined) {
@@ -249,7 +250,7 @@ async function sessionStart(bus, { event, proc, at }, opts) {
   try { id = checkId(event.session_id); } catch { return QUIET; }
   if (text(event.transcript_path) === null) return QUIET;
   if (proc === null || proc === undefined) return QUIET;
-  const reason = SOURCES.has(event.source) ? event.source : 'unknown';
+  const reason = reasonOf(event.source);
   if (proc === PROC_UNKNOWN) {
     journal(bus, {
       ev: 'register-skipped', id, reason, error: 'process unreadable',
@@ -303,7 +304,7 @@ function retryInput(raw) {
   if (v.tool !== TOOL || !(SOURCES.has(v.reason) || v.reason === 'unknown') || !Number.isFinite(v.at)) return null;
   if (!optional(v.name) || !optional(v.cwd) || !optional(v.error ?? null) || !optional(v.spawnId ?? null)) return null;
   const flags = v.flags ?? null;
-  if (flags !== null && !(Array.isArray(flags) && flags.every((f) => typeof f === 'string'))) return null;
+  if (flags !== null && !validFlags(flags)) return null;
   if (!Number.isInteger(v.pid) || v.pid <= 0 || !Number.isFinite(v.started) || typeof v.boot !== 'string') return null;
   if (!Array.isArray(v.pauses) || v.pauses.length > RETRY_PAUSES_MS.length || !v.pauses.every((ms) => Number.isFinite(ms) && ms >= 0)) return null;
   return {

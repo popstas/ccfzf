@@ -86,7 +86,13 @@ function inline(line) {
 
 const join = (segs) => segs.map((x) => x.html).join('');
 const FENCE_OPEN = /^ {0,3}(`{3,})\s*([^\s`]*)[^`]*$/;
-const fenceClose = (ticks) => new RegExp(`^ {0,3}\`{${ticks.length},}\\s*$`);
+// Регэксп закрытия по длине открывающей ограды: строится один раз на длину, а не на каждую строку блока.
+const closers = new Map();
+const fenceClose = (ticks) => {
+  let re = closers.get(ticks.length);
+  if (!re) { re = new RegExp(`^ {0,3}\`{${ticks.length},}\\s*$`); closers.set(ticks.length, re); }
+  return re;
+};
 
 // Markdown → HTML Telegram. Незакрытый блок кода закрывается в конце.
 export function mdToHtml(text) {
