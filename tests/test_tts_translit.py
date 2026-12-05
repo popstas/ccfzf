@@ -18,7 +18,7 @@ PHRASES = [
     "Сделай PR на nb, HTTP 404, версия v5.1, en_44, sessionId, HTTPServer",
     "Weather forecast predicts thunderstorms tonight across mountain villages",
     "Gardener carefully trimmed purple hydrangeas beside crumbling stone fountain",
-    "Commits, branches, hooks, PRs, README, don't, it's, Ü-less ASCII only",
+    "Commits, branches, hooks, PRs, README, don't, it's, Ünicode café naïve Straße",
     "Смотри https://github.com/popstas/ccfzf/pull/83 и `npm test`, файл cli/lib/say.mjs",
     "head, coord, worktree, main, master, merge, push, commit, branch, review, bot, Claude",
     "Telegram, Silero, Whisper, session, CamelCaseWord, XMLHttpRequest, qwerty, rhythm",
@@ -42,6 +42,7 @@ def test_dictionary_and_plurals():
     assert translit.to_cyrillic("deploy, production, pull request, GitHub") == "деплой, продакшн, пулл реквест, гитхаб"
     assert translit.to_cyrillic("Pull  Request") == "пулл реквест"
     assert translit.to_cyrillic("commits, branches, hooks, sessions, deploys") == "коммиты, бранчи, хуки, сессии, деплои"
+    assert translit.to_cyrillic("icons, features, nodes") == "иконки, фичи, ноды"
     # у служебных слов множественного нет: its - не «иты»
     assert translit.to_cyrillic("its, it's") == "итс, итс"
 
@@ -53,7 +54,8 @@ def test_reading_rules_rough_with_accent():
     assert translit.word("weather") == "уизер"
     assert translit.word("nice") == "найс"
     assert translit.word("table") == "тэбл"
-    assert translit.word("station") == "стэшн"
+    assert translit.word("station") == "стэйшн"
+    assert translit.word("configuration") == "конфигарэйшн"
 
 
 def test_abbreviations_by_russian_letter_names():
@@ -62,12 +64,16 @@ def test_abbreviations_by_russian_letter_names():
     assert translit.to_cyrillic("HTTP") == "эйч ти ти пи"
     assert translit.to_cyrillic("nb") == "эн би"
     assert translit.spell("wxyz") == "дабл ю экс уай зед"
+    # строчные сокращения из списка - тоже по буквам
+    assert translit.to_cyrillic("cli, id, api, url, uuid") == "си эл ай, ай ди, эй пи ай, ю ар эл, ю ю ай ди"
+    # заглавными служебное слово - сокращение: IT - «ай ти», it - «ит»; OK - по словарю
+    assert translit.to_cyrillic("IT, it, OK") == "ай ти, ит, окей"
     # пять заглавных - уже слово, по правилам
     assert translit.to_cyrillic("LINUX") == "линукс"
 
 
 def test_camel_case_is_split():
-    assert translit.to_cyrillic("sessionId") == "сессия ид"
+    assert translit.to_cyrillic("sessionId") == "сессия ай ди"
     assert translit.to_cyrillic("HTTPServer") == "эйч ти ти пи сервер"
 
 
@@ -109,8 +115,16 @@ def test_plan_mixed_is_the_old_split():
     assert silero_say.plan(CHECK, env)[-1] == ("en", "GitHub, ay dee ar zero zero zero one")
 
 
+def test_diacritics_are_latin_too():
+    assert translit.to_cyrillic("Ünicode, naïve") == "юникоуд, нэйв"
+
+
 def test_lost_letters_catches_latin_in_ru_only():
     assert segment.lost_letters("ru", "проверь GitHub")
+    assert segment.lost_letters("ru", "проверь café")
+    # не-латиницу to_cyrillic не стирает молча: её ловит проверка перед синтезом
+    assert segment.lost_letters("ru", translit.to_cyrillic("угол α"))
+    assert not segment.lost_letters("ru", "ёжик и йод")
     assert not segment.lost_letters("ru", "проверь гитхаб")
     assert not segment.lost_letters("en", "GitHub")
 

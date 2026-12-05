@@ -125,8 +125,9 @@ def has_letters(text):
 
 
 def lost_letters(lang, text):
-    """ru-модель молча выбрасывает латиницу: такой кусок синтезировать нельзя."""
-    return lang == "ru" and bool(LAT.search(text))
+    """ru-модель молча выбрасывает некириллические буквы (латиницу, в т.ч. с
+    диакритикой, греческие): такой кусок синтезировать нельзя."""
+    return lang == "ru" and any(c.isalpha() and not CYR.match(c) for c in text)
 
 
 def plan(text, default="ru"):

@@ -438,13 +438,15 @@ answered `{ok: true, queued: true, position}` (`position` 1 is playing now) or
   model silently drops Latin, so before synthesis `tts/translit.py` writes it in
   Cyrillic: frequent terms from a dictionary (`deploy` "деплой", `pull request`
   "пулл реквест", `GitHub` "гитхаб", plurals too: `commits` "коммиты"); capitals up
-  to 4 letters and words without vowels (`PR`, `ADR`, `HTTP`, `nb`) letter by letter
-  with Russian names of English letters ("пи ар"); other words by rough English
-  reading rules, with an accent (`weather` "уизер"); camelCase split into words.
+  to 4 letters, words without vowels and known lowercase ones (`PR`, `ADR`, `HTTP`,
+  `nb`, `cli`, `api`) letter by letter with Russian names of English letters
+  ("пи ар"); other words by rough English reading rules, with an accent (`weather`
+  "уизер"); camelCase split into words; diacritics dropped (`café`).
   Numbers are read in Russian words (with a leading zero, digit by digit: `0001` is
   "ноль ноль ноль один"). Code in backticks and paths (`~/x`, `/tmp/x`, `a/b/c`,
   `cli/x.mjs`) are dropped, a URL is read "ссылка". A ru piece that still has Latin
-  is an error before synthesis, not a silent loss. Text over 800 characters is cut
+  (or any other non-Cyrillic letter, Greek say) is an error before synthesis, not a
+  silent loss: the request falls back to SAPI. Text over 800 characters is cut
   at sentences and joined with 100 ms pauses into one mp3 (ffmpeg; wav when ffmpeg
   fails). `SILERO_MIXED=1` brings back the old mode: the text is cut by script
   (`tts/segment.py`), Latin goes to the en model (`en_44`), numbers and abbreviations

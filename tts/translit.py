@@ -13,10 +13,12 @@
 В выходе to_cyrillic латиницы нет.
 """
 import re
+import unicodedata
 
 from segment import number_words
 
-LAT_WORD = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)*")
+# Латиница с диакритикой (café, Ünicode) - тоже латиница: буквы до U+024F.
+LAT_WORD = re.compile(r"[A-Za-zÀ-ÖØ-öø-ɏ]+(?:'[A-Za-zÀ-ÖØ-öø-ɏ]+)*")
 LAT = re.compile(r"[A-Za-z]")
 
 LETTERS = {
@@ -66,11 +68,18 @@ WORDS = {
     "idle": "айдл", "live": "лайв", "stop": "стоп", "mode": "мод", "badge": "бейдж",
     "icon": "иконка", "window": "окно", "zone": "зона", "home assistant": "хоум ассистант",
     "home": "хоум", "virt": "вирт", "ccfzf": "си си эф зед эф",
-    "post": "пост", "get": "гет", "put": "пут",
+    "post": "пост", "get": "гет", "put": "пут", "ok": "окей", "okay": "окей",
+    "queue": "кью", "sapi": "сапи",
+}
+# Строчные сокращения, которые читают по буквам (заглавные до 4 букв - и так по буквам).
+SPELLED = {
+    "cli", "id", "api", "url", "uri", "ui", "ux", "ai", "ip", "cpu", "gpu", "pid", "uuid",
+    "tts", "stt", "os", "ci", "cd", "pr", "adr", "sdk", "jwt", "sql", "dns", "vpn", "tcp",
+    "udp", "usb", "ram", "ssd", "html", "css", "js", "ts", "npm", "ssh", "pc", "mp3",
 }
 # Служебные слова: у них нет множественного (its - не «иты»).
 FUNC = {
-    "ok": "окей", "okay": "окей", "the": "зе", "a": "э", "an": "эн", "and": "энд",
+    "the": "зе", "a": "э", "an": "эн", "and": "энд",
     "or": "ор", "of": "оф", "to": "ту", "is": "из", "are": "ар", "was": "воз",
     "in": "ин", "on": "он", "at": "эт", "for": "фор", "with": "виз", "by": "бай",
     "my": "май", "you": "ю", "it": "ит", "not": "нот", "no": "ноу", "yes": "йес",
@@ -83,7 +92,6 @@ FUNC = {
     "hi": "хай", "be": "би", "we": "ви", "me": "ми", "he": "хи", "she": "ши",
 }
 _PHRASES = sorted((k for k in WORDS if " " in k), key=len, reverse=True)
-ALL = {**WORDS, **FUNC}
 _VOWELS = set("aeiouy")
 
 # Код и ссылки: читать их вслух бессмысленно.
@@ -140,7 +148,7 @@ def plural(ru):
     if ru.endswith(("я", "й", "ь")):
         return ru[:-1] + "и"
     if ru.endswith("а"):
-        return ru[:-1] + "ы"
+        return ru[:-1] + ("и" if len(ru) > 1 and ru[-2] in "гкхжшчщ" else "ы")
     if ru[-1] in "аеёиоуыэюя":
         return ru
     return ru + ("и" if ru[-1] in "гкхжшчщ" else "ы")
@@ -151,7 +159,7 @@ _MAGIC = {"a": "эй", "e": "и", "i": "ай", "o": "оу", "u": "ю", "y": "а�
 _SOFT = {"c": "с", "g": "дж"}
 # Буквосочетания по убыванию длины; первое подошедшее в позиции и берётся.
 _CLUSTERS = [
-    ("tion", "шн"), ("sion", "жн"), ("ture", "чер"), ("ough", "оу"), ("dge", "дж"),
+    ("ation", "эйшн"), ("tion", "шн"), ("sion", "жн"), ("ture", "чер"), ("ough", "оу"), ("dge", "дж"),
     ("tch", "ч"), ("igh", "ай"), ("sch", "ск"),
     ("ee", "и"), ("ea", "и"), ("oo", "у"), ("ou", "ау"), ("ow", "оу"), ("oa", "оу"),
     ("ai", "эй"), ("ay", "эй"), ("ey", "эй"), ("oi", "ой"), ("oy", "ой"), ("au", "о"),
@@ -220,9 +228,15 @@ def _camel(word):
 
 def word(w):
     """Одно латинское слово → кириллица."""
+    w = "".join(c for c in unicodedata.normalize("NFKD", w.replace("ß", "ss")) if not unicodedata.combining(c))
     low = w.lower().replace("'", "")
-    if low in ALL:
-        return ALL[low]
+    if low in WORDS:
+        return WORDS[low]
+    if low in SPELLED:
+        return spell(low)
+    # IT, OK, AND заглавными - сокращение, а не служебное слово
+    if low in FUNC and not (len(w) > 1 and w.isupper()):
+        return FUNC[low]
     for end in ("s", "es"):
         stem = low[: -len(end)]
         if "'" not in w and low.endswith(end) and stem in WORDS:
@@ -244,7 +258,7 @@ def to_cyrillic(text):
         pat = r"(?<![A-Za-z])" + r"\s+".join(map(re.escape, ph.split())) + r"(?![A-Za-z])"
         text = re.sub(pat, WORDS[ph], text, flags=re.I)
     text = LAT_WORD.sub(lambda m: word(m.group(0)), text)
-    text = LAT.sub("", text)  # не должно остаться, но на всякий случай
+    # Остаток не стираем: латиница в ru-куске - ошибка (segment.lost_letters), а не тихая потеря.
     text = re.sub(r"[ \t]+([.,!?;:…])", r"\1", text)
     text = re.sub(r"([.,!?;:])(?:\s*[.,;:])+", r"\1", text)
     return re.sub(r"[ \t]{2,}", " ", text).strip()

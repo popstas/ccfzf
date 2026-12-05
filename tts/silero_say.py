@@ -168,7 +168,7 @@ def main() -> int:
             models[lang] = load_model(files[lang])
             check_voice(voices[lang], models[lang].speakers, files[lang])
         if segment.lost_letters(lang, chunk):
-            raise RuntimeError(f"Silero {lang} would drop Latin letters in {chunk!r}")
+            raise RuntimeError(f"Silero {lang} would drop non-Cyrillic letters in {chunk!r}")
         kw = {"put_accent": True, "put_yo": True} if lang == "ru" else {}
         try:
             audio = models[lang].apply_tts(text=chunk, speaker=voices[lang], sample_rate=SAMPLE_RATE, **kw)
