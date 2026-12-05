@@ -546,7 +546,10 @@ An unknown target is exit 2 with the list in `targets`.
   `CODEX_THREAD_ID` / `CLAUDE_WT_AGENT=codex` whose session can't be told, is exit 1,
   not `manual` (two codex sessions would share one holder). Inside the codex sandbox
   commands run in their own pid namespace, the codex window is not visible there, so
-  a sandboxed codex is refused: it claims from outside the sandbox. From codex,
+  a sandboxed codex is refused (`claim from outside the sandbox`): a codex child of
+  `session spawn --agent codex` in its sandbox takes no claim, its head (coord)
+  deploys its branch. A codex outside the sandbox (`danger-full-access`) claims as
+  itself. From codex,
   `--session` is only its own thread. A `--session` id that is a codex bus member
   gets `agent: "codex"` too; a bus record for it that can't be read is exit 1. A `manual` claim
   counts as alive always; only `release --force` removes it, from a terminal too.
