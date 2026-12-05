@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { CLI, runCliAsync, world, mockManager, now } from './helpers.mjs';
 import { join, dirname } from 'node:path';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { loadState, trackers, CHILDREN, HEADS, HEAD } from './fixtures.mjs';
 
@@ -154,7 +156,7 @@ test('аудио Silero уходит в теле, в --json — только с�
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.requests[0].body.audio, { format: 'mp3', data: fakeAudio('привет') });
   assert.equal(r.stdout.includes(fakeAudio('привет')), false);
-  assert.deepEqual(r.o.audio, { format: 'mp3', bytes: Buffer.from('FAKE-MP3:привет').length, duration: 1.5, synth: 0.2, voices: { ru: 'xenia', en: 'en_44' } });
+  assert.deepEqual(r.o.audio, { format: 'mp3', bytes: Buffer.from('FAKE-MP3:привет').length, duration: 1.5, synth: 0.2, voices: { ru: 'aidar' } });
   assert.equal(r.o.fallback, null);
 });
 
@@ -223,4 +225,69 @@ test('слишком длинный текст — отказ до синтез�
   const big = await run(['say', 'привет', '--machine', 'box-a'], () => ({ status: 413, body: { ok: false, error: 'too large' } }));
   assert.equal(big.status, 1);
   assert.equal(big.o.error, 'too large');
+});
+
+// Файл настроек голоса во временном каталоге; путь — через CLAUDE_WT_VOICE_CONFIG.
+function voiceFile(text) {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-wt-voice-'));
+  const file = join(dir, 'claude-wt-voice.env');
+  writeFileSync(file, text);
+  return { file, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('голос из файла настроек; env процесса перебивает файл', async () => {
+  const v = voiceFile('# голос\nSILERO_RU_SPEAKER=baya  # женский\nPATH=/nowhere\n');
+  try {
+    const fromFile = await run(['say', 'привет', '--machine', 'box-a'], QUEUED, { env: { CLAUDE_WT_VOICE_CONFIG: v.file } });
+    assert.equal(fromFile.status, 0, fromFile.stderr);
+    assert.deepEqual(fromFile.o.audio.voices, { ru: 'baya' });
+    const fromEnv = await run(['say', 'привет', '--machine', 'box-a'], QUEUED, { env: { CLAUDE_WT_VOICE_CONFIG: v.file, SILERO_RU_SPEAKER: 'eugene' } });
+    assert.deepEqual(fromEnv.o.audio.voices, { ru: 'eugene' });
+  } finally {
+    v.cleanup();
+  }
+});
+
+test('нет файла настроек — умолчание скрипта', async () => {
+  const r = await run(['say', 'привет', '--machine', 'box-a'], QUEUED, { env: { CLAUDE_WT_VOICE_CONFIG: '/nonexistent/claude-wt-voice.env' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.o.audio.voices, { ru: 'aidar' });
+});
+
+test('CLAUDE_WT_TTS=off в файле настроек — SAPI', async () => {
+  const v = voiceFile('CLAUDE_WT_TTS=off\n');
+  try {
+    const r = await run(['say', 'привет', '--machine', 'box-a'], QUEUED, { env: { CLAUDE_WT_VOICE_CONFIG: v.file } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal('audio' in r.requests[0].body, false);
+    assert.equal(r.o.fallback, 'sapi');
+  } finally {
+    v.cleanup();
+  }
+});
+
+test('--voice — разовая проба, перебивает env и файл', async () => {
+  const v = voiceFile('SILERO_RU_SPEAKER=baya\n');
+  try {
+    const r = await run(['say', 'привет', '--machine', 'box-a', '--voice', 'kseniya'], QUEUED, { env: { CLAUDE_WT_VOICE_CONFIG: v.file, SILERO_RU_SPEAKER: 'eugene' } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.o.audio.voices, { ru: 'kseniya' });
+    assert.ok(r.requests[0].body.audio);
+  } finally {
+    v.cleanup();
+  }
+});
+
+test('--voice с неизвестным голосом — код 1, список голосов, ничего не отправлено', async () => {
+  const r = await run(['say', 'привет', '--machine', 'box-a', '--voice', 'nobody'], QUEUED);
+  assert.equal(r.status, 1);
+  assert.equal(r.requests.length, 0);
+  assert.match(r.stderr, /voice nobody: .*unknown voice 'nobody'.*available: aidar, baya, kseniya, eugene, xenia/);
+});
+
+test('--voice с плохим именем — отказ до синтеза', async () => {
+  const r = await run(['say', 'привет', '--machine', 'box-a', '--voice', 'a b'], QUEUED);
+  assert.equal(r.status, 1);
+  assert.equal(r.requests.length, 0);
+  assert.match(r.stderr, /bad --voice/);
 });

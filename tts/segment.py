@@ -1,4 +1,5 @@
-"""Текст для озвучки → отрезки по письму для Silero. Чистые функции, без torch:
+"""Текст для озвучки → отрезки по письму для Silero (режим SILERO_MIXED=1; по
+умолчанию весь текст читает ru-модель, см. translit.py). Чистые функции, без torch:
 их тестирует pytest (tests/test_tts_segment.py).
 
 Почему так: ru-модель Silero молча выбрасывает латиницу и цифры, en-модель
@@ -121,6 +122,11 @@ def chunks(text, limit=MAX_CHUNK):
 
 def has_letters(text):
     return bool(CYR.search(text) or LAT.search(text))
+
+
+def lost_letters(lang, text):
+    """ru-модель молча выбрасывает латиницу: такой кусок синтезировать нельзя."""
+    return lang == "ru" and bool(LAT.search(text))
 
 
 def plan(text, default="ru"):
