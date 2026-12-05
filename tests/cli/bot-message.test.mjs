@@ -7,6 +7,9 @@ import { parseEnv, publicConfig } from '../../cli/lib/bot/config.mjs';
 test('шапка: [имя], а если текст уже начинается с имени — без неё', () => {
   assert.equal(withHeader('child-one', 'Готово.'), '[child-one]\n\nГотово.');
   assert.equal(withHeader('wt-bot-head', 'wt-bot-head: готово'), 'wt-bot-head: готово');
+  assert.equal(withHeader('wt-bot-head', 'wt-bot-head готово'), 'wt-bot-head готово');
+  // Имя — целым словом: другая сессия не выдаст себя за head.
+  assert.equal(withHeader('wt-bot', 'wt-bot-head: готово'), '[wt-bot]\n\nwt-bot-head: готово');
   assert.equal(withHeader(null, 'x'), 'x');
 });
 

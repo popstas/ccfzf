@@ -84,7 +84,13 @@ export function createBot(deps) {
   let voiceBusy = false;
   const pending = new Set(); // промисы фоновой работы — для idle()
 
-  const track = (p) => { pending.add(p); p.finally(() => pending.delete(p)); return p; };
+  // Фоновая работа: сбой — в лог, не unhandled rejection (он уронил бы процесс).
+  const track = (p) => {
+    const t = Promise.resolve(p).catch((e) => log({ event: 'background-failed', error: e?.message ?? String(e) }));
+    pending.add(t);
+    t.finally(() => pending.delete(t));
+    return t;
+  };
   const nameOf = (id, fallback) => fallback || sessionName(id) || id.slice(0, 8);
 
   // Сообщение Стасу. sessionId — запомнить его как сообщение этой сессии:

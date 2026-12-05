@@ -9,11 +9,13 @@ export const TG_MAX = 4096;
 const CHUNK = 4000;
 
 // Шапка `[имя]`: Стас видит, в какую сессию уйдёт ответ. Если текст уже
-// начинается с имени сессии (`wt-bot-head: ...`), шапка не дублируется.
+// начинается с имени сессии (`wt-bot-head: ...`), шапка не дублируется. Имя —
+// целым словом: у сессии `wt-bot` текст `wt-bot-head: …` шапку получает.
 export function withHeader(name, text) {
   if (!name) return text;
   const first = String(text).replace(/^\s+/, '');
-  if (first.startsWith(name)) return text;
+  const after = first.slice(name.length, name.length + 1);
+  if (first.startsWith(name) && (after === '' || after === ':' || /\s/.test(after))) return text;
   return `[${name}]\n\n${text}`;
 }
 

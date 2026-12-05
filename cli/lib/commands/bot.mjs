@@ -75,9 +75,9 @@ export default async function bot(args, opts, env) {
   let handled = 0;
   while (!stopping) {
     const st = store.getOffset();
-    // Апдейты, накопившиеся до старта: если бот лежал дольше STALE_MS, время
-    // нажатия кнопок неизвестно — их не печатаем.
-    const backlogStale = first && (!st.polledAt || Date.now() - st.polledAt > STALE_MS);
+    // Прошлый удачный опрос был дольше STALE_MS назад (бот лежал или сеть
+    // пропадала): время нажатия накопившихся кнопок неизвестно — их не печатаем.
+    const backlogStale = !st.polledAt || Date.now() - st.polledAt > STALE_MS;
     const timeout = first || once ? 0 : pollSec;
     let updates;
     polling = true;

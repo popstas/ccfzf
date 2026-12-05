@@ -408,3 +408,14 @@ test('токен не попадает в ошибки API и лог', async () 
     await assert.rejects(dead.call('getMe'), (e) => !e.message.includes(TOKEN) && /network error/.test(e.message));
   } finally { await tg.close(); }
 });
+
+test('сбой фоновой работы (голос) — в лог, процесс не падает', async () => {
+  const loadStt = async () => ({ ok: true, transcribe: async () => ({ ok: true, text: 'x' }) });
+  await withSetup({ stt: 'whisper', loadStt }, async (s) => {
+    s.notice(10);
+    s.store.voicePath = () => { throw new Error('mkdir failed'); };
+    await s.run(msgUpdate({ voice: VOICE }));
+    assert.equal(s.typed.length, 0);
+    assert.ok(s.logs.some((l) => l.event === 'background-failed' && /mkdir failed/.test(l.error)), JSON.stringify(s.logs));
+  });
+});
