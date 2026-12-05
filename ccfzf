@@ -51,6 +51,10 @@
 #                                    puts head/headId on those sessions' rows,
 #                                    the sessions dump gets headId
 #                                    (default ~/.ccfzf/children, empty — off)
+#   CCFZF_DEPLOY_DIR                 deploy target claims of `claude-wt deploy`;
+#                                    --state and the sessions dump put `deploy`
+#                                    on the live holder's row
+#                                    (default ~/.ccfzf/deploy, empty — default)
 #   CCFZF_AUTOCOMPACT_FILE           sessions with auto-compact turned off
 #                                    (default ~/.ccfzf.autocompact.json, empty — off)
 #   CCFZF_STATE_DUMP_MAX_AGE         seconds; --state rewrites the sessions
@@ -1949,6 +1953,75 @@ def read_children(path, sids):
         if got:
             out[sid] = got
     return out
+
+
+def deploy_dir():
+    """Каталог захватов целей выкатки — тот же, что у `claude-wt deploy`.
+
+    Умолчание через `||`, как в cli/lib/commands/deploy.mjs: пустая
+    переменная там значит умолчание, и здесь значить другое ей нельзя —
+    иначе дамп показывал бы не те захваты, которые держит CLI.
+    """
+    return (os.environ.get("CCFZF_DEPLOY_DIR")
+            or os.path.join(os.path.expanduser("~"), ".ccfzf", "deploy"))
+
+
+def read_deploy(path=None):
+    """Захваты целей выкатки: id сессии-держателя → [{target, branch, pr, since}].
+
+    Записи кладёт `claude-wt deploy claim` (ADR 0002), по файлу на цель:
+    `<цель>.json` с `{target, sessionId, name, branch, pr, since, updated}`.
+    Одна сессия держит и несколько целей сразу (`nb:ccfzf-picker` и
+    `mac:ccfzf-picker`), поэтому значение — список, по `target`.
+
+    Пропускается молча: dot-файлы (`.<цель>.<pid>.tmp` — запись на полпути),
+    подкаталог `locks`, битый JSON, запись, назвавшая внутри другую цель, и
+    держатель `manual` (Стас из терминала): строки сессии у него нет. Живость
+    держателя здесь не проверяется — её знает строка вывода, см. put_deploy.
+    """
+    path = path or deploy_dir()
+    try:
+        with os.scandir(path) as it:
+            names = [e.name for e in it
+                     if e.name.endswith(".json") and not e.name.startswith(".")
+                     and e.is_file()]
+    except OSError:
+        return {}
+    out = {}
+    for name in names:
+        try:
+            with open(os.path.join(path, name), encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict):
+            continue
+        target, sid = rec.get("target"), rec.get("sessionId")
+        if (not isinstance(target, str) or target + ".json" != name
+                or not isinstance(sid, str) or not UUID_RE.match(sid)):
+            continue
+        pr = rec.get("pr")
+        out.setdefault(sid, []).append({
+            "target": target,
+            "branch": rec["branch"] if isinstance(rec.get("branch"), str) else None,
+            "pr": pr if isinstance(pr, int) and not isinstance(pr, bool) else None,
+            "since": rec["since"] if isinstance(rec.get("since"), str) else None,
+        })
+    for claims in out.values():
+        claims.sort(key=lambda c: c["target"])
+    return out
+
+
+def put_deploy(rows, claims):
+    """Поле `deploy` у живых строк-держателей захватов (read_deploy).
+
+    Только у живой: захват умершей сессии CLI снимает при следующей выкатке,
+    а до того он мёртв уже сейчас. Ключа нет, когда захватов нет.
+    """
+    for r in rows:
+        if r.get("live") and r.get("id") in claims:
+            r["deploy"] = claims[r["id"]]
+    return rows
 
 
 # --- Codex-участники шины: третий источник сессий ---------------------------
@@ -4839,8 +4912,11 @@ DUMP_KEEP = ("id", "title", "cwd", "live", "mtime", "kind", "parent", "activityA
 # `task` — задача вольта, под которой сессию записал sess2task (pick_task,
 # то же значение, что в `--state`): менеджер по нему прячет кнопку sess2task
 # на доске. Разбор вольтов — 2 мс на ответ (vault_task_index).
+# `deploy` — цели выкатки, которые держит живая сессия (read_deploy, то же
+# значение, что в `--state`): менеджер рисует по нему метку выкатки в круге
+# контекста. Список `[{target, branch, pr, since}]`, по `target`.
 # Ключа нет, когда значения нет: у почти всех сессий все поля пусты.
-DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task")
+DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task", "deploy")
 # Строка codex (codex_sessions) несёт ещё `vendor` и компактное `agent`: файлов
 # хуков состояния у codex нет, и менеджеру показать его состояние больше нечем.
 # Только у строк codex — у Claude дамп прежний, байт в байт.
@@ -5957,6 +6033,8 @@ elif mode == "dump":
         # Вместе с `extra`: новый ребёнок до первого хода живёт только там.
         heads = read_children(children_dir,
                               {sid_of(p) for p, _, _ in picked} | {sid_of(r[0]) for r in extra})
+        # Захваты целей выкатки — так же, как `headId`: файл пишут оба режима.
+        deploys = read_deploy()
 
         cache = load_facts(FACTS_FILE)
         facts = {}
@@ -5995,11 +6073,12 @@ elif mode == "dump":
                 "worktree": worktree_field(cwd),
                 "headId": heads.get(sid, {}).get("headId", ""),
                 "task": pick_task(vault_tasks.get(f.get("title") or "")) or "",
+                "deploy": deploys.get(sid, []) if sid in live else [],
             }))
         # Codex-участники шины - после Claude: их строки свои, и строки Claude
         # от них не меняются.
         codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
-        sessions += [dump_record(r) for r in codex_rows]
+        sessions += [dump_record(r) for r in put_deploy(codex_rows, deploys)]
         total += len(codex_rows)
         if facts != cache:
             save_facts(FACTS_FILE, facts)
@@ -6240,6 +6319,9 @@ elif mode == "state":
         if r["id"] in comments:
             r["comment"] = comments[r["id"]]["text"]
     sessions += codex_rows
+    # Цели выкатки, которые держат живые сессии (`claude-wt deploy`, ADR 0002):
+    # пикер рисует по ним метку в круге контекста. Ключа нет без захватов.
+    put_deploy(sessions, read_deploy())
 
     # Записи файлов, выпавших из среза, в памятку не попали — чистка выходит
     # сама. Пишем только при отличии: иначе каждый опрос пикера стоил бы

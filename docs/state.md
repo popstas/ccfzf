@@ -9,7 +9,7 @@ The sessions are the same set as in [the dump](dumps.md). Each record carries
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
 `todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
-`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
+`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
 empty value — `""`, `0`, `false`, `null`, `[]` — is left out rather than sent;
 the reader treats a missing key exactly as it treated the empty one. Two
@@ -90,6 +90,19 @@ cleaned of Tasks plugin marks (`➕ 📅 ✅ ⏳ 🛫` with their dates, priorit
 and link markup (`[[a|b]]` → `b`, `[t](u)` → `t`) and cut to 120 characters;
 `vault` is the vault directory's name. The files are read whole on every
 answer, about 2 ms for two vaults of 70 and 100 KB.
+
+`deploy` is the list of deploy targets a live session holds through
+`claude-wt deploy claim` ([ADR 0002](adr/0002-deploy-claim.md)):
+`[{target, branch, pr, since}]`, sorted by `target` (one session may hold
+`nb:ccfzf-picker` and `mac:ccfzf-picker` at once). The claims are the files
+`<target>.json` in `CCFZF_DEPLOY_DIR` (default `~/.ccfzf/deploy`, an empty
+value means the default, as in the CLI); dot files (a claim being written),
+the `locks` subdirectory, broken JSON, a record whose `target` is not its file
+name and the `manual` holder are skipped. `pr` and `since` are as in the
+record (`pr` a number or `null`). Only the holder's own row carries it, and
+only while the row is `live`: a closed session's row has no key, and neither
+have its ancestors. The picker draws the deploy mark in the context circle
+by it; the dump carries the same field.
 
 `projectCwd` is the project the session belongs to, for grouping by project type:
 the nearest ancestor of `cwd` (or `cwd` itself) among the window tracker's
