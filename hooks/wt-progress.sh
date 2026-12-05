@@ -588,7 +588,7 @@ save_state() {
   # остаются при своих начальных значениях, как и раньше без файла.
   local snap="" s_summary_at s_last_summary s_prompt s_question s_turn_at s_branch
   local s_pr_url s_turn_from s_quiet s_state s_choices s_turn_asked s_loud_at
-  local s_free_question s_api_error s_fresh s_turn_command s_cb_command
+  local s_free_question s_api_error s_fresh s_turn_command s_cb_command s_model
   local s_choices_fast=0
   load_snap() {
     [ -z "$snap" ] || return 0
@@ -613,7 +613,8 @@ save_state() {
       s_api_error r 'if .apiError == true then "true" else "false" end' false \
       s_fresh r 'if .fresh == true then "true" else "false" end' false \
       s_turn_command r '.turnCommand | strings' '' \
-      s_cb_command r '.codeBlocksCommand | strings' ''
+      s_cb_command r '.codeBlocksCommand | strings' '' \
+      s_model r '.model | strings' ''
     case " $JF_SLOW " in *" s_choices "*) s_choices_fast=0 ;; *) s_choices_fast=1 ;; esac
   }
 
@@ -795,12 +796,19 @@ save_state() {
   # полей нет вовсе. Их перехватывает claude-wt-statusline.sh и кладёт рядом,
   # отсюда они переезжают в состояние — чтобы у читателя на Windows остался
   # один файл на сессию, а не два.
-  local cost_usd=0 context_pct=0 status_file="$state_dir/$session_id.status.json"
+  #
+  # Модель (`model`, сырой model.id) — оттуда же. Нет её в status.json (файл
+  # старого статуслайна, сбой чтения) — переносится прошлая из state.json:
+  # запись собирается заново на каждом событии, и одно пустое чтение стёрло бы
+  # букву модели у карточки до следующей перерисовки статуслайна.
+  local cost_usd=0 context_pct=0 model="" status_file="$state_dir/$session_id.status.json"
   if [ -f "$status_file" ]; then
     jq_fields "$status_file" \
       cost_usd r '.costUsd // 0' 0 \
-      context_pct r '.contextPct // 0' 0
+      context_pct r '.contextPct // 0' 0 \
+      model r '.model | strings' ''
   fi
+  [ -n "$model" ] || model="${s_model:-}"
   # --argjson роняет всю запись на нечисловом значении, а состояние важнее
   # цифр: сомнительное превращается в ноль, то есть «данных нет».
   case "$cost_usd" in '' | *[!0-9]*) cost_usd=0 ;; esac
@@ -1078,6 +1086,7 @@ save_state() {
       --arg cwd "$cwd" \
       --argjson cost_usd "$cost_usd" \
       --argjson context_pct "$context_pct" \
+      --arg model "$model" \
       --argjson summary_at "$summary_at" \
       --argjson turn_at "$turn_at" \
       --argjson updated "$stamp" \
@@ -1107,7 +1116,13 @@ save_state() {
         turnCommand: $turn_command,
         branch: $branch, pr_url: $pr_url,
         costUsd: $cost_usd, contextPct: $context_pct,
-        transcript: $transcript, cwd: $cwd, updated: $updated}' \
+        transcript: $transcript, cwd: $cwd, updated: $updated}
+       # Модель и её семейство — только непустые (карточка без поля букву не
+       # рисует). Семейство — слово после `claude-`: opus, sonnet, haiku, fable
+       # или любое другое; то же правило — model_family в ccfzf.
+       | if $model == "" then . else .model = $model
+         | ((first($model | capture("^claude-(?<f>[A-Za-z]+)-") | .f) // "") | ascii_downcase) as $fam
+         | if $fam == "" then . else .modelFamily = $fam end end' \
       >"$tmp" 2>/dev/null; then
     mv -f "$tmp" "$target" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
   else

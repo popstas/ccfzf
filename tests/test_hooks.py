@@ -290,6 +290,147 @@ def test_postcompact_without_boundary_keeps_status():
         h.close()
 
 
+def statusline_model(h, model, age=60):
+    """Перерисовка статуслайна с model.id; `age` — сколько секунд назад писан
+    прошлый status.json (MIN_AGE = 5)."""
+    stub = h.root / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "ccstatusline").write_text("#!/bin/sh\ncat >/dev/null\necho STATUS-LINE\n")
+    (stub / "ccstatusline").chmod(0o755)
+    status = h.state_dir / (SID + ".status.json")
+    if status.exists():
+        old = time.time() - age
+        os.utime(str(status), (old, old))
+    extra = {"model": {"id": model, "display_name": "X"}} if model is not None else {}
+    res = h.run("claude-wt-statusline.sh", env={"PATH": "%s:%s" % (stub, PATH)},
+                stdin=h.stdin(cost={"total_cost_usd": 2},
+                              context_window={"context_window_size": 200000,
+                                              "total_input_tokens": 20000}, **extra))
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == "STATUS-LINE"
+    return json.loads(status.read_text())
+
+
+def test_statusline_writes_the_model():
+    """model.id едет в status.json как есть; нет его — нет и поля."""
+    h = Home()
+    try:
+        assert statusline_model(h, "claude-opus-5-5[1m]")["model"] == "claude-opus-5-5[1m]"
+        assert "model" not in statusline_model(h, None)
+        assert "model" not in statusline_model(h, "")
+    finally:
+        h.close()
+
+
+def test_statusline_model_change_skips_the_throttle():
+    """/model перерисовывает строку один раз: смена модели пишется и в MIN_AGE,
+    а та же модель в MIN_AGE файл не трогает."""
+    h = Home()
+    try:
+        statusline_model(h, "claude-sonnet-5-5")
+        status = h.state_dir / (SID + ".status.json")
+        before = status.read_text()
+        statusline_model(h, "claude-sonnet-5-5", age=0)
+        assert status.read_text() == before, "та же модель — троттлинг как был"
+        assert statusline_model(h, "claude-opus-5-5[1m]", age=0)["model"] == "claude-opus-5-5[1m]"
+        # Без модели во входе свежий файл не трогается.
+        before = status.read_text()
+        statusline_model(h, None, age=0)
+        assert status.read_text() == before
+    finally:
+        h.close()
+
+
+def test_hook_and_compact_keep_the_model():
+    """--hook (вход хука без модели) и --compact (пересчёт процента) модель не стирают."""
+    h = Home()
+    try:
+        compacted_transcript(h.transcript)
+        h.state_dir.mkdir(parents=True)
+        status = h.state_dir / (SID + ".status.json")
+        status.write_text(json.dumps({"sessionId": SID, "costUsd": 5, "contextPct": 18,
+                                      "contextSize": 1000000, "model": "claude-fable-5-2",
+                                      "updated": 1}))
+        old = time.time() - 60
+        os.utime(str(status), (old, old))
+        res = h.run("claude-wt-statusline.sh", "--hook",
+                    stdin=h.stdin(hook_event_name="UserPromptSubmit", prompt="дальше"))
+        assert res.returncode == 0, res.stderr
+        assert json.loads(status.read_text())["model"] == "claude-fable-5-2"
+        res = h.run("wt-progress.sh", "compact",
+                    stdin=h.stdin(hook_event_name="PostCompact", trigger="manual"))
+        assert res.returncode == 0, res.stderr
+        kept = json.loads(status.read_text())
+        assert kept["contextPct"] == 8 and kept["model"] == "claude-fable-5-2", kept
+        st = h.state()
+        assert st["model"] == "claude-fable-5-2" and st["modelFamily"] == "fable", st
+    finally:
+        h.close()
+
+
+# Та же таблица, что в test_exec_model.FAMILIES: разбор в jq обязан совпадать с
+# model_family в ccfzf.
+MODEL_FAMILIES = [
+    ("claude-opus-5-5[1m]", "opus"),
+    ("claude-sonnet-5-5", "sonnet"),
+    ("claude-haiku-5-5", "haiku"),
+    ("claude-fable-5-2", "fable"),
+    ("claude-Mythos-1", "mythos"),
+    ("claude-3-5-sonnet-20241022", None),
+    ("claude-haiku", None),
+    ("gpt-5.2", None),
+]
+
+
+def test_model_and_family_reach_state():
+    h = Home()
+    try:
+        transcript(h.transcript, "q", "Ответ")
+        h.state_dir.mkdir(parents=True)
+        status = h.state_dir / (SID + ".status.json")
+        for model, fam in MODEL_FAMILIES:
+            status.write_text(json.dumps({"sessionId": SID, "costUsd": 1, "contextPct": 3,
+                                          "model": model, "updated": 1}))
+            res = h.run("wt-progress.sh", "tool-start",
+                        stdin=h.stdin(hook_event_name="PreToolUse", tool_name="Bash"))
+            assert res.returncode == 0, res.stderr
+            st = h.state()
+            assert st["model"] == model, (model, st)
+            assert st.get("modelFamily") == fam, (model, st)
+    finally:
+        h.close()
+
+
+def test_state_keeps_the_model_when_status_has_none():
+    """status.json без модели (статуслайн старой версии) — модель прошлой записи остаётся;
+    нет её нигде — полей нет."""
+    h = Home()
+    try:
+        transcript(h.transcript, "q", "Ответ")
+        h.state_dir.mkdir(parents=True)
+        status = h.state_dir / (SID + ".status.json")
+        status.write_text(json.dumps({"sessionId": SID, "costUsd": 1, "contextPct": 3, "updated": 1}))
+        res = h.run("wt-progress.sh", "start",
+                    stdin=h.stdin(hook_event_name="UserPromptSubmit", prompt="дальше"))
+        assert res.returncode == 0, res.stderr
+        st = h.state()
+        assert "model" not in st and "modelFamily" not in st, st
+        status.write_text(json.dumps({"sessionId": SID, "model": "claude-haiku-5-5", "updated": 1}))
+        h.run("wt-progress.sh", "tool-start",
+              stdin=h.stdin(hook_event_name="PreToolUse", tool_name="Bash"))
+        status.write_text(json.dumps({"sessionId": SID, "costUsd": 1, "updated": 1}))
+        h.run("wt-progress.sh", "tool-done",
+              stdin=h.stdin(hook_event_name="PostToolUse", tool_name="Bash"))
+        st = h.state()
+        assert st["model"] == "claude-haiku-5-5" and st["modelFamily"] == "haiku", st
+        status.unlink()
+        h.run("wt-progress.sh", "tool-start",
+              stdin=h.stdin(hook_event_name="PreToolUse", tool_name="Bash"))
+        assert h.state()["model"] == "claude-haiku-5-5"
+    finally:
+        h.close()
+
+
 def test_agent_state_writes_meta():
     """SessionStart: meta.json с id, каталогом, транскриптом и источником."""
     h = Home()

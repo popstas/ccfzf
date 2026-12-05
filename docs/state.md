@@ -9,7 +9,7 @@ The sessions are the same set as in [the dump](dumps.md). Each record carries
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
 `todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
-`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
+`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `leaf` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
 empty value — `""`, `0`, `false`, `null`, `[]` — is left out rather than sent;
 the reader treats a missing key exactly as it treated the empty one. Two
@@ -17,7 +17,8 @@ exceptions: a `live` session always carries a numeric `pid` (zero when only an
 open window makes it live), and an `agent` record always carries `updated`.
 `autoCompact` is the other way round: it is only ever `false` (the picker's
 auto-compact is turned off for the session) and is sent as such; no key means
-on.
+on. `leaf` is always a boolean, `true` included: a ccfzf without the field
+sends no key, and the reader must tell that from an answer.
 Inside `agent` the same rule applies, and `lastSummary` is left out whenever
 `summary` is set, since the reader only falls back to it on an empty `summary`.
 
@@ -103,6 +104,32 @@ record (`pr` a number or `null`). Only the holder's own row carries it, and
 only while the row is `live`: a closed session's row has no key, and neither
 have its ancestors. The picker draws the deploy mark in the context circle
 by it; the dump carries the same field.
+
+`leaf` is `true` when the session has no children: no record in
+`CCFZF_CHILDREN_DIR` (`~/.ccfzf/children/*.json`) names it as `headId`, a
+closed child's record included (nothing prunes the directory), and it has no
+head mark (`$CCFZF_HEADS_DIR/<id>.json`, default `~/.ccfzf/heads`, set by
+`claude-wt head mark`): a head is not a leaf before it opens its first child.
+Records are checked as for `headId` (file name equals `sessionId`, `headId` is
+a UUID). Every record has to be read, since a head has no pointer to its
+children; the result is kept in the facts memo by the directory's mtime
+(writers rename into it), about 5 ms on a miss for 400 records. Codex rows get
+it too. The executor cards draw the model letter (`agent.modelFamily`) on
+leaves; which leaves (only children of a head, or any) is the reader's choice,
+by `leaf` and `headId`. The dump carries the same field.
+
+`agent.model` is the raw `model.id` from the status line input
+(`claude-sonnet-5-5`, `claude-opus-5-5[1m]`), and `agent.modelFamily` the word
+after `claude-` in lower case: `opus`, `sonnet`, `haiku`, `fable`, or any other
+word as it is. An id that does not parse (`claude-3-5-sonnet-…`, another
+vendor's) has `model` and no `modelFamily`; no model known, no keys. The model
+is read from `<id>.status.json` first, then from `<id>.state.json` (like
+`contextPct`): the status line redraws after `/model`, the hook writes
+`state.json` only on its next event. The family is derived from the chosen id,
+so the pair never disagrees. The reader's letter is the first letter of
+`modelFamily` in upper case (`O`, `S`, `H`, `F`); no key, no letter. There is
+no fallback to the transcript: every session on this machine runs the status
+line, and executors are always opened here.
 
 `projectCwd` is the project the session belongs to, for grouping by project type:
 the nearest ancestor of `cwd` (or `cwd` itself) among the window tracker's
