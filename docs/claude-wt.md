@@ -573,7 +573,9 @@ An unknown target is exit 2 with the list in `targets`.
   the target's queue (FIFO) and the command blocks, polling the target every 5 s
   (`CCFZF_DEPLOY_POLL_MS`) under the same per-target lock. The claim goes only to
   the first live waiter, once the target is free: released, or its holder not
-  live (the same check as above). Then exit 0 with the usual `claim` fields
+  live (the same check as above, but on two polls in a row of this waiter: a
+  waiter polls hundreds of times an hour, and one short `claude agents` answer
+  must not hand it a live holder's target; a plain `claim` judges at once). Then exit 0 with the usual `claim` fields
   (`created` or `replaced`) and `waited` (seconds in the queue). `--timeout S`
   (default 3600, fractions allowed, only with `--wait`) is exit 4 with
   `timedOut: true`, the last `holder` and the `queue` left behind; SIGINT or

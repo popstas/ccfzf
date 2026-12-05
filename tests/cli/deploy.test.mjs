@@ -983,3 +983,32 @@ test('битый файл очереди — отказ claim без измен�
     assert.match(s.json.targets[0].error, /queue .* is broken/);
   } finally { x.w.cleanup(); }
 });
+
+test('claim --wait: держатель мёртв на одном снимке, на следующем жив — замены нет; два подряд — replaced', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    // Свой claude для ждущего: вызов номер N из списка dead — без A, остальные — с A.
+    const all = [A, B, HEAD, KID, GRANDKID, KID2];
+    const list = (ids) => JSON.stringify(ids.map((id) => agent(id, id === A ? 'alpha' : 'x')));
+    writeFileSync(join(x.w.dir, 'alive.json'), list(all));
+    writeFileSync(join(x.w.dir, 'dead.json'), list(all.filter((id) => id !== A)));
+    const stub = (dead, tag) => {
+      const p = join(x.w.dir, 'bin', `claude-${tag}`);
+      const cnt = join(x.w.dir, `cnt-${tag}`);
+      writeFileSync(p, `#!/bin/sh\nn=$(cat '${cnt}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '${cnt}'\ncase " ${dead.join(' ')} " in *" $n "*) cat '${join(x.w.dir, 'dead.json')}';; *) cat '${join(x.w.dir, 'alive.json')}';; esac\n`);
+      chmodSync(p, 0o755);
+      return p;
+    };
+    // Вызов 1 — снимок до первого опроса, 2 — второй опрос: мёртв на одном опросе, на третьем снова жив.
+    const one = await waiter(x, B, 'feat/b', ['--timeout', '1.5'], { CLAUDE_BIN: stub([2], 'one') }).done;
+    assert.equal(one.status, 4, one.stdout + one.stderr);
+    assert.equal(one.json.timedOut, true);
+    assert.equal(x.record().sessionId, A, 'один «мёртв» — держатель на месте');
+    // Мёртв на опросах 2 и 3 подряд — захват уходит ждущему.
+    const two = await waiter(x, B, 'feat/b', [], { CLAUDE_BIN: stub([2, 3, 4, 5, 6, 7, 8, 9], 'two') }).done;
+    assert.equal(two.status, 0, two.stdout + two.stderr);
+    assert.equal(two.json.replaced.sessionId, A);
+    assert.equal(x.record().sessionId, B);
+  } finally { x.w.cleanup(); }
+});

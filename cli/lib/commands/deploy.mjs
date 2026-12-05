@@ -24,6 +24,7 @@
 // (отпущена или держатель мёртв); предок берёт захват потомка мимо очереди. Ждущий привязан к
 // своему процессу (pid, время запуска, загрузка — processState шины) и к живости сессии (как у
 // держателя): умер любой — запись снимает следующий читатель-писатель очереди, status её не показывает.
+// Ждущему держатель мёртв только на втором опросе подряд (один неполный снимок claude agents не в счёт).
 // Обычный claim свободной цели при живой очереди — отказ: иначе он обходил бы ждущих в окне между
 // release и их опросом.
 import { mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -394,7 +395,8 @@ export async function claim(args, opts, env) {
 
 // Одно решение под блокировкой цели: захват ({code: 0, ...}), отказ ({code: 1, ...}) или, у ждущего
 // (self не null), {waiting: true, ...} — встал или остался в очереди. Мёртвых ждущих снимает.
-function step(env, target, me, ctx, kids, fields, self) {
+// deadBefore — ключ держателя, которого прошлый опрос этого ждущего уже видел мёртвым (или null).
+function step(env, target, me, ctx, kids, fields, self, deadBefore = null) {
   const cur = readClaim(env, target);
   const q0 = readQueue(env, target);
   const now = new Date().toISOString();
@@ -429,7 +431,14 @@ function step(env, target, me, ctx, kids, fields, self) {
     return take();
   }
   const holder = cur ? holderOf(cur, live) : null;
-  const free = !cur || !live.alive;
+  let free = !cur || !live.alive;
+  // Ждущий опрашивает сотни раз в час, и один неполный снимок claude agents отдал бы ему цель живого
+  // держателя: мёртвым держатель считается только на втором опросе подряд. Обычный claim — как в ADR 0002.
+  let deadKey = null;
+  if (self && cur && !live.alive) {
+    deadKey = JSON.stringify([cur.sessionId, cur.since ?? null, cur.updated ?? null]);
+    if (deadKey !== deadBefore) free = false;
+  }
   // Перед вызывающим: у ждущего — все до его записи; у обычного claim — вся очередь, если в её голове
   // не ждущий его же сессии (тогда его фоновый claim --wait сам потом ответит updated).
   const before = self ? (at < 0 ? queue : queue.slice(0, at)) : (queue[0]?.sessionId === me.id ? [] : queue);
@@ -461,7 +470,7 @@ function step(env, target, me, ctx, kids, fields, self) {
     requeued = true;
   }
   save(mine);
-  return { waiting: true, joined: requeued, position: mine.findIndex(isSelf) + 1, holder, queue: mine.map((e) => waiterOf(e)) };
+  return { waiting: true, joined: requeued, position: mine.findIndex(isSelf) + 1, holder, deadKey, queue: mine.map((e) => waiterOf(e)) };
 }
 
 const nap = (ms, stop) => new Promise((resolve) => {
@@ -486,6 +495,7 @@ async function waitLoop(env, target, me, ctx0, fields, self, timeoutS) {
   let ctx = ctx0;
   let joins = 0;
   let last = null;
+  let deadBefore = null;
   const leave = async () => {
     // Снять свою запись. Не вышло (блокировка, сигнал по flock) — процесс всё равно уходит, и его запись
     // снимет следующий читатель очереди по мёртвому pid.
@@ -513,7 +523,7 @@ async function waitLoop(env, target, me, ctx0, fields, self, timeoutS) {
       const kids = descendantsOf(me, ctx);
       let r;
       try {
-        r = await withLock({ dir: dirOf(env), env }, lockName(target), () => step(env, target, me, ctx, kids, fields, self));
+        r = await withLock({ dir: dirOf(env), env }, lockName(target), () => step(env, target, me, ctx, kids, fields, self, deadBefore));
       } catch (e) {
         if (e instanceof ClaimUnreadable) {
           await leave();
@@ -534,6 +544,7 @@ async function waitLoop(env, target, me, ctx0, fields, self, timeoutS) {
       if (r) {
         last = r;
         if (r.joined) joins++;
+        deadBefore = r.deadKey; // не мёртв на этом опросе — счёт заново
       }
       const left = deadline - Date.now();
       if (left > 0 && !stop.sig) await nap(Math.min(poll, left), stop);
