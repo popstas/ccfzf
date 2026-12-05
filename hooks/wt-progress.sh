@@ -76,7 +76,9 @@ BAR_UNKNOWN=$'\033]9;4;3;0\007'
 hook_dir() { dirname "$(readlink -f "${BASH_SOURCE[0]}")"; }
 
 # sleep на МИЛЛИСЕКУНД без лишнего подпроцесса на printf.
-sleep_ms() { local t; printf -v t '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))"; sleep "$t"; }
+# Значение - по имени переменной, как в прежнем `$((QUIET_POLL_MS / 1000))`:
+# подставленное текстом `200+300` поделилось бы не целиком.
+sleep_ms() { local ms="$1" t; printf -v t '%d.%03d' "$((ms / 1000))" "$((ms % 1000))"; sleep "$t"; }
 
 # «состояние updated» прошлой записи сессии, пусто - записи нет.
 prev_state() { jq -r '"\(.state // "") \(.updated // 0)"' "$state_dir/$1.state.json" 2>/dev/null || true; }
