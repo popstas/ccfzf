@@ -190,6 +190,7 @@ claude-wt window layout <head>          # lay out the head's group
 claude-wt window place <session> --zone 3:1  # move an existing window into a FancyZones zone (Windows)
 claude-wt snapshot restore last         # restore the newest snapshot of your own sessions
 claude-wt session open <session>        # open a window for your session that has none
+claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge
 ```
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.
