@@ -57,7 +57,7 @@ never did — the reader ranks same-titled candidates by it, and computing it he
 saves it a network `stat` per candidate. `kind` is `interactive` or `background`,
 and `parent` names the session a background agent was forked from.
 
-`projectCwd`, `worktree`, `headId` and `task` are present only when set, exactly as in
+`projectCwd`, `worktree`, `headId`, `task` and `deploy` are present only when set, exactly as in
 [`--state`](state.md): `projectCwd` is the owning project when it is not `cwd`
 itself (a subdirectory of a project, or a git worktree — then the main
 project), so the tracker can find the icon, badges and terminal profile by it;
@@ -74,6 +74,13 @@ same `{text, done, vault, more?}` as in [`--state`](state.md), and likewise
 present only when there is one. Both modes write it; `--dump` reads the vaults
 from `CCFZF_VAULTS_CONFIG` (default `~/.claude/vaults-config.md`) the same way.
 windows11-manager hides the board's sess2task key by it.
+
+`deploy` is the list of deploy targets a live session holds
+(`[{target, branch, pr, since}]`, by `target`), the same value as in
+[`--state`](state.md), and likewise present only when there is one. Both
+modes write it, reading `CCFZF_DEPLOY_DIR` (default `~/.ccfzf/deploy`).
+windows11-manager draws the deploy mark in the context circle by it; it does
+not read the claims directory itself.
 
 A codex row (`vendor: "codex"`, a codex member of the claude-wt bus, see
 [codex in ccfzf](claude-wt.md#codex-in-ccfzf)) has every field above — `title`
