@@ -4,13 +4,19 @@ ffmpeg; ffmpeg не сработал - wav рядом). Печатает одн�
 {"file", "format", "duration", "elapsed", "voices", "segments": [{lang, text, duration, rms}]}.
 Ошибка - текст в stderr, код 1.
 
+По умолчанию весь текст читает одна ru-модель: латиница переписана кириллицей
+(tts/translit.py), склеек ru/en нет. SILERO_MIXED=1 - старый режим: текст режется
+по письму (tts/segment.py), латиницу читает en-модель, отрезки склеиваются.
+
 Модели не качает (это делает cli/scripts/voice-setup.sh): нет файла - ошибка.
-Настройки - env:
-  SILERO_DIR         каталог моделей (по умолчанию ~/.cache/claude-wt/silero)
+Настройки: env процесса > файл ~/.config/claude-wt-voice.env (KEY=value, # - комментарий;
+путь - env CLAUDE_WT_VOICE_CONFIG) > умолчание:
+  SILERO_DIR         каталог моделей (~/.cache/claude-wt/silero)
   SILERO_RU_MODEL    файл ru-модели (v5_1_ru.pt)
-  SILERO_EN_MODEL    файл en-модели (v3_en.pt)
-  SILERO_RU_SPEAKER  голос ru (xenia)
-  SILERO_EN_SPEAKER  голос en (en_44 - женский, ближайший к xenia по высоте тона)
+  SILERO_EN_MODEL    файл en-модели (v3_en.pt), только SILERO_MIXED=1
+  SILERO_RU_SPEAKER  голос ru (aidar)
+  SILERO_EN_SPEAKER  голос en (en_44), только SILERO_MIXED=1
+  SILERO_MIXED       1 - режим с en-отрезками (0)
 """
 import json
 import os
@@ -21,6 +27,7 @@ import wave
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import segment  # noqa: E402
+import translit  # noqa: E402
 
 SAMPLE_RATE = 48000
 PAUSE_SEC = 0.1
@@ -28,17 +35,73 @@ DEFAULTS = {
     "SILERO_DIR": os.path.join(os.path.expanduser("~"), ".cache", "claude-wt", "silero"),
     "SILERO_RU_MODEL": "v5_1_ru.pt",
     "SILERO_EN_MODEL": "v3_en.pt",
-    "SILERO_RU_SPEAKER": "xenia",
+    "SILERO_RU_SPEAKER": "aidar",
     "SILERO_EN_SPEAKER": "en_44",
+    "SILERO_MIXED": "0",
 }
-# Отрезок из 4+ букв, давший меньше этого на букву, - модель выбросила текст
-# (так ru-модель молча теряет латиницу): синтез не удался, а не «тихо».
+CONFIG = os.path.join(os.path.expanduser("~"), ".config", "claude-wt-voice.env")
+# Отрезок из 4+ букв, давший меньше этого на букву, - модель выбросила текст:
+# синтез не удался, а не «тихо». Латиницу в ru-куске это ловит не всегда (часть
+# текста остаётся, и секунд на букву хватает), поэтому до синтеза ещё и
+# segment.lost_letters: латиница в ru-куске - ошибка, а не тихая потеря.
 MIN_SEC_PER_LETTER = 0.03
 MIN_RMS = 1e-3
 
 
-def conf(key):
-    return os.environ.get(key) or DEFAULTS[key]
+def read_config(path):
+    """Файл KEY=value → dict; # - комментарий (и после значения через пробел), кавычки снимаются.
+    Файла нет или не читается - пусто."""
+    out = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = (p.strip() for p in line.split("=", 1))
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1]
+        else:
+            val = val.split(" #", 1)[0].strip()
+        out[key] = val
+    return out
+
+
+_files = {}  # путь → прочитанный файл: читается один раз за запуск
+
+
+def conf(key, env=None):
+    """env процесса > файл конфига > умолчание; пустое значение - как нет."""
+    env = os.environ if env is None else env
+    if env.get(key):
+        return env[key]
+    path = env.get("CLAUDE_WT_VOICE_CONFIG") or CONFIG
+    if path not in _files:
+        _files[path] = read_config(path)
+    return _files[path].get(key) or DEFAULTS[key]
+
+
+def mixed(env=None):
+    return conf("SILERO_MIXED", env).strip().lower() in ("1", "true", "yes", "on")
+
+
+def plan(text, env=None):
+    """[(lang, кусок)]: по умолчанию один ru-отрезок (длинный - кусками), SILERO_MIXED=1 - ru/en."""
+    return segment.plan(text) if mixed(env) else translit.plan(text)
+
+
+def check_voice(voice, speakers, file):
+    """Неизвестный голос - понятная ошибка со списком доступных."""
+    if voice in speakers:
+        return
+    names = [s for s in speakers if s != "random"]
+    shown = ", ".join(names) if len(names) <= 10 else f"{names[0]} … {names[-1]} ({len(names)} voices)"
+    raise RuntimeError(f"unknown voice {voice!r} in {file}; available: {shown}")
 
 
 def load_model(file):
@@ -85,7 +148,7 @@ def main() -> int:
     args = ap.parse_args()
     started = time.monotonic()
     text = sys.stdin.read()
-    parts = segment.plan(text)
+    parts = plan(text)
     if not parts:
         raise RuntimeError("nothing to synthesize: no letters or numbers in the text")
 
@@ -94,7 +157,8 @@ def main() -> int:
     warnings.filterwarnings("ignore")
     import numpy as np
 
-    voices = {"ru": conf("SILERO_RU_SPEAKER"), "en": conf("SILERO_EN_SPEAKER")}
+    langs = {lang for lang, _ in parts}
+    voices = {lang: conf(k) for lang, k in (("ru", "SILERO_RU_SPEAKER"), ("en", "SILERO_EN_SPEAKER")) if lang in langs}
     files = {"ru": conf("SILERO_RU_MODEL"), "en": conf("SILERO_EN_MODEL")}
     models = {}
     pause = np.zeros(int(SAMPLE_RATE * PAUSE_SEC), dtype=np.float32)
@@ -102,6 +166,9 @@ def main() -> int:
     for lang, chunk in parts:
         if lang not in models:
             models[lang] = load_model(files[lang])
+            check_voice(voices[lang], models[lang].speakers, files[lang])
+        if segment.lost_letters(lang, chunk):
+            raise RuntimeError(f"Silero {lang} would drop non-Cyrillic letters in {chunk!r}")
         kw = {"put_accent": True, "put_yo": True} if lang == "ru" else {}
         try:
             audio = models[lang].apply_tts(text=chunk, speaker=voices[lang], sample_rate=SAMPLE_RATE, **kw)

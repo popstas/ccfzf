@@ -10,12 +10,16 @@
 //   единственная машина со свежим трекером с http > код 2 со списком машин.
 // id — для журнала менеджера: --id или CLAUDE_CODE_SESSION_ID вызывающей сессии.
 // Текст уходит как есть: не режется, регистр не меняется.
+// Голос: --voice (разовая проба) > env > ~/.config/claude-wt-voice.env > умолчание
+// (cli/lib/voice-config.mjs). С --voice синтез обязан удаться: проба голоса
+// не подменяется SAPI, неизвестное имя - ошибка со списком голосов.
 import { readFileSync } from 'node:fs';
 import { EXIT } from '../out.mjs';
 import { paths, readState, readTrackers } from '../sources.mjs';
 import { managerFor, post, answer, timeoutMs } from '../manager.mjs';
 import { windowHosts } from '../hosts.mjs';
 import { synth as silero } from '../tts-silero.mjs';
+import { voiceEnv } from '../voice-config.mjs';
 
 // Лимит текста у менеджера (windows11-manager, /claude-wt/say): длиннее — отказ
 // до синтеза, чтобы не синтезировать то, что не примут. Текст не режется.
@@ -55,6 +59,9 @@ export function pickMachine({ opts, env, trackers, callerHosts }) {
 export default async function say(args, opts, env, { readStdin, synth = silero } = {}) {
   const t = sayText(args, opts, readStdin);
   if (t.error) return { code: EXIT.REFUSED, error: t.error };
+  if (opts.voice !== undefined && !/^[\w-]+$/.test(opts.voice)) return { code: EXIT.REFUSED, error: `bad --voice: ${JSON.stringify(opts.voice)}` };
+  const venv = voiceEnv(env);
+  if (opts.voice !== undefined) venv.SILERO_RU_SPEAKER = opts.voice;
   const p = paths(env);
   const trackers = opts.url !== undefined ? [] : readTrackers(p.windowsDir);
   const warnings = [];
@@ -77,7 +84,10 @@ export default async function say(args, opts, env, { readStdin, synth = silero }
   const body = { text: t.text };
   const id = opts.id ?? caller;
   if (id) body.id = id;
-  const a = await synth(t.text, { env });
+  const a = await synth(t.text, { env: venv });
+  if (!a.ok && opts.voice !== undefined) {
+    return { ...base, code: EXIT.REFUSED, error: `voice ${opts.voice}: Silero failed, nothing sent: ${a.error}`, warnings: warnings.length ? warnings : undefined };
+  }
   let audio = null;
   if (a.ok) {
     body.audio = { format: a.format, data: a.data };

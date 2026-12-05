@@ -37,9 +37,11 @@ Commands:
                                          (the picker's auto-compact; any session, no caller needed; WezTerm
                                          over ssh; refused if auto-compact is off for it, or it was idle less
                                          than <min> minutes since its last cached reply). Logged to typed.jsonl
-  say (<text> | --stdin) [--machine HOST | --url URL] [--id <id>]
-                                         speak the text on a machine: Silero synthesizes it here (ru + en),
-                                         the manager queues and plays it; synthesis failed - the manager
+  say (<text> | --stdin) [--machine HOST | --url URL] [--id <id>] [--voice <name>]
+                                         speak the text on a machine: Silero synthesizes it here (one ru
+                                         voice, English written in Cyrillic; voice and mode in
+                                         ~/.config/claude-wt-voice.env), the manager queues and plays it;
+                                         synthesis failed - the manager
                                          reads it with SAPI (fallback: "sapi"). Machine: --url, --machine,
                                          env CLAUDE_WT_MACHINE, the window of this session, the only live
                                          manager - else exit 2 with the list. id (for the manager's log):
@@ -117,6 +119,8 @@ Options:
   --to MEMBER       msg send: a recipient; repeat for more
   --stdin           msg send: read the letter from stdin; say: read the text from stdin
   --id ID           say: the id the manager logs (default: this session's id)
+  --voice NAME      say: try a Silero ru voice once (aidar, baya, kseniya, eugene, xenia); unknown
+                    voice or failed synthesis - exit 1, nothing spoken (no SAPI fallback)
   --reply-to ID     msg send: the letter answers this letter id
   --reply-within M  msg send: tell me if no reply comes in M minutes
   --ack             msg read: take the letters out of the mailbox
@@ -150,7 +154,7 @@ const GROUP_FLAGS = {
   stats: { value: ['--since', '--by', '--file'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin'] },
   bot: { value: [], list: [], bool: ['--once'] },
-  say: { value: ['--id'], list: [], bool: ['--stdin'] },
+  say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
 };
 const NO_GROUP = { value: [], list: [], bool: [] };
 

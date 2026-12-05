@@ -31,7 +31,7 @@ claude-wt session type <child> <text> [--enter]  type into your child's input bo
 claude-wt session type <child> --check   show your child's input box, type nothing
 claude-wt session compact <session> [--min-idle <min>] [--dry-run]
                                          /compact into an idle session's empty input box (the picker's auto-compact)
-claude-wt say (<text> | --stdin) [--machine HOST | --url URL]   speak the text on a machine (Silero, SAPI fallback)
+claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]   speak the text on a machine (Silero, SAPI fallback)
 
 claude-wt session find --session-id <id> [--timeout s] [--interval s] | --name <n> | --list [--cwd c]
 claude-wt session rename --session-id <id> --to <name> | --cancel [--settings f]
@@ -415,7 +415,7 @@ and reads `~/.ccfzf/worktrees.json` for worktrees that are gone.
 ### `say`: speak a text on a machine
 
 ```
-claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--id <id>] [--json]
+claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--id <id>] [--voice <name>] [--json]
 ```
 
 speaks the text on the machine of a window manager. The voice is made here, on
@@ -433,15 +433,35 @@ answered `{ok: true, queued: true, position}` (`position` 1 is playing now) or
   The machine is found before synthesis, so "no machine" answers at once.
 - **id** goes to the manager's log: `--id`, else this session's id, else none.
 - **Synthesis** (`cli/lib/tts-silero.mjs` runs `tts/silero_say.py` from the
-  repo's `.venv`): the text is cut by script, Cyrillic to the ru model (voice
-  `xenia`), Latin to the en model (`en_44`, the female voice closest to xenia in
-  pitch); digits, spaces and marks stick to the segment before them. Numbers are
-  read as words in their segment's language (with a leading zero, digit by digit:
-  `0001` is "zero zero zero one"); capital abbreviations up to 3 letters and words
-  without vowels (`PR`, `ADR`, `nb`, `HTTP`) are spelled with letter names ("pee ar"); longer
-  capitals (`README`, `ERROR`) and contractions (`don't`) stay words. Segments are joined
-  with 100 ms pauses into one mp3 (ffmpeg; wav when ffmpeg fails). The pure part
-  is `tts/segment.py`.
+  repo's `.venv`): the whole text is read by one ru voice (`aidar` by default), no
+  joins between voices: "better an accent than a join" (Stas, 2026-12-05). The ru
+  model silently drops Latin, so before synthesis `tts/translit.py` writes it in
+  Cyrillic: frequent terms from a dictionary (`deploy` "деплой", `pull request`
+  "пулл реквест", `GitHub` "гитхаб", plurals too: `commits` "коммиты"); capitals up
+  to 4 letters, words without vowels and known lowercase ones (`PR`, `ADR`, `HTTP`,
+  `nb`, `cli`, `api`) letter by letter with Russian names of English letters
+  ("пи ар"); other words by rough English reading rules, with an accent (`weather`
+  "уизер"); camelCase split into words; diacritics dropped (`café`).
+  Numbers are read in Russian words (with a leading zero, digit by digit: `0001` is
+  "ноль ноль ноль один"; `#84` is "номер восемьдесят четыре"). Code in backticks and paths (`~/x`, `/tmp/x`, `a/b/c`,
+  `cli/x.mjs`) are dropped, a URL is read "ссылка". A ru piece that still has Latin
+  (or any other non-Cyrillic letter, Greek say) is an error before synthesis, not a
+  silent loss: the request falls back to SAPI. Text over 800 characters is cut
+  at sentences and joined with 100 ms pauses into one mp3 (ffmpeg; wav when ffmpeg
+  fails). `SILERO_MIXED=1` brings back the old mode: the text is cut by script
+  (`tts/segment.py`), Latin goes to the en model (`en_44`), numbers and abbreviations
+  in the language of their piece ("pee ar"), pieces joined with pauses.
+- **Voice.** `--voice <name>` (one try, the file is not touched) > env >
+  `~/.config/claude-wt-voice.env` > default. The file has no secrets (it is not the
+  bot's env): `KEY=value` lines, `#` comments, read by `claude-wt say` and
+  `tts/silero_say.py` on every run (no restart); keys `SILERO_RU_SPEAKER`
+  (`aidar`, `baya`, `kseniya`, `eugene`, `xenia`), `SILERO_MIXED` (0),
+  `SILERO_EN_SPEAKER` (mixed only, `en_0` … `en_117`), `CLAUDE_WT_TTS` (on|off).
+  The sample with every voice and how to listen is
+  `deploy/claude-wt-voice.env.example`; the path can be changed with env
+  `CLAUDE_WT_VOICE_CONFIG`. An unknown voice is an error that lists the model's
+  voices. With `--voice` a failed synthesis is exit 1 and nothing is spoken (no
+  SAPI fallback: a voice try must sound like that voice).
 - **Fallback.** When synthesis fails (no `.venv` or model, a Silero error, 60 s
   timeout) the request goes without `audio` and the manager reads the text with
   Windows SAPI: exit 0, `fallback: "sapi"` and `why` in the answer, a warning on
@@ -458,9 +478,10 @@ Setup on pc-virt, once: `cli/scripts/voice-setup.sh` makes `.venv` (an existing
 one is kept), installs CPU torch and `tts/requirements.txt`, downloads the Silero
 models to `~/.cache/claude-wt/silero` and synthesizes a check phrase;
 `--check` only synthesizes. Running it again downloads nothing. The synthesis
-never downloads. Settings, all env: `SILERO_DIR`, `SILERO_RU_MODEL`
-(`v5_1_ru.pt`), `SILERO_EN_MODEL` (`v3_en.pt`), `SILERO_RU_SPEAKER` (`xenia`),
-`SILERO_EN_SPEAKER` (`en_44`), `CLAUDE_WT_TTS_TIMEOUT_MS` (60000),
+never downloads. Settings, env or the voice file: `SILERO_DIR`, `SILERO_RU_MODEL`
+(`v5_1_ru.pt`), `SILERO_EN_MODEL` (`v3_en.pt`), `SILERO_RU_SPEAKER` (`aidar`),
+`SILERO_EN_SPEAKER` (`en_44`), `SILERO_MIXED` (0); env only:
+`CLAUDE_WT_TTS_TIMEOUT_MS` (60000),
 `CLAUDE_WT_TTS=off` (no synthesis, always SAPI), and for tests
 `CLAUDE_WT_TTS_PYTHON`, `CLAUDE_WT_TTS_SCRIPT`.
 
