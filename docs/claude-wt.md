@@ -1068,7 +1068,7 @@ TELEGRAM_BOT_TOKEN=<token of @popstas_claude_wt_bot>
 TELEGRAM_ALLOWED_USER_ID=<Stas's numeric Telegram user id>
 STT=none
 # STT=whisper
-# STT_URL=<speech recognition service URL>
+# STT_URL=http://home.popstas.ru:5773   (the default)
 ```
 
 Without the file, or with a missing or malformed key, both commands stop with
@@ -1092,6 +1092,7 @@ export async function transcribe(filePath, { signal, config } = {})
 
 `filePath` is the voice message downloaded from Telegram (ogg/opus). `config`
 is the parsed config without the token; the provider reads `STT_URL` itself.
+The whisper provider and its keys: ["Voice messages to text"](#voice-messages-to-text-for-the-bot).
 `{ok: false}` is shown to Stas as "Распознавание недоступно: <error>" and
 nothing is typed.
 
