@@ -332,8 +332,12 @@ def parse(text):
     return list(found.values())
 
 
+def short_questions(questions):
+    return [{"n": q.n, "options": list(q.letters())} for q in questions]
+
+
 def parse_questions(text):
-    return [{"n": q.n, "options": list(q.letters())} for q in parse(text)]
+    return short_questions(parse(text))
 
 
 def marks(text):
@@ -420,7 +424,7 @@ def analyze(text, id):
     found = marks(text) if questions else []
     if not found:
         return None, None
-    short = {"id": id, "questions": [{"n": q.n, "options": list(q.letters())} for q in questions],
+    short = {"id": id, "questions": short_questions(questions),
              "marks": found}
     # Сбой в текстах вариантов не стоит кнопок доски: тогда только без файла.
     try:

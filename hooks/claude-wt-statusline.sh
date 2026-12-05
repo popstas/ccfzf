@@ -24,6 +24,19 @@ state_dir="${CLAUDE_WT_STATE_DIR:-$HOME/.claude/claude-wt}"
 # refreshInterval — много чаще, чем меняется целый процент или целый доллар.
 MIN_AGE=5
 
+# jq ... > ЦЕЛЬ атомарно: вывод во временный файл и rename; jq упал -
+# временный файл убирается, ЦЕЛЬ не тронута.
+#   jq_replace ЦЕЛЬ АРГУМЕНТЫ_JQ...
+jq_replace() {
+  local target="$1" tmp="$1.$$"
+  shift
+  if jq "$@" >"$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$target" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+}
+
 # Токены контекста по транскрипту — для времени, когда статуслайну их не дают.
 # После /compact и --resume Claude Code обнуляет счётчики в context_window до
 # следующего запроса к API, и процент падал в ноль: пикер показывал 0% у сессии,
@@ -66,7 +79,7 @@ context_estimate() {
 save_status() {
   command -v jq >/dev/null 2>&1 || return 0
 
-  local id target tmp prev now tokens transcript model est="" line=""
+  local id target prev now tokens transcript model est="" line=""
   # Разделитель \x1f, а не таб: таб для read — пробельный, и пустое поле
   # посередине схлопнулось бы, сдвинув транскрипт на место токенов.
   #
@@ -96,7 +109,6 @@ save_status() {
     case "$line" in *"\"model\":\"$model\""*) return 0 ;; esac
   fi
 
-  tmp="$target.$$"
   # Округление здесь, а не у того, кто показывает: доллары нужны с точностью до
   # доллара, проценты — до процента, и число, которое дёргается на каждую
   # копейку, заставляло бы панель перерисовывать строку без всякого повода.
@@ -110,7 +122,9 @@ save_status() {
   # Ноль токенов при известном окне — не пустой контекст, а счётчики, которые
   # Claude Code обнулил до следующего запроса (см. context_estimate).
   [ "$tokens" = 0 ] && est="$(context_estimate "$transcript")"
-  if jq -c --argjson now "$now" --arg est "$est" --arg model "$model" '
+  # Атомарно, как и всё остальное в этом каталоге: читатель на стороне
+  # Windows никогда не увидит половину записи.
+  jq_replace "$target" -c --argjson now "$now" --arg est "$est" --arg model "$model" '
       (.context_window // {}) as $c
       | (($c.context_window_size // 0)) as $size
       | (($c.total_input_tokens // 0) + ($c.total_output_tokens // 0)) as $used
@@ -122,13 +136,7 @@ save_status() {
           contextSize: $size,
           updated: $now
         }
-      | if $model != "" then .model = $model else . end' <<<"$input" >"$tmp" 2>/dev/null; then
-    # Атомарно, как и всё остальное в этом каталоге: читатель на стороне
-    # Windows никогда не увидит половину записи.
-    mv -f "$tmp" "$target" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
-  else
-    rm -f "$tmp" 2>/dev/null || true
-  fi
+      | if $model != "" then .model = $model else . end' <<<"$input"
   return 0
 }
 
@@ -152,21 +160,16 @@ save_status() {
 # нет его или нет границы сжатия в хвосте — файл не трогается.
 compact_status() {
   command -v jq >/dev/null 2>&1 || return 0
-  local id="$1" transcript="$2" target tmp est
+  local id="$1" transcript="$2" target est
   [ -n "$id" ] || return 0
   target="$state_dir/$id.status.json"
   [ -f "$target" ] || return 0
   est="$(context_estimate "$transcript" boundary)"
   [ -n "$est" ] || return 0
-  tmp="$target.$$"
-  if jq -c --argjson est "$est" '
+  jq_replace "$target" -c --argjson est "$est" '
       if (.contextSize | type) == "number" and .contextSize > 0
       then .contextPct = ($est / .contextSize * 100 | round)
-      else error("no size") end' "$target" >"$tmp" 2>/dev/null; then
-    mv -f "$tmp" "$target" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
-  else
-    rm -f "$tmp" 2>/dev/null || true
-  fi
+      else error("no size") end' "$target"
   return 0
 }
 

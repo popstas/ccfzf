@@ -196,12 +196,18 @@ no_advisor=""
 agent=""
 # Physical, because claude starts after `cd` into the child's cwd, where a
 # relative path would point elsewhere. No directory means no files.
+# side EXT: f gets the side file's path; true when it is there (a dangling
+# link too). side_readable WHAT: refuse unless f is a readable regular file.
+side() { f=$side_dir/$sid.$1; [[ -e $f || -L $f ]]; }
+side_readable() { [[ -f $f && -r $f ]] || die "cannot read $1: $f"; }
+# Names end up in claude's argv. The letters are spelled out: a range like
+# [a-z] follows the locale and may let other letters in.
+lc='abcdefghijklmnopqrstuvwxyz0123456789'
 if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
   # First, so that Claude's side files are refused by their presence, whatever
   # is in them.
-  f=$side_dir/$sid.agent
-  if [[ -e $f || -L $f ]]; then
-    [[ -f $f && -r $f ]] || die "cannot read agent file: $f"
+  if side agent; then
+    side_readable "agent file"
     line=$(<"$f") || die "cannot read agent file: $f"
     case $line in
       codex) agent=$line ;;
@@ -212,18 +218,14 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
       [[ ! -e $g && ! -L $g ]] || die "agent $agent does not take Claude's side file: $g"
     done
   fi
-  f=$side_dir/$sid.mcp.json
-  if [[ -e $f || -L $f ]]; then
-    [[ -f $f && -r $f ]] || die "cannot read MCP config: $f"
+  if side mcp.json; then
+    side_readable "MCP config"
     mcp_config=$f
   fi
-  f=$side_dir/$sid.channels
-  if [[ -e $f || -L $f ]]; then
-    [[ -f $f && -r $f ]] || die "cannot read channels file: $f"
+  if side channels; then
+    side_readable "channels file"
     # Every line ends up in claude's argv, so only the one shape a development
-    # channel server has gets through. The letters are spelled out: a range
-    # like [a-z] follows the locale and may let other letters in.
-    lc='abcdefghijklmnopqrstuvwxyz0123456789'
+    # channel server has gets through.
     channel_re="^server:[$lc][$lc-]{0,40}\$"
     while IFS= read -r line || [[ -n $line ]]; do
       [[ -n $line ]] || continue
@@ -231,15 +233,12 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
       channels+=("$line")
     done <"$f"
   fi
-  f=$side_dir/$sid.fork
-  if [[ -e $f || -L $f ]]; then
-    [[ -f $f && -r $f ]] || die "cannot read fork file: $f"
+  if side fork; then
+    side_readable "fork file"
     fork=1
   fi
-  f=$side_dir/$sid.model
-  if [[ -e $f || -L $f ]]; then
-    # The name ends up in claude's argv. Letters spelled out, as for channels.
-    lc='abcdefghijklmnopqrstuvwxyz0123456789'
+  if side model; then
+    # Not refused: a bad or unreadable model file starts on the default model.
     model_re="^[$lc][]$lc.[-]{0,60}\$"
     if ! [[ -f $f && -r $f ]]; then
       echo "$me: cannot read model file, starting on the default model: $f" >&2
@@ -249,18 +248,16 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
       echo "$me: bad model in $f, starting on the default model: '$line'" >&2
     fi
   fi
-  f=$side_dir/$sid.effort
-  if [[ -e $f || -L $f ]]; then
-    [[ -f $f && -r $f ]] || die "cannot read effort file: $f"
+  if side effort; then
+    side_readable "effort file"
     line=$(<"$f") || die "cannot read effort file: $f"
     case $line in
       low | medium | high | xhigh | max) effort=$line ;;
       *) die "bad effort in $f: '$line'" ;;
     esac
   fi
-  f=$side_dir/$sid.no-advisor
-  if [[ -e $f || -L $f ]]; then
-    [[ -f $f && -r $f ]] || die "cannot read no-advisor file: $f"
+  if side no-advisor; then
+    side_readable "no-advisor file"
     no_advisor=1
   fi
 fi

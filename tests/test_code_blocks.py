@@ -265,7 +265,7 @@ def test_parser_runs_only_on_stop_with_a_fence():
         calls = w.root / "calls"
         stub = w.root / "stub.py"
         env = {"CODEBLOCKS_PY": str(stub)}
-        # Хук зовёт `python3 -I <файл>`: заглушка отмечает вызов и исполняет
+        # Хук зовёт `python3 -I -S <файл>`: заглушка отмечает вызов и исполняет
         # настоящий разбор.
         stub.write_text("import os, runpy, sys\nopen(%r, 'a').write('x')\n"
                         "sys.argv = [%r]\nrunpy.run_path(%r, run_name='__main__')\n"
