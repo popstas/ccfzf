@@ -193,11 +193,12 @@ claude-wt window place <session> --zone 3:1  # move an existing window into a Fa
 claude-wt snapshot restore last         # restore the newest snapshot of your own sessions
 claude-wt session open <session>        # open a window for your session that has none
 claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge
+claude-wt review --context-file pr.md   # code review of the branch by codex exec --sandbox read-only
 ```
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.
 
-Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown. `hooks/install.sh` links it into `~/bin/`.
+Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown; `review` has its own (`1` findings, `2` reviewer failed). `hooks/install.sh` links it into `~/bin/`.
 
 → Commands, ownership rules, where a command goes, the session commands: [docs/claude-wt.md](docs/claude-wt.md).
 

@@ -1,0 +1,13 @@
+CRITICAL: cli/lib/commands/deploy.mjs:80 - A live Codex executor claiming with `--session <spawn-id>` is absent from `claude agents --json`. The next unrelated claimant can therefore replace its claim and overwrite the branch under review. Fix: Resolve Codex spawn IDs through the child record and check the corresponding bus member’s process liveness before declaring the holder dead.
+
+CRITICAL: cli/lib/commands/deploy.mjs:238 - `check` releases the target lock before reading the working-copy branch. An ancestor can take the claim during SSH verification, and the former holder can still receive `headVerified: true` and exit 0. Fix: Reacquire the lock after the branch probe and confirm the claim still has the same owner, branch, and revision before returning success.
+
+MAJOR: cli/lib/commands/deploy.mjs:40 - `readJson` treats malformed JSON and read errors as an absent claim. `status` then reports the target as free, and `claim` can overwrite an unreadable record in a writable directory. Fix: Treat only `ENOENT` as an absent claim and return an error for unreadable or invalid records.
+
+MAJOR: cli/lib/commands/deploy.mjs:165 - Every sessionless terminal identifies as `manual`, so a plain `deploy release` from any such terminal removes a manual claim despite the documented `--force` requirement. A forced release through this path also omits `forced: true`. Fix: Handle manual holders before the same-owner shortcut and require `--force` to remove them.
+
+MAJOR: cli/lib/commands/deploy.mjs:198 - The local Git probe inherits `GIT_DIR`, which can override `git -C` and make `pc-virt:ccfzf` report the caller’s branch as verified while the target checkout is on another branch. Fix: Clear repository-selecting Git environment variables before running the local probe.
+
+MAJOR: cli/claude-wt.mjs:304 - Deploy parse and dispatch errors bypass JSON emission. For example, `deploy claim --branch` exits 1 with empty stdout, breaking callers that parse the promised JSON error. Fix: Route deploy argument errors and unknown deploy subcommands through the JSON emitter.
+
+MINOR: docs/claude-wt.md:508 - The instructions say every target returns to `master`, but `pc-virt:ccfzf` uses `main`. Fix: Refer to each target’s default branch and name `main` for ccfzf.
