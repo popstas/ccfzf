@@ -5,7 +5,7 @@ import './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, {
-  existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
@@ -24,11 +24,10 @@ import { withLock, tryLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import { renderLetter, renderNotice } from '../../cli/lib/bus/render.mjs';
 import { PROC_UNKNOWN } from '../../cli/lib/bus/proc.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, until, journalLines, breakFile, isRoot, RECORD_BREAKS, LIST_BREAKS, afterRead, failRead, failClose,
-  lockWaiters,
+  fakeBus, fakeProc, gate, soon, until, journalLines, breakFile, isRoot, RECORD_BREAKS, LIST_BREAKS, afterRead,
+  failRead, failClose, lockWaiters, T0, memberPath, ls,
 } from './bus-fake.mjs';
 
-const T0 = 1_700_000_000_000;
 const MIN = 60000;
 const S = '5e5e5e01-0000'; // отправитель, процесс 10
 const A = 'aaaaaa01-0000'; // участник приёмника, процесс 20
@@ -47,10 +46,8 @@ const done = (promise) => soon(promise, 30000);
 const waitFor = (check) => until(check, 30000);
 const strip = ({ t, ...rest }) => rest;
 const ev = (bus, kind) => journalLines(bus).filter((l) => l.ev === kind).map(strip);
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
 const waiterPath = (bus, id) => join(bus.dir, 'waiters', `${id}.json`);
 const expectPath = (bus, id) => join(bus.dir, 'expect', `${id}.json`);
-const ls = (dir) => { try { return readdirSync(dir).sort(); } catch { return []; } };
 // Письма ящика: пары [id, to] по порядку файлов.
 const box = (bus, id) => ls(join(bus.dir, 'mail', id)).filter((n) => /^\d+-[^.]+\.json$/.test(n))
   .map((n) => JSON.parse(readFileSync(join(bus.dir, 'mail', id, n), 'utf8'))).map((l) => [l.id, l.to]);

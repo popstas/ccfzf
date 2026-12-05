@@ -13,11 +13,9 @@ import {
 import { send } from '../../cli/lib/bus/core.mjs';
 import { withLock } from '../../cli/lib/bus/store.mjs';
 import {
-  fakeBus, fakeProc, breakFile, filesUnder, isRoot, BREAKS, LIST_BREAKS,
+  fakeBus, fakeProc, breakFile, filesUnder, isRoot, BREAKS, LIST_BREAKS, T0, DAY, memberPath, readRec, notRoot,
 } from './bus-fake.mjs';
 
-const DAY = 24 * 3600 * 1000;
-const T0 = 1_700_000_000_000;
 const OLD = 'aaaaaa01-0000';
 const NEW = 'bbbbbb02-0000';
 const THIRD = 'cccccc03-0000';
@@ -32,8 +30,6 @@ function setup(t, opts) {
 }
 
 const reg = (bus, o) => register(bus, { tool: 'fake', cwd: '/w', reason: 'startup', ...o });
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
-const readRec = (bus, id) => JSON.parse(readFileSync(memberPath(bus, id), 'utf8'));
 const mailPath = (bus, id, f = '') => join(bus.dir, 'mail', id, f);
 const putMail = (bus, id, name, text = 'x') => {
   mkdirSync(mailPath(bus, id), { recursive: true });
@@ -760,11 +756,6 @@ function stuckBox(bus, id) {
   chmodSync(box, 0o500);
   return () => { try { chmodSync(box, 0o700); } catch { /* ящика уже нет */ } };
 }
-const notRoot = (t) => {
-  if (process.getuid?.() !== 0) return true;
-  t.skip('root обходит права файлов');
-  return false;
-};
 
 test('сбой удаления ящика: запись остаётся, остальные просроченные убраны, следующий проход заканчивает', async (t) => {
   if (!notRoot(t)) return;

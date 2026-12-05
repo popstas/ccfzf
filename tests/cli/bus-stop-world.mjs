@@ -2,15 +2,17 @@
 // записей и списка, мир шины.
 import './bus-guard.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deliver } from '../../cli/lib/bus/core.mjs';
 import { register } from '../../cli/lib/bus/members.mjs';
 import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
-import { fakeBus, fakeProc, gate, soon, journalLines, breakFile, RECORD_BREAKS, LIST_BREAKS } from './bus-fake.mjs';
+import {
+  fakeBus, fakeProc, gate, soon, journalLines, breakFile, RECORD_BREAKS, LIST_BREAKS, T0, DAY, memberPath, ls,
+} from './bus-fake.mjs';
 
-export const DAY = 24 * 3600 * 1000;
-export const T0 = 1_700_000_000_000;
+export { T0, DAY, memberPath, ls };
+
 export const UNREAD = 'members unreadable';
 export const STOPPED = { status: 'stored', reason: UNREAD };
 export const A = 'aaaaaa01-0000'; // отправитель
@@ -21,8 +23,6 @@ export const N = 'eeeeee05-0000';
 export const U = 'f1f1f101-0000'; // посторонний: ни с кем не связан
 export const Z = 'f2f2f202-0000'; // закрыт 8 суток назад, его удалит первая же уборка
 
-export const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
-export const ls = (dir) => { try { return readdirSync(dir).sort(); } catch { return []; } };
 export const ev = (bus, kind) => journalLines(bus).filter((l) => l.ev === kind);
 export const msgIdOf = (text) => /^\[claude-wt mail ([^\]]+)\]/.exec(text)?.[1];
 export const calledWith = (calls) => calls.map((c) => [c.member.id, msgIdOf(c.text)]);

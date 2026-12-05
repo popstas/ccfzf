@@ -5,7 +5,7 @@ import './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync,
+  mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import * as msg from '../../cli/lib/commands/msg.mjs';
@@ -23,10 +23,10 @@ import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
 import { runWaiter } from '../../cli/lib/bus/waiter.mjs';
 import { tempDir } from './bus-guard.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, until, treeOf, lockWaiters, breakFile, RECORD_BREAKS, LIST_BREAKS, afterRead, journalLines, SHORT_LOCK,
+  fakeBus, fakeProc, gate, soon, until, treeOf, lockWaiters, breakFile, RECORD_BREAKS, LIST_BREAKS, afterRead,
+  journalLines, SHORT_LOCK, T0, memberPath, readRec,
 } from './bus-fake.mjs';
 
-const T0 = 1_700_000_000_000;
 const A = 'aaaaaa01-0000'; // посторонний участник fake (процесс 10), отправитель писем
 const X = '11111111-1111-4111-8111-111111111111'; // разговор окна Claude (процесс 50)
 const Y = '22222222-2222-4222-8222-222222222222'; // прежний разговор того же окна
@@ -44,8 +44,6 @@ const TAKEN = (id) => `session ${id} is served by another process`;
 const CDX_NOT_MEMBER = 'not a member: ask the user to start this session with claude-wt agent codex';
 const CDX_SERVES = (other, id) => `this window is still registered as ${other}. If this doesn't change, ask the user to close this window and run claude-wt agent codex --resume ${id}`;
 
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
-const readRec = (bus, id) => JSON.parse(readFileSync(memberPath(bus, id), 'utf8'));
 const letter = (id, to) => ({
   id, from: { id: A, tool: 'fake', name: 'worker' }, to, ts: 0, body: `текст ${id}`,
 });

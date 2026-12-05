@@ -6,7 +6,7 @@ import './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, {
-  chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -26,10 +26,10 @@ import { renderLetter } from '../../cli/lib/bus/render.mjs';
 import { tempDir, spawnChild } from './bus-guard.mjs';
 import { CLI } from './helpers.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, until, treeOf, journalLines, breakFile, isRoot, lockWaiters,
+  fakeBus, fakeProc, gate, soon, until, treeOf, journalLines, breakFile, isRoot, lockWaiters, T0, memberPath,
+  ls,
 } from './bus-fake.mjs';
 
-const T0 = 1_700_000_000_000;
 const A = 'aaaaaa01-0000'; // отправитель fake (процесс 10)
 const X = '11111111-1111-4111-8111-111111111111'; // разговор окна Claude
 const Y = '22222222-2222-4222-8222-222222222222'; // прежний разговор того же окна
@@ -47,8 +47,6 @@ const realSleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const done = (promise) => soon(promise, 30000);
 const strip = ({ t, ...rest }) => rest;
 const ev = (bus, kind) => journalLines(bus).filter((l) => l.ev === kind).map(strip);
-const memberPath = (bus, id) => join(bus.dir, 'members', `${id}.json`);
-const ls = (dir) => { try { return readdirSync(dir).sort(); } catch { return []; } };
 // Письма ящика: id по порядку файлов.
 const box = (bus, id) => ls(join(bus.dir, 'mail', id)).filter((n) => /^\d+-[^.]+\.json$/.test(n))
   .map((n) => JSON.parse(readFileSync(join(bus.dir, 'mail', id, n), 'utf8')).id);
