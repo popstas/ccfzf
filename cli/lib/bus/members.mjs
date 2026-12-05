@@ -10,16 +10,14 @@ import {
 import { moveBox, put } from './mailbox.mjs';
 import { moveExpect, removeOwned } from './expect.mjs';
 import {
-  dropHanded, pruneHanded, uncertain, windowStart, handedTime, noticeId,
+  dropHanded, pruneHanded, uncertain, windowStart, handedTime, noticeId, WEEK,
 } from './handed.mjs';
 import {
-  cleanName, cutName, errorMessage, renderUncertain,
+  cleanName, cutName, errorMessage, NAME_MAX, renderUncertain,
 } from './render.mjs';
 // Тот же порог префикса id, что у session-команд.
 import { MIN_PREFIX } from '../resolve.mjs';
 
-const WEEK = 7 * 24 * 3600 * 1000;
-const NAME_MAX = 80;
 // Писем в одном предупреждении: так оно заведомо меньше предела письма.
 const NOTICE_LETTERS = 500;
 // Только при этих причинах новый id наследует ящик: при других письмо не должно
@@ -66,6 +64,9 @@ function writeMember(bus, m) {
 export function getMember(bus, id) {
   return readMember(bus, id);
 }
+
+// Копия записи без deadSince; порядок остальных полей прежний.
+const withoutDeadSince = ({ deadSince, ...rest }) => rest;
 
 const byId = (a, b) => (a.id < b.id ? -1 : 1);
 
@@ -151,6 +152,12 @@ export function chainEnd(bus, m, read = (id) => readMember(bus, id)) {
     cur = read(cur.movedTo);
   }
   return null;
+}
+
+// Конец цепочки по уже прочитанному списку (снимок под той же members): звенья с диска не перечитываются.
+export function chainEndIn(bus, records, m) {
+  const byId = new Map(records.map((x) => [x.id, x]));
+  return chainEnd(bus, m, (id) => byId.get(id));
 }
 
 const defaultName = (tool, id) => cleanName(`${tool}-${id.slice(0, 8)}`);
@@ -388,10 +395,8 @@ async function registerLocked(bus, {
     }
     // Процесс у записи забрали: прежняя отметка deadSince к ней больше не относится, иначе уборка
     // в конце этого же вызова удалила бы участника с ящиком сразу. Семь суток пойдут от новой отметки.
-    const kept = { ...old };
-    delete kept.deadSince;
     writeMember(bus, {
-      ...kept, ...(move ? { movedTo: id } : {}), pid: null, updatedAt: bus.now(),
+      ...withoutDeadSince(old), ...(move ? { movedTo: id } : {}), pid: null, updatedAt: bus.now(),
     });
     if (move && listed) dropMoved(bus, old.id);
   }
@@ -446,8 +451,7 @@ async function joinLocked(bus, args) {
   // Новая запись берёт имя из name, иначе newName (имя сессии у адаптера). Прежняя без name сохраняет своё.
   if (!existing) return enroll(args.name ?? args.newName);
   if (existing.movedTo != null) {
-    const byId = new Map(records.map((m) => [m.id, m]));
-    return { refused: 'moved', current: chainEnd(bus, existing, (x) => byId.get(x))?.id ?? null };
+    return { refused: 'moved', current: chainEndIn(bus, records, existing)?.id ?? null };
   }
   if (sameServed(existing, tool, proc)) {
     if (args.name == null) return { member: existing, registered: false };
@@ -495,9 +499,7 @@ async function arriveLocked(bus, args) {
   // deadSince снимаем, как у записи, отдавшей процесс при регистрации: семь суток пойдут от новой отметки.
   const released = [];
   for (const m of releaseOrder(mine)) {
-    const kept = { ...m, pid: null, updatedAt: bus.now() };
-    delete kept.deadSince;
-    writeMember(bus, kept);
+    writeMember(bus, { ...withoutDeadSince(m), pid: null, updatedAt: bus.now() });
     released.push(m.id);
   }
   return { member: null, released };
@@ -554,8 +556,10 @@ async function pruneLocked(bus) {
   const removed = [];
   const records = listMembers(bus);
   // Решения принимаем по снимку до удаления: цепочка не должна меняться по ходу прохода.
+  // Звенья цепочки берём из того же снимка: под members он совпадает с диском.
+  const byId = new Map(records.map((m) => [m.id, m]));
   const verdict = records.map((m) => {
-    const end = m.movedTo == null ? m : chainEnd(bus, m);
+    const end = m.movedTo == null ? m : chainEnd(bus, m, (id) => byId.get(id));
     return [m, end ? processState(end, bus.procOf) : 'gone'];
   });
   for (const [m, state] of verdict) {
@@ -565,9 +569,7 @@ async function pruneLocked(bus) {
     try {
       if (state === 'alive') {
         if ('deadSince' in m) {
-          const revived = { ...m, updatedAt: now };
-          delete revived.deadSince;
-          writeMember(bus, revived);
+          writeMember(bus, { ...withoutDeadSince(m), updatedAt: now });
         }
       } else if (!Number.isFinite(m.deadSince)) {
         writeMember(bus, { ...m, deadSince: now, updatedAt: now });
