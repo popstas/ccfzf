@@ -12,7 +12,7 @@ SCRIPT = HOOKS / "choices.py"
 sys.path.insert(0, str(HOOKS))
 # Импорт не должен оставлять __pycache__ в каталоге хуков.
 sys.dont_write_bytecode = True
-from choices import asked, choices, marks, parse_questions
+from choices import asked, choices, marks, parse_questions, questions
 
 
 def q(n, letters):
@@ -341,3 +341,40 @@ def test_asked_failure_keeps_choices(monkeypatch):
     monkeypatch.setattr(mod.Question, "option_texts", boom)
     assert choices(INTRO + ASK, "i") == want
     assert asked(INTRO + ASK, "i") is None
+
+
+# --questions: полные вопросы для кнопок бота claude-wt, без условия меток.
+
+def test_questions_without_marks():
+    short = "**1.** Мержим?\n- a) Да (рекомендую)\n- b) Нет"
+    assert asked(short, "i") is None, "меток нет — у хука вопросов нет"
+    assert questions(short) == [{"n": 1, "text": "Мержим?",
+                                 "options": {"a": "Да (рекомендую)", "b": "Нет"},
+                                 "recommended": "a"}]
+    assert questions("Принял, жду.") is None
+
+
+def test_questions_match_asked():
+    seen = 0
+    for name, text, _ in CASES:
+        full = asked(INTRO + text, "i")
+        if full is None:
+            continue
+        seen += 1
+        assert questions(INTRO + text) == full["questions"], name
+    assert seen > 30, seen
+
+
+def test_script_questions_mode(tmp_path):
+    def run(text):
+        res = subprocess.run([sys.executable, str(SCRIPT), "--questions"],
+                             input=text.encode("utf-8"), capture_output=True,
+                             env={"LANG": "C", "PATH": "/usr/bin:/bin"}, timeout=10, cwd=tmp_path)
+        assert res.returncode == 0, res.stderr
+        return res.stdout.decode()
+    out = run("**1.** Берём?\n- a) да\n- b) нет\n\n**2.** Когда?\n- a) сегодня\n- b) завтра\n- c) потом")
+    assert out.count("\n") == 1, out
+    got = json.loads(out)
+    assert [(q["n"], list(q["options"])) for q in got] == [(1, ["a", "b"]), (2, ["a", "b", "c"])]
+    assert run("Принял, жду.") == "null\n"
+    assert list(tmp_path.iterdir()) == [], "режим ничего не пишет"

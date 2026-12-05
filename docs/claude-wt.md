@@ -871,6 +871,182 @@ never a failed registration.
   container) on one bus directory see each other's pids as other processes: a
   live member can look gone and lose its mailbox after 7 days. Not checked.
 
+## Telegram bot
+
+`claude-wt notify` and `claude-wt bot` are a Telegram bot,
+@popstas_claude_wt_bot, that brings session questions to Stas's phone and types
+his answers into the session. Why it is built this way:
+[ADR 0001](adr/0001-claude-wt-bot.md).
+
+### `notify`: a message to Stas
+
+```
+claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
+```
+
+- **Idempotent by OP_ID**, like `morning-time.sh --send`. A repeat with the
+  same `--op` prints `replayed: message_id N` and sends nothing. The OP_ID is
+  taken before sending (`ops/<OP_ID>.json`). If Telegram refuses the message,
+  the mark is dropped and the same command can be repeated. If no answer comes
+  back (network, timeout), the result is exit 3: the message may have gone out.
+  The same OP_ID then answers exit 3 again and sends nothing, so look in
+  Telegram before you send it again with a new OP_ID.
+- **Header.** The first line is `[<session name>]`, the name taken from the
+  Claude Code registry by `--session`. Stas sees where his answer will go. If
+  the text already starts with the session name (`wt-bot-head: ...`), no
+  header is added. The text goes as plain text (no `parse_mode`). Text over the
+  Telegram limit is split by lines, and the buttons go on the last part.
+- **Answer buttons.** Numbered questions (the format of Stas's questions:
+  `**1.**` at the start of a line, options `- a) ...` one per line) are
+  parsed by `hooks/choices.py --questions`, the same parser the board buttons
+  use. Each question gets a row of buttons `1a`, `1b`, ...; the recommended
+  option is marked ⭐. With one question, pressing a button answers at once.
+  With several, presses mark a choice (✅ on the button, press it again to
+  clear it), and **Отправить** types a line like `1a 2b`. Answer buttons
+  work once: they are taken off before typing, and come back only if typing
+  failed.
+- **A newer notification retires the old answer buttons.** A new
+  notification from the same session takes the answer buttons (`1a`, ✅,
+  **Отправить**) off its previous one, so a late `1a` does not answer a
+  question the session no longer asks. **Вето** and **📱 /rc** stay: the ADR
+  number still holds, and /rc goes to the head anyway. A press on a retired
+  answer button is not typed.
+- **Veto.** `ADR NNNN` on the first line adds a **Вето** button that types
+  `вето NNNN`.
+- **/rc.** A message from a head session (a mark in `~/.ccfzf/heads/`) gets a
+  **📱 /rc** button.
+- `--session` must be a session id (UUID) with a live record in
+  `~/.claude/sessions`, otherwise the result is exit 2. Who calls `notify` is not
+  checked, so scripts without a session of their own can use it too. The header
+  makes a wrong addressee visible.
+
+### `bot`: the bot process
+
+`claude-wt bot` long-polls `getUpdates` and runs as a systemd user service on
+pc-virt. `--once` makes one poll without waiting and finishes the work it
+started (tests, a manual check).
+
+- **Only Stas.** An update is acted on only when both `from.id` and the chat
+  are `TELEGRAM_ALLOWED_USER_ID` (his private chat). Anything else, whether a
+  message or a button press, is dropped silently: no reply, no
+  `answerCallbackQuery`, nothing typed. It is logged as `"event":"ignored"`
+  with the update kind and sender id, never the text.
+- **Where an answer goes.** A button goes to the session of its message. A
+  text that replies to a bot message goes to that message's session; this
+  includes the bot's own replies such as "Отправил в ...". A text without a
+  reply goes to the session of the last notification, and the bot replies
+  with the session it typed into. A reply to a message the bot does not know
+  is not typed. Other `/commands` (`/compact`) are typed as text; `/start` and
+  `/help` show help.
+- **Voice.** The message is recognized and then routed like text. The bot
+  first answers "Распознаю…", then shows the recognized text, then types it.
+  Voice messages longer than 2 minutes are refused without downloading.
+  Recognition runs one message at a time and does not hold up other updates.
+  See [Speech recognition](#speech-recognition) below.
+- **/rc.** The button, or `/rc [name]`, types `/remote-control` into a head
+  and presses Enter. The session then shows up in the Claude app, Code tab;
+  the bot does not look for the URL. Without a name it goes to the head of the
+  last notification: the session itself if it is a head, otherwise its head
+  from the children registry. Only a session with a head mark is typed into.
+- **Typing.** Typing goes through the same path as `session type` and
+  `session compact` (`cli/lib/type-session.mjs`: idle by the registry, no
+  `question` hook state, the right WezTerm pane, an empty `❯` box, paste,
+  Enter after a second check), but into any session. That is fine because
+  Stas types the text himself, not an agent. It is an internal function of
+  the bot, not a command: agents still type only into their children. Every
+  attempt is a line in `typed.jsonl` with `"command":"bot"`,
+  `"from":"telegram"` and `kind` (`answer`, `text`, `voice`, `veto`, `rc`). If
+  exactly this text is already in the box, because a previous attempt pasted
+  it and its Enter did not go through, only Enter is pressed.
+- **Busy.** If the session is busy, has text in its box, or shows a dialog,
+  nothing is typed. The bot answers "занята, повторю" and retries every 30 s
+  for up to 10 minutes, then reports "не удалось" with the reason. Answers to
+  one session are typed in order. It never types into a permission dialog.
+  An unknown outcome (exit 3 of the typing path) is never retried: the bot
+  says so and asks Stas to look at the window.
+- **After downtime.** The update offset is saved before an update is
+  handled, so a bot that crashes after typing does not type the same update
+  again. A message older than 10 minutes is not typed. Button presses queued
+  while the bot was down for more than 10 minutes are not typed either (their
+  time is unknown): the bot asks to press again.
+- **Logs** are JSON lines on stderr (the journal), with no message text and
+  no token.
+
+### Bot texts
+
+| When | Text |
+|---|---|
+| typed | `Отправил в <name>: <text>` |
+| busy, will retry | `<name> занята (работает / ждёт ответа в диалоге / на экране диалог / в поле ввода уже есть текст), повторю.` |
+| gave up after 10 min | `Не удалось отправить в <name>: за 10 мин так и не освободилась (<reason>).` |
+| refused | `Не удалось отправить в <name>: <error>` |
+| outcome unknown | `Не знаю, дошло ли до <name>: <error>. Посмотри окно, сам не повторяю.` |
+| /rc typed | `Включаю Remote Control в <name>: смотри приложение Claude, вкладка Code.` |
+| no head for /rc | `Не нашёл head для /rc. Не отправил.` / `<name> - не head (нет метки head). Не отправил.` |
+| no notification yet | `Уведомлений ещё не было: не знаю, в какую сессию отправить. Ответь на сообщение бота (reply).` |
+| reply to an unknown message | `Не знаю, к какой сессии это сообщение. Не отправил.` |
+| stale message | `Сообщение пришло <N> мин назад, пока бот был выключен. Не отправил: напиши заново.` |
+| voice | `Распознаю…`, `Распознал: «<text>»`, `Голос пока не подключён.`, `Распознавание недоступно: <error>`, `Голосовое длиннее 2 минут (<N> с): не распознаю, запиши короче.` |
+| button toasts | `Отправляю 1a`, `Отмечено: 1a`, `Снято: 1a`, `Не отмечены вопросы: 2`, `Уже отправлено: 1a`, `Кнопка устарела`, `Кнопку нажали, пока бот был выключен. Нажми ещё раз.` |
+
+### Config
+
+`~/.config/claude-wt-bot.env`, `chmod 600` (a file others can read is
+refused):
+
+```
+TELEGRAM_BOT_TOKEN=<token of @popstas_claude_wt_bot>
+TELEGRAM_ALLOWED_USER_ID=<Stas's numeric Telegram user id>
+STT=none
+# STT=whisper
+# STT_URL=<speech recognition service URL>
+```
+
+Without the file, or with a missing or malformed key, both commands stop with
+an error that names the file and the key, never the value. The token is read
+from the file only. It is not put into the environment, so ssh and python3,
+which the bot runs, do not inherit it. It is used only inside
+`cli/lib/bot/api.mjs`, where it goes into the request URL; API errors carry
+`telegram <method>: <description>` without the URL.
+
+### Speech recognition
+
+The key `STT` picks the provider: `none` (the default) answers "Голос пока не
+подключён"; `whisper` loads `cli/lib/stt-whisper.mjs` at the first voice
+message. If the module is missing, Stas gets an error and the bot keeps
+running. A provider is an ES module:
+
+```js
+export async function transcribe(filePath, { signal, config } = {})
+  // → { ok: true, text } | { ok: false, error }
+```
+
+`filePath` is the voice message downloaded from Telegram (ogg/opus). `config`
+is the parsed config without the token; the provider reads `STT_URL` itself.
+`{ok: false}` is shown to Stas as "Распознавание недоступно: <error>" and
+nothing is typed.
+
+### Service
+
+`deploy/claude-wt-bot.service` is a systemd user unit that runs
+`~/bin/claude-wt bot` with `Restart=on-failure`. Without a config it stops
+after a few attempts instead of looping. Install it with
+`install -m 644 deploy/claude-wt-bot.service ~/.config/systemd/user/`, then
+`systemctl --user daemon-reload && systemctl --user enable --now claude-wt-bot`.
+Read the log with `journalctl --user -u claude-wt-bot -f`. Typing goes over
+ssh with `BatchMode`, so the key must work without a prompt from a service.
+A second bot polling with the same token makes Telegram answer 409: it is
+logged as `poll-failed` with `another bot instance is polling`, and the
+poller backs off.
+
+### Bot storage
+
+`~/.ccfzf/bot/`: `msg/<message_id>.json` (message → session, questions,
+choice, answer), `ops/<OP_ID>.json` (notify idempotency), `last.json` (the
+last notification), `sessions/<sessionId>.json` (the last notification of each
+session), `offset.json` (getUpdates offset and last poll time),
+`voice/` (a voice message while it is being recognized).
+
 ## Environment
 
 Every path can be replaced, which is how the tests run without touching a
@@ -899,7 +1075,12 @@ to codex, and its SessionStart hook writes the codex id into
 that `sessionId` and `agent: codex`, never over another `agentId`: that is a
 `spawn-link-skipped` journal line; a failed write is `spawn-link-failed` and
 does not stop the registration). Processes the hook starts never get it.
-`CCFZF_PROC_DIR` replaces `/proc` (tests only). `CCFZF_BUS_LOCK_WAIT_MS`
+The Telegram bot reads `CLAUDE_WT_BOT_CONFIG` (`~/.config/claude-wt-bot.env`),
+`CLAUDE_WT_BOT_DIR` (`~/.ccfzf/bot`), `CLAUDE_WT_BOT_API`
+(`https://api.telegram.org`), `CLAUDE_WT_BOT_POLL_SEC` (50, the long-poll
+timeout), `CLAUDE_WT_BOT_STT_MODULE` (a provider module instead of
+`cli/lib/stt-<STT>.mjs`, tests only) and `CLAUDE_WT_PYTHON` (`python3`, for
+`choices.py`). `CCFZF_PROC_DIR` replaces `/proc` (tests only). `CCFZF_BUS_LOCK_WAIT_MS`
 (whole milliseconds above 0) replaces the 10 s a bus lock waits when the caller
 gives no wait of its own (tests only); unset or invalid keeps 10 s.
 

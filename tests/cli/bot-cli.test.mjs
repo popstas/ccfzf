@@ -1,0 +1,279 @@
+// claude-wt notify и claude-wt bot подпроцессом: фейковый Telegram по HTTP
+// (CLAUDE_WT_BOT_API), подставной мир и фейковый ssh — печать идёт настоящим
+// путём type-session.mjs до `wezterm cli` и пишет typed.jsonl.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { runCliAsync, world, now } from './helpers.mjs';
+import { loadState, trackers, CHILDREN, HEADS, HEAD, CHILD1 } from './fixtures.mjs';
+import { fakeTelegram, msgUpdate, cbUpdate, TOKEN, USER, STRANGER } from './tg-fake.mjs';
+
+const RULE = '─'.repeat(60);
+const screen = (box) => ['● Done.', '', `${RULE} .child-one ─`, `❯ ${box}`, RULE, ''].join('\r\n');
+const LIST = JSON.stringify([{ window_id: 0, tab_id: 0, pane_id: 0, title: '✳ child-one' }]);
+const ok = (o) => ({ stdout: `${JSON.stringify({ ok: true, ...o })}\r\n` });
+const sent = (box) => ({ stdout: `SENT\r\n${JSON.stringify({ ok: true, sent: true, screen: screen(box) })}\r\n` });
+const typing = (text) => ({ probe: [ok({ list: LIST, screen: screen('') })], text: [sent(text)], enter: [sent('')] });
+
+const FAKE_SSH = `#!/usr/bin/env node
+const fs = require('fs'); const path = require('path');
+const dir = process.env.FAKE_SSH_DIR;
+const input = fs.readFileSync(0, 'utf8');
+const p = JSON.parse(input.slice(input.indexOf('\\n') + 1));
+fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ payload: p, env: Object.keys(process.env) }) + '\\n');
+const all = JSON.parse(fs.readFileSync(path.join(dir, 'responses.json'), 'utf8'));
+const q = all[p.mode] || [];
+const r = (Array.isArray(q) ? q.shift() : q) || { stdout: '', stderr: 'no response', status: 1 };
+fs.writeFileSync(path.join(dir, 'responses.json'), JSON.stringify(all));
+process.stdout.write(r.stdout || ''); process.stderr.write(r.stderr || '');
+process.exit(r.status ?? 0);
+`;
+
+async function setup({ config = true, mode = 0o600, responses = {}, registry = {} } = {}) {
+  const tg = await fakeTelegram();
+  const t = trackers(now());
+  t['box-a'].windows[CHILD1] = { title: '└child-one', app: 'wezterm-gui.exe', pid: 4242 };
+  const state = loadState();
+  const w = world({ state, trackers: t, children: CHILDREN, heads: HEADS });
+  const sessions = join(w.dir, '.claude', 'sessions');
+  mkdirSync(sessions, { recursive: true });
+  mkdirSync(join(w.dir, '.claude', 'claude-wt'), { recursive: true });
+  writeFileSync(join(sessions, '2.json'), JSON.stringify({ pid: process.pid, sessionId: CHILD1, name: '.child-one', status: 'idle', ...registry }));
+  writeFileSync(join(sessions, '1.json'), JSON.stringify({ pid: process.pid, sessionId: HEAD, name: 'demo-head', status: 'idle' }));
+  const fake = join(w.dir, 'fake-ssh');
+  writeFileSync(fake, FAKE_SSH);
+  chmodSync(fake, 0o755);
+  writeFileSync(join(w.dir, 'responses.json'), JSON.stringify(responses));
+  const cfg = join(w.dir, 'bot.env');
+  if (config) {
+    writeFileSync(cfg, typeof config === 'string' ? config : `# bot\nTELEGRAM_BOT_TOKEN=${TOKEN}\nTELEGRAM_ALLOWED_USER_ID="${USER}"\nSTT=none\n`);
+    chmodSync(cfg, mode);
+  }
+  const botDir = join(w.dir, '.ccfzf', 'bot');
+  const env = {
+    ...w.env, CLAUDE_WT_SSH: fake, FAKE_SSH_DIR: w.dir,
+    CLAUDE_WT_BOT_CONFIG: cfg, CLAUDE_WT_BOT_API: tg.url, CLAUDE_WT_BOT_DIR: botDir,
+  };
+  const outputs = [];
+  const run = async (args, input) => {
+    const r = await runCliAsync(args, env, input);
+    outputs.push(r.stdout, r.stderr);
+    return { ...r, o: (() => { try { return JSON.parse(r.stdout); } catch { return null; } })() };
+  };
+  const lines = (f) => (existsSync(join(w.dir, f)) ? readFileSync(join(w.dir, f), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  return {
+    tg, dir: w.dir, env, botDir, outputs, run,
+    notify: (text, op = 'op-1', session = CHILD1) => run(['notify', '--session', session, '--op', op, '--stdin', '--json'], text),
+    journal: () => lines('.ccfzf/typed.jsonl'),
+    calls: () => lines('calls.jsonl'),
+    cleanup: async () => { await tg.close(); w.cleanup(); },
+  };
+}
+
+async function withSetup(opts, fn) {
+  const s = await setup(opts);
+  try { await fn(s); } finally { await s.cleanup(); }
+}
+
+// Во всём, что видно снаружи, нет токена.
+function noToken(s) {
+  for (const o of s.outputs) assert.ok(!String(o).includes(TOKEN), `token leaked: ${o}`);
+  const walk = (d) => (existsSync(d) ? readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)])) : []);
+  for (const f of [...walk(s.botDir), join(s.dir, '.ccfzf', 'typed.jsonl')].filter(existsSync)) {
+    assert.ok(!readFileSync(f, 'utf8').includes(TOKEN), `token in ${f}`);
+  }
+  for (const c of s.calls()) assert.ok(!c.env.includes('TELEGRAM_BOT_TOKEN'), 'token is not in the env of ssh');
+}
+
+// --- конфиг ---
+
+test('нет конфига — понятная ошибка у bot и notify, сеть не трогается', () => withSetup({ config: false }, async (s) => {
+  const b = await s.run(['bot', '--once']);
+  assert.equal(b.status, 1);
+  assert.match(b.stderr, /no bot config .*bot\.env: create it with chmod 600/);
+  const n = await s.notify('Привет');
+  assert.equal(n.status, 1);
+  assert.match(n.stderr, /no bot config/);
+  assert.equal(s.tg.calls.length, 0);
+}));
+
+test('конфиг читают другие — отказ с chmod 600; кривой токен — без значения', async () => {
+  await withSetup({ mode: 0o644 }, async (s) => {
+    const r = await s.run(['bot', '--once']);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /readable by others .*chmod 600/);
+    assert.equal(s.tg.calls.length, 0);
+  });
+  await withSetup({ config: 'TELEGRAM_BOT_TOKEN=not-a-token-SECRETVALUE\nTELEGRAM_ALLOWED_USER_ID=1\n' }, async (s) => {
+    const r = await s.run(['bot', '--once']);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /does not look like a bot token/);
+    assert.ok(!r.stderr.includes('SECRETVALUE'));
+  });
+});
+
+// --- notify ---
+
+test('notify: шапка с именем, кнопки по вопросам, повтор OP_ID — replayed без отправки', () => withSetup({}, async (s) => {
+  const text = '**1.** Мержим?\n- a) Да (рекомендую)\n- b) Нет\n\n**2.** Куда?\n- a) main\n- b) dev\n- c) обе';
+  const r = await s.notify(text);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.o.result, 'sent');
+  assert.equal(r.o.questions, 2);
+  const [call] = s.tg.of('sendMessage');
+  assert.equal(String(call.body.chat_id), String(USER));
+  assert.equal(call.body.text, `[.child-one]\n\n${text}`);
+  assert.equal(call.body.parse_mode, undefined, 'plain text');
+  const kb = call.body.reply_markup.inline_keyboard;
+  assert.deepEqual(kb.map((row) => row.map((b) => b.callback_data)), [['p:1a', 'p:1b'], ['p:2a', 'p:2b', 'p:2c'], ['s']]);
+  assert.equal(kb[0][0].text, '1a ⭐');
+  const rec = JSON.parse(readFileSync(join(s.botDir, 'msg', `${r.o.messageId}.json`), 'utf8'));
+  assert.equal(rec.sessionId, CHILD1);
+  assert.deepEqual(JSON.parse(readFileSync(join(s.botDir, 'last.json'), 'utf8')).sessionId, CHILD1);
+
+  const again = await s.run(['notify', '--session', CHILD1, '--op', 'op-1', '--stdin'], 'другой текст');
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /^replayed: message_id \d+/);
+  assert.equal(s.tg.of('sendMessage').length, 1, 'повтор ничего не шлёт');
+  noToken(s);
+}));
+
+test('notify: имя уже в начале текста — шапка не дублируется; короткий вопрос — кнопки', () => withSetup({}, async (s) => {
+  const r = await s.notify('.child-one: готово.\n\n**1.** Мержим?\n- a) Да\n- b) Нет');
+  assert.equal(r.status, 0, r.stderr);
+  const call = s.tg.of('sendMessage')[0].body;
+  assert.ok(call.text.startsWith('.child-one: готово.'));
+  assert.deepEqual(call.reply_markup.inline_keyboard.map((row) => row.map((b) => b.text)), [['1a', '1b']]);
+}));
+
+test('notify: ADR в первой строке — «Вето», от head — «📱 /rc»; без вопросов кнопок ответа нет', () => withSetup({}, async (s) => {
+  const r = await s.notify('ADR 0002: бот пишет в любую сессию\n\nПодробности ниже.', 'op-adr', HEAD);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.o.veto, '0002');
+  assert.equal(r.o.head, true);
+  const kb = s.tg.of('sendMessage')[0].body.reply_markup.inline_keyboard;
+  assert.deepEqual(kb.map((row) => row.map((b) => [b.text, b.callback_data])), [[['Вето', 'v']], [['📱 /rc', 'rc']]]);
+  const plain = await s.notify('Просто текст.', 'op-plain');
+  assert.equal(plain.status, 0);
+  assert.equal(s.tg.of('sendMessage')[1].body.reply_markup, undefined);
+}));
+
+test('notify: отказ Telegram — метка снята, повтор шлёт; обрыв — код 3, повтор не шлёт', () => withSetup({}, async (s) => {
+  s.tg.fail('sendMessage', { status: 400 });
+  const r1 = await s.notify('Текст');
+  assert.equal(r1.status, 1);
+  assert.match(r1.stderr, /telegram sendMessage: 400/);
+  const r2 = await s.notify('Текст');
+  assert.equal(r2.status, 0, r2.stderr);
+  s.tg.fail('sendMessage', 'destroy');
+  const r3 = await s.notify('Текст', 'op-2');
+  assert.equal(r3.status, 3, r3.stderr);
+  const sends = s.tg.of('sendMessage').length;
+  const r4 = await s.notify('Текст', 'op-2');
+  assert.equal(r4.status, 3);
+  assert.match(r4.stderr, /unknown outcome/);
+  assert.equal(s.tg.of('sendMessage').length, sends);
+  noToken(s);
+}));
+
+test('notify: кривые аргументы и неживая сессия — отказ без сети', () => withSetup({}, async (s) => {
+  for (const args of [
+    ['notify', '--session', 'not-a-uuid', '--op', 'x', '--stdin'],
+    ['notify', '--session', CHILD1, '--op', '../../etc/x', '--stdin'],
+    ['notify', '--session', CHILD1, '--op', 'x'],
+    ['notify', '--session', CHILD1, '--op', 'x', '--stdin', '--file', '/dev/null'],
+  ]) {
+    const r = await s.run(args, 'текст');
+    assert.equal(r.status, 1, `${args.join(' ')}: ${r.stderr}`);
+  }
+  const dead = await s.notify('текст', 'op-dead', 'cccccccc-0000-4000-8000-000000000009');
+  assert.equal(dead.status, 2);
+  assert.equal(s.tg.calls.length, 0);
+}));
+
+// --- bot ---
+
+test('bot --once: чужой отправитель (сообщение и кнопка) — ничего не напечатано и не отвечено', () => withSetup({ responses: typing('1a') }, async (s) => {
+  const n = await s.notify('**1.** Мержим?\n- a) Да\n- b) Нет');
+  const mid = n.o.messageId;
+  s.tg.updates.push(msgUpdate({ from: STRANGER, text: 'ЧУЖОЙ ТЕКСТ' }));
+  s.tg.updates.push(cbUpdate({ from: STRANGER, data: 'p:1a', messageId: mid }));
+  const r = await s.run(['bot', '--once']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(s.calls().length, 0, 'ssh не вызывался');
+  assert.equal(s.journal().length, 0);
+  assert.deepEqual(s.tg.calls.map((c) => c.method).filter((m) => m !== 'getUpdates'), ['sendMessage'], 'только уведомление notify');
+  assert.ok(!r.stderr.includes('ЧУЖОЙ ТЕКСТ'));
+  assert.match(r.stderr, /"event":"ignored"/);
+  noToken(s);
+}));
+
+test('bot --once: кнопка Стаса печатает 1a в сессию уведомления; journal command bot', () => withSetup({ responses: typing('1a') }, async (s) => {
+  const n = await s.notify('**1.** Мержим?\n- a) Да\n- b) Нет');
+  // Бот опрашивал только что: нажатие из очереди свежее.
+  writeFileSync(join(s.botDir, 'offset.json'), JSON.stringify({ offset: 0, polledAt: Date.now() }));
+  s.tg.updates.push(cbUpdate({ data: 'p:1a', messageId: n.o.messageId }));
+  const r = await s.run(['bot', '--once']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(s.calls().map((c) => c.payload.mode), ['probe', 'text', 'enter']);
+  assert.equal(Buffer.from(s.calls()[1].payload.text, 'base64').toString('utf8'), '1a');
+  const j = s.journal();
+  assert.deepEqual(j.map((e) => [e.result, e.step]), [['sending', 'text'], ['sending', 'enter'], ['ok', undefined]]);
+  for (const e of j) {
+    assert.equal(e.command, 'bot');
+    assert.equal(e.from, 'telegram');
+    assert.equal(e.id, CHILD1);
+    assert.equal(e.text, '1a');
+  }
+  assert.match(s.tg.of('sendMessage').at(-1).body.text, /Отправил в \.child-one: 1a/);
+  // offset сохранён: второй запуск тот же апдейт не печатает.
+  const again = await s.run(['bot', '--once']);
+  assert.equal(again.status, 0);
+  assert.equal(s.calls().length, 3);
+  noToken(s);
+}));
+
+test('bot: в поле уже ровно этот текст (прошлый Enter не прошёл) — только Enter', () => withSetup({ responses: { probe: [ok({ list: LIST, screen: screen('да, мержим') })], enter: [sent('')] } }, async (s) => {
+  await s.notify('Мержим?');
+  s.tg.updates.push(msgUpdate({ text: 'да, мержим' }));
+  const r = await s.run(['bot', '--once']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(s.calls().map((c) => c.payload.mode), ['probe', 'enter']);
+  assert.equal(s.journal().at(-1).already, true);
+}));
+
+test('bot: кнопка из очереди, а бот до этого не опрашивал больше 10 мин — «нажми ещё раз»', () => withSetup({ responses: typing('1a') }, async (s) => {
+  const n = await s.notify('**1.** Мержим?\n- a) Да\n- b) Нет');
+  writeFileSync(join(s.botDir, 'offset.json'), JSON.stringify({ offset: 0, polledAt: Date.now() - 11 * 60 * 1000 }));
+  s.tg.updates.push(cbUpdate({ data: 'p:1a', messageId: n.o.messageId }));
+  const r = await s.run(['bot', '--once']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(s.calls().length, 0);
+  assert.match(s.tg.of('answerCallbackQuery')[0].body.text, /Нажми ещё раз/);
+}));
+
+test('notify: новое уведомление сессии снимает кнопки ответа у её прошлого, «Вето» и «/rc» остаются', () => withSetup({ responses: typing('1a') }, async (s) => {
+  const a = await s.notify('ADR 0003: решение\n\n**1.** Мержим?\n- a) Да\n- b) Нет', 'op-a', HEAD);
+  const other = await s.notify('**1.** Чужой вопрос?\n- a) Да\n- b) Нет', 'op-other', CHILD1);
+  assert.equal(other.o.retired, undefined, 'уведомление другой сессии не трогает');
+  assert.equal(s.tg.of('editMessageReplyMarkup').length, 0);
+  const b = await s.notify('**1.** Новый вопрос?\n- a) Да\n- b) Нет', 'op-b', HEAD);
+  assert.equal(b.status, 0, b.stderr);
+  assert.equal(b.o.retired, a.o.messageId);
+  const [edit] = s.tg.of('editMessageReplyMarkup');
+  assert.equal(edit.body.message_id, a.o.messageId);
+  assert.deepEqual(edit.body.reply_markup.inline_keyboard.map((row) => row.map((x) => x.callback_data)), [['v'], ['rc']]);
+  const rec = JSON.parse(readFileSync(join(s.botDir, 'msg', `${a.o.messageId}.json`), 'utf8'));
+  assert.equal(rec.retired, true);
+  // Поздний ответ на старый вопрос не печатается.
+  writeFileSync(join(s.botDir, 'offset.json'), JSON.stringify({ offset: 0, polledAt: Date.now() }));
+  s.tg.updates.push(cbUpdate({ data: 'p:1a', messageId: a.o.messageId }));
+  const r = await s.run(['bot', '--once']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(s.calls().length, 0);
+  assert.equal(s.tg.of('answerCallbackQuery').at(-1).body.text, 'Кнопка устарела');
+  // Повтор notify (replayed) прошлое ещё раз не трогает.
+  await s.notify('x', 'op-b', HEAD);
+  assert.equal(s.tg.of('editMessageReplyMarkup').length, 1);
+}));

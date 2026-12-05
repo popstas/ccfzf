@@ -1,0 +1,29 @@
+# Telegram-бот claude-wt (@popstas_claude_wt_bot): user-служба systemd на pc-virt.
+# docs/adr/0001-claude-wt-bot.md, docs/claude-wt.md ("Telegram bot").
+#
+# Установка (после ока):
+#   install -m 644 deploy/claude-wt-bot.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now claude-wt-bot
+#   journalctl --user -u claude-wt-bot -f
+# Конфиг: ~/.config/claude-wt-bot.env (chmod 600). Без него служба падает
+# с понятной ошибкой и после StartLimitBurst попыток перестаёт подниматься.
+# Печать идёт по ssh на машину окна (BatchMode): ключ нужен без пароля или
+# в агенте, видимом службе.
+[Unit]
+Description=claude-wt Telegram bot (@popstas_claude_wt_bot)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=%h/bin/claude-wt bot
+Restart=on-failure
+RestartSec=30
+Environment=PATH=%h/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LANG=C.UTF-8
+UMask=0077
+
+[Install]
+WantedBy=default.target
