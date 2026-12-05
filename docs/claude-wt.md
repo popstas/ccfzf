@@ -443,7 +443,7 @@ answered `{ok: true, queued: true, position}` (`position` 1 is playing now) or
   ("пи ар"); other words by rough English reading rules, with an accent (`weather`
   "уизер"); camelCase split into words; diacritics dropped (`café`).
   Numbers are read in Russian words (with a leading zero, digit by digit: `0001` is
-  "ноль ноль ноль один"). Code in backticks and paths (`~/x`, `/tmp/x`, `a/b/c`,
+  "ноль ноль ноль один"; `#84` is "номер восемьдесят четыре"). Code in backticks and paths (`~/x`, `/tmp/x`, `a/b/c`,
   `cli/x.mjs`) are dropped, a URL is read "ссылка". A ru piece that still has Latin
   (or any other non-Cyrillic letter, Greek say) is an error before synthesis, not a
   silent loss: the request falls back to SAPI. Text over 800 characters is cut

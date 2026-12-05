@@ -84,6 +84,11 @@ def test_numbers_in_russian_words():
     assert translit.to_cyrillic("en_44") == "эн сорок четыре"
 
 
+def test_hash_before_number_is_nomer():
+    assert translit.to_cyrillic("PR #84") == "пи ар номер восемьдесят четыре"
+    assert translit.to_cyrillic("задача # 7, тег #важно") == "задача номер семь, тег #важно"
+
+
 def test_leading_zeros_digit_by_digit():
     assert translit.to_cyrillic("ADR 0001") == "эй ди ар ноль ноль ноль один"
     assert translit.to_cyrillic("007") == "ноль ноль семь"
