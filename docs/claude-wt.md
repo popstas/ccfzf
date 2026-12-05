@@ -501,6 +501,68 @@ throws. `config` is the bot's parsed env file: `STT_URL`, `STT_LANGUAGE` (`ru`;
 (60000). The service belongs to another project: one request at a time, no
 retries here. It needs Node 20.3 or newer (`AbortSignal.any`).
 
+### `deploy`: who holds a deploy target
+
+A branch goes onto a live working copy (nb, the mac, the main ccfzf checkout) and
+stays there for hours, until it is checked and merged, and the target then goes back
+to master. `claude-wt deploy` is the lock for that time: while one live session's
+branch is on a target, another session doesn't deploy there and gets the holder's
+name instead ([ADR 0002](adr/0002-deploy-claim.md)).
+
+```
+claude-wt deploy claim   --target <t> --branch <b> [--pr N] [--session <id>]
+claude-wt deploy release --target <t> [--session <id>] [--force]
+claude-wt deploy check   --target <t> --branch <b> [--session <id>] [--no-remote]
+claude-wt deploy status  [--target <t>]
+```
+
+The answer is one JSON line on stdout always, `--json` or not (the deploy scripts
+read it); a refusal also goes to stderr.
+
+Targets are `<machine>:<repo>`, a table in `cli/lib/commands/deploy.mjs`:
+
+| Target | Working copy |
+|---|---|
+| `pc-virt:ccfzf` | `~/projects/shell/ccfzf`, local |
+| `nb:windows11-manager` | `nb.popstas.pro`, `C:\projects\js\windows11-manager` |
+| `nb:ccfzf-picker` | `nb.popstas.pro`, `C:\projects\js\ccfzf-picker` |
+| `mac:ccfzf-picker` | `mac.popstas.pro`, `~/projects/ccfzf-picker` |
+| `mac:macos-windows-manager` | `mac.popstas.pro`, `~/projects/js/macos-windows-manager` |
+
+An unknown target is exit 2 with the list in `targets`.
+
+- **The caller** is `--session`, else `CLAUDE_CODE_SESSION_ID`, else `manual` (Stas
+  in a terminal). A `manual` claim counts as alive always; only `release --force`
+  removes it.
+- **`claim`**: a free target or your own (the branch and PR are updated, `since`
+  kept) is exit 0. A target held by another live session is exit 1 with `holder`
+  (`name`, `sessionId`, `branch`, `pr`, `since`, `alive`). A holder that is not
+  live (not in `claude agents --json`) loses the claim: exit 0 with `replaced`.
+  When `claude agents` fails, the holder counts as alive (`aliveUnknown: true`),
+  better a refusal than a claim overwritten.
+- **An ancestor takes a descendant's claim without `--force`** (by the head tree, the
+  records in `~/.ccfzf/children`): the executor deploys its branch, coord merges and
+  deploys master. `claim`, `release` and `check` of the ancestor pass, it becomes the
+  holder, and the answer has `takenFrom`; after that the executor's `check` is
+  refused. Siblings and anyone else are refused, as strangers.
+- **`release`**: your own claim goes; someone else's is exit 1 with `holder`;
+  `--force` (a manual release only) removes anyone's and names it in `released`
+  with `forced: true`; nothing claimed is exit 0, `released: null`.
+- **`check`**, before the merge: the claim is yours (or a descendant's) for this
+  branch, else exit 1 with the reason. Then the branch of the working copy on the
+  target: `git rev-parse --abbrev-ref HEAD` there (ssh with `BatchMode=yes` and
+  `ConnectTimeout=5`; on Windows `cd /d <path> && git ...`; for `pc-virt` locally).
+  Another branch there is exit 1 with `head`. A machine that doesn't answer (the mac
+  asleep) or a git error is not a failure: `headVerified: false` and a warning.
+  `--no-remote` checks the claim only.
+- **`status`**: `targets`, each with its `holder` or `null`, and whether the holder
+  is alive.
+
+State: `~/.ccfzf/deploy/<target>.json` on pc-virt, where every deploy runs from.
+Read-decide-write is under a per-target `flock` (`~/.ccfzf/deploy/locks/`, the bus
+lock helper), the write is a temp file and a rename: of two `claim`s at once exactly
+one wins.
+
 ## Session and head commands
 
 `session find`, `session rename`, `session close`, `session spawn`, `head mark`
@@ -1146,7 +1208,8 @@ live machine: `CCFZF_BIN` (default `ccfzf`), `CLAUDE_BIN` (`claude`),
 (`~/.ccfzf/children`), `CCFZF_HEADS_DIR` (`~/.ccfzf/heads`), and for
 `waiting` `GH_BIN` (`gh`), `CLAUDE_WT_CACHE_DIR` (`$XDG_CACHE_HOME/claude-wt`)
 and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
-(`~/.claude/claude-wt`). The session
+(`~/.claude/claude-wt`), for `deploy` `CCFZF_DEPLOY_DIR` (`~/.ccfzf/deploy`) and
+`CLAUDE_WT_SSH` (`ssh`, for `deploy check`). The session
 commands read `~/.claude/sessions` and `~/.ccfzf/prompts` under `HOME`, and
 keep the overrides of their scripts: `SESSION_RENAME_DIR` (the rename queue)
 and `SPAWN_TEST_HEAD_MODE` (tests only: the head's permission mode instead of

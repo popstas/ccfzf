@@ -52,6 +52,22 @@ Commands:
                                          executors with --model, --no-advisor, --effort (coord and codex
                                          apart), from ~/.ccfzf/stats/spawn-models.jsonl that session spawn writes
 
+Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; state in ~/.ccfzf/deploy/):
+  deploy claim --target <t> --branch <b> [--pr N] [--session <id>]
+                                         claim a deploy target before putting a branch on its live working copy;
+                                         held by another live session - exit 1 with "holder"; a dead holder's
+                                         claim is taken over ("replaced"); a descendant's - by its ancestor
+                                         ("takenFrom"). No session (a terminal) - the holder is "manual"
+  deploy release --target <t> [--session <id>] [--force]
+                                         let your claim go (after the target is back on master); someone
+                                         else's - exit 1, --force only for a manual release
+  deploy check --target <t> --branch <b> [--session <id>] [--no-remote]
+                                         before the merge: the claim is yours for this branch, and the working
+                                         copy on the target is on it (ssh; unreachable - headVerified: false)
+  deploy status [--target <t>]           who holds what, and whether the holder is alive
+  Targets: pc-virt:ccfzf, nb:windows11-manager, nb:ccfzf-picker, mac:ccfzf-picker, mac:macos-windows-manager;
+  an unknown target - exit 2 with the list
+
 Telegram bot @popstas_claude_wt_bot (docs/claude-wt.md, "Telegram bot"; config ~/.config/claude-wt-bot.env):
   notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
                                          send a message to Stas through the bot; numbered questions get answer
@@ -155,7 +171,10 @@ const GROUP_FLAGS = {
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin'] },
   bot: { value: [], list: [], bool: ['--once'] },
   say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
+  deploy: { value: ['--target', '--branch', '--pr', '--session'], list: [], bool: ['--force', '--no-remote'] },
 };
+// Группы, чей вывод — JSON-строка всегда, без --json: их читают скрипты выкатки.
+const ALWAYS_JSON = new Set(['deploy']);
 const NO_GROUP = { value: [], list: [], bool: [] };
 
 function parseArgs(argv) {
@@ -227,6 +246,10 @@ const COMMANDS = {
   notify: cmd('notify'),
   bot: cmd('bot'),
   say: cmd('say'),
+  'deploy claim': cmd('deploy', 'claim'),
+  'deploy release': cmd('deploy', 'release'),
+  'deploy check': cmd('deploy', 'check'),
+  'deploy status': cmd('deploy', 'status'),
 };
 
 // Команды, переехавшие из скриптов скиллов: argv им — как скрипту, мимо общего
@@ -278,7 +301,7 @@ async function main(argv) {
   } catch (e) {
     result = { code: EXIT.REFUSED, error: e.message };
   }
-  return emit(result, { json: opts.json });
+  return emit(result, { json: opts.json || ALWAYS_JSON.has(pos[0]) });
 }
 
 main(process.argv.slice(2)).then(
