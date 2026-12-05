@@ -17,7 +17,7 @@ export const DEFAULT_LANGUAGE = 'ru';
 // с подсказкой Head, worktree, coord, «задеплой» распознаются верно, без неё —
 // «Хэд», «Org-3», «каорд», «задеплена». language=ru и автоопределение дали одно и то же;
 // ru зафиксирован, чтобы фраза, начатая английским словом, не ушла в en.
-export const DEFAULT_PROMPT = 'Head и coord: сделай worktree, открой PR (pull request), задеплой на nb, запиши ADR.';
+export const DEFAULT_PROMPT = 'head-session, head и coord: сделай worktree, открой PR (pull request), задеплой на nb, запиши ADR 0001.';
 
 const pick = (config, key, dflt) => (config && typeof config[key] === 'string' ? config[key] : dflt);
 

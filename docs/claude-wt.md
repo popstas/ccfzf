@@ -492,8 +492,8 @@ never downloads. Settings, env or the voice file: `SILERO_DIR`, `SILERO_RU_MODEL
 whisper-asr-webservice (faster_whisper, model small) at `STT_URL`
 (`http://home.popstas.ru:5773`): `POST /asr`, multipart field `audio_file`,
 `task=transcribe&encode=true&output=json&vad_filter=true&language=ru` and an
-`initial_prompt` with the terms Stas mixes into Russian (Head, coord, worktree,
-PR, pull request, nb, ADR). It answers `{ok: true, text, language}` or
+`initial_prompt` with the terms Stas mixes into Russian (head-session, head, coord,
+worktree, PR, pull request, nb, ADR). It answers `{ok: true, text, language}` or
 `{ok: false, error}` with a short reason (`STT HTTP 500`, `STT timeout after 60 s`,
 `STT unreachable: ECONNREFUSED`, `no speech recognized`, `aborted`); it never
 throws. `config` is the bot's parsed env file: `STT_URL`, `STT_LANGUAGE` (`ru`;
@@ -1076,7 +1076,7 @@ started (tests, a manual check).
 | no notification yet | `Уведомлений ещё не было: не знаю, в какую сессию отправить. Ответь на сообщение бота (reply).` |
 | reply to an unknown message | `Не знаю, к какой сессии это сообщение. Не отправил.` |
 | stale message | `Сообщение пришло <N> мин назад, пока бот был выключен. Не отправил: напиши заново.` |
-| voice | `Распознаю…`, `Распознал: «<text>»`, `Голос пока не подключён.`, `Распознавание недоступно: <error>`, `Голосовое длиннее 2 минут (<N> с): не распознаю, запиши короче.` |
+| voice | `Распознаю…`, `Распознал: «<text>»` (the session gets the text with a `🎤 ` prefix, so the window tells voice from typing), `Голос пока не подключён.`, `Распознавание недоступно: <error>`, `Голосовое длиннее 2 минут (<N> с): не распознаю, запиши короче.` |
 | button toasts | `Отправляю 1a`, `Отмечено: 1a`, `Снято: 1a`, `Не отмечены вопросы: 2`, `Уже отправлено: 1a`, `Кнопка устарела`, `Кнопку нажали, пока бот был выключен. Нажми ещё раз.` |
 
 ### Config
