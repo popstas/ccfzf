@@ -169,3 +169,18 @@ def test_put_deploy_only_on_live_rows():
     rows = [{"id": A, "live": True}]
     CC["put_deploy"](rows, claims)
     assert rows[0]["deploy"] == claims[A]
+
+
+def test_a_claim_changes_the_fingerprint():
+    """Пикер опрашивает с --if-changed: метка обязана появиться и уйти сразу."""
+    with tempfile.TemporaryDirectory() as tmp:
+        build_home(tmp, [A])
+        make_live(tmp, A)
+        path = os.path.join(tmp, "dump.json")
+        fp = run_state(tmp, path)["fingerprint"]
+        assert run_state(tmp, path, "--if-changed", fp).get("unchanged") is True
+        write_claim(deploy_dir(tmp), "pc-virt:ccfzf", A)
+        got = run_state(tmp, path, "--if-changed", fp)
+        assert not got.get("unchanged") and got["fingerprint"] != fp, got
+        os.remove(os.path.join(deploy_dir(tmp), "pc-virt:ccfzf.json"))
+        assert run_state(tmp, path, "--if-changed", got["fingerprint"]).get("unchanged") is not True
