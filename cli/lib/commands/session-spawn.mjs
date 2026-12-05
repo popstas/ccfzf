@@ -263,8 +263,10 @@ function sideArgs(args, positional) {
   // --effort=x, -effort x или "--effort x" одним словом (zsh не делит $X без кавычек) разбор молча
   // пропустил бы, и ребёнок стартовал бы на умолчании. Значения других флагов не смотрим: там это текст.
   // Слово, где флаг key склеен с другим или с «=»: имена прочих флагов и позиционные слова.
-  const strayWord = (key) => [...Object.keys(args).filter((k) => k !== key).map((k) => `--${k}`), ...positional]
-    .find((w) => new RegExp(`(^|\\s)--?${key}\\b`).test(w));
+  const strayWord = (key) => {
+    const re = new RegExp(`(^|\\s)--?${key}\\b`);
+    return [...Object.keys(args).filter((k) => k !== key).map((k) => `--${k}`), ...positional].find((w) => re.test(w));
+  };
   const stray = strayWord('effort');
   if (stray !== undefined) fail(`--effort and its level must be two separate words, got: "${stray}"`);
   let effort;

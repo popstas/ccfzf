@@ -556,10 +556,10 @@ async function pruneLocked(bus) {
   const removed = [];
   const records = listMembers(bus);
   // Решения принимаем по снимку до удаления: цепочка не должна меняться по ходу прохода.
-  // Звенья цепочки берём из того же снимка: под members он совпадает с диском.
-  const byId = new Map(records.map((m) => [m.id, m]));
+  // Звенья цепочки читаем с диска, а не из снимка: запись, вернувшаяся после прохода по каталогу
+  // (её восстановили мимо блокировки), должна сохранить старый адрес, а не потерять его.
   const verdict = records.map((m) => {
-    const end = m.movedTo == null ? m : chainEnd(bus, m, (id) => byId.get(id));
+    const end = m.movedTo == null ? m : chainEnd(bus, m);
     return [m, end ? processState(end, bus.procOf) : 'gone'];
   });
   for (const [m, state] of verdict) {

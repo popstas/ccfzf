@@ -14,6 +14,7 @@ import { send } from '../../cli/lib/bus/core.mjs';
 import { withLock } from '../../cli/lib/bus/store.mjs';
 import {
   fakeBus, fakeProc, breakFile, filesUnder, isRoot, BREAKS, LIST_BREAKS, T0, DAY, memberPath, readRec, notRoot,
+  afterRead,
 } from './bus-fake.mjs';
 
 const OLD = 'aaaaaa01-0000';
@@ -472,6 +473,24 @@ test('prune: цепочка с пропавшим концом считаетс�
   bus.now = () => T0;
   await prune(bus);
   assert.equal(readRec(bus, OLD).deadSince, T0);
+});
+
+test('prune: конец цепочки, вернувшийся после прохода по каталогу, читается с диска - старый адрес остаётся', async (t) => {
+  const { bus, proc } = setup(t);
+  await reg(bus, { id: NEW, proc });
+  const saved = readFileSync(memberPath(bus, NEW), 'utf8');
+  unlinkSync(memberPath(bus, NEW));
+  put(bus, rec(OLD, { movedTo: NEW, deadSince: T0 }));
+  bus.now = () => T0 + 8 * DAY;
+  // Запись NEW возвращают мимо блокировки сразу после того, как prune перечислил members/.
+  const undo = afterRead('readdirSync', join(bus.dir, 'members'), (n) => {
+    if (n === 1) writeFileSync(memberPath(bus, NEW), saved);
+  });
+  let removed;
+  try { removed = await prune(bus); } finally { undo(); }
+  assert.deepEqual(removed, []);
+  assert.equal(readRec(bus, OLD).movedTo, NEW);
+  assert.equal('deadSince' in readRec(bus, OLD), false);
 });
 
 test('перевод строки и управляющие символы в имени заменены пробелом, длина до 80', async (t) => {
