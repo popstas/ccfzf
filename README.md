@@ -194,6 +194,7 @@ claude-wt snapshot restore last         # restore the newest snapshot of your ow
 claude-wt session open <session>        # open a window for your session that has none
 claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge
 claude-wt review --context-file pr.md   # code review of the branch by codex exec --sandbox read-only
+claude-wt review --plan plan.md         # review a plan by codex before handing its tasks out
 ```
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.

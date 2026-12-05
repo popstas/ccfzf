@@ -34,6 +34,8 @@ claude-wt session compact <session> [--min-idle <min>] [--dry-run]
 claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]   speak the text on a machine (Silero, SAPI fallback)
 claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--timeout <min>] [--json]
                                          a code review of the branch by codex exec --sandbox read-only
+claude-wt review --plan <file> [--context-file f] [--model m] [--effort e] [--timeout <min>] [--json]
+                                         a review of a plan by codex before its tasks are handed out
 
 claude-wt session find --session-id <id> [--timeout s] [--interval s] | --name <n> | --list [--cwd c]
 claude-wt session rename --session-id <id> --to <name> | --cancel [--settings f]
@@ -601,6 +603,8 @@ one wins.
 ```
 claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f]
                  [--context-file f] [--timeout <min>] [--json]
+claude-wt review --plan <file> [--context-file f] [--model m] [--effort e]
+                 [--timeout <min>] [--json]
 ```
 
 A one-off review of the current branch, run from its working copy: `codex exec
@@ -637,11 +641,14 @@ exit 2 without starting codex.
   file in it yourself: `--context-file` with it is exit 2).
 - `--timeout` - minutes, 15 by default (at most 35791, the limit of a Node timer);
   then codex (its process group) is killed.
+- `--plan <file>` - review a plan instead of the branch, before the coord hands
+  its tasks out (see below).
 
 Output: codex's stdout as it is, and a summary on stderr (verdict, counts, time,
 the file with codex's stderr). `--json` gives one line `{verdict, code, counts:
 {critical, major, minor}, findings: [{severity, file, line, description}],
-stderrFile, seconds, base, baseSha, headSha, model, effort, warnings}` and `error` on a failure; a
+stderrFile, seconds, base, baseSha, headSha, model, effort, warnings}` (with `--plan`: `plan` in
+place of `base` and `baseSha`) and `error` on a failure; a
 finding whose `file:line` can't be read still counts, with `file` and `line` null.
 `verdict` is `clean`, `issues`, `error` or `not-found`. The prompt, codex's stdout
 and stderr stay in `$TMPDIR/claude-wt-review-*/`.
@@ -652,7 +659,7 @@ Exit codes are its own, not the table below:
 |---|---|
 | 0 | clean: `NO ISSUES FOUND`, or only `MINOR` findings |
 | 1 | `CRITICAL` or `MAJOR` found (with `NO ISSUES FOUND` too: findings win) |
-| 2 | the reviewer failed: empty stdout, codex exited non-zero, output with neither tags nor the marker line, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed |
+| 2 | the reviewer failed: empty stdout, codex exited non-zero, output with neither tags nor the marker line, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed; with `--plan`: no plan file, a plan that can't be read or is empty |
 | 127 | codex not found (`PATH`, or `CODEX_BIN`) |
 
 The pitfalls it handles, from cc-thingz: codex's stdin is `/dev/null` (`codex exec`
@@ -667,6 +674,29 @@ field") and ignores it, and the built-in `openai` provider can't be overridden
 `CLAUDE_WT_SPAWN_ID`) are not passed to codex: the reviewer never joins the bus.
 A verdict of codex is advice: CRITICAL and MAJOR findings are checked before
 fixing, and the merge is decided by the coord.
+
+#### `review --plan`: a review of a plan before its tasks are handed out
+
+`claude-wt review --plan <file>` runs the same `codex exec --sandbox read-only`
+in the top of the repository, with a prompt of its own: codex reads `AGENTS.md`,
+`CLAUDE.md`, `docs/adr/`, then the plan in full and the code, tests and docs the
+plan touches, as they are in the working copy now, and looks for wrong
+assumptions about the code (files, functions, flags, formats that don't exist or
+work differently), missing steps and dependencies (order, callers and readers,
+docs and tests that change together), data and race risks, steps that nothing
+verifies, and contradictions with `AGENTS.md` and the ADRs. The plan line or the
+code location goes into `file:line`, the `Fix:` says what to change in the plan.
+The plan and `--context-file` (the task or spec the plan implements) go into the
+prompt as absolute paths, not as text: one argv element is at most 128 KiB on
+Linux, and plans here reach 110 KB. A codex that can't read the plan is told not
+to print `NO ISSUES FOUND`, so that is exit 2, not clean.
+
+There is no base and no diff: an empty diff, a repository without origin and an
+uncommitted plan or working copy are fine, and there is no warning about them.
+`--base` and `--prompt-file` with `--plan` are exit 2. Severities (CRITICAL: the
+plan would lose data, break a main path or rests on a false assumption; MAJOR:
+the result would be wrong or incomplete; MINOR: wording, nits), the output, the
+JSON and the exit codes are those of the branch review.
 
 ## Session and head commands
 
