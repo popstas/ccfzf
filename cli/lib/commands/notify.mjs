@@ -114,9 +114,27 @@ export default async function notify(args, opts, env) {
   }
   store.putLast({ sessionId: session, messageId: main, at });
   store.putOp(op, { state: 'sent', sessionId: session, messageId: main, messageIds: ids, at });
+
+  // Прошлое уведомление этой сессии — старый контекст: его кнопки ответа на
+  // вопросы снимаются, поздний `1a` не уйдёт в новый вопрос. «Вето» и «/rc»
+  // остаются (keyboard).
+  const prevId = store.getSessionLast(session)?.messageId;
+  store.putSessionLast(session, { messageId: main, at });
+  const old = prevId && prevId !== main ? store.getMessage(prevId) : null;
+  if (old && !old.alias && old.sessionId === session && !old.retired) {
+    const retired = { ...old, retired: true, retiredBy: main };
+    store.putMessage(retired);
+    if (JSON.stringify(keyboard(old)) !== JSON.stringify(keyboard(retired))) {
+      try {
+        await api.call('editMessageReplyMarkup', { chat_id: config.userId, message_id: prevId, reply_markup: keyboard(retired) ?? { inline_keyboard: [] } });
+      } catch (e) {
+        warnings.push(`buttons of the previous message ${prevId} not removed: ${e.message}`);
+      }
+    }
+  }
   return {
     code: EXIT.OK, result: 'sent', op, messageId: main, messageIds: ids, sessionId: session, name,
-    questions: record.questions.length, veto: record.veto, head, warnings,
+    questions: record.questions.length, veto: record.veto, head, warnings, ...(old ? { retired: prevId } : {}),
     text: `sent: message_id ${main}`,
   };
 }

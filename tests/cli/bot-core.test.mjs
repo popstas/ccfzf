@@ -419,3 +419,14 @@ test('сбой фоновой работы (голос) — в лог, проц�
     assert.ok(s.logs.some((l) => l.event === 'background-failed' && /mkdir failed/.test(l.error)), JSON.stringify(s.logs));
   });
 });
+
+test('снятое новым уведомлением: ответ не печатается, «Вето» и «/rc» работают', () => withSetup({}, async (s) => {
+  s.notice(10, { sessionId: HEAD, sessionName: NAMES[HEAD], head: true, questions: Q2, veto: '0004', retired: true });
+  await s.run(cbUpdate({ data: 'p:1a', messageId: 10 }));
+  await s.run(cbUpdate({ data: 's', messageId: 10 }));
+  assert.equal(s.typed.length, 0);
+  assert.equal(s.tg.of('answerCallbackQuery').at(-1).body.text, TEXTS.oldButton);
+  await s.run(cbUpdate({ data: 'v', messageId: 10 }));
+  await s.run(cbUpdate({ data: 'rc', messageId: 10 }));
+  assert.deepEqual(s.typed.map((x) => x.text), ['вето 0004', '/remote-control']);
+}));

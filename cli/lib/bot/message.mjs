@@ -59,7 +59,10 @@ export function keyboard(rec) {
   const rows = [];
   const qs = rec.questions ?? [];
   const multi = qs.length > 1;
-  if (!rec.answer && qs.length) {
+  // retired — новое уведомление той же сессии: ответ на старые вопросы ушёл бы
+  // в новый контекст, поэтому кнопок ответа нет. «Вето» и «/rc» остаются:
+  // номер ADR в силе и позже, /rc всё равно идёт в head.
+  if (!rec.answer && !rec.retired && qs.length) {
     for (const q of qs) {
       rows.push(q.options.map((l) => {
         const picked = multi && rec.selected?.[q.n] === l;

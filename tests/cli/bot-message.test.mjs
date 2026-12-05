@@ -62,6 +62,10 @@ test('клавиатура: после ответа остаётся тольк�
   const rec = { questions: [{ n: 1, options: ['a', 'b'] }], head: true, veto: '0001', answer: { text: '1a' }, vetoSent: true };
   assert.deepEqual(keyboard(rec), { inline_keyboard: [[{ text: '📱 /rc', callback_data: 'rc' }]] });
   assert.equal(keyboard({ questions: [] }), null);
+  // Снятое новым уведомлением: без кнопок ответа, «Вето» и «/rc» на месте.
+  const retired = { questions: [{ n: 1, options: ['a', 'b'] }, { n: 2, options: ['a', 'b'] }], head: true, veto: '0001', retired: true };
+  assert.deepEqual(keyboard(retired).inline_keyboard.map((r) => r.map((b) => b.callback_data)), [['v'], ['rc']]);
+  assert.equal(keyboard({ questions: [{ n: 1, options: ['a', 'b'] }], retired: true }), null);
 });
 
 test('конфиг: KEY=VALUE, кавычки, комментарии; publicConfig без токена', () => {

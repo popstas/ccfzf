@@ -285,6 +285,8 @@ export function createBot(deps) {
     const msgId = cq.message?.message_id;
     const rec = act && msgId ? store.getMessage(msgId) : null;
     if (!rec || rec.alias || !rec.sessionId) return toast(cq, TEXTS.oldButton);
+    // Вопросы прошлого уведомления сняты новым — ответ на них не печатается.
+    if (rec.retired && (act.kind === 'pick' || act.kind === 'send')) return toast(cq, TEXTS.oldButton);
     if (backlogStale) return toast(cq, TEXTS.backlog);
 
     if (act.kind === 'pick') {

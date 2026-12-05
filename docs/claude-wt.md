@@ -905,6 +905,12 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
   clear it), and **Отправить** types a line like `1a 2b`. Answer buttons
   work once: they are taken off before typing, and come back only if typing
   failed.
+- **A newer notification retires the old answer buttons.** A new
+  notification from the same session takes the answer buttons (`1a`, ✅,
+  **Отправить**) off its previous one, so a late `1a` does not answer a
+  question the session no longer asks. **Вето** and **📱 /rc** stay: the ADR
+  number still holds, and /rc goes to the head anyway. A press on a retired
+  answer button is not typed.
 - **Veto.** `ADR NNNN` on the first line adds a **Вето** button that types
   `вето NNNN`.
 - **/rc.** A message from a head session (a mark in `~/.ccfzf/heads/`) gets a
@@ -1037,7 +1043,8 @@ poller backs off.
 
 `~/.ccfzf/bot/`: `msg/<message_id>.json` (message → session, questions,
 choice, answer), `ops/<OP_ID>.json` (notify idempotency), `last.json` (the
-last notification), `offset.json` (getUpdates offset and last poll time),
+last notification), `sessions/<sessionId>.json` (the last notification of each
+session), `offset.json` (getUpdates offset and last poll time),
 `voice/` (a voice message while it is being recognized).
 
 ## Environment

@@ -2,6 +2,7 @@
 //   msg/<message_id>.json — сообщение бота → сессия, вопросы, выбор, исход;
 //   ops/<OP_ID>.json      — идемпотентность `claude-wt notify --op`;
 //   last.json             — последнее уведомление: туда идёт текст без reply;
+//   sessions/<id>.json    — последнее уведомление сессии: новое снимает его кнопки;
 //   offset.json           — offset getUpdates и время последнего опроса.
 // notify и bot — разные процессы: каждый файл пишется атомарно (tmp + rename).
 import { mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
@@ -46,6 +47,8 @@ export function createStore(dir) {
     },
     putOp: (op, o) => write(opPath(op), o),
     dropOp: (op) => rmSync(opPath(op), { force: true }),
+    getSessionLast: (id) => (SESSION_ID.test(id) ? read(join(sub('sessions'), `${id.toLowerCase()}.json`)) : null),
+    putSessionLast: (id, o) => { if (!SESSION_ID.test(id)) throw new Error(`bad session id ${id}`); write(join(sub('sessions'), `${id.toLowerCase()}.json`), o); },
     getLast: () => read(join(dir, 'last.json')),
     putLast: (o) => write(join(dir, 'last.json'), o),
     getOffset: () => read(join(dir, 'offset.json')) ?? { offset: 0, polledAt: null },

@@ -252,3 +252,28 @@ test('bot: кнопка из очереди, а бот до этого не оп
   assert.equal(s.calls().length, 0);
   assert.match(s.tg.of('answerCallbackQuery')[0].body.text, /Нажми ещё раз/);
 }));
+
+test('notify: новое уведомление сессии снимает кнопки ответа у её прошлого, «Вето» и «/rc» остаются', () => withSetup({ responses: typing('1a') }, async (s) => {
+  const a = await s.notify('ADR 0003: решение\n\n**1.** Мержим?\n- a) Да\n- b) Нет', 'op-a', HEAD);
+  const other = await s.notify('**1.** Чужой вопрос?\n- a) Да\n- b) Нет', 'op-other', CHILD1);
+  assert.equal(other.o.retired, undefined, 'уведомление другой сессии не трогает');
+  assert.equal(s.tg.of('editMessageReplyMarkup').length, 0);
+  const b = await s.notify('**1.** Новый вопрос?\n- a) Да\n- b) Нет', 'op-b', HEAD);
+  assert.equal(b.status, 0, b.stderr);
+  assert.equal(b.o.retired, a.o.messageId);
+  const [edit] = s.tg.of('editMessageReplyMarkup');
+  assert.equal(edit.body.message_id, a.o.messageId);
+  assert.deepEqual(edit.body.reply_markup.inline_keyboard.map((row) => row.map((x) => x.callback_data)), [['v'], ['rc']]);
+  const rec = JSON.parse(readFileSync(join(s.botDir, 'msg', `${a.o.messageId}.json`), 'utf8'));
+  assert.equal(rec.retired, true);
+  // Поздний ответ на старый вопрос не печатается.
+  writeFileSync(join(s.botDir, 'offset.json'), JSON.stringify({ offset: 0, polledAt: Date.now() }));
+  s.tg.updates.push(cbUpdate({ data: 'p:1a', messageId: a.o.messageId }));
+  const r = await s.run(['bot', '--once']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(s.calls().length, 0);
+  assert.equal(s.tg.of('answerCallbackQuery').at(-1).body.text, 'Кнопка устарела');
+  // Повтор notify (replayed) прошлое ещё раз не трогает.
+  await s.notify('x', 'op-b', HEAD);
+  assert.equal(s.tg.of('editMessageReplyMarkup').length, 1);
+}));
