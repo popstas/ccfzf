@@ -19,6 +19,10 @@
 при вопросах (`choices` не null) и атомарно; удаляет его хук: он решает, жить
 ли этим вопросам (ход извне без вопросов прежние не меняет). stdout с флагом
 тот же.
+
+С `--questions` — отдельный режим для бота claude-wt (`claude-wt notify`): в
+stdout одна строка JSON — полные вопросы (как в `--asked`, без `id`) или null,
+и без условия меток (см. questions).
 """
 import json
 import os
@@ -420,18 +424,35 @@ def analyze(text, id):
              "marks": found}
     # Сбой в текстах вариантов не стоит кнопок доски: тогда только без файла.
     try:
-        full = []
-        for q in questions:
-            options = q.option_texts()
-            full.append({
-                "n": q.n, "text": q.text[:TEXT_MAX],
-                "options": {k: v[:TEXT_MAX] for k, v in options.items()},
-                # Пометка обычно в конце строки: ищется до обрезки.
-                "recommended": recommended(options),
-            })
+        full = full_questions(questions)
     except Exception:  # noqa: BLE001
         return short, None
     return short, {"id": id, "questions": full}
+
+
+def full_questions(questions):
+    """Вопрос целиком: текст, тексты вариантов, рекомендованный."""
+    full = []
+    for q in questions:
+        options = q.option_texts()
+        full.append({
+            "n": q.n, "text": q.text[:TEXT_MAX],
+            "options": {k: v[:TEXT_MAX] for k, v in options.items()},
+            # Пометка обычно в конце строки: ищется до обрезки.
+            "recommended": recommended(options),
+        })
+    return full
+
+
+def questions(text):
+    """Полные вопросы без условия меток — или None.
+
+    Для кнопок бота claude-wt (`claude-wt notify`): экрана там нет, метки не
+    нужны, а короткое уведомление («**1.** Мержим?» и два слова вариантов)
+    меток не даёт вовсе — `analyze` вернул бы None.
+    """
+    found = parse(text)
+    return full_questions(found) if found else None
 
 
 def choices(text, id):
@@ -459,6 +480,10 @@ if __name__ == "__main__":
     # Локаль у хука бывает любая, поэтому байты и ASCII в JSON.
     source = sys.stdin.buffer.read().decode("utf-8", "replace")
     args = sys.argv[1:]
+    if "--questions" in args:
+        # Отдельный режим для бота: одна строка JSON, хуку он не нужен.
+        print(json.dumps(questions(source)))
+        sys.exit(0)
     found, full = analyze(source, uuid.uuid4().hex)
     if full is not None and "--asked" in args[:-1]:
         write_atomic(args[args.index("--asked") + 1], full)
