@@ -3,7 +3,7 @@
 // в --json не попадает; error и warnings всегда дублируются в stderr, чтобы
 // агент видел причину и без разбора JSON.
 
-export const EXIT = { OK: 0, REFUSED: 1, NOT_FOUND: 2, UNKNOWN: 3 };
+export const EXIT = { OK: 0, REFUSED: 1, NOT_FOUND: 2, UNKNOWN: 3, TIMEOUT: 4 };
 
 function summary(result) {
   const { code, text, warnings, error, ...rest } = result;

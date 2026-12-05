@@ -512,7 +512,7 @@ branch is on a target, another session doesn't deploy there and gets the holder'
 name instead ([ADR 0002](adr/0002-deploy-claim.md)).
 
 ```
-claude-wt deploy claim   --target <t> --branch <b> [--pr N] [--session <id>]
+claude-wt deploy claim   --target <t> --branch <b> [--pr N] [--session <id>] [--wait [--timeout S]]
 claude-wt deploy release --target <t> [--session <id>] [--force]
 claude-wt deploy check   --target <t> --branch <b> [--session <id>] [--no-remote]
 claude-wt deploy status  [--target <t>]
@@ -562,7 +562,36 @@ An unknown target is exit 2 with the list in `targets`.
   or the codex process can't be read, the holder counts as alive
   (`aliveUnknown: true`), better a refusal than a claim overwritten. After `/clear`
   a codex window has a new thread id: the bus's `movedTo` chain leads to it, and
-  the claim stays that window's own.
+  the claim stays that window's own. A free target (or one whose holder is not
+  live) with live waiters in its queue is exit 1 with `queue`: the first waiter
+  gets it, a plain `claim` doesn't jump the queue in the seconds between a
+  `release` and the waiters' next poll. A waiter of your own session at the head
+  of the queue lets your plain `claim` through.
+- **`claim --wait`** queues for a held target instead of a refusal
+  ([ADR 0003](adr/0003-deploy-queue.md)). A free target, your own claim or a
+  descendant's answers at once, as a plain `claim`. Otherwise the session joins
+  the target's queue (FIFO) and the command blocks, polling the target every 5 s
+  (`CCFZF_DEPLOY_POLL_MS`) under the same per-target lock. The claim goes only to
+  the first live waiter, once the target is free: released, or its holder not
+  live (the same check as above). Then exit 0 with the usual `claim` fields
+  (`created` or `replaced`) and `waited` (seconds in the queue). `--timeout S`
+  (default 3600, fractions allowed, only with `--wait`) is exit 4 with
+  `timedOut: true`, the last `holder` and the `queue` left behind; SIGINT or
+  SIGTERM is exit 1 with `interrupted: "SIGTERM"`. Either way the entry leaves
+  the queue at once, still one JSON line on stdout. An agent runs it in the
+  background (Bash `run_in_background`): the harness wakes the agent when the
+  command exits, there is no other wake-up channel. Waiting adds nothing to the
+  deploy scripts: claim with `--wait` first, deploy after it exits 0.
+  - A waiter is its process (pid, start time and boot id, as a bus member) and its
+    session (live as a holder is). If either dies (the agent stopped the
+    background command, the session closed), the next `claim` of anyone drops the
+    entry, and `status` no longer shows it. A waiter whose own session is gone
+    leaves by itself: exit 1, `sessionGone: true`. A waiter whose process can't
+    be read from another pid namespace counts as alive.
+  - An ancestor takes a descendant's claim at once, past the queue, as without
+    `--wait`. One session waits once: a second `--wait` of the same session while
+    the first runs is exit 1 (`already waits in its queue (pid N)`). `release`
+    doesn't touch the queue: the waiters pick the target up on their next poll.
 - **An ancestor takes a descendant's claim without `--force`** (by the head tree, the
   records in `~/.ccfzf/children`): the executor deploys its branch, coord merges and
   deploys master. `claim`, `release` and `check` of the ancestor pass, it becomes the
@@ -583,15 +612,21 @@ An unknown target is exit 2 with the list in `targets`.
   again under the lock, and if it changed meanwhile in any way (an ancestor took it,
   it was released, the holder rewrote it) the answer is exit 1 with the new `holder`. `--no-remote` checks the
   claim only.
-- **`status`**: `targets`, each with its `holder` or `null`, and whether the holder
-  is alive.
+- **`status`**: `targets`, each with its `holder` or `null`, whether the holder
+  is alive, and `queue`: the live waiters in order (`name`, `sessionId`, `branch`,
+  `pr`, `since`, `pid`, `agent` for codex), `[]` when nobody waits. It reads
+  without the lock and writes nothing: dead waiters are hidden, not removed.
 - **A claim file that can't be read or is broken** (including one that names
   another target inside) is not a free target: `claim`,
   `release` and `check` are exit 1 and leave it as is; `status` shows the target
   with `error` and is exit 1. Fix or remove the file by hand. A target is free only
-  when its file doesn't exist.
+  when its file doesn't exist. A broken queue file is the same: exit 1, left as is.
 
 State: `~/.ccfzf/deploy/<target>.json` on pc-virt, where every deploy runs from.
+The queue is `~/.ccfzf/deploy/<target>.queue.json`, `{target, queue: [...]}`, an
+entry `{sessionId, name, branch, pr, pid, pidStarted, boot, pidNs, since, updated}`
+(`agent: "codex"` for codex); an empty queue has no file. `ccfzf` skips it when it
+reads the claims for `--state` (its name is not `<target>.json`).
 Read-decide-write is under a per-target `flock` (`~/.ccfzf/deploy/locks/`, the bus
 lock helper), the write is a temp file and a rename: of two `claim`s at once exactly
 one wins.
@@ -1333,7 +1368,8 @@ live machine: `CCFZF_BIN` (default `ccfzf`), `CLAUDE_BIN` (`claude`),
 (`~/.ccfzf/children`), `CCFZF_HEADS_DIR` (`~/.ccfzf/heads`), and for
 `waiting` `GH_BIN` (`gh`), `CLAUDE_WT_CACHE_DIR` (`$XDG_CACHE_HOME/claude-wt`)
 and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
-(`~/.claude/claude-wt`), for `deploy` `CCFZF_DEPLOY_DIR` (`~/.ccfzf/deploy`) and
+(`~/.claude/claude-wt`), for `deploy` `CCFZF_DEPLOY_DIR` (`~/.ccfzf/deploy`),
+`CCFZF_DEPLOY_POLL_MS` (5000, how often `claim --wait` polls; whole milliseconds above 0) and
 `CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `review` `CODEX_BIN` (`codex`),
 `CODEX_MODEL` (`gpt-6.2-sol`) and `CODEX_EFFORT` (`high`). The session
 commands read `~/.claude/sessions` and `~/.ccfzf/prompts` under `HOME`, and

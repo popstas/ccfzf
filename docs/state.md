@@ -99,7 +99,8 @@ answer, about 2 ms for two vaults of 70 and 100 KB.
 `<target>.json` in `CCFZF_DEPLOY_DIR` (default `~/.ccfzf/deploy`, an empty
 value means the default, as in the CLI); dot files (a claim being written),
 the `locks` subdirectory, broken JSON, a record whose `target` is not its file
-name and the `manual` holder are skipped. `pr` and `since` are as in the
+name (such as the `claim --wait` queue `<target>.queue.json`) and the `manual`
+holder are skipped. `pr` and `since` are as in the
 record (`pr` a number or `null`). Only the holder's own row carries it, and
 only while the row is `live`: a closed session's row has no key, and neither
 have its ancestors. A codex holder's claim may still carry the thread id from

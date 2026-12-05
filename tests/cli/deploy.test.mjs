@@ -1,8 +1,8 @@
 // deploy claim|release|check|status: захват цели выкатки (ADR 0002).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CLI, runCli, runCliAsync, world } from './helpers.mjs';
 
@@ -705,5 +705,281 @@ test('ошибка разбора до слова группы: значение
     const w = runCli(['--url', 'deploy', '--bogus', 'wait', 'show'], x.as(A));
     assert.equal(w.status, 1);
     assert.equal(w.stdout, '', 'группа wait, не deploy');
+  } finally { x.w.cleanup(); }
+});
+
+// --- Очередь к занятой цели: claim --wait (ADR 0003) ---
+// Ждущий — настоящий процесс CLI: его живость по /proc, поэтому без подставного CCFZF_PROC_DIR.
+function qenv(opts) {
+  const x = env(opts);
+  delete x.env.CCFZF_PROC_DIR;
+  x.env.CCFZF_DEPLOY_POLL_MS = '100';
+  x.agents = (ids) => writeFileSync(join(x.w.dir, 'agents.json'), JSON.stringify(ids.map((id) => agent(id, { [A]: 'alpha', [B]: 'beta', [HEAD]: 'coord', [KID]: 'kid', [KID2]: 'kid2', [GRANDKID]: 'grandkid' }[id]))));
+  x.queueFile = join(x.dir, `${T}.queue.json`);
+  const cleanup = x.w.cleanup;
+  x.w.cleanup = () => { for (const p of spawned) p.kill('SIGKILL'); cleanup(); };
+  return x;
+}
+
+// Фоновый claim --wait: {p, done} — done resolve-ится {status, signal, json} по выходу.
+// Страховочный --timeout 20: сломанная очередь роняет тест, а не вешает его; процессы убивает уборка.
+const spawned = new Set();
+function waiter(x, id, branch, extra = [], envExtra = {}) {
+  const guard = extra.includes('--timeout') ? [] : ['--timeout', '20'];
+  const p = spawn(process.execPath, [CLI, 'deploy', 'claim', '--target', T, '--branch', branch, '--wait', ...guard, ...extra], {
+    env: { PATH: process.env.PATH, LANG: 'C.UTF-8', ...x.as(id, envExtra) },
+  });
+  let stdout = '';
+  let stderr = '';
+  p.stdout.on('data', (d) => { stdout += d; });
+  p.stderr.on('data', (d) => { stderr += d; });
+  spawned.add(p);
+  const done = new Promise((resolve) => p.on('close', (status, signal) => {
+    spawned.delete(p);
+    let json = null;
+    try { json = JSON.parse(stdout); } catch {}
+    resolve({ status, signal, json, stdout, stderr });
+  }));
+  return { p, done };
+}
+
+const statusOf = async (x) => JSON.parse((await runCliAsync(['deploy', 'status', '--target', T], x.as(A))).stdout).targets[0];
+
+const SLOW = { CCFZF_DEPLOY_POLL_MS: '1500' };
+const FAST = { CCFZF_DEPLOY_POLL_MS: '50' };
+
+// Ждать, пока status покажет очередь из этих сессий (по порядку).
+async function untilQueue(x, ids, ms = 10000) {
+  const end = Date.now() + ms;
+  let row;
+  while (Date.now() < end) {
+    row = await statusOf(x);
+    if (JSON.stringify(row.queue.map((e) => e.sessionId)) === JSON.stringify(ids)) return row;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.fail(`очередь ${JSON.stringify(row?.queue?.map((e) => e.sessionId))}, ждали ${JSON.stringify(ids)}`);
+}
+
+// Запись очереди от имени этого процесса теста (живой pid) — для отказа обычного claim.
+function selfEntry(sessionId, branch) {
+  const stat = readFileSync('/proc/self/stat', 'utf8');
+  const started = Number(stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[19]);
+  const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  let pidNs = null;
+  try { pidNs = readlinkSync('/proc/self/ns/pid'); } catch {}
+  return { sessionId, name: null, branch, pr: null, pid: process.pid, pidStarted: started, boot, pidNs, since: new Date().toISOString(), updated: new Date().toISOString() };
+}
+
+test('claim --wait: FIFO из двух ждущих, release отдаёт цель первому, потом второму', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    assert.equal(dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A)).status, 0);
+    // Первый опрашивает редко, второй часто: после release второй приходит раньше и обязан уступить.
+    const b = waiter(x, B, 'feat/b', ['--pr', '5'], SLOW);
+    await untilQueue(x, [B]);
+    const k = waiter(x, KID2, 'feat/k2', [], FAST);
+    const row = await untilQueue(x, [B, KID2]);
+    assert.deepEqual({ ...row.queue[0], since: 0, pid: 0 }, { name: 'beta', sessionId: B, branch: 'feat/b', pr: 5, since: 0, pid: 0 });
+    assert.equal(row.holder.sessionId, A);
+    const held = dep(['claim', '--target', T, '--branch', 'feat/g'], x.as(GRANDKID));
+    assert.equal(held.status, 1, 'обычный claim занятой цели — отказ, как раньше');
+    assert.deepEqual(held.json.queue.map((e) => e.sessionId), [B, KID2]);
+
+    assert.equal(dep(['release', '--target', T], x.as(A)).status, 0);
+    const rb = await b.done;
+    assert.equal(rb.status, 0, rb.stdout + rb.stderr);
+    assert.equal(rb.json.claim.sessionId, B);
+    assert.equal(rb.json.claim.pr, 5);
+    assert.equal(rb.json.created, true);
+    assert.equal(typeof rb.json.waited, 'number');
+    assert.equal(x.record().sessionId, B);
+    const mid = await untilQueue(x, [KID2]);
+    assert.equal(mid.holder.sessionId, B);
+
+    assert.equal(dep(['release', '--target', T], x.as(B)).status, 0);
+    const rk = await k.done;
+    assert.equal(rk.status, 0, rk.stdout + rk.stderr);
+    assert.equal(x.record().sessionId, KID2);
+    assert.equal(existsSync(x.queueFile), false, 'пустая очередь — без файла');
+  } finally { x.w.cleanup(); }
+});
+
+test('claim --wait свободной цели и своей — сразу, как обычный claim', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    const r = await waiter(x, A, 'feat/a').done;
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.json.created, true);
+    assert.equal(r.json.waited, undefined);
+    const u = await waiter(x, A, 'feat/a2').done;
+    assert.equal(u.status, 0, u.stderr);
+    assert.equal(u.json.updated, true);
+    assert.equal(x.record().branch, 'feat/a2');
+    assert.equal(existsSync(x.queueFile), false);
+  } finally { x.w.cleanup(); }
+});
+
+test('обычный claim свободной цели при живой очереди — отказ; ждущий своей сессии в голове — проходит', () => {
+  const x = qenv();
+  try {
+    mkdirSync(x.dir, { recursive: true });
+    writeFileSync(x.queueFile, JSON.stringify({ target: T, queue: [selfEntry(B, 'feat/b')] }));
+    const r = dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.json.error, /free, but 1 session\(s\) wait in its queue, first .*eeeeeeee-0000-4000-8000-00000000000b.*claim --wait/);
+    assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
+    const own = dep(['claim', '--target', T, '--branch', 'feat/b'], x.as(B));
+    assert.equal(own.status, 0, own.stderr);
+    assert.equal(x.record().sessionId, B);
+  } finally { x.w.cleanup(); }
+});
+
+test('умерший ждущий снимается: процесс убит (SIGKILL) и сессия пропала при живом процессе', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    const b = waiter(x, B, 'feat/b');
+    await untilQueue(x, [B]);
+    b.p.kill('SIGKILL');
+    await b.done;
+    await untilQueue(x, []);
+    assert.equal(existsSync(x.queueFile), true, 'status не пишет: файл снимет следующий claim');
+    assert.equal(dep(['claim', '--target', T, '--branch', 'feat/x'], x.as(KID2)).status, 1);
+    assert.equal(existsSync(x.queueFile), false, 'claim снял мёртвую запись');
+
+    // Сессия B ушла из claude agents, а процесс жив: другие её не видят, сам ждущий уходит.
+    const b2 = waiter(x, B, 'feat/b');
+    await untilQueue(x, [B]);
+    x.agents([A, KID2, HEAD, KID, GRANDKID]);
+    const r = await b2.done;
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(r.json.sessionGone, true);
+    assert.equal(existsSync(x.queueFile), false);
+  } finally { x.w.cleanup(); }
+});
+
+test('claim --wait --timeout: код 4, timedOut, запись ушла из очереди', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    const t0 = Date.now();
+    const r = await waiter(x, B, 'feat/b', ['--timeout', '0.6']).done;
+    assert.equal(r.status, 4, r.stdout + r.stderr);
+    assert.equal(r.json.code, 4);
+    assert.equal(r.json.timedOut, true);
+    assert.equal(r.json.holder.sessionId, A);
+    assert.deepEqual(r.json.queue, []);
+    assert.match(r.stderr, /gave up waiting after 0.6 s/);
+    assert.ok(Date.now() - t0 >= 600);
+    assert.equal(existsSync(x.queueFile), false);
+    assert.equal(x.record().sessionId, A);
+    // --timeout без --wait и кривой --timeout — отказ до изменений.
+    assert.match(dep(['claim', '--target', T, '--branch', 'feat/b', '--timeout', '5'], x.as(B)).json.error, /--timeout goes only with --wait/);
+    assert.match((await waiter(x, B, 'feat/b', ['--timeout', 'x']).done).json.error, /--timeout must be seconds/);
+  } finally { x.w.cleanup(); }
+});
+
+test('claim --wait: SIGTERM снимает запись сразу; второй ждущий той же сессии — отказ', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    const b = waiter(x, B, 'feat/b');
+    await untilQueue(x, [B]);
+    const twin = await waiter(x, B, 'feat/b2').done;
+    assert.equal(twin.status, 1, twin.stdout);
+    assert.match(twin.json.error, /already waits in its queue \(pid \d+\)/);
+    b.p.kill('SIGTERM');
+    const r = await b.done;
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.json.interrupted, 'SIGTERM');
+    assert.equal(r.stdout.trim().split('\n').length, 1, 'одна JSON-строка');
+    assert.equal(existsSync(x.queueFile), false, 'снята сразу, не опросом');
+  } finally { x.w.cleanup(); }
+});
+
+test('держатель умер во время ожидания — захват первому в очереди (replaced), второй ждёт дальше', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    const b = waiter(x, B, 'feat/b');
+    await untilQueue(x, [B]);
+    const k = waiter(x, KID2, 'feat/k2');
+    await untilQueue(x, [B, KID2]);
+    x.agents([B, KID2, HEAD, KID, GRANDKID]); // A ушла из claude agents
+    const rb = await b.done;
+    assert.equal(rb.status, 0, rb.stdout + rb.stderr);
+    assert.equal(rb.json.replaced.sessionId, A);
+    assert.equal(rb.json.replaced.alive, false);
+    const row = await untilQueue(x, [KID2]);
+    assert.equal(row.holder.sessionId, B);
+    k.p.kill('SIGTERM');
+    assert.equal((await k.done).json.interrupted, 'SIGTERM');
+  } finally { x.w.cleanup(); }
+});
+
+test('предок берёт захват потомка мимо очереди; ждущий получает цель после release предка', { timeout: 60000 }, async () => {
+  const x = qenv({ children: [{ sessionId: KID, headId: HEAD }] });
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/k'], x.as(KID));
+    const b = waiter(x, B, 'feat/b');
+    await untilQueue(x, [B]);
+    const h = dep(['claim', '--target', T, '--branch', 'master'], x.as(HEAD));
+    assert.equal(h.status, 0, h.stderr);
+    assert.equal(h.json.takenFrom.sessionId, KID);
+    const row = await untilQueue(x, [B]);
+    assert.equal(row.holder.sessionId, HEAD);
+    // Предок с --wait тоже мимо очереди.
+    dep(['release', '--target', T], x.as(HEAD));
+    await b.done.then((r) => assert.equal(r.json.claim.sessionId, B));
+    dep(['release', '--target', T], x.as(B));
+    dep(['claim', '--target', T, '--branch', 'feat/k'], x.as(KID));
+    const b2 = waiter(x, B, 'feat/b');
+    await untilQueue(x, [B]);
+    const hw = await waiter(x, HEAD, 'master').done;
+    assert.equal(hw.status, 0, hw.stderr);
+    assert.equal(hw.json.takenFrom.sessionId, KID);
+    await untilQueue(x, [B]);
+    b2.p.kill('SIGTERM');
+    await b2.done;
+  } finally { x.w.cleanup(); }
+});
+
+test('гонка двух ждущих за освободившуюся цель: захват ровно у одного, первого', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    for (let i = 0; i < 4; i++) {
+      dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+      // Чётные круги: первый опрашивает реже второго — тот приходит к свободной цели раньше.
+      const b = waiter(x, B, 'feat/b', [], i % 2 ? {} : SLOW);
+      await untilQueue(x, [B]);
+      const k = waiter(x, KID2, 'feat/k2', [], i % 2 ? {} : FAST);
+      await untilQueue(x, [B, KID2]);
+      assert.equal(dep(['release', '--target', T], x.as(A)).status, 0);
+      const rb = await b.done;
+      assert.equal(rb.status, 0, `повтор ${i}: ${rb.stdout}`);
+      assert.equal(x.record().sessionId, B, `повтор ${i}`);
+      const row = await untilQueue(x, [KID2]);
+      assert.equal(row.holder.sessionId, B);
+      k.p.kill('SIGTERM');
+      const rk = await k.done;
+      assert.equal(rk.json.interrupted, 'SIGTERM', `повтор ${i}: второй не взял цель`);
+      assert.equal(x.record().sessionId, B);
+      dep(['release', '--target', T], x.as(B));
+    }
+  } finally { x.w.cleanup(); }
+});
+
+test('битый файл очереди — отказ claim без изменений, status с ошибкой', () => {
+  const x = qenv();
+  try {
+    mkdirSync(x.dir, { recursive: true });
+    writeFileSync(x.queueFile, '{"target":"x"');
+    const r = dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    assert.equal(r.status, 1);
+    assert.match(r.json.error, /queue of mac:ccfzf-picker is broken/);
+    assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
+    const s = dep(['status', '--target', T], x.as(A));
+    assert.equal(s.status, 1);
+    assert.match(s.json.targets[0].error, /queue .* is broken/);
   } finally { x.w.cleanup(); }
 });

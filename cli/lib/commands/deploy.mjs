@@ -17,7 +17,16 @@
 // процесса), запись — temp + rename, поэтому читатели без блокировки (status) полу-записи
 // не видят. Из двух одновременных claim выигрывает один. Нечитаемый или битый файл захвата
 // — отказ без изменений: свободна цель только без файла.
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+//
+// Очередь к занятой цели (ADR 0003): claim --wait встаёт в ~/.ccfzf/deploy/<цель>.queue.json
+// ({target, queue: [ждущий...]}, FIFO) и опрашивает цель раз в CCFZF_DEPLOY_POLL_MS (5 с), каждый
+// раз под тем же flock цели. Захват берёт только первый живой ждущий, когда цель свободна
+// (отпущена или держатель мёртв); предок берёт захват потомка мимо очереди. Ждущий привязан к
+// своему процессу (pid, время запуска, загрузка — processState шины) и к живости сессии (как у
+// держателя): умер любой — запись снимает следующий читатель-писатель очереди, status её не показывает.
+// Обычный claim свободной цели при живой очереди — отказ: иначе он обходил бы ждущих в окне между
+// release и их опросом.
+import { mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +38,7 @@ import { withLock } from '../bus/store.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { asSelf, whoAmI } from '../bus/identity.mjs';
 import { currentMember, visibleName } from '../bus/members.mjs';
-import { processState } from '../bus/proc.mjs';
+import { isFullProc, processState } from '../bus/proc.mjs';
 
 // Цели: <машина>:<репо>. Пути — из скриптов выкатки (deploy-pc.sh, deploy-win.sh, deploy-mac.sh).
 export const TARGETS = {
@@ -47,7 +56,7 @@ const GIT_REPO_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT
 
 // Флаги каждого действия: чужой флаг (release --dry-run, claim --force) — отказ до любых изменений.
 const FLAGS = {
-  claim: ['target', 'branch', 'pr', 'session'],
+  claim: ['target', 'branch', 'pr', 'session', 'wait', 'timeout'],
   release: ['target', 'session', 'force'],
   check: ['target', 'branch', 'session', 'no-remote'],
   status: ['target'],
@@ -56,6 +65,16 @@ const FLAGS = {
 const dirOf = (env) => env.CCFZF_DEPLOY_DIR || join(env.HOME || homedir(), '.ccfzf', 'deploy');
 const fileOf = (env, target) => join(dirOf(env), `${target}.json`);
 const lockName = (target) => `deploy-${target.replace(/:/g, '.')}`;
+const queueFileOf = (env, target) => join(dirOf(env), `${target}.queue.json`);
+
+// claim --wait: срок по умолчанию и шаг опроса (CCFZF_DEPLOY_POLL_MS, целое > 0, мс — для тестов).
+const WAIT_TIMEOUT_S = 3600;
+const POLL_MS = 5000;
+function pollMs(env) {
+  const raw = env.CCFZF_DEPLOY_POLL_MS;
+  const ms = typeof raw === 'string' && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : POLL_MS;
+}
 
 // Захват цели: запись или null (файла нет). Иначе ClaimUnreadable: нечитаемый или битый файл
 // — не «свободно», следующий claim затёр бы чужой захват.
@@ -87,6 +106,74 @@ function writeClaim(env, target, rec) {
   writeFileSync(tmp, `${JSON.stringify({ ...rec, target })}\n`);
   renameSync(tmp, file);
 }
+
+// Очередь цели: список ждущих ([] без файла). Нечитаемый или битый файл — ClaimUnreadable, как у
+// захвата: молча пустая очередь отдала бы цель в обход ждущих.
+function readQueue(env, target) {
+  const file = queueFileOf(env, target);
+  let raw;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw new ClaimUnreadable(`cannot read the queue of ${target} (${file}: ${e.code ?? e.message}); fix or remove it by hand`);
+  }
+  let o = null;
+  try { o = JSON.parse(raw); } catch { /* битый — ниже */ }
+  const ok = o && typeof o === 'object' && !Array.isArray(o) && o.target === target && Array.isArray(o.queue)
+    && o.queue.every((e) => e && typeof e === 'object' && typeof e.sessionId === 'string' && e.sessionId && Number.isInteger(e.pid));
+  if (!ok) throw new ClaimUnreadable(`the queue of ${target} is broken (${file}); fix or remove it by hand`);
+  return o.queue;
+}
+
+// Пустая очередь — без файла. Временный файл — со своим суффиксом, не тот, что у writeClaim.
+function writeQueue(env, target, queue) {
+  const file = queueFileOf(env, target);
+  if (!queue.length) {
+    rmSync(file, { force: true });
+    return;
+  }
+  const dir = dirOf(env);
+  mkdirSync(dir, { recursive: true });
+  const tmp = join(dir, `.${target}.queue.${process.pid}.tmp`);
+  writeFileSync(tmp, `${JSON.stringify({ target, queue })}\n`);
+  renameSync(tmp, file);
+}
+
+// Пространство pid: из чужого (песочница) чужие pid не видны, и «процесса нет» там ничего не доказывает.
+function pidNs(env) {
+  try { return readlinkSync(join(env.CCFZF_PROC_DIR || '/proc', 'self', 'ns', 'pid')); } catch { return null; }
+}
+
+// Свой процесс для записи ждущего: {pid, pidStarted, boot, pidNs} или null — не прочли (тогда другие
+// сочли бы запись мёртвой и сняли).
+function selfProc(ctx) {
+  let p;
+  try { p = busOf(ctx).procOf(process.pid); } catch { return null; }
+  return isFullProc(p) ? { pid: p.pid, pidStarted: p.started, boot: p.boot, pidNs: pidNs(ctx.env) } : null;
+}
+
+// Жив ли ждущий: процесс (тот же pid, время запуска, загрузка) и сессия (liveness держателя).
+// Процесс не узнать (другое пространство pid, /proc не прочесть) — живой.
+function waiterAlive(e, ctx) {
+  if ((e.pidNs ?? null) === (ctx.ns ??= pidNs(ctx.env))) {
+    let st;
+    try { st = processState(e, busOf(ctx).procOf); } catch { st = 'unknown'; }
+    if (st === 'gone') return false;
+  }
+  return liveness(e, ctx).alive;
+}
+
+const waiterOf = (e, ctx) => ({
+  name: e.name ?? null,
+  sessionId: e.sessionId,
+  ...(e.agent ? { agent: e.agent } : {}),
+  branch: e.branch ?? null,
+  pr: e.pr ?? null,
+  since: e.since ?? null,
+  pid: e.pid,
+  ...(ctx ? { alive: waiterAlive(e, ctx) } : {}),
+});
 
 // Под блокировкой цели; каталог блокировок — <dir>/locks, файлы блокировок не удаляются (см. withLock).
 // Нечитаемый захват — отказ с причиной, остальные исключения идут дальше.
@@ -278,7 +365,8 @@ const nameOf = (me, ctx) => (me.id === MANUAL ? MANUAL : (me.name ?? snapOf(ctx)
 export async function claim(args, opts, env) {
   const p = prepare('claim', args, opts, env);
   if (p.fail) return p.fail;
-  const { target, ctx } = p;
+  const { target } = p;
+  let { ctx } = p;
   const branch = branchOf(opts);
   if (!branch) return { code: EXIT.REFUSED, error: '--branch <branch> is required', target };
   let pr = null;
@@ -286,34 +374,179 @@ export async function claim(args, opts, env) {
     if (!/^[0-9]+$/.test(String(opts.pr)) || Number(opts.pr) < 1) return { code: EXIT.REFUSED, error: '--pr must be a PR number', target };
     pr = Number(opts.pr);
   }
+  const wait = opts.wait === true;
+  let timeoutS = WAIT_TIMEOUT_S;
+  if (opts.timeout !== undefined) {
+    if (!wait) return { code: EXIT.REFUSED, error: '--timeout goes only with --wait; nothing changed', target };
+    if (!/^[0-9]+(\.[0-9]+)?$/.test(String(opts.timeout)) || !(Number(opts.timeout) > 0)) return { code: EXIT.REFUSED, error: '--timeout must be seconds > 0', target };
+    timeoutS = Number(opts.timeout);
+  }
   const w = await whoCalls(opts, ctx, target);
   if (w.fail) return w.fail;
   const { me } = w;
-  const myName = nameOf(me, ctx);
-  const kids = descendantsOf(me, ctx);
+  const fields = { target, branch, pr };
+  if (!wait) return locked(env, target, () => step(env, target, me, ctx, descendantsOf(me, ctx), fields, null));
 
-  return locked(env, target, () => {
-    const cur = readClaim(env, target);
-    const now = new Date().toISOString();
-    const rec = recordOf(me, myName, { target, branch, pr, since: now, updated: now });
-    const extra = {};
-    const live = cur ? liveness(cur, ctx) : null;
-    if (cur && isMine(cur, me, live)) {
-      rec.since = cur.since ?? now;
-      if (!rec.name) rec.name = cur.name ?? null;
-      extra.updated = true;
-    } else if (cur && isKid(cur, kids, live)) {
-      extra.takenFrom = holderOf(cur, live);
-    } else if (cur) {
-      const holder = holderOf(cur, live);
-      if (live.alive) return { code: EXIT.REFUSED, error: `${target} is held by ${heldBy(holder)}`, target, holder };
-      extra.replaced = { ...holder, reason: 'holder session is not live' };
-    } else {
-      extra.created = true;
-    }
+  const self = selfProc(ctx);
+  if (!self) return { code: EXIT.REFUSED, error: 'claim --wait cannot read its own process in /proc: other waiters would take its queue entry for dead; nothing changed', target };
+  return waitLoop(env, target, me, ctx, fields, self, timeoutS);
+}
+
+// Одно решение под блокировкой цели: захват ({code: 0, ...}), отказ ({code: 1, ...}) или, у ждущего
+// (self не null), {waiting: true, ...} — встал или остался в очереди. Мёртвых ждущих снимает.
+function step(env, target, me, ctx, kids, fields, self) {
+  const cur = readClaim(env, target);
+  const q0 = readQueue(env, target);
+  const now = new Date().toISOString();
+  const isSelf = (e) => Boolean(self) && e.sessionId === me.id && e.pid === self.pid && e.pidStarted === self.pidStarted;
+  const queue = q0.filter((e) => isSelf(e) || waiterAlive(e, ctx));
+  const save = (q) => { if (JSON.stringify(q) !== JSON.stringify(q0)) writeQueue(env, target, q); };
+  const myName = nameOf(me, ctx);
+  const rec = recordOf(me, myName, { ...fields, since: now, updated: now });
+  const extra = {};
+  const live = cur ? liveness(cur, ctx) : null;
+  const take = () => {
+    save(queue.filter((e) => !isSelf(e)));
     writeClaim(env, target, rec);
-    return { code: EXIT.OK, target, claim: rec, ...extra, text: `${target}: claimed by ${rec.name ?? me.id} for ${branch}` };
-  });
+    return { code: EXIT.OK, target, claim: rec, ...extra, text: `${target}: claimed by ${rec.name ?? me.id} for ${fields.branch}` };
+  };
+  const at = queue.findIndex(isSelf);
+  // Своя сессия умерла, а процесс жив (осиротевший фоновый claim --wait) — уходит сам, иначе
+  // возвращал бы в очередь запись, которую другие снимают как мёртвую.
+  if (at >= 0 && !liveness(queue[at], ctx).alive) {
+    save(queue.filter((e) => !isSelf(e)));
+    return { code: EXIT.REFUSED, error: `${target}: this session is no longer live; left the queue`, sessionGone: true, target, holder: cur ? holderOf(cur, live) : null };
+  }
+  if (cur && isMine(cur, me, live)) {
+    rec.since = cur.since ?? now;
+    if (!rec.name) rec.name = cur.name ?? null;
+    extra.updated = true;
+    return take();
+  }
+  // Предок берёт захват потомка сразу, мимо очереди (ADR 0002, 0003).
+  if (cur && isKid(cur, kids, live)) {
+    extra.takenFrom = holderOf(cur, live);
+    return take();
+  }
+  const holder = cur ? holderOf(cur, live) : null;
+  const free = !cur || !live.alive;
+  // Перед вызывающим: у ждущего — все до его записи; у обычного claim — вся очередь, если в её голове
+  // не ждущий его же сессии (тогда его фоновый claim --wait сам потом ответит updated).
+  const before = self ? (at < 0 ? queue : queue.slice(0, at)) : (queue[0]?.sessionId === me.id ? [] : queue);
+  if (free && before.length === 0) {
+    if (cur) extra.replaced = { ...holder, reason: 'holder session is not live' };
+    else extra.created = true;
+    return take();
+  }
+  const waiters = queue.map((e) => waiterOf(e));
+  if (!self) {
+    save(queue);
+    if (!free) return { code: EXIT.REFUSED, error: `${target} is held by ${heldBy(holder)}`, target, holder, queue: waiters };
+    const first = waiters.find((e) => e.sessionId !== me.id);
+    return {
+      code: EXIT.REFUSED, error: `${target} is free, but ${before.length} session(s) wait in its queue, first ${first.name ?? '?'} (${first.sessionId}); claim --wait to queue`, target, holder, queue: waiters,
+    };
+  }
+  let mine = queue;
+  let requeued = false;
+  if (at < 0) {
+    // Та же сессия уже ждёт другим живым процессом — второй ждущий на одну сессию запутал бы, кто отвечает.
+    const twin = queue.find((e) => e.sessionId === me.id);
+    if (twin) {
+      save(queue);
+      return { code: EXIT.REFUSED, error: `${target}: this session already waits in its queue (pid ${twin.pid}); stop that claim --wait first`, target, holder, queue: waiters };
+    }
+    const entry = recordOf(me, myName, { branch: fields.branch, pr: fields.pr, ...self, since: now, updated: now });
+    mine = [...queue, entry];
+    requeued = true;
+  }
+  save(mine);
+  return { waiting: true, joined: requeued, position: mine.findIndex(isSelf) + 1, holder, queue: mine.map((e) => waiterOf(e)) };
+}
+
+const nap = (ms, stop) => new Promise((resolve) => {
+  const done = () => { clearTimeout(t); stop.wake = null; resolve(); };
+  const t = setTimeout(done, ms);
+  stop.wake = done;
+});
+
+// claim --wait: опрос под блокировкой до захвата, срока или сигнала. Сигнал только ставит флаг и
+// будит сон — запись из очереди снимает сам цикл под блокировкой, иначе итерация могла бы взять
+// захват, пока обработчик отвечает «прервано».
+async function waitLoop(env, target, me, ctx0, fields, self, timeoutS) {
+  const started = Date.now();
+  const deadline = started + timeoutS * 1000;
+  const poll = pollMs(env);
+  const stop = { sig: null, wake: null };
+  const onSig = (sig) => { stop.sig ??= sig; stop.wake?.(); };
+  const onInt = () => onSig('SIGINT');
+  const onTerm = () => onSig('SIGTERM');
+  process.on('SIGINT', onInt);
+  process.on('SIGTERM', onTerm);
+  let ctx = ctx0;
+  let joins = 0;
+  let last = null;
+  const leave = async () => {
+    // Снять свою запись. Не вышло (блокировка, сигнал по flock) — процесс всё равно уходит, и его запись
+    // снимет следующий читатель очереди по мёртвому pid.
+    for (let i = 0; i < 2; i++) {
+      try {
+        const c = { env, at: Date.now() };
+        snapOf(c);
+        return await withLock({ dir: dirOf(env), env }, lockName(target), () => {
+          const q0 = readQueue(env, target);
+          const q = q0.filter((e) => !(e.sessionId === me.id && e.pid === self.pid && e.pidStarted === self.pidStarted) && waiterAlive(e, c));
+          if (q.length !== q0.length) writeQueue(env, target, q);
+          return q.map((e) => waiterOf(e));
+        });
+      } catch { /* ещё раз */ }
+    }
+    return null;
+  };
+  try {
+    for (;;) {
+      if (stop.sig || Date.now() >= deadline) break;
+      if (!ctx) {
+        ctx = { env, at: Date.now() };
+        snapOf(ctx); // до блокировки: claude agents — до 15 с
+      }
+      const kids = descendantsOf(me, ctx);
+      let r;
+      try {
+        r = await withLock({ dir: dirOf(env), env }, lockName(target), () => step(env, target, me, ctx, kids, fields, self));
+      } catch (e) {
+        if (e instanceof ClaimUnreadable) {
+          await leave();
+          return { code: EXIT.REFUSED, error: e.message, target };
+        }
+        // Блокировку не дали за срок или flock прервал сигнал — следующий круг.
+        if (stop.sig || e.message === 'lock timeout') r = null;
+        else {
+          await leave();
+          throw e;
+        }
+      }
+      ctx = null; // каждый круг — свежий снимок живости
+      if (r && !r.waiting) {
+        if (r.code === EXIT.OK && joins) r.waited = Math.round((Date.now() - started) / 1000);
+        return r;
+      }
+      if (r) {
+        last = r;
+        if (r.joined) joins++;
+      }
+      const left = deadline - Date.now();
+      if (left > 0 && !stop.sig) await nap(Math.min(poll, left), stop);
+    }
+    const queue = await leave();
+    const tail = { target, holder: last?.holder ?? null, ...(queue ? { queue } : {}) };
+    if (stop.sig) return { code: EXIT.REFUSED, error: `${target}: claim --wait interrupted by ${stop.sig}; left the queue`, interrupted: stop.sig, ...tail };
+    return { code: EXIT.TIMEOUT, error: `${target}: gave up waiting after ${timeoutS} s; left the queue`, timedOut: true, ...tail };
+  } finally {
+    process.off('SIGINT', onInt);
+    process.off('SIGTERM', onTerm);
+    stop.wake?.();
+  }
 }
 
 export async function release(args, opts, env) {
@@ -441,20 +674,32 @@ export async function status(args, opts, env) {
     list = [t.target];
   }
   const ctx = { env, at: Date.now() };
-  const claims = list.map((target) => {
+  // Без блокировки и без записи: мёртвых ждущих status не показывает, снимает их следующий claim.
+  const readOr = (read) => {
     try {
-      return { target, rec: readClaim(env, target) };
+      return { value: read() };
     } catch (e) {
-      if (e instanceof ClaimUnreadable) return { target, rec: null, error: e.message };
+      if (e instanceof ClaimUnreadable) return { error: e.message };
       throw e;
     }
+  };
+  const rows = list.map((target) => {
+    const c = readOr(() => readClaim(env, target));
+    const q = readOr(() => readQueue(env, target));
+    const queue = (q.value ?? []).map((e) => waiterOf(e, ctx)).filter((e) => e.alive).map(({ alive: _a, ...e }) => e);
+    const error = [c.error, q.error].filter(Boolean).join('; ') || undefined;
+    return {
+      target, holder: c.value ? holderOf(c.value, liveness(c.value, ctx)) : null, queue, ...(error ? { error } : {}),
+    };
   });
-  const rows = claims.map(({ target, rec, error }) => (error
-    ? { target, holder: null, error }
-    : { target, holder: rec ? holderOf(rec, liveness(rec, ctx)) : null }));
-  const warnings = ctx.snap?.agents === null ? ['claude agents --json failed: holders count as alive'] : undefined;
+  const warnings = ctx.snap?.agents === null ? ['claude agents --json failed: holders and waiters count as alive'] : undefined;
   const errors = rows.filter((r) => r.error).map((r) => r.error);
-  const text = rows.map((r) => `${r.target}: ${r.error ? `UNREADABLE: ${r.error}` : r.holder ? `${heldBy(r.holder)}${r.holder.alive ? '' : ' [not live]'}` : 'free'}`).join('\n');
+  const line = (r) => {
+    const head = r.holder ? `${heldBy(r.holder)}${r.holder.alive ? '' : ' [not live]'}` : 'free';
+    const q = r.queue.length ? `; queue: ${r.queue.map((e) => `${e.name ?? e.sessionId} (${e.branch})`).join(', ')}` : '';
+    return `${r.target}: ${r.error ? `UNREADABLE: ${r.error}` : `${head}${q}`}`;
+  };
+  const text = rows.map(line).join('\n');
   // Нечитаемый захват — не «свободно»: exit 1, остальные цели всё равно в targets.
   return {
     code: errors.length ? EXIT.REFUSED : EXIT.OK, targets: rows, ...(errors.length ? { error: errors.join('; ') } : {}), ...(warnings ? { warnings } : {}), text,

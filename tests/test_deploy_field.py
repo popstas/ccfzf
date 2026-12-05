@@ -128,6 +128,11 @@ def test_temp_files_locks_and_junk_are_skipped():
             fh.write("[]")
         with open(os.path.join(d, "mac:macos-windows-manager.json"), "w") as fh:
             json.dump({"target": "pc-virt:other", "sessionId": A}, fh)
+        # Очередь `claim --wait` (ADR 0003): `<цель>.queue.json` — не захват, ждущий его не держит.
+        with open(os.path.join(d, "nb:ccfzf-picker.queue.json"), "w") as fh:
+            json.dump({"target": "nb:ccfzf-picker", "queue": [{"sessionId": A, "pid": 1}]}, fh)
+        with open(os.path.join(d, ".nb:ccfzf-picker.queue.4242.tmp"), "w") as fh:
+            json.dump({"target": "nb:ccfzf-picker", "sessionId": A}, fh)
         for who, rows in zip(("state", "dump/state", "dump/dump"), both(tmp)):
             assert [c["target"] for c in rows[A]["deploy"]] == ["pc-virt:ccfzf"], (who, rows[A])
 
