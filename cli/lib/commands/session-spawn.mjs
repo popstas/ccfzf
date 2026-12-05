@@ -333,13 +333,17 @@ const WRAPPER_FLAGS = [
   },
 ];
 
+// Обёртка читает <sid>.<ext> старым литералом $sid.<ext> или хелпером `side <ext>` (с #95): принимаем обе формы.
+const readsSide = (text, ext) => text.includes(`$sid.${ext}`)
+  || new RegExp(`(?<![\\w$-])side\\s+${ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`).test(text);
+
 function requireWrapperSupport(env, side) {
   let w; // обёртку ищем и читаем один раз: файл тот же для всех флагов
   for (const f of WRAPPER_FLAGS) {
     if (!side[f.on]) continue;
     w ??= wrapperText(env, `--${f.ext}`);
     if (w.missing) fail(f.missing);
-    if (!w.text.includes(`$sid.${f.ext}`)) fail(f.old, { why: f.why(w.path) });
+    if (!readsSide(w.text, f.ext)) fail(f.old, { why: f.why(w.path) });
   }
 }
 

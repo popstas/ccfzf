@@ -286,6 +286,21 @@ const wtNew = (fork = true, model = true, effort = true, agent = true, noAdvisor
   chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
 };
 
+// Настоящая обёртка из корня репо: рефакторинг claude-wt-new не должен тихо сломать проверку (#95 сломал).
+test('wrapper check: the real claude-wt-new passes every flag, one without markers is refused', () => {
+  const flags = [['--fork'], ['--model', 'sonnet'], ['--effort', 'medium'], ['--no-advisor'], ['--agent', 'codex']];
+  e.write('bin/claude-wt-new', readFileSync(join(import.meta.dirname, '../../claude-wt-new'), 'utf8'));
+  for (const body of [null, '#!/bin/sh\nside_readable fork\nf=$side_dir/$sid\nexit 0\n']) {
+    if (body) e.write('bin/claude-wt-new', body);
+    chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
+    for (const extra of flags) {
+      const r = dry(...extra);
+      assert.equal(r.code, body ? 1 : 0, `${extra}: ${r.stdout}`);
+      if (body) assert.match(r.json.error, /does not pass|does not turn|не умеет/, `${extra}: ${r.json.error}`);
+    }
+  }
+});
+
 test('fork: same body, fork file with the head id, own intro', async () => {
   wtNew();
   const m = await mockManager();
