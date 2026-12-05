@@ -39,7 +39,7 @@ test('экранирование: & < > в тексте, коде и шапке'
 test('сомнительное не форматируется: пути, глобы, snake_case, арифметика, списки', () => {
   for (const t of [
     'snake_case_name', 'MAX_INPUT_LEN', '2*3', '2 * 3 * 4', 'a*b*c', 'tests/cli/**/*.test.mjs',
-    'a/*.js b/*.py', '__init__.py', 'a/**/b/**/c', '* пункт списка', '- a) Да (рекомендую)', '~/.ccfzf/_tmp_/x',
+    'a/*.js b/*.py', '__init__.py', 'метод __init__ класса', "if __name__ == '__main__':", 'a/**/b/**/c', '* пункт списка', '- a) Да (рекомендую)', '~/.ccfzf/_tmp_/x',
   ]) assert.equal(mdToHtml(t), escapeHtml(t), t);
   assert.equal(mdToHtml('см. https://x.y/_a_/b'), 'см. https://x.y/_a_/b');
 });

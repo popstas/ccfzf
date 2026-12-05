@@ -29,7 +29,10 @@ const CLOSE = String.raw`(?=$|[\s,!?:;)\]}"'»]|\.(?!\w))`;
 // edge — знак выделения: сразу за открывающим и перед закрывающим нет ни
 // пробела, ни такого же знака.
 const emph = (mark, edge, inner) => new RegExp(`${OPEN}${mark}(?=[^\\s${edge}])(${inner})(?<=[^\\s${edge}])${mark}${CLOSE}`, 'gu');
-const BOLD = [emph(String.raw`\*\*`, '*', '.+?'), emph('__', '_', '.+?')];
+const UNDER_BOLD = emph('__', '_', '.+?');
+const BOLD = [emph(String.raw`\*\*`, '*', '.+?'), UNDER_BOLD];
+// `__init__`, `__name__` — имена Python, не жирный.
+const DUNDER = /^[A-Za-z0-9_]+$/;
 const ITALIC = [emph(String.raw`\*`, '*', '[^*]+?'), emph('_', '_', '[^_]+?')];
 const CODE = /(`+)(?!`)(.+?)(?<!`)\1(?!`)/g;
 const LINK = /\[([^\]\n]+)\]\((https?:\/\/[^\s()<>]+)\)/g;
@@ -64,7 +67,7 @@ function inline(line) {
     return out;
   };
   function emphasis(s) {
-    for (const re of BOLD) s = s.replace(re, (_, x) => put(wrap('b', expand(emphasis(x)))));
+    for (const re of BOLD) s = s.replace(re, (m, x) => (re === UNDER_BOLD && DUNDER.test(x) ? m : put(wrap('b', expand(emphasis(x))))));
     for (const re of ITALIC) s = s.replace(re, (_, x) => put(wrap('i', expand(x))));
     return s;
   }
