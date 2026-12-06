@@ -4,40 +4,45 @@ import { homedir } from 'node:os';
 import { costBySession, dayStartMs, lokiUrl } from './loki.mjs';
 import { EXIT } from './out.mjs';
 import { paths, readChildren, readHeads, UUID } from './sources.mjs';
-import { readStats, statsFile } from './stats.mjs';
-import { modelShort, usd } from './tree-cost.mjs';
+import { parsePeriod, readStats, statsFile } from './stats.mjs';
+import { modelShort, parseSince, usd } from './tree-cost.mjs';
 
 // Loki хранит api_request с начала июля 2026: без --since считаем от этого дня.
 export const LOKI_FLOOR_MS = dayStartMs('2026-07-01');
 
-const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-// YYYY-MM-DD -> полночь этих суток по Europe/Belgrade (мс); не дата или несуществующий день -> null.
-// Общий разбор периода для всех отчётов - в PR с `stats codex|review`; пока свой, тонкий.
-export function parseDay(s) {
-  const m = DAY.exec(s ?? '');
-  if (!m) return null;
-  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-  if (d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) return null;
-  return dayStartMs(s);
-}
-
-// Период [since, until): since нет - с начала данных Loki, until нет - до сих пор. `parse` - разбор одной границы
-// в мс (null - не разобралась). Ошибка - { error } с названием флага; until не позже since - тоже ошибка.
-export function periodOf({ since, until }, parse, now = Date.now()) {
-  const bound = (name, v) => {
-    if (v === undefined) return { ms: null };
-    const ms = parse(v);
-    return ms == null ? { error: name } : { ms };
-  };
-  const s = bound('--since', since);
-  if (s.error) return { error: s.error };
-  const u = bound('--until', until);
-  if (u.error) return { error: u.error };
-  const fromMs = s.ms ?? LOKI_FLOOR_MS;
-  const toMs = u.ms ?? now;
-  if (u.ms != null && s.ms != null && u.ms <= s.ms) return { error: '--until must be after --since' };
-  return { fromMs, toMs, since: s.ms, until: u.ms };
+// Период [since, until) в мс: since нет - с начала данных Loki, until нет - до now. Даты YYYY-MM-DD разбирает общий
+// parsePeriod (cli/lib/stats.mjs, как у остальных отчётов): дни Europe/Belgrade, until исключительно. rich (stats cost)
+// принимает ещё YYYY-MM-DDTHH:MM[:SS] в местном времени, ISO с зоной и unix-секунды. Ошибка - { error } с текстом.
+export function periodOf(opts, { rich = false, now = Date.now() } = {}) {
+  const plain = (v) => v === undefined || DAY.test(v);
+  let since;
+  let until;
+  if (!rich || (plain(opts.since) && plain(opts.until))) {
+    const p = parsePeriod(opts);
+    if (p.error) return { error: p.error };
+    since = p.since == null ? null : dayStartMs(p.since);
+    until = p.until == null ? null : dayStartMs(p.until);
+  } else {
+    const one = (name) => {
+      const v = opts[name];
+      if (v === undefined) return { ms: null };
+      const t = DAY.test(v) ? parsePeriod({ [name]: v }) : {};
+      if (t.error) return { error: t.error };
+      if (DAY.test(v)) return { ms: dayStartMs(v) };
+      const sec = parseSince(v);
+      return sec == null ? { error: `--${name} must be YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone or unix seconds, got: ${v}` } : { ms: sec * 1000 };
+    };
+    const s = one('since');
+    if (s.error) return s;
+    const u = one('until');
+    if (u.error) return u;
+    if (s.ms != null && u.ms != null && u.ms <= s.ms) return { error: `--until must be after --since (the period is [since, until)), got: ${opts.since} .. ${opts.until}` };
+    since = s.ms;
+    until = u.ms;
+  }
+  return { fromMs: since ?? LOKI_FLOOR_MS, toMs: until ?? now, since, until };
 }
 
 // --- дерево head ---
@@ -184,10 +189,7 @@ export async function spendReport(args, opts, env, deps = {}) {
   if (opts.file !== undefined) return { code: EXIT.REFUSED, error: 'stats spend takes no --file' };
   const by = opts.by ?? 'role';
   if (!SPEND_BY.includes(by)) return { code: EXIT.REFUSED, error: `--by must be day, project, model or role, got: ${opts.by}` };
-  const period = periodOf(opts, parseDay, deps.now);
-  if (period.error === '--since' || period.error === '--until') {
-    return { code: EXIT.REFUSED, error: `${period.error} must be a date YYYY-MM-DD, got: ${opts[period.error.slice(2)]}` };
-  }
+  const period = periodOf(opts, { now: deps.now });
   if (period.error) return { code: EXIT.REFUSED, error: period.error };
   const p = paths(env);
   const home = env.HOME || homedir();

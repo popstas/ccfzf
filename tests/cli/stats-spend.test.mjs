@@ -7,7 +7,7 @@ import { runCli } from './helpers.mjs';
 import { TEST_TMP } from './tmp.mjs';
 import { spend } from '../../cli/lib/commands/stats.mjs';
 import { dayStartMs } from '../../cli/lib/loki.mjs';
-import { buildTree, parseDay, periodOf, rolesOf, summarizeSpend } from '../../cli/lib/spend.mjs';
+import { buildTree, periodOf, rolesOf, summarizeSpend } from '../../cli/lib/spend.mjs';
 import { fakeLoki } from './loki-fake.mjs';
 
 const id = (n) => `22222222-0000-0000-0000-${String(n).padStart(12, '0')}`;
@@ -148,15 +148,20 @@ test('CLI: закрытый порт - код 0, деньги ?, --json; мус�
   }
 });
 
-test('parseDay и periodOf: дата - полночь Belgrade; нет since - с начала Loki; until не позже since - ошибка', () => {
-  assert.equal(parseDay('2026-12-05'), dayStartMs('2026-12-05'));
-  assert.equal(parseDay('2026-02-30'), null);
-  assert.equal(parseDay('12-05'), null);
-  const p = periodOf({}, parseDay, 5000);
+test('periodOf: даты - общий parsePeriod, полночь Belgrade; нет since - с начала Loki; until не позже since - ошибка; rich - время и unix', () => {
+  const p = periodOf({}, { now: 5000 });
   assert.equal(p.toMs, 5000);
   assert.equal(p.fromMs, dayStartMs('2026-07-01'));
-  assert.equal(periodOf({ since: 'x' }, parseDay).error, '--since');
-  assert.equal(periodOf({ since: '2026-12-05', until: '2026-12-05' }, parseDay).error, '--until must be after --since');
+  const d = periodOf({ since: '2026-12-05', until: '2026-12-06' });
+  assert.deepEqual([d.fromMs, d.toMs], [dayStartMs('2026-12-05'), dayStartMs('2026-12-06')]);
+  assert.match(periodOf({ since: 'x' }).error, /^--since must be a date YYYY-MM-DD/);
+  assert.match(periodOf({ since: '2026-02-30' }).error, /^--since must be a date/);
+  assert.match(periodOf({ since: '2026-12-05', until: '2026-12-05' }).error, /^--until must be after --since/);
+  assert.match(periodOf({ since: '2026-12-05T10:00' }).error, /^--since must be a date/, 'без rich время не принимается');
+  const r = periodOf({ since: '2026-12-05T10:00Z', until: '1796600000' }, { rich: true });
+  assert.deepEqual([r.fromMs, r.toMs], [Date.parse('2026-12-05T10:00Z'), 1796600000000]);
+  assert.match(periodOf({ since: '1796600000', until: '1796600000' }, { rich: true }).error, /^--until must be after --since/);
+  assert.match(periodOf({ until: 'yesterday' }, { rich: true }).error, /^--until must be YYYY-MM-DD\[THH/);
 });
 
 test('rolesOf: журнал важнее метки head; head по потомкам без метки; неизвестная и пустая - other', () => {

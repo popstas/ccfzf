@@ -115,13 +115,53 @@ export function readStats(file) {
   return { rows, bad, missing: false };
 }
 
-const pad2 = (n) => String(n).padStart(2, '0');
-// Дата строки - местная: «за сегодня» человек считает по своим часам.
-export function localDate(at) {
+// Дни отчётов - по часам Europe/Belgrade, а не по зоне процесса: отчёт за «вчера» не должен зависеть от того,
+// где запущен claude-wt (ноутбук, мак, контейнер в UTC). Форматтер на зону - один, их создание дорогое.
+export const REPORT_TZ = 'Europe/Belgrade';
+const dayFormats = new Map();
+function dayFormat(tz) {
+  if (!dayFormats.has(tz)) {
+    dayFormats.set(tz, new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }));
+  }
+  return dayFormats.get(tz);
+}
+export function localDate(at, tz = REPORT_TZ) {
   const d = new Date(at);
   if (Number.isNaN(d.getTime())) return '?';
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  // Порядок и разделители зависят от локали и версии ICU - собираем YYYY-MM-DD из частей, а не из строки формата.
+  const p = Object.fromEntries(dayFormat(tz).formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
 }
+
+const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+export function validDate(s) {
+  const m = DATE.exec(s ?? '');
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+}
+
+// Период отчёта [since, until): оба - дни YYYY-MM-DD, until исключительно (две соседние недели не
+// пересекаются). Один разбор на все отчёты: { since, until } (null - границы нет) или { error }.
+export function parsePeriod(opts) {
+  const { since, until } = opts ?? {};
+  if (since !== undefined && !validDate(since)) return { error: `--since must be a date YYYY-MM-DD, got: ${since}` };
+  if (until !== undefined && !validDate(until)) return { error: `--until must be a date YYYY-MM-DD, got: ${until}` };
+  if (since !== undefined && until !== undefined && until <= since) {
+    return { error: `--until must be after --since (the period is [since, until)), got: ${since} .. ${until}` };
+  }
+  return { since: since ?? null, until: until ?? null };
+}
+
+// Попадает ли момент at (ISO или мс) в период по дню Europe/Belgrade. Строка без разбираемого времени - нет.
+export function inPeriod(at, period, tz = REPORT_TZ) {
+  const day = localDate(at, tz);
+  if (day === '?') return false;
+  return (!period.since || day >= period.since) && (!period.until || day < period.until);
+}
+
+// Подпись периода для первой строки отчётов: « since A», « until B», « in [A, B)».
+export const periodLabel = (p) => (p.since && p.until ? ` in [${p.since}, ${p.until})` : p.since ? ` since ${p.since}` : p.until ? ` until ${p.until}` : '');
 
 // Значение с ? в конце (opus?, high?) - бэкфилл: выбрал ли его head, не узнать.
 const chosen = (v) => typeof v === 'string' && v !== '' && !v.endsWith('?');

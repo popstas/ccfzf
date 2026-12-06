@@ -371,6 +371,16 @@ else, and `session type` keeps its children-only rule.
   before Enter (`step: "enter"`) is what the hook reads to tell the picker's
   `/compact` from one typed by hand ([hooks.md](hooks.md#auto-compact)).
 
+### The period of the reports
+
+`stats models`, `stats decisions`, `stats codex` and `stats review` take `--since YYYY-MM-DD` and
+`--until YYYY-MM-DD`: the period is the half-open `[since, until)`, so two neighbouring weeks never
+overlap (a closed last week is `--since 2026-11-30 --until 2026-12-07`, not a difference of two
+totals). A day is a calendar day of **Europe/Belgrade**, whatever the time zone of the process:
+an event at `23:59:59` Belgrade time is that day, at `00:00:00` the next one, also on the days the
+clocks change. `--until` must be after `--since`. `stats cost` does not take `--until` and refuses
+it instead of ignoring it (its `--since` is a time of day, not a day).
+
 ### `stats models`: how often heads pick a model
 
 Every `session spawn` that opens a child (exit 0) or may have opened one (exit 3)
@@ -390,16 +400,17 @@ gitdir has a `commondir` pointing at the main repo's `.git`). A plain clone or a
 submodule gives its repo root, outside git it is the basename of `cwd`.
 
 ```
-claude-wt stats models [--since YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
+claude-wt stats models [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
 ```
 
 counts the launches of executors, which are the denominator: how many had
 `--model` (and the share), by model (`default` for `null`), with `--no-advisor`,
 with `--effort` and by level. `coord` and `codex` launches are separate lines and
-are not in the shares. `--since` keeps lines from that local date on, `--by` prints
+are not in the shares. `--since` keeps lines from that day on and `--until` keeps lines
+before that day (the period is `[since, until)`, see [the period](#the-period-of-the-reports)), `--by` prints
 a table by day or by project with a `total` row, `--file` reads another journal (a
 test one, a backfill). No journal is an empty report with a warning; an
-unreadable line is skipped with a warning. `--json` gives `{file, since, by, total,
+unreadable line is skipped with a warning. `--json` gives `{file, since, until, by, total,
 groups}`, each summary being `{launches, executors, withModel, withModelShare,
 models, noAdvisor, noAdvisorShare, withEffort, effort, coord, coordModels, codex,
 unknown, backfill}`; a share is a fraction with three digits, `null` without
@@ -503,7 +514,7 @@ usd, sessions, share}`.
 ### `stats decisions`: who decided how much
 
 ```
-claude-wt stats decisions [--since YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]
+claude-wt stats decisions [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]
 ```
 
 counts decisions by role from the decisions journal
@@ -529,7 +540,8 @@ A question up is not a decision: whoever answers it decides. The first line
 gives the total, Stas's share of it and the vetoes: the hook's (`вето` typed
 in a head's window) and, apart, the ones reported by `decision count --veto`;
 a veto undoes an ADR that is already counted, so it is not in the total.
-`--since` keeps lines from that local date on. `--by` prints a table by day,
+`--since` keeps lines from that day on, `--until` before that day
+([the period](#the-period-of-the-reports)). `--by` prints a table by day,
 by project (a worktree counts as its main repo; Stas's lines get it from the
 `cwd` of the divergence log when read) or by tree (the root head's name, by
 `~/.ccfzf/children`, `~/.ccfzf/heads` or `~/.claude/sessions`
@@ -539,7 +551,7 @@ and a tree group has `rootHead`), with a `total` row. An ADR whose OP_ID is in
 the journal twice (`notify` and the backfill) counts once, the `notify` line
 kept. `--file` reads another decisions journal (a copy, a backfill).
 No journal is a warning and an empty count; an unreadable line is skipped with
-a warning. `--json` gives `{file, divergenceFile, since, by, total, groups}`,
+a warning. `--json` gives `{file, divergenceFile, since, until, by, total, groups}`,
 a summary being `{decisions, stasShare, veto, vetoReported, backfill, roles}`,
 `roles.<role>` `{decided, self, answered, adr, up, upReported, ok, relayed}`;
 `stasShare` is a fraction with three digits, `null` with no decisions.
@@ -552,6 +564,81 @@ the bot's sent OP_IDs `autopilot-<sid8>-<repo>-<NNNN>` in `~/.ccfzf/bot/ops/`
 OP_IDs already there (written by `notify` or an earlier run), so a repeat
 writes nothing. Stas's answers need no backfill (the divergence log is read
 as it is), and the free-text counters in project notes are not carried over.
+
+### `stats codex`: what codex spends
+
+```
+claude-wt stats codex [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|kind] [--json]
+```
+
+counts the codex runs of a period from the rollout files codex keeps itself,
+`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` (`CODEX_HOME`, default `~/.codex`): there is no
+journal of ours for them ([ADR 0005](adr/0005-efficiency-metrics-sources.md): a journal of our own only for
+events that stay nowhere else). From a file: `session_meta` (`id`, `cwd`, `originator`, the start), the last
+`token_count` (`total_token_usage`: input, cached, output, reasoning), the first and the last
+`rate_limits` snapshot (`primary` is the 5-hour window, `secondary` the week, in `used_percent`), the model
+and effort of `turn_context`, the end = the last record. The kind of a run:
+
+- `review` - a `claude-wt review` run: its id is in `reviews.jsonl` (`codexSession`), or, with no
+  journal line, the prompt is the review prompt of `codex_exec`;
+- `child` - the id is in `~/.ccfzf/codex-sessions.jsonl` (`session spawn --agent codex`, `claude-wt agent codex`);
+- `exec` - any other `codex_exec` (codex:rescue, by hand);
+- `tui` - any other interactive codex (`codex-tui`, `codex_cli_rs`).
+
+The quota is the account's, so parallel runs mix: the quota of a run is the change of `used_percent`
+from its first to its last snapshot, shown with `≈`. A window that was reset in the middle (a
+`resets_at` that jumped by more than a minute; it jitters by seconds inside a window) or a percent that
+fell makes the spend unknown, not zero and not negative: the run counts in `runs`, not in the sum of that
+window, and the table says how many were left out of each column (`+N?`); a single snapshot of a window is no
+measurement either (the change is unknown, not zero). A rollout that is still being written (the
+last line cut) is read from its whole lines.
+
+`--by kind` (the default) is a table by kind, `--by day` by the Belgrade day of the start,
+`--by project` by the main repo of the `cwd` (a worktree counts as its main repo, as in `stats models`);
+a `total` row follows. `--json`: `{sessionsDir, since, until, by, total, byKind, groups}`, a summary being
+`{runs, tokens: {input, cached, output, reasoning}, quota5h, quotaWeek, quotaUnknown, quotaUnknown5h,
+quotaUnknownWeek, durationMs}`, with
+`byKind` always present. No rollouts is an empty report; `--file` is refused.
+
+### `stats review`: how the reviews went
+
+```
+claude-wt stats review [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
+```
+
+reads the review journal `reviews.jsonl` (written by [`review`](#review-a-code-review-of-the-branch-by-codex),
+`CCFZF_REVIEWS_LOG`) and prints: the runs; `completed` (`code` 0 or 1) with `clean` and the share with
+CRITICAL/MAJOR, which is counted over completed runs only; the failures by reason, with the usage `limit` on
+its own (a run that hit the limit is not clean); `unconfirmed` (a line of the history made from
+`/tmp/claude-wt-review-*` with no exit code, so success is not proven: neither clean nor failed); the average
+duration; the quota of the 5-hour window per run (≈, from the rollout of `codexSession`, over the runs that
+have one); and the rounds per branch: branches (`repo` + name, so equal names in two repos are two branches)
+and how many completed branch runs it took to the first `code 0` (limits, timeouts and `--plan` runs are not
+rounds). Lines are read with duplicates folded by the run key (`codexSession`, else `at`+`cwd`+`headSha`), a live
+line beating a `backfill: true` one. `--by day|project` is a table with a `total` row; `--file` reads another
+journal; no journal is an empty report with a warning, an unreadable line is skipped with a warning.
+`--json`: `{file, since, until, by, total, groups}`, a summary being `{runs, completed, clean, issues,
+issuesShare, failures: {limit, timeout, emptyDiff, failed, notFound}, unconfirmed, backfill, avgDurationMs,
+quotaPerRun, quotaRuns, branches: {total, clean, runsToClean: {avg, median, values}}}`.
+
+The history since 25 November comes from a one-off backfill:
+
+```
+node cli/scripts/reviews-backfill.mjs [--since 2026-11-25] [--dry-run] [--file <path>] [--sessions <dir>] [--tmp <dir>]
+```
+
+(`--file` default is the journal, `--sessions` the rollout directory, `--tmp` the folder with
+`claude-wt-review-*`; it prints `added N, skipped M` and a JSON line). Three sources, in this order of trust:
+a live line of the journal (never replaced or duplicated), the rollout files of review runs (the review prompt
+of `codex_exec`) and, only for runs with no rollout, the leftovers in `claude-wt-review-*` (`codex.stdout`,
+`codex.stderr`, `prompt.md`). The verdict from a rollout follows the rules of `review`: only MINOR or the marker
+is `code` 0, CRITICAL/MAJOR is 1, a usage limit (`task_complete.error`) is `2`/`limit`, an error, text with no
+findings and no marker, or a run that never completed is `2`/`failed`. A `/tmp` leftover keeps no exit code, so
+it gets `code: null, reason: "unconfirmed"` (a marker with a non-zero exit would be a failure by `judge()`), except
+a usage limit in its stderr (`2`/`limit`). A leftover is skipped when its rollout exists (by the `session id:` of
+its stderr header, else by `cwd` and the time); a pair of a source and a live line without a `codexSession` is joined by `cwd`,
+time (two minutes) and `headSha`, only when it is the only such pair on both sides. A repeat run writes
+nothing (`added 0`); `--dry-run` does not touch the journal. Lines carry `backfill: true`.
 
 ### `decision count`: decisions with no event
 
@@ -854,8 +941,10 @@ exit 2 without starting codex.
 Output: codex's stdout as it is, and a summary on stderr (verdict, counts, time,
 the file with codex's stderr). `--json` gives one line `{verdict, code, counts:
 {critical, major, minor}, findings: [{severity, file, line, description}],
-stderrFile, seconds, base, baseSha, headSha, model, effort, warnings}` (with `--plan`: `plan` in
-place of `base` and `baseSha`) and `error` on a failure; a
+stderrFile, seconds, base, baseSha, headSha, model, effort, marker, reason, warnings}` (with `--plan`: `plan` in
+place of `base` and `baseSha`) and `error` on a failure; `marker` says whether `NO ISSUES FOUND` was
+printed, `reason` (why code 2: `limit`, `timeout`, `empty-diff`, `failed`; `not-found` for 127; `null` for
+0 and 1; absent for bad arguments and failures before codex starts); a
 finding whose `file:line` can't be read still counts, with `file` and `line` null.
 `verdict` is `clean`, `issues`, `error` or `not-found`. The prompt, codex's stdout
 and stderr stay in `$TMPDIR/claude-wt-review-*/`.
@@ -866,8 +955,31 @@ Exit codes are its own, not the table below:
 |---|---|
 | 0 | clean: `NO ISSUES FOUND`, or only `MINOR` findings |
 | 1 | `CRITICAL` or `MAJOR` found (with `NO ISSUES FOUND` too: findings win) |
-| 2 | the reviewer failed: empty stdout, codex exited non-zero, output with neither tags nor the marker line, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed; with `--plan`: no plan file, a plan that can't be read or is empty |
+| 2 | the reviewer failed: empty stdout, codex exited non-zero (or hit its usage limit), output with neither tags nor the marker line, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed; with `--plan`: no plan file, a plan that can't be read or is empty |
 | 127 | codex not found (`PATH`, or `CODEX_BIN`) |
+
+`reason: "limit"` is a codex that hit its usage limit: the line `ERROR: You’ve hit your usage limit`
+(the apostrophe may be ASCII) at the start of a line in the tail of codex's stderr, and only on a failure
+path (non-zero exit or empty stdout): a verdict of 0 or 1 is never turned into a limit, and a limit
+line far from the end of stderr (the echoed prompt) or inside a sentence does not count.
+
+The review journal: every run that got as far as codex, and an empty diff, appends one line to
+`~/.ccfzf/stats/reviews.jsonl` (`CCFZF_REVIEWS_LOG`; an empty value turns it off). Logged outcomes: 0, 1,
+2 with a reason (`limit`, `timeout`, `empty-diff`, `failed`), 127 (`not-found`); bad arguments and failures
+before codex starts (not a git repository, an unknown base, a bad `--plan` file) write nothing. A line:
+`at` (ISO, UTC, the start), `durationMs`, `mode` (`branch` | `plan`), `sessionId` (`CLAUDE_CODE_SESSION_ID`),
+`cwd` (the repo top), `project` (as in `stats models`), `repo` (`owner/repo` of `origin`, `null` without it),
+`branch`, `base` (the name; `null` with `--plan`), `headSha`, `plan` (the path), `model`, `effort`, `code`,
+`reason`, `critical`, `major`, `minor`, `marker`, `codexSession`, and `backfill: true` on history lines
+([`reviews-backfill`](#stats-review-how-the-reviews-went); a line made from a `/tmp` leftover also has `source: "tmp"`, the lowest priority: live line > rollout > `/tmp`, when duplicates are folded). `codexSession` is the id codex prints in its stderr header
+(`session id:` between the two `--------` lines, not a line of the echoed prompt), taken only when a rollout
+file with that `session_meta.id` exists under `$CODEX_HOME/sessions`; otherwise `null` - a rollout found
+only by `cwd` and time could be another `codex exec` in the same repo. There are no prompts and no
+findings in it, only counters, ids and paths. The write takes a `flock` on `reviews.jsonl.lock` (the
+hook's lock too; with no `flock(1)` in `PATH` it is written without the lock, as duplicates are folded on
+reading) and is one `O_APPEND` write; a journal or lock path that is not a regular file is a warning; a tail without `\n` (a writer died mid-line) gets a `\n`
+first. A write that fails (read-only folder, a lock held for 5 s) never changes the review's exit code:
+the warning is in `warnings` and on stderr.
 
 The pitfalls it handles, from cc-thingz: codex's stdin is `/dev/null` (`codex exec`
 reads stdin even with a prompt argument and would hang on an inherited pipe); the
@@ -1666,7 +1778,10 @@ and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
 `CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `stats cost` and `stats spend` `CCFZF_LOKI_URL` (`http://127.0.0.1:33100`), for `stats decisions`, `decision count`
 and `notify` `CCFZF_DECISIONS_LOG` (`~/.ccfzf/decisions/decisions.jsonl`; empty turns
 writing off) and `CCFZF_DIVERGENCE_LOG` (`~/.ccfzf/decisions/divergence.jsonl`, read only), for `review` `CODEX_BIN` (`codex`),
-`CODEX_MODEL` (`gpt-6.2-sol`) and `CODEX_EFFORT` (`high`), for `inbox open`
+`CODEX_MODEL` (`gpt-6.2-sol`), `CODEX_EFFORT` (`high`) and `CCFZF_REVIEWS_LOG`
+(`~/.ccfzf/stats/reviews.jsonl`; empty turns writing off), for `stats codex` and `stats review`
+`CODEX_HOME` (`~/.codex`, the rollout files are in `$CODEX_HOME/sessions`) and
+`CCFZF_CODEX_SESSIONS_FILE` (`~/.ccfzf/codex-sessions.jsonl`), for `inbox open`
 `CCFZF_INBOX_LOG` (the log file; beats `spec.log`, default `~/log/inbox.log`; tests only,
 with `HOME` and `CLAUDE_BIN` pointed at a scratch directory). The session
 commands read `~/.claude/sessions` and `~/.ccfzf/prompts` under `HOME`, and
