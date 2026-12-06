@@ -134,6 +134,7 @@ def test_missing_cost_makes_a_lower_bound():
         t = w.cost(HEAD)
         assert t["totalCents"] == 625 and t["lowerBound"], t
         assert sorted(t["missing"]) == sorted([EX1, CODEX])
+        assert [n.get("agent") for n in t["nodes"] if n["id"] == CODEX] == ["codex"]
         # Стоимость codex ищется и под id треда.
         status(w.status, CODEX_THREAD, costUsdExact=0.75)
         t = w.cost(HEAD)

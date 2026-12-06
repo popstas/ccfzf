@@ -452,8 +452,9 @@ counts whole, cost before the adoption included.
 
 `--json` gives `{root, since, totalUsd, lowerBound, missing, heads, excluded,
 sessions}`; a session is `{id, parentId, depth, name, role, model, usd, exact,
-open, counted, reason?, createdAt}`, `usd` is `null` without data, `reason` is
-`before-since` or `undated`. Counted on pc-virt, where the children records and
+open, counted, reason?, agent?, createdAt}`, `usd` is `null` without data, `reason` is
+`before-since` or `undated`, `agent` is `"codex"` on a codex child (its `open` is
+`null`: codex is not in `claude agents`). Counted on pc-virt, where the children records and
 the status files live; there is no remote mode.
 
 ### `say`: speak a text on a machine

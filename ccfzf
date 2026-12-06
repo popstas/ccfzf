@@ -2164,7 +2164,8 @@ def tree_cost(root, edges, since=None, memo=None):
     времени не делится.
 
     Потомок, вошедший в сумму без данных о стоимости, делает её нижней
-    границей (`lowerBound`) и попадает в `missing`; корень — тоже.
+    границей (`lowerBound`) и попадает в `missing`; корень — тоже. Ребёнок
+    codex с известным id треда помечен `agent: "codex"`.
     """
     memo = {} if memo is None else memo
 
@@ -2195,6 +2196,8 @@ def tree_cost(root, edges, since=None, memo=None):
                 "createdAt": created, "counted": counted}
         if reason:
             node["reason"] = reason
+        if agent_id:
+            node["agent"] = "codex"
         if c is None:
             node["usd"] = None
             if counted:

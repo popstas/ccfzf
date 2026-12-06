@@ -59,7 +59,7 @@ export function readTreeCost(bin, id, since) {
 
 // Ответ ccfzf + имена (живое имя из `claude agents`, иначе заголовок из `--state`, иначе имя
 // записи ребёнка) и открытость (есть в `claude agents`) → строки отчёта и итог.
-// open: true/false, null - список живых получить не удалось.
+// open: true/false, null - список живых получить не удалось или ребёнок codex (его нет в `claude agents`).
 export function buildReport(tree, { titles = new Map(), live = null } = {}) {
   const rows = tree.nodes.map((n) => {
     const name = live?.get(n.id)?.name || titles.get(n.id) || n.name || '';
@@ -72,7 +72,8 @@ export function buildReport(tree, { titles = new Map(), live = null } = {}) {
       model: n.model || null,
       usd: n.usd,
       exact: n.usd == null ? null : Boolean(n.exact),
-      open: live ? live.has(n.id) : null,
+      open: live && n.agent !== 'codex' ? live.has(n.id) : null,
+      ...(n.agent ? { agent: n.agent } : {}),
       counted: n.counted,
       ...(n.reason ? { reason: n.reason } : {}),
       createdAt: n.createdAt || null,
