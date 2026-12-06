@@ -1,8 +1,11 @@
 // Деньги Claude из Loki: период --since/--until, дерево head из записей детей и журнала запусков, роли сессий,
 // сводка stats spend. Сам клиент Loki - cli/lib/loki.mjs; вывод и разбор аргументов - cli/lib/commands/stats.mjs.
-import { dayStartMs } from './loki.mjs';
-import { modelShort } from './tree-cost.mjs';
-import { UUID } from './sources.mjs';
+import { homedir } from 'node:os';
+import { costBySession, dayStartMs, lokiUrl } from './loki.mjs';
+import { EXIT } from './out.mjs';
+import { paths, readChildren, readHeads, UUID } from './sources.mjs';
+import { readStats, statsFile } from './stats.mjs';
+import { modelShort, usd } from './tree-cost.mjs';
 
 // Loki хранит api_request с начала июля 2026: без --since считаем от этого дня.
 export const LOKI_FLOOR_MS = dayStartMs('2026-07-01');
@@ -168,4 +171,42 @@ export function summarizeSpend(loki, { roleOf, projectOf }, by) {
   else if (by === 'role') groups.sort((a, b) => SPEND_ROLES.indexOf(a.key) - SPEND_ROLES.indexOf(b.key));
   else groups.sort((a, b) => b.usd - a.usd || a.key.localeCompare(b.key));
   return { total, sessions: ids.size, groups };
+}
+
+// claude-wt stats spend [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|model|role] [--json]: деньги
+// Claude из Loki за период [since, until) по разрезам; без --by - по ролям. Loki недоступен: код 0, total null,
+// предупреждение (своего журнала денег нет, считать нечем). deps.fetchImpl и deps.now - подмена сети и часов в тестах.
+const SPEND_BY = ['day', 'project', 'model', 'role'];
+const pct = (x) => (x == null ? '' : `${Math.round(x * 100)}%`);
+
+export async function spendReport(args, opts, env, deps = {}) {
+  if (args.length) return { code: EXIT.REFUSED, error: `stats spend takes no arguments, got: ${args.join(' ')}` };
+  if (opts.file !== undefined) return { code: EXIT.REFUSED, error: 'stats spend takes no --file' };
+  const by = opts.by ?? 'role';
+  if (!SPEND_BY.includes(by)) return { code: EXIT.REFUSED, error: `--by must be day, project, model or role, got: ${opts.by}` };
+  const period = periodOf(opts, parseDay, deps.now);
+  if (period.error === '--since' || period.error === '--until') {
+    return { code: EXIT.REFUSED, error: `${period.error} must be a date YYYY-MM-DD, got: ${opts[period.error.slice(2)]}` };
+  }
+  if (period.error) return { code: EXIT.REFUSED, error: period.error };
+  const p = paths(env);
+  const home = env.HOME || homedir();
+  const warnings = [];
+  const { rows: spawns, bad } = readStats(statsFile(home));
+  if (bad) warnings.push(`${bad} unreadable line${bad === 1 ? '' : 's'} skipped in the spawn journal`);
+  const children = readChildren(p.childrenDir);
+  const loki = await costBySession({ url: lokiUrl(env), fromMs: period.fromMs, toMs: period.toMs, fetchImpl: deps.fetchImpl });
+  const head = { since: opts.since ?? null, until: opts.until ?? null, by, source: 'loki' };
+  const span = `${opts.since ? ` since ${opts.since}` : ''}${opts.until ? ` until ${opts.until}` : ''}`;
+  if (!loki.ok) {
+    warnings.push(`loki unavailable: ${loki.error}`);
+    return { code: EXIT.OK, warnings, text: `spend${span}: ? (Loki unavailable)`, ...head, source: null, total: null, sessions: null, groups: [] };
+  }
+  const ctx = { roleOf: rolesOf({ spawns, children, heads: readHeads(p.headsDir) }), projectOf: projectsOf(spawns) };
+  const sum = summarizeSpend(loki, ctx, by);
+  const table = [[by, 'cost', 'sessions', '%'], ...sum.groups.map((g) => [g.key, usd(g.usd), String(g.sessions), pct(g.share)]),
+    ['total', usd(sum.total), String(sum.sessions), sum.total ? '100%' : '']];
+  const width = table[0].map((_, i) => Math.max(...table.map((r) => r[i].length)));
+  const lines = table.map((r) => r.map((c, i) => (i === 0 ? c.padEnd(width[i]) : c.padStart(width[i]))).join('  ').trimEnd());
+  return { code: EXIT.OK, warnings, text: `spend${span}: ${usd(sum.total)}\n${lines.join('\n')}`, ...head, total: sum.total, sessions: sum.sessions, groups: sum.groups };
 }

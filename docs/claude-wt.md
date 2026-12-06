@@ -1663,7 +1663,7 @@ live machine: `CCFZF_BIN` (default `ccfzf`), `CLAUDE_BIN` (`claude`),
 and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
 (`~/.claude/claude-wt`), for `deploy` `CCFZF_DEPLOY_DIR` (`~/.ccfzf/deploy`),
 `CCFZF_DEPLOY_POLL_MS` (5000, how often `claim --wait` polls; whole milliseconds above 0) and
-`CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `stats decisions`, `decision count`
+`CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `stats cost` and `stats spend` `CCFZF_LOKI_URL` (`http://127.0.0.1:33100`), for `stats decisions`, `decision count`
 and `notify` `CCFZF_DECISIONS_LOG` (`~/.ccfzf/decisions/decisions.jsonl`; empty turns
 writing off) and `CCFZF_DIVERGENCE_LOG` (`~/.ccfzf/decisions/divergence.jsonl`, read only), for `review` `CODEX_BIN` (`codex`),
 `CODEX_MODEL` (`gpt-6.2-sol`) and `CODEX_EFFORT` (`high`), for `inbox open`

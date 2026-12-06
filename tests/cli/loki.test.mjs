@@ -146,8 +146,8 @@ test('лимит серий на неделе: каждые сутки - сво�
 test('пустой период и сегмент, который не делится: ok: false', async () => {
   const day = mid('2026-12-05');
   assert.equal((await run(fakeLoki([]), day, day)).ok, false);
-  const stuck = fakeLoki([], { fail: () => new Response('maximum of series (5000) reached for a single query', { status: 400 }) });
+  const stuck = fakeLoki([], { fail: () => new Response('maximum number of series (5000) reached for a single query; consider reducing query cardinality', { status: 400 }) });
   const r = await run(stuck, day, day + 2);
   assert.equal(r.ok, false);
-  assert.match(r.error, /maximum of series/);
+  assert.match(r.error, /maximum number of series/);
 });

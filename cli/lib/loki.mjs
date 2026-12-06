@@ -67,8 +67,9 @@ export function daySegments(fromMs, toMs) {
 const QUERY = (rangeMs) => 'sum by (session_id, project, model) (sum_over_time('
   + `{service_name="claude-code"} | event_name="api_request" | unwrap cost_usd [${rangeMs}ms]))`;
 
-// Отказ по лимиту серий Loki: текст разный у версий, статус обычно 400.
-const LIMIT = /max(?:imum)?(?:[ _-]of)?[ _-]*(?:query[ _-]*)?series|too many series|series.*(?:limit|exceeded|reached)/i;
+// Отказ по лимиту серий Loki: HTTP 400, тело (проверено на живом Loki 06.12): «maximum number of series (5000) reached
+// for a single query; consider reducing ...». У других версий текст другой - ловим и близкие формулировки.
+const LIMIT = /maximum number of series|max(?:imum)?[ _-]*(?:query[ _-]*)?series|too many series|series.*(?:limit|exceeded|reached)/i;
 
 class LimitError extends Error {}
 

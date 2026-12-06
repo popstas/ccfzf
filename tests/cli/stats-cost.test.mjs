@@ -287,19 +287,6 @@ test('stats cost: без Loki и без периода - как раньше, п
   assert.equal(r.o.lowerBound, true);
 });
 
-test('stats models и decisions: --until пока не знают - отказ, а не молча проигнорированный флаг', () => {
-  const h = home();
-  try {
-    for (const sub of ['models', 'decisions']) {
-      const r = runCli(['stats', sub, '--until', '2026-12-06'], h.env);
-      assert.equal(r.status, 1, sub);
-      assert.match(r.stderr, /takes no --until/);
-    }
-  } finally {
-    h.cleanup();
-  }
-});
-
 test('buildReport: ребёнок codex при деньгах из Loki - не в сумме, с пометкой; источник none - всё ?', () => {
   const tree = { root: HEAD, since: null, heads: [HEAD], nodes: [
     { id: HEAD, parentId: '', depth: 0, name: 'h', createdAt: 0, counted: true },

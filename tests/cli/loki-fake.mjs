@@ -21,7 +21,8 @@ export function fakeLoki(events, { maxSeries = Infinity, fail = null } = {}) {
       sums.set(k, (sums.get(k) ?? 0) + e.usd);
     }
     if (sums.size > maxSeries) {
-      return new Response(`maximum of series (${maxSeries}) reached for a single query`, { status: 400 });
+      // Тело - как у настоящего Loki (снято 06.12 с живого, лимит 5000).
+      return new Response(`maximum number of series (${maxSeries}) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or aggregating results with functions like sum(), count() or topk()`, { status: 400 });
     }
     const result = [...sums].map(([k, v]) => {
       const [session_id, project, model] = JSON.parse(k);

@@ -141,8 +141,9 @@ in it; the sum is then a lower bound and the picker shows `Σ≥$N`. Both keys a
 only on rows with children (records naming the session as `headId`; a head
 mark alone does not count); no children, a zero sum or a full sum gives no
 key. They are not in the dump. `ccfzf --tree-cost <id> [--since <unix>]` gives
-the same sum with a per-session breakdown, and `claude-wt stats cost` prints it
-([claude-wt.md](claude-wt.md#stats-cost-cost-of-a-heads-tree)). The agent's own
+the same sum with a per-session breakdown. `claude-wt stats cost` reads the
+money from Loki instead and falls back to this sum only when Loki is down and
+the period is open ([claude-wt.md](claude-wt.md#stats-cost-cost-of-a-heads-tree)). The agent's own
 `costUsd` stays in whole dollars.
 
 `agent.model` is the raw `model.id` from the status line input
