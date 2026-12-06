@@ -1337,7 +1337,7 @@ test('check штампов: dirty — warning, разные коммиты од�
 test('check штампов: битый штамп — warning и пропуск, не падение и не «ок» по нему', () => {
   const x = sdWorld();
   try {
-    const broken = ['{"commit": ', '[]', JSON.stringify({ branch: 'feat/a', dirty: false, plugin: P1 }), stampOf(P1, { commit: 'abc' }), stampOf(P1, { commit: 'a'.repeat(41) }), stampOf(P1, { dirty: 'no' }), 'Access is denied.'];
+    const broken = [`\u00a0${stampOf(P1)}\u00a0`, `\uFEFF\uFEFF${stampOf(P1)}`, '{"commit": ', '[]', JSON.stringify({ branch: 'feat/a', dirty: false, plugin: P1 }), stampOf(P1, { commit: 'abc' }), stampOf(P1, { commit: 'a'.repeat(41) }), stampOf(P1, { dirty: 'no' }), 'Access is denied.'];
     for (const bad of broken) {
       const one = sdCheck(x, listing({ [P1]: bad, [P2]: stampOf(P2) }));
       assert.equal(one.status, 0, `${bad}: ${one.stderr}`);

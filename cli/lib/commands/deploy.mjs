@@ -673,11 +673,12 @@ export async function release(args, opts, env) {
 }
 
 // Штамп плагина (deploy-stamp.json, пишет скрипт выкатки): объект или причина, по которой ему нельзя верить.
-// Файл мог лечь с BOM (PowerShell) и CRLF; JSON.parse переживает CRLF, BOM снимаем сами.
+// Файл мог лечь с BOM (PowerShell) и CRLF; JSON.parse переживает CRLF и пробелы JSON, один BOM снимаем сами
+// (trim() и второй BOM снимать нельзя: он сотрёт то, что JSON не считает пробелом, и испорченный файл станет «верным»).
 const STAMP_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 function parseStamp(text, plugin) {
   let o;
-  try { o = JSON.parse(text.replace(/^\uFEFF/, '').trim()); } catch { return { bad: 'is not valid JSON' }; }
+  try { o = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return { bad: 'is not valid JSON' }; }
   if (!o || typeof o !== 'object' || Array.isArray(o)) return { bad: 'is not a JSON object' };
   if (typeof o.commit !== 'string' || !STAMP_COMMIT.test(o.commit)) return { bad: 'has no full commit sha' };
   if (typeof o.branch !== 'string' || !o.branch.trim()) return { bad: 'has no branch' };
