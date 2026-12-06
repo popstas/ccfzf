@@ -98,13 +98,35 @@ const sinceText = (t) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 
+// Сессии в порядке обхода в глубину: потомки сразу за своим родителем, иначе отступ по глубине
+// поставил бы детей одного coord под другим. ccfzf отдаёт их в ширину; узлы, до которых от корня
+// не дойти (не бывает, но порядок не должен терять строки), - в конце.
+export function depthFirst(sessions) {
+  const kids = new Map();
+  for (const s of sessions.slice(1)) {
+    if (!kids.has(s.parentId)) kids.set(s.parentId, []);
+    kids.get(s.parentId).push(s);
+  }
+  const out = [];
+  const seen = new Set();
+  const walk = (s) => {
+    if (seen.has(s.id)) return;
+    seen.add(s.id);
+    out.push(s);
+    for (const k of kids.get(s.id) ?? []) walk(k);
+  };
+  if (sessions.length) walk(sessions[0]);
+  for (const s of sessions) if (!seen.has(s.id)) out.push(s);
+  return out;
+}
+
 // Текст для человека: строка на сессию (имя с отступом по глубине, роль, модель, $, открыта),
 // итог, затем не вошедшие, пропущенные и обойдённые head.
 export function renderReport(r) {
   const total = `${r.lowerBound ? '≥' : ''}${usd(r.totalUsd)}`;
   const rootName = r.sessions[0]?.name || r.root;
   const out = [`tree of ${rootName} (${r.root})${r.since != null ? ` since ${sinceText(r.since)}` : ''}: ${total}`];
-  const cells = r.sessions.map((s) => {
+  const cells = depthFirst(r.sessions).map((s) => {
     const notes = [];
     if (s.depth === 0 && r.since != null) notes.push('head for all time');
     if (s.usd == null) notes.push('no cost data');

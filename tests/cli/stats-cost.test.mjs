@@ -147,3 +147,15 @@ test('renderReport: без потомков и без данных о живых
   assert.match(text, /\$1\.50 +\?/);
   assert.match(text, /heads walked: none/);
 });
+
+test('renderReport: дерево в глубину - дети под своим coord, а не в порядке обхода в ширину', () => {
+  const H = 'h0000000', C1 = 'c1000000', C2 = 'c2000000';
+  const node = (id, parentId, depth, name) => ({ id, parentId, depth, name, createdAt: 1, counted: true, usd: 1, exact: true, model: 'claude-sonnet-5-5' });
+  // ccfzf отдаёт узлы в ширину: оба coord, потом все внуки.
+  const r = buildReport({ root: H, since: null, totalUsd: 7, lowerBound: false, missing: [], heads: [H, C1, C2],
+    nodes: [node(H, '', 0, 'head'), node(C1, H, 1, 'co-one'), node(C2, H, 1, 'co-two'),
+      node('e1000000', C1, 2, '.one-a'), node('e2000000', C1, 2, '.one-b'), node('e3000000', C2, 2, '.two-a')] });
+  const names = renderReport(r).split('\n').slice(2, 8).map((l) => l.trim().split(/\s{2,}/)[0]);
+  assert.deepEqual(names, ['head', 'co-one', '.one-a', '.one-b', 'co-two', '.two-a']);
+  assert.deepEqual(r.sessions.map((s) => s.name), ['head', 'co-one', 'co-two', '.one-a', '.one-b', '.two-a'], 'JSON - как отдал ccfzf');
+});
