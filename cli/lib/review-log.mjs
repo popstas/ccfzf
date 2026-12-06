@@ -1,0 +1,124 @@
+// Журнал ревью ~/.ccfzf/stats/reviews.jsonl: строку на каждый прогон `claude-wt review` пишет сама команда
+// (cli/lib/commands/review.mjs), историю с 25.11 - cli/scripts/reviews-backfill.mjs (строки с `backfill: true`).
+// Читает claude-wt stats review. В журнале только счётчики, id, пути и ветки - ни промптов, ни текста находок.
+// Дизайн: docs/superpowers/specs/2026-12-06-efficiency-metrics-design.md, «Журнал ревью».
+import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { appendJsonl } from './journal.mjs';
+import { findRolloutById, rolloutsDir } from './codex-rollouts.mjs';
+import { readJsonl } from './decisions.mjs';
+import { projectOf } from './stats.mjs';
+
+// Пустая переменная - журнал выключен (как у CCFZF_DECISIONS_LOG).
+export const reviewsFile = (env) => env.CCFZF_REVIEWS_LOG ?? join(env.HOME || homedir(), '.ccfzf', 'stats', 'reviews.jsonl');
+
+// owner/repo из url remote: git@github.com:o/r.git, https://github.com/o/r, ssh://git@host/o/r.git.
+export function repoFromUrl(url) {
+  if (typeof url !== 'string') return null;
+  const m = /[:/]([^:/\s]+\/[^:/\s]+?)(?:\.git)?\/?$/.exec(url.trim());
+  return m ? m[1] : null;
+}
+
+export function repoOf(top) {
+  try {
+    return repoFromUrl(execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+  } catch { return null; }
+}
+
+// ---- stderr codex
+
+// Заголовок codex: блок между двумя строками `--------`, в нём `session id: <id>`. Дальше в stderr идёт эхо
+// промпта и файлов - строка `session id:` там не заголовок.
+export function sessionIdFromStderr(text) {
+  const lines = String(text ?? '').split('\n');
+  const a = lines.findIndex((l) => l.trim() === '--------');
+  if (a < 0) return null;
+  const b = lines.findIndex((l, i) => i > a && l.trim() === '--------');
+  for (const l of lines.slice(a + 1, b < 0 ? undefined : b)) {
+    const m = /^session id:\s*([0-9a-f][0-9a-f-]{7,})\s*$/i.exec(l);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+// Лимит: строка `ERROR: You’ve hit your usage limit` (апостроф U+2019 или ') в конце stderr. Только хвост и
+// только начало строки: промпт и файлы выше, а прогон, который сам про лимит пишет в находках, не лимит.
+const LIMIT = /^ERROR: You[’']ve hit your usage limit/m;
+export const limitInStderr = (text) => LIMIT.test(String(text ?? '').slice(-4096));
+
+// ---- вердикт по тексту (общие правила judge() и истории)
+
+// code по находкам и маркеру: CRITICAL/MAJOR - 1; только MINOR или маркер - 0; ни находок, ни маркера - 2.
+export function codeOfFindings({ counts, findings, marker }) {
+  if (counts.critical + counts.major > 0) return 1;
+  if (marker || findings.length) return 0;
+  return 2;
+}
+
+// ---- строка живого прогона
+
+export function reviewRow({ env, ctx, res }) {
+  const { top, startMs, endMs, mode } = ctx;
+  const stderr = ctx.stderrText ?? '';
+  const id = sessionIdFromStderr(stderr);
+  let codexSession = null;
+  // Подтверждаем rollout по session_meta.id: только имя из stderr доверия не заслуживает. Нет rollout (ещё не
+  // сброшен на диск, другой CODEX_HOME) - null.
+  if (id) {
+    try { if (findRolloutById(rolloutsDir(env), id, { sinceMs: startMs - 86400000 })) codexSession = id; } catch { /* нет подтверждения - null */ }
+  }
+  let branch = null;
+  try { branch = execFileSync('git', ['branch', '--show-current'], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; } catch { /* вне git */ }
+  const c = res.counts ?? { critical: 0, major: 0, minor: 0 };
+  return {
+    at: new Date(startMs).toISOString(),
+    durationMs: Math.max(0, endMs - startMs),
+    mode,
+    sessionId: env.CLAUDE_CODE_SESSION_ID || null,
+    cwd: top,
+    project: projectOf(top),
+    repo: repoOf(top),
+    branch,
+    base: mode === 'branch' ? (res.base ?? null) : null,
+    headSha: res.headSha ?? null,
+    plan: mode === 'plan' ? (res.plan ?? null) : null,
+    model: res.model ?? null,
+    effort: res.effort ?? null,
+    code: res.code,
+    reason: res.reason ?? null,
+    critical: c.critical,
+    major: c.major,
+    minor: c.minor,
+    marker: Boolean(res.marker),
+    codexSession,
+  };
+}
+
+// Какие исходы журналируются: 0, 1, 127 и 2 с причиной (limit|timeout|empty-diff|failed). Ошибка аргументов и
+// сбои до запуска codex (не git, нет базы) - без строки.
+export const isLoggedOutcome = (res) => res.code === 0 || res.code === 1 || res.code === 127 || (res.code === 2 && Boolean(res.reason));
+
+export const appendReview = (env, row) => appendJsonl(reviewsFile(env), row);
+
+// ---- чтение
+
+// Ключ прогона: id rollout codex, иначе момент старта + корень + HEAD.
+export const reviewKey = (r) => r.codexSession || `${r.at}|${r.cwd ?? ''}|${r.headSha ?? ''}`;
+
+// Дубли схлопываются на чтении: запись O_APPEND не делает «проверил ключ, дописал» атомарным. Живая строка
+// важнее строки истории; порядок - по первому появлению ключа.
+export function dedupeReviews(rows) {
+  const best = new Map();
+  for (const r of rows) {
+    const k = reviewKey(r);
+    const prev = best.get(k);
+    if (!prev || (prev.backfill && !r.backfill)) best.set(k, r);
+  }
+  return [...best.values()];
+}
+
+export function readReviews(file) {
+  const { rows, bad, missing } = readJsonl(file, 'at');
+  return { rows: dedupeReviews(rows), bad, missing };
+}

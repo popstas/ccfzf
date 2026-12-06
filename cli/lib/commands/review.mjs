@@ -7,9 +7,10 @@
 // полным SHA. С `--plan <файл>` - ревью плана до раздачи задач: codex читает план и код рабочей копии, база и
 // diff не нужны, свой промпт, те же severity и коды выхода.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { appendReview, codeOfFindings, isLoggedOutcome, limitInStderr, reviewRow, reviewsFile } from '../review-log.mjs';
 
 export const DEFAULTS = { model: 'gpt-6.2-sol', effort: 'high', timeoutMin: 15 };
 const CODE = { CLEAN: 0, ISSUES: 1, ERROR: 2, NOT_FOUND: 127 };
@@ -205,23 +206,28 @@ function runCodex({ bin, args, cwd, env, timeoutMs, stderrFile }) {
 
 // ---- вердикт и вывод
 
-const fail = (error) => ({ code: CODE.ERROR, verdict: 'error', error });
+// reason - почему code 2 (журнал ревью, docs/claude-wt.md «review»): limit | timeout | empty-diff | failed; у ошибки
+// аргументов и сбоев до запуска codex его нет, у 0/1 - null. 127 - reason not-found.
+const fail = (error, reason) => ({ code: CODE.ERROR, verdict: 'error', error, ...(reason && { reason }) });
 
 export function judge(run) {
-  if (run.spawnError?.code === 'ENOENT') return { code: CODE.NOT_FOUND, verdict: 'not-found', error: 'codex not found in PATH (or CODEX_BIN)' };
-  if (run.spawnError) return fail(`codex did not start: ${run.spawnError.message}`);
-  if (run.timedOut) return fail(`timeout: codex killed after ${run.timeoutMin} min`);
-  if (run.interrupted) return fail(`interrupted by ${run.interrupted}: codex killed`);
-  if (run.exitCode !== 0) return fail(`codex exited with ${run.exitCode ?? `signal ${run.signal}`}`);
-  if (!run.stdout.trim()) return fail('codex printed nothing: empty stdout');
+  if (run.spawnError?.code === 'ENOENT') return { code: CODE.NOT_FOUND, verdict: 'not-found', reason: 'not-found', error: 'codex not found in PATH (or CODEX_BIN)' };
+  if (run.spawnError) return fail(`codex did not start: ${run.spawnError.message}`, 'failed');
+  if (run.timedOut) return fail(`timeout: codex killed after ${run.timeoutMin} min`, 'timeout');
+  if (run.interrupted) return fail(`interrupted by ${run.interrupted}: codex killed`, 'failed');
+  // Лимит - только на пути сбоя (ненулевой выход или пустой stdout): вердикт 0/1 им не заменить.
+  const limit = limitInStderr(run.stderrTail);
+  if (run.exitCode !== 0) return fail(limit ? `codex stopped: usage limit hit (exit ${run.exitCode ?? `signal ${run.signal}`})` : `codex exited with ${run.exitCode ?? `signal ${run.signal}`}`, limit ? 'limit' : 'failed');
+  if (!run.stdout.trim()) return fail(limit ? 'codex stopped: usage limit hit (empty stdout)' : 'codex printed nothing: empty stdout', limit ? 'limit' : 'failed');
   const p = parseFindings(run.stdout);
-  const out = { counts: p.counts, findings: p.findings };
-  if (p.counts.critical + p.counts.major > 0) return { code: CODE.ISSUES, verdict: 'issues', ...out };
-  if (p.marker || p.findings.length) return { code: CODE.CLEAN, verdict: 'clean', ...out };
-  return { ...fail(`codex output has neither findings nor ${MARKER}`), ...out };
+  const out = { counts: p.counts, findings: p.findings, marker: p.marker };
+  const code = codeOfFindings(p);
+  if (code === CODE.ISSUES) return { code, verdict: 'issues', reason: null, ...out };
+  if (code === CODE.CLEAN) return { code, verdict: 'clean', reason: null, ...out };
+  return { ...fail(`codex output has neither findings nor ${MARKER}`, 'failed'), ...out };
 }
 
-const EMPTY = { counts: { critical: 0, major: 0, minor: 0 }, findings: [] };
+const EMPTY = { counts: { critical: 0, major: 0, minor: 0 }, findings: [], marker: false };
 
 function emit(res, { json, stdout = '' }) {
   const r = { ...EMPTY, stderrFile: null, seconds: 0, ...res };
@@ -240,6 +246,20 @@ function emit(res, { json, stdout = '' }) {
   return r.code;
 }
 
+
+// Хвост файла (до max байт) как текст: stderr codex бывает большим из-за эха промпта, а нужны заголовок и конец.
+// Заголовок (session id) - в начале, поэтому берём и начало: первые 8 KiB + последние max.
+function readTail(file, max) {
+  try {
+    const fd = openSync(file, 'r');
+    try {
+      const size = fstatSync(fd).size;
+      const read = (pos, len) => { const b = Buffer.alloc(len); const n = readSync(fd, b, 0, len, pos); return b.toString('utf8', 0, n); };
+      if (size <= max + 8192) return read(0, size);
+      return `${read(0, 8192)}\n${read(size - max, max)}`;
+    } finally { closeSync(fd); }
+  } catch { return ''; }
+}
 
 function headOf(top) {
   try { return git(['rev-parse', '--verify', 'HEAD^{commit}'], top); } catch { return null; }
@@ -269,7 +289,7 @@ function branchTarget(o, top, cwd) {
   // diff --quiet: 1 - есть изменения, 0 - нечего ревьюить, прочее - git не смог (нет merge base в shallow clone):
   // тогда и codex не получит diff.
   const d = spawnSync('git', ['diff', '--quiet', `${baseSha}...${headSha}`], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
-  if (d.status === 0) return { error: `nothing to review: no changes between ${base} and HEAD` };
+  if (d.status === 0) return { error: `nothing to review: no changes between ${base} and HEAD`, reason: 'empty-diff', headSha, fields: { base, baseSha } };
   if (d.status !== 1) return { error: `git diff ${base}...HEAD failed (${d.status ?? d.signal}): ${(d.stderr || d.error?.message || '').trim()}` };
   const warnings = [];
   // Неотслеживаемые (не игнорируемые) файлы - тоже грязь: неотслеживаемый модуль закроет импорт, которого нет в коммите.
@@ -318,8 +338,14 @@ async function review(o, env) {
     return fail('--context-file goes into the default prompt; with --prompt-file name the file in your own prompt');
   }
 
-  const target = o.plan === undefined ? branchTarget(o, top, cwd) : planTarget(o, top, cwd);
-  if (target.error) return fail(target.error);
+  const mode = o.plan === undefined ? 'branch' : 'plan';
+  const target = mode === 'branch' ? branchTarget(o, top, cwd) : planTarget(o, top, cwd);
+  if (target.error) {
+    // Пустой diff - исход, который журналируется (codex не запускался); прочие сбои до запуска - нет.
+    if (target.reason !== 'empty-diff') return fail(target.error);
+    const now = Date.now();
+    return { ...fail(target.error, 'empty-diff'), ...target.fields, headSha: target.headSha, journal: { top, mode, startMs: now, endMs: now, stderrText: '' } };
+  }
   const { prompt, headSha, warnings, fields } = target;
 
   const model = o.model ?? (env.CODEX_MODEL || DEFAULTS.model);
@@ -341,13 +367,15 @@ async function review(o, env) {
   const stderrFile = join(dir, 'codex.stderr');
   const t0 = Date.now();
   const run = await runCodex({ bin: env.CODEX_BIN || 'codex', args, cwd: top, env: childEnv, timeoutMs: timeoutMin * 60000, stderrFile });
-  const seconds = Math.round((Date.now() - t0) / 100) / 10;
+  const t1 = Date.now();
+  const seconds = Math.round((t1 - t0) / 100) / 10;
   if (run.stdout) writeFileSync(join(dir, 'codex.stdout'), run.stdout);
-  const verdict = judge({ ...run, timeoutMin });
+  const stderrText = readTail(stderrFile, 65536);
+  const verdict = judge({ ...run, timeoutMin, stderrTail: stderrText });
   // HEAD пропал - тоже сдвиг.
   const headNow = headOf(top);
   if (headNow !== headSha) warnings.push(`HEAD moved during the review: the verdict is about ${headSha ?? 'no commit'}, HEAD is now ${headNow ?? 'unknown'}`);
-  return { ...verdict, stderrFile, seconds, ...fields, headSha, model, effort, warnings, stdout: run.stdout };
+  return { ...verdict, stderrFile, seconds, ...fields, headSha, model, effort, warnings, stdout: run.stdout, journal: { top, mode, startMs: t0, endMs: t1, stderrText } };
 }
 
 export default async function run(argv, env, { usage = '' } = {}) {
@@ -362,6 +390,16 @@ export default async function run(argv, env, { usage = '' } = {}) {
   } catch (e) {
     res = fail(e.message);
   }
-  const { stdout, ...rest } = res;
+  const { stdout, journal, ...rest } = res;
+  // Строка журнала: после вердикта, до вывода (предупреждение о журнале - в тот же вывод). Сбой журнала код не меняет.
+  // Пустой CCFZF_REVIEWS_LOG - журнал выключен, без предупреждения.
+  if (journal && isLoggedOutcome(rest) && reviewsFile(env)) {
+    try {
+      const w = await appendReview(env, reviewRow({ env, ctx: journal, res: rest }));
+      if (!w.ok) (rest.warnings ??= []).push(`reviews journal: ${w.warning}`);
+    } catch (e) {
+      (rest.warnings ??= []).push(`reviews journal: ${e.message}`);
+    }
+  }
   return emit(rest, { json: o.json, stdout });
 }

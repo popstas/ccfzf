@@ -813,8 +813,10 @@ exit 2 without starting codex.
 Output: codex's stdout as it is, and a summary on stderr (verdict, counts, time,
 the file with codex's stderr). `--json` gives one line `{verdict, code, counts:
 {critical, major, minor}, findings: [{severity, file, line, description}],
-stderrFile, seconds, base, baseSha, headSha, model, effort, warnings}` (with `--plan`: `plan` in
-place of `base` and `baseSha`) and `error` on a failure; a
+stderrFile, seconds, base, baseSha, headSha, model, effort, marker, reason, warnings}` (with `--plan`: `plan` in
+place of `base` and `baseSha`) and `error` on a failure; `marker` says whether `NO ISSUES FOUND` was
+printed, `reason` (why code 2: `limit`, `timeout`, `empty-diff`, `failed`; `not-found` for 127; `null` for
+0 and 1; absent for bad arguments and failures before codex starts); a
 finding whose `file:line` can't be read still counts, with `file` and `line` null.
 `verdict` is `clean`, `issues`, `error` or `not-found`. The prompt, codex's stdout
 and stderr stay in `$TMPDIR/claude-wt-review-*/`.
@@ -825,8 +827,30 @@ Exit codes are its own, not the table below:
 |---|---|
 | 0 | clean: `NO ISSUES FOUND`, or only `MINOR` findings |
 | 1 | `CRITICAL` or `MAJOR` found (with `NO ISSUES FOUND` too: findings win) |
-| 2 | the reviewer failed: empty stdout, codex exited non-zero, output with neither tags nor the marker line, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed; with `--plan`: no plan file, a plan that can't be read or is empty |
+| 2 | the reviewer failed: empty stdout, codex exited non-zero (or hit its usage limit), output with neither tags nor the marker line, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed; with `--plan`: no plan file, a plan that can't be read or is empty |
 | 127 | codex not found (`PATH`, or `CODEX_BIN`) |
+
+`reason: "limit"` is a codex that hit its usage limit: the line `ERROR: You’ve hit your usage limit`
+(the apostrophe may be ASCII) at the start of a line in the tail of codex's stderr, and only on a failure
+path (non-zero exit or empty stdout): a verdict of 0 or 1 is never turned into a limit, and a limit
+line far from the end of stderr (the echoed prompt) or inside a sentence does not count.
+
+The review journal: every run that got as far as codex, and an empty diff, appends one line to
+`~/.ccfzf/stats/reviews.jsonl` (`CCFZF_REVIEWS_LOG`; an empty value turns it off). Logged outcomes: 0, 1,
+2 with a reason (`limit`, `timeout`, `empty-diff`, `failed`), 127 (`not-found`); bad arguments and failures
+before codex starts (not a git repository, an unknown base, a bad `--plan` file) write nothing. A line:
+`at` (ISO, UTC, the start), `durationMs`, `mode` (`branch` | `plan`), `sessionId` (`CLAUDE_CODE_SESSION_ID`),
+`cwd` (the repo top), `project` (as in `stats models`), `repo` (`owner/repo` of `origin`, `null` without it),
+`branch`, `base` (the name; `null` with `--plan`), `headSha`, `plan` (the path), `model`, `effort`, `code`,
+`reason`, `critical`, `major`, `minor`, `marker`, `codexSession`, and `backfill: true` on history lines
+([`reviews-backfill`](#stats-review-how-the-reviews-went)). `codexSession` is the id codex prints in its stderr header
+(`session id:` between the two `--------` lines, not a line of the echoed prompt), taken only when a rollout
+file with that `session_meta.id` exists under `$CODEX_HOME/sessions`; otherwise `null` - a rollout found
+only by `cwd` and time could be another `codex exec` in the same repo. There are no prompts and no
+findings in it, only counters, ids and paths. The write takes a `flock` on `reviews.jsonl.lock` (the
+hook's lock too) and is one `O_APPEND` write; a tail without `\n` (a writer died mid-line) gets a `\n`
+first. A write that fails (read-only folder, a lock held for 5 s) never changes the review's exit code:
+the warning is in `warnings` and on stderr.
 
 The pitfalls it handles, from cc-thingz: codex's stdin is `/dev/null` (`codex exec`
 reads stdin even with a prompt argument and would hang on an inherited pipe); the
@@ -1625,7 +1649,9 @@ and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
 `CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `stats decisions`, `decision count`
 and `notify` `CCFZF_DECISIONS_LOG` (`~/.ccfzf/decisions/decisions.jsonl`; empty turns
 writing off) and `CCFZF_DIVERGENCE_LOG` (`~/.ccfzf/decisions/divergence.jsonl`, read only), for `review` `CODEX_BIN` (`codex`),
-`CODEX_MODEL` (`gpt-6.2-sol`) and `CODEX_EFFORT` (`high`), for `inbox open`
+`CODEX_MODEL` (`gpt-6.2-sol`), `CODEX_EFFORT` (`high`) and `CCFZF_REVIEWS_LOG`
+(`~/.ccfzf/stats/reviews.jsonl`; empty turns writing off), for `stats codex` and `stats review`
+`CODEX_HOME` (`~/.codex`, the rollout files are in `$CODEX_HOME/sessions`), for `inbox open`
 `CCFZF_INBOX_LOG` (the log file; beats `spec.log`, default `~/log/inbox.log`; tests only,
 with `HOME` and `CLAUDE_BIN` pointed at a scratch directory). The session
 commands read `~/.claude/sessions` and `~/.ccfzf/prompts` under `HOME`, and
