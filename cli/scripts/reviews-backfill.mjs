@@ -13,6 +13,9 @@ import { buildHistory } from '../lib/review-history.mjs';
 import { dedupeReviews, reviewsFile } from '../lib/review-log.mjs';
 import { readJson } from '../lib/sources.mjs';
 
+// Вывод в `| head` не должен ронять скрипт после записи журнала.
+process.stdout.on('error', (e) => { if (e.code !== 'EPIPE') throw e; });
+
 function die(msg) {
   process.stderr.write(`reviews-backfill: ${msg}\n`);
   process.exit(1);
