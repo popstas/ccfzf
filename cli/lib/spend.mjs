@@ -66,11 +66,16 @@ export function buildTree({ root, children = [], spawns = [] }) {
     const head = str(r.headId);
     set(r.sessionId, { headId: UUID.test(head) && head !== r.sessionId ? head : '', name: str(r.name), created: createdSec(r.at), agent: r.role === 'codex' ? 'codex' : '', model: str(r.model) });
   }
-  // Запись ребёнка без headId не мешает записи журнала с headId: недостающее берётся из журнала.
+  // Что у записи ребёнка пусто (head не записан, codex-признака нет), берётся из журнала запусков.
   for (const r of spawns) {
     const rec = info.get(r.sessionId);
     const head = str(r.headId);
-    if (rec && !rec.headId && UUID.test(head) && head !== r.sessionId) rec.headId = head;
+    if (!rec) continue;
+    if (!rec.headId && UUID.test(head) && head !== r.sessionId) rec.headId = head;
+    if (!rec.agent && r.role === 'codex') rec.agent = 'codex';
+    if (!rec.model) rec.model = str(r.model);
+    if (!rec.name) rec.name = str(r.name);
+    if (!rec.created) rec.created = createdSec(r.at);
   }
   const edges = new Map();
   for (const [id, rec] of info) {

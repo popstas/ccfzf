@@ -17,7 +17,7 @@ export function fakeLoki(events, { maxSeries = Infinity, fail = null } = {}) {
     for (const e of events) {
       const ts = toNs(e.at);
       if (!(ts > t - rangeNs && ts <= t)) continue;
-      const k = JSON.stringify([e.session, e.project ?? 'proj', e.model ?? 'claude-opus-5-5']);
+      const k = JSON.stringify([e.session, e.project === undefined ? 'proj' : e.project, e.model === undefined ? 'claude-opus-5-5' : e.model]);
       sums.set(k, (sums.get(k) ?? 0) + e.usd);
     }
     if (sums.size > maxSeries) {
@@ -25,7 +25,9 @@ export function fakeLoki(events, { maxSeries = Infinity, fail = null } = {}) {
     }
     const result = [...sums].map(([k, v]) => {
       const [session_id, project, model] = JSON.parse(k);
-      return { metric: { session_id, project, model }, value: [Number(t / 1000000000n), String(v)] };
+      // Настоящий Loki не отдаёт пустую метку: null - метки нет.
+      const metric = Object.fromEntries(Object.entries({ session_id, project, model }).filter(([, x]) => x != null));
+      return { metric, value: [Number(t / 1000000000n), String(v)] };
     });
     return new Response(JSON.stringify({ status: 'success', data: { resultType: 'vector', result } }), { status: 200 });
   };
