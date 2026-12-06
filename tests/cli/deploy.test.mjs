@@ -1377,6 +1377,56 @@ test('check штампов: BOM и CRLF, JSON в несколько строк �
   } finally { x.w.cleanup(); }
 });
 
+test('check штампов: один плагин на ветке, второй на master — ок с нотой; все на master при --branch X — отказ', () => {
+  const x = sdWorld();
+  try {
+    const ok = sdCheck(x, both({}, { branch: 'master', commit: SHA2 }));
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.json.headVerified, true);
+    assert.equal(ok.json.head, 'feat/a');
+    assert.equal(ok.json.stamps[P2].branch, 'master');
+    assert.deepEqual(ok.json.warnings, [`${P2} is on master (bbbbbbbbb): not part of this branch's deploy`]);
+    const main = sdCheck(x, both({ branch: 'main' }, {}));
+    assert.equal(main.status, 0, 'main — тоже ветка по умолчанию');
+    assert.match(main.json.warnings[0], new RegExp(`${P1} is on main`));
+    // все штампы на master: ветку не выкатили
+    const none = sdCheck(x, both({ branch: 'master' }, { branch: 'master' }));
+    assert.equal(none.status, 1);
+    assert.match(none.json.error, /branch feat\/a is not deployed: every stamped plugin is on master/);
+    assert.equal(none.json.head, 'master');
+    assert.equal(none.json.headVerified, true);
+    // единственный штамп на master, второй не выкатывался — тоже не выкатили
+    const solo = sdCheck(x, listing({ [P1]: stampOf(P1, { branch: 'master' }), [P2]: null }));
+    assert.equal(solo.status, 1);
+    assert.match(solo.json.error, /is not deployed/);
+    assert.ok(solo.json.warnings.some((w) => /not stamped/.test(w)));
+    // X + третья ветка Y — отказ, master рядом ничего не меняет
+    const third = sdCheck(x, both({}, { branch: 'feat/y' }));
+    assert.equal(third.status, 1);
+    assert.match(third.json.error, /pro\.popstas\.claude-wt feat\/y .*, not feat\/a/);
+    const thirdM = sdCheck(x, listing({ [P1]: stampOf(P1, { branch: 'master' }), [P2]: stampOf(P2, { branch: 'feat/y' }) }));
+    assert.equal(thirdM.status, 1);
+    assert.equal(thirdM.json.head, 'feat/y');
+    // HEAD (detached) рядом с веткой — отказ
+    assert.equal(sdCheck(x, both({}, { branch: 'HEAD' })).status, 1);
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: --branch master — оба на master норма без ноты; чужая ветка и main при master — отказ', () => {
+  const x = env();
+  try {
+    assert.equal(dep(['claim', '--target', SD, '--branch', 'master'], x.as(A)).status, 0);
+    const chk = (out) => dep(['check', '--target', SD, '--branch', 'master'], x.as(A, { FAKE_SSH_OUT: out }));
+    const ok = chk(both({ branch: 'master' }, { branch: 'master' }));
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(ok.json.headVerified, true);
+    assert.equal(ok.json.head, 'master');
+    assert.equal(ok.json.warnings, undefined);
+    assert.equal(chk(both({ branch: 'master' }, { branch: 'feat/a' })).status, 1, 'плагин на ветке при возврате на master');
+    assert.equal(chk(both({ branch: 'master' }, { branch: 'main' })).status, 1, 'main при --branch master — другая ветка');
+  } finally { x.w.cleanup(); }
+});
+
 test('check штампов: маркер внутри файла, лишний, повторный или переставленный — ответ не верим целиком', () => {
   const x = sdWorld();
   try {

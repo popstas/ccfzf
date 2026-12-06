@@ -799,25 +799,37 @@ encoding (UTF-16 from a PowerShell `>`) is a broken stamp. Write it with `printf
 echo ##stamp <uuid1> & type "%APPDATA%\opendeck\plugins\<uuid1>.sdPlugin\deploy-stamp.json" 2>nul & echo. & echo ##stamp <uuid2> & type "...<uuid2>.sdPlugin\deploy-stamp.json" 2>nul & echo. & echo ##end
 ```
 
-The claim is checked first, as for every target. Then, per plugin:
+The claim is checked first, as for every target. The deploy script ships one plugin
+per run (`--plugin`), so after a branch's deploy the other plugin legitimately stays
+on the default branch. Per plugin:
 
 - no stamp (never deployed, or deployed by a script that writes none) is not an
   error: a warning `<uuid> is not stamped`, the plugin is skipped;
 - a stamp that is not valid JSON, lacks a field or names another plugin is a warning
   too, the plugin is skipped and is **not** counted as verified;
-- the stamp of any plugin with a `branch` other than `--branch` is exit 1: the
-  `error` names `branch (short sha)` of every wrong plugin, `head` is those
-  branches, `stamps` has every readable one;
+- with `--branch X` (not `master`/`main`): a stamp on X is the deploy; a stamp on
+  `master` or `main` (where a plugin goes back after the merge) is a note in
+  `warnings`, `<uuid> is on master (<sha>): not part of this branch's deploy`, not a
+  refusal; a stamp on any third branch Y or on `HEAD` (detached) is exit 1, the
+  `error` names `branch (short sha)` of every such plugin, `head` is those branches;
+- no stamp on X at all (every readable one is on `master`/`main`: the branch was
+  not deployed, the main thing `check` catches) is exit 1,
+  `branch X is not deployed: every stamped plugin is on master`, `head: "master"`;
+- with `--branch master` (or `main`) a stamp on that same branch is the norm, with no
+  note; any other branch, `HEAD` or the other trunk name (`main` against `master`)
+  is exit 1;
 - `dirty: true` is a warning (`built from a dirty working tree`), not a refusal; so
-  is a different `commit` in the two stamps of one branch (a partial deploy?).
+  is a different `commit` in the stamps of plugins that are on the branch (a partial
+  deploy?).
 
 `headVerified: true` means a valid stamp was read (the exit code says whether the
 branches match: a refusal has it `true` too, with the wrong `head`); a successful
-`check` needs at least one valid stamp and no wrong branch. `head` is the branch,
-`stamps` is `{<uuid>: {commit, branch, dirty, builtAt}}` of the valid ones,
-`warnings` (a refusal carries them too) only when there are any. No valid stamp at all, an unreachable nb, a
-cut or unexpected answer (the listing is not exactly one record per plugin in the
-requested order and one `##end`: a marker line inside a stamp file breaks it too) is `headVerified: false`, `head: null` and a
+`check` needs at least one valid stamp on the branch and none on a wrong one. `head`
+is the branch, `stamps` is `{<uuid>: {commit, branch, dirty, builtAt}}` of the valid
+ones, `warnings` (a refusal carries them too) only when there are any. No valid
+stamp at all, an unreachable nb, a cut or unexpected answer (the listing is not
+exactly one record per plugin in the requested order and one `##end`: a marker line
+inside a stamp file breaks it too) is `headVerified: false`, `head: null` and a
 warning, as for the other targets. `--no-remote` skips all this.
 
 State: `~/.ccfzf/deploy/<target>.json` on pc-virt, where every deploy runs from.

@@ -675,6 +675,8 @@ export async function release(args, opts, env) {
 // Штамп плагина (deploy-stamp.json, пишет скрипт выкатки): объект или причина, по которой ему нельзя верить.
 // Файл мог лечь с BOM (PowerShell) и CRLF; JSON.parse переживает CRLF и пробелы JSON, один BOM снимаем сами
 // (trim() и второй BOM снимать нельзя: он сотрёт то, что JSON не считает пробелом, и испорченный файл станет «верным»).
+// Ветки по умолчанию: плагин возвращают на них после мержа (штамп с ними при --branch X — не отказ, см. judgeStamps).
+const DEFAULT_BRANCHES = ['master', 'main'];
 const STAMP_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 function parseStamp(text, plugin) {
   let o;
@@ -741,13 +743,26 @@ function judgeStamps(h, branch, target) {
   for (const [p, s] of entries) {
     if (s.dirty) warnings.push(`${p} was built from a dirty working tree (commit ${s.commit.slice(0, 9)})`);
   }
-  if (new Set(entries.map(([, s]) => s.commit)).size > 1) warnings.push('the plugins are built from different commits (a partial deploy?)');
-  // Ветка штампа — как её напечатал git, без обрезки; HEAD — отсоединённая сборка, не ветка ни при каком --branch.
-  const wrong = entries.filter(([, s]) => s.branch !== branch || s.branch === 'HEAD');
+  // Скрипт выкатывает один плагин за запуск: второй остаётся на ветке по умолчанию (master, main), куда плагин
+  // возвращают, — это не отказ. Ветка штампа — как её напечатал git, без обрезки; HEAD — отсоединённая сборка,
+  // не ветка ни при каком --branch. С --branch master/main штамп другой ветки по умолчанию — чужая ветка.
+  const trunk = (b) => DEFAULT_BRANCHES.includes(b);
+  const short = (s) => s.commit.slice(0, 9);
+  const mine = entries.filter(([, s]) => s.branch === branch && branch !== 'HEAD');
+  const rest = entries.filter((e) => !mine.includes(e));
+  const parked = trunk(branch) ? [] : rest.filter(([, s]) => trunk(s.branch));
+  const wrong = rest.filter((e) => !parked.includes(e));
   if (wrong.length) {
     const heads = [...new Set(wrong.map(([, s]) => s.branch))].join(', ');
-    return { refuse: { error: `${target}: the deployed build is from ${wrong.map(([p, s]) => `${p} ${s.branch === 'HEAD' ? 'detached HEAD' : s.branch} (${s.commit.slice(0, 9)})`).join(', ')}, not ${branch}`, headVerified: true, head: heads, stamps, ...(warnings.length ? { warnings } : {}) } };
+    return { refuse: { error: `${target}: the deployed build is from ${wrong.map(([p, s]) => `${p} ${s.branch === 'HEAD' ? 'detached HEAD' : s.branch} (${short(s)})`).join(', ')}, not ${branch}`, headVerified: true, head: heads, stamps, ...(warnings.length ? { warnings } : {}) } };
   }
+  // Ни один плагин не на ветке: забыли выкатить — главное, что ловит check.
+  if (!mine.length) {
+    const heads = [...new Set(parked.map(([, s]) => s.branch))].join(', ');
+    return { refuse: { error: `${target}: branch ${branch} is not deployed: every stamped plugin is on ${heads} (${parked.map(([p, s]) => `${p} ${short(s)}`).join(', ')})`, headVerified: true, head: heads, stamps, ...(warnings.length ? { warnings } : {}) } };
+  }
+  for (const [p, s] of parked) warnings.push(`${p} is on ${s.branch} (${short(s)}): not part of this branch's deploy`);
+  if (new Set(mine.map(([, s]) => s.commit)).size > 1) warnings.push('the plugins are built from different commits (a partial deploy?)');
   return { ok: { headVerified: true, head: branch, stamps, ...(warnings.length ? { warnings } : {}) } };
 }
 
