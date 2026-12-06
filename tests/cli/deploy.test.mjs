@@ -819,7 +819,7 @@ test('claim --wait свободной цели и своей — сразу, к�
   } finally { x.w.cleanup(); }
 });
 
-test('обычный claim свободной цели при живой очереди — отказ; ждущий своей сессии в голове — проходит', () => {
+test('обычный claim свободной цели при живой очереди — отказ, и своей сессии, чей ждущий в очереди', () => {
   const x = qenv();
   try {
     mkdirSync(x.dir, { recursive: true });
@@ -829,8 +829,9 @@ test('обычный claim свободной цели при живой оче�
     assert.match(r.json.error, /free, but 1 session\(s\) wait in its queue, first .*eeeeeeee-0000-4000-8000-00000000000b.*claim --wait/);
     assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
     const own = dep(['claim', '--target', T, '--branch', 'feat/b'], x.as(B));
-    assert.equal(own.status, 0, own.stderr);
-    assert.equal(x.record().sessionId, B);
+    assert.equal(own.status, 1, own.stdout);
+    assert.match(own.json.error, /this session waits in it \(pid \d+\): its claim --wait takes the target, or stop that process first/);
+    assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
   } finally { x.w.cleanup(); }
 });
 
@@ -1100,8 +1101,11 @@ test('ждущий в очереди, а его сессия взяла цель
     const b = waiter(x, B, 'feat/b', [], SLOW);
     await untilQueue(x, [B]);
     assert.equal(dep(['release', '--target', T], x.as(A)).status, 0);
-    const own = dep(['claim', '--target', T, '--branch', 'feat/c'], x.as(B));
-    assert.equal(own.status, 0, own.stderr);
+    // Обычный claim своей сессии при своём ждущем — отказ; захват на другую ветку появляется в обход
+    // (рукой, старой версией CLI) — ждущий его не затирает.
+    assert.equal(dep(['claim', '--target', T, '--branch', 'feat/c'], x.as(B)).status, 1);
+    const now = new Date().toISOString();
+    x.put({ sessionId: B, name: 'beta', branch: 'feat/c', pr: null, since: now, updated: now });
     const r = await b.done;
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.match(r.json.error, /took it meanwhile .*branch feat\/c.*not feat\/b; left the queue/);
@@ -1124,6 +1128,12 @@ test('запись очереди без тождества процесса и�
       assert.match(r.json.error, /queue of mac:ccfzf-picker is broken/, drop);
       assert.equal(readFileSync(x.queueFile, 'utf8'), before, drop);
     }
+    // renewed не строкой (объект) — тоже битая; status отдаёт ошибку строки, а не падает целиком.
+    writeFileSync(x.queueFile, JSON.stringify({ target: T, queue: [{ ...full, renewed: { a: 1 } }] }));
+    assert.match(dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A)).json.error, /queue of mac:ccfzf-picker is broken/);
+    const s = dep(['status'], x.as(A));
+    assert.match(s.json.targets.find((r) => r.target === T).error, /broken/);
+    assert.equal(s.json.targets.length, 5);
   } finally { x.w.cleanup(); }
 });
 
@@ -1142,5 +1152,18 @@ test('ждущий из чужого пространства pid: живёт п
     const r = dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
     assert.equal(r.status, 0, r.stdout);
     assert.equal(existsSync(x.queueFile), false);
+  } finally { x.w.cleanup(); }
+});
+
+test('срок --wait считается от начала команды: медленный снимок живости съел срок — захвата нет', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    const slow = join(x.w.dir, 'bin', 'claude-slow');
+    writeFileSync(slow, `#!/bin/sh\nsleep 0.6\ncat '${join(x.w.dir, 'agents.json')}'\n`);
+    chmodSync(slow, 0o755);
+    const r = await waiter(x, B, 'feat/b', ['--timeout', '0.3'], { CLAUDE_BIN: slow }).done;
+    assert.equal(r.status, 4, r.stdout + r.stderr);
+    assert.equal(r.json.timedOut, true);
+    assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
   } finally { x.w.cleanup(); }
 });

@@ -114,7 +114,7 @@ const validWaiter = (e) => Boolean(e) && typeof e === 'object' && !Array.isArray
   && typeof e.sessionId === 'string' && e.sessionId !== ''
   && Number.isInteger(e.pid) && e.pid > 0 && Number.isFinite(e.pidStarted)
   && typeof e.boot === 'string' && e.boot !== '' && (e.pidNs === null || typeof e.pidNs === 'string')
-  && Number.isSafeInteger(e.pollMs) && e.pollMs > 0 && Number.isFinite(Date.parse(e.renewed));
+  && Number.isSafeInteger(e.pollMs) && e.pollMs > 0 && typeof e.renewed === 'string' && Number.isFinite(Date.parse(e.renewed));
 
 // Очередь цели: список ждущих ([] без файла). Нечитаемый или битый файл — ClaimUnreadable, как у
 // захвата: молча пустая очередь отдала бы цель в обход ждущих.
@@ -376,6 +376,7 @@ async function whoCalls(opts, ctx, target) {
 const nameOf = (me, ctx) => (me.id === MANUAL ? MANUAL : (me.name ?? snapOf(ctx).agents?.find((a) => a.sessionId === me.id)?.name ?? null));
 
 export async function claim(args, opts, env) {
+  const t0 = Date.now(); // срок --wait считается от начала команды, снимки живости — внутри него
   const p = prepare('claim', args, opts, env);
   if (p.fail) return p.fail;
   const { target } = p;
@@ -402,7 +403,7 @@ export async function claim(args, opts, env) {
 
   const self = selfProc(ctx);
   if (!self) return { code: EXIT.REFUSED, error: 'claim --wait cannot read its own process in /proc: other waiters would take its queue entry for dead; nothing changed', target };
-  return waitLoop(env, target, me, ctx, fields, self, timeoutS);
+  return waitLoop(env, target, me, ctx, fields, self, timeoutS, t0);
 }
 
 // Одно решение под блокировкой цели: захват ({code: 0, ...}), отказ ({code: 1, ...}) или, у ждущего
@@ -470,9 +471,9 @@ function step(env, target, me, ctx, kids, fields, self, w = {}) {
     deadKey = JSON.stringify([cur.sessionId, cur.since ?? null, cur.updated ?? null]);
     if (deadKey !== (w.deadBefore ?? null)) free = false;
   }
-  // Перед вызывающим: у ждущего — все до его записи; у обычного claim — вся очередь, если в её голове
-  // не ждущий его же сессии (тогда его фоновый claim --wait сам потом ответит updated).
-  const before = self ? (at < 0 ? queue : queue.slice(0, at)) : (queue[0]?.sessionId === me.id ? [] : queue);
+  // Перед вызывающим: у ждущего — все до его записи; у обычного claim — вся очередь, и ждущий его же
+  // сессии тоже: цель берёт сам ждущий процесс, иначе он взял бы её снова после release этой сессии.
+  const before = self ? (at < 0 ? queue : queue.slice(0, at)) : queue;
   if (free && before.length === 0) {
     if (cur) extra.replaced = { ...holder, reason: 'holder session is not live' };
     else extra.created = true;
@@ -482,9 +483,11 @@ function step(env, target, me, ctx, kids, fields, self, w = {}) {
   if (!self) {
     save(queue);
     if (!free) return { code: EXIT.REFUSED, error: `${target} is held by ${heldBy(holder)}`, target, holder, queue: waiters };
-    const first = waiters.find((e) => e.sessionId !== me.id);
+    const first = waiters[0];
+    const own = waiters.find((e) => e.sessionId === me.id);
+    const hint = own ? `this session waits in it (pid ${own.pid}): its claim --wait takes the target, or stop that process first` : 'claim --wait to queue';
     return {
-      code: EXIT.REFUSED, error: `${target} is free, but ${before.length} session(s) wait in its queue, first ${first.name ?? '?'} (${first.sessionId}); claim --wait to queue`, target, holder, queue: waiters,
+      code: EXIT.REFUSED, error: `${target} is free, but ${before.length} session(s) wait in its queue, first ${first.name ?? '?'} (${first.sessionId}); ${hint}`, target, holder, queue: waiters,
     };
   }
   let mine = queue;
@@ -513,8 +516,7 @@ const nap = (ms, stop) => new Promise((resolve) => {
 // claim --wait: опрос под блокировкой до захвата, срока или сигнала. Сигнал только ставит флаг и
 // будит сон — запись из очереди снимает сам цикл под блокировкой, иначе итерация могла бы взять
 // захват, пока обработчик отвечает «прервано».
-async function waitLoop(env, target, me, ctx0, fields, self, timeoutS) {
-  const started = Date.now();
+async function waitLoop(env, target, me, ctx0, fields, self, timeoutS, started) {
   const deadline = started + timeoutS * 1000;
   const poll = pollMs(env);
   const stop = { sig: null, wake: null };

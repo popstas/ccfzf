@@ -565,8 +565,9 @@ An unknown target is exit 2 with the list in `targets`.
   the claim stays that window's own. A free target (or one whose holder is not
   live) with live waiters in its queue is exit 1 with `queue`: the first waiter
   gets it, a plain `claim` doesn't jump the queue in the seconds between a
-  `release` and the waiters' next poll. A waiter of your own session at the head
-  of the queue lets your plain `claim` through.
+  `release` and the waiters' next poll. Your own session's waiter in the queue
+  doesn't let it through either: the waiting process takes the target itself (or
+  stop it first), else it would take the target again after your `release`.
 - **`claim --wait`** queues for a held target instead of a refusal
   ([ADR 0003](adr/0003-deploy-queue.md)). A free target, your own claim or a
   descendant's answers at once, as a plain `claim`. Otherwise the session joins
@@ -577,7 +578,8 @@ An unknown target is exit 2 with the list in `targets`.
   waiter polls hundreds of times an hour, and one short `claude agents` answer
   must not hand it a live holder's target; a plain `claim` judges at once). Then exit 0 with the usual `claim` fields
   (`created` or `replaced`) and `waited` (seconds in the queue). `--timeout S`
-  (default 3600, fractions allowed, only with `--wait`) is exit 4 with
+  (default 3600, fractions allowed, only with `--wait`; counted from the start of
+  the command, the liveness probes included) is exit 4 with
   `timedOut: true`, the last `holder` and the `queue` left behind; SIGINT or
   SIGTERM is exit 1 with `interrupted: "SIGTERM"`. Either way the entry leaves
   the queue at once, still one JSON line on stdout. An agent runs it in the
