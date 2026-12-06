@@ -404,6 +404,10 @@ def free_question(text):
 # Рекомендованный вариант: скобка, начатая с «рекоменд» или «recommend» —
 # «(рекомендую)», «(рекомендую: причина…)», «(Recommended)».
 RECOMMENDED = re.compile(r"\((?:рекоменд|recommend)", re.I)
+# Метка ок в конце строки вопроса: «**3.** Мержим? (ок)». Вопрос-ок (мерж,
+# выкатка, «отправить? да») решением не считается: журнал решений его не
+# засчитывает (docs/hooks.md, «Decisions journal»).
+OK_MARK = re.compile(r"\((?:ок|ok)\)\s*$", re.I)
 TEXT_MAX = 300
 
 
@@ -439,12 +443,16 @@ def full_questions(questions):
     full = []
     for q in questions:
         options = q.option_texts()
-        full.append({
+        item = {
             "n": q.n, "text": q.text[:TEXT_MAX],
             "options": {k: v[:TEXT_MAX] for k, v in options.items()},
             # Пометка обычно в конце строки: ищется до обрезки.
             "recommended": recommended(options),
-        })
+        }
+        # Только когда метка есть: у прочих вопросов формат файла прежний.
+        if OK_MARK.search(q.text):
+            item["ok"] = True
+        full.append(item)
     return full
 
 

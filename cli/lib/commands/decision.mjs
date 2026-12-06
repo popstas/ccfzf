@@ -1,0 +1,50 @@
+// claude-wt decision count --self N [--up M] [--veto K] [--session <id>] [--json]: решения без события -
+// дельта за отчёт head или coord, строками журнала решений (cli/lib/decisions.mjs). Заменяет текстовый
+// счётчик «решил сам / ушло вверх / вето» в отчётах. Роль и дерево CLI берёт сам (~/.ccfzf/children).
+//
+// --self - решено самим без вопроса снизу: ADR (их пишет notify) и ответы на вопросы детей (их пишет
+// хук) сюда не входят, иначе двойной счёт. --up и --veto - самоотчёт для сверки: отчёт stats decisions
+// показывает их отдельно от тех же событий, записанных хуком, и не складывает.
+import { join } from 'node:path';
+import { EXIT } from '../out.mjs';
+import { paths, readJson, UUID } from '../sources.mjs';
+import { appendDecisions, decisionRow, decisionsFile, readTree } from '../decisions.mjs';
+
+const USAGE = 'usage: decision count --self N [--up M] [--veto K] [--session <id>]';
+const COUNT = /^\d{1,4}$/;
+
+export async function count(args, opts, env) {
+  const refuse = (error) => ({ code: EXIT.REFUSED, error });
+  if (args.length) return refuse(`unexpected argument ${args[0]}; ${USAGE}`);
+  const given = ['self', 'up', 'veto'].filter((k) => opts[k] !== undefined);
+  if (!given.length) return refuse(`give at least one of --self, --up, --veto; ${USAGE}`);
+  const n = {};
+  for (const k of given) {
+    if (!COUNT.test(opts[k])) return refuse(`--${k} needs a whole number 0-9999, got: ${opts[k]}`);
+    n[k] = Number(opts[k]);
+  }
+  const session = opts.session ?? env.CLAUDE_CODE_SESSION_ID;
+  if (!session) return refuse('no session: give --session <sessionId> or run inside a Claude Code session (CLAUDE_CODE_SESSION_ID)');
+  if (!UUID.test(session)) return refuse(`--session needs a session id (UUID), got: ${session}`);
+  const sid = session.toLowerCase();
+
+  const p = paths(env);
+  const tree = readTree(env);
+  // cwd сессии: meta.json хука, запись ребёнка, иначе каталог вызова.
+  const cwd = readJson(join(p.stateDir, `${sid}.meta.json`))?.cwd ?? tree.records.get(sid)?.cwd ?? process.cwd();
+  const at = new Date().toISOString();
+  const role = tree.roleOf(sid);
+  const rows = [];
+  if (n.self) rows.push(decisionRow(tree, { sessionId: sid, cwd, kind: 'self', n: n.self, by: role, source: 'cli', at }));
+  if (n.up) rows.push(decisionRow(tree, { sessionId: sid, cwd, kind: 'up', n: n.up, by: role, source: 'cli', at }));
+  // Вето - решение Стаса; кто о нём доложил - reportedBy.
+  if (n.veto) rows.push(decisionRow(tree, { sessionId: sid, cwd, kind: 'veto', n: n.veto, by: 'stas', source: 'cli', at, reportedBy: role }));
+  const file = decisionsFile(env);
+  if (!rows.length) {
+    return { code: EXIT.OK, file, role, rows, text: `nothing to record: all counts are 0 (${role} ${sid.slice(0, 8)})` };
+  }
+  const error = appendDecisions(file, rows);
+  if (error) return { code: EXIT.REFUSED, error };
+  const parts = rows.map((r) => `${r.kind} ${r.n}`).join(', ');
+  return { code: EXIT.OK, file, role, rows, text: `recorded for ${role} ${sid.slice(0, 8)}: ${parts}` };
+}

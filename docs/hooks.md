@@ -9,7 +9,7 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer, kept together with `choices` ([below](#divergence-log)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer, kept together with `choices` ([below](#divergence-log)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost (`costUsd` in whole dollars; `costUsdExact` with cents, for the tree cost of `ccfzf --tree-cost` and `treeCostUsd`, never copied to `state.json`), context % and the model (`model`, the raw `model.id`, no key without one). Hooks get none of them; the status line gets all, together with the context window size. A fresh file (under 5 s) is not rewritten, except when the model changed: `/model` redraws the line once. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
@@ -78,6 +78,14 @@ one with a parenthesis starting with `(рекоменд` or `(recommend`, any ca
 "(рекомендую)", "(рекомендую: причина…)", "(Recommended)" — searched before
 the 300-character cut; none gives `null`.
 
+A question whose line ends with the ok mark ` (ок)` (or `(ok)`, any case),
+like `**3.** Мержим PR? (ок)`, gets `"ok": true`; other questions have no `ok`
+key. An ok — merge, deploy, "send it? yes" — is not a decision: the line is
+still written to the divergence log (with `"ok": true`), but
+[`stats decisions`](claude-wt.md#stats-decisions-who-decided-how-much) does not
+count it. Agents put the mark at the very end of the `**N.**` line; elsewhere
+in the line it means nothing. `choices` in `state.json` is unchanged.
+
 The file lives exactly as `choices` does: it exists if and only if `choices`
 in `state.json` is not `null`, with the same `id`. The parser writes it as
 `<id>.asked.json.new`, and the hook puts it in place only if the final
@@ -119,6 +127,84 @@ included, so the share of divergences has a denominator:
 A number not among the questions writes nothing; the rest are written. The
 lines go in one `O_APPEND` write. A second answer to the same questions
 (`1a`, then `1b`) writes nothing: the first `start` took the file.
+
+## Decisions journal
+
+Who made which decision — Stas, the autopilot, a head, a coord — as a count
+that does not depend on an agent remembering to log it: whatever has an event
+is written automatically. `~/.ccfzf/decisions/decisions.jsonl`
+(`CCFZF_DECISIONS_LOG`; empty turns it off), append-only, a line per event in
+one `O_APPEND` write:
+
+```
+{"at": "2026-12-06T14:00:00.000Z", "sessionId": "<who decided>", "headId": "<its head or null>",
+ "rootHead": "<root of its tree>", "project": "ccfzf", "cwd": "<cwd>",
+ "by": "coord", "kind": "up", "n": 2, "source": "hook", ...fields of the event}
+```
+
+- `by` — `stas`, `autopilot`, `head`, `coord` or `executor`. The role comes from
+  `~/.ccfzf/children`: a name starting with `co-` is a coord; a session with
+  children or a head mark (`~/.ccfzf/heads/<id>.json` with that `sessionId`)
+  is a head; else an executor. The name is the child record's, else the head
+  mark's, else the live one in `~/.claude/sessions` — the same order in the
+  hook and the CLI.
+- `rootHead` — up the `headId` chain to a session with no head (itself for a root).
+- `project` — the basename of the main repo of `cwd`, a worktree counting as its
+  main repo (the rule of `stats models`); for an ADR, the repo of its OP_ID.
+- `n` — decisions in the line: oks and answers relayed from Stas are left out.
+- `source` — `hook` (this hook), `ops` (`claude-wt notify`), `cli`
+  (`claude-wt decision count`), `backfill` (the one-off backfill, with
+  `backfill: true`).
+
+| `kind` | Written by | When |
+|---|---|---|
+| `up` | hook, PostToolUse | a child session sends its own head (`to` is the head's name, `name [ref]` or its `uds:` socket, by `~/.claude/sessions`) a `SendMessage` with numbered questions, parsed like the bot's (`choices.py --questions`). `by` is the sender's role, `n` the questions without oks, plus `ok`, `to`, `askedId`, `questions` (`n`, `text` up to 120 characters, `recommended`, `ok`). The same batch again within 2 days (a reminder: same numbers, texts, options, recommended and oks) writes nothing |
+| `answer` | hook, UserPromptSubmit | a turn from the session's own head (`turnFrom: head`) while questions wait. `sessionId`, `by`, `headId`, `rootHead` are the head's — it decided; `childId` is the session that asked, `project` and `cwd` are the child's. Plus `ok`, `relayed`, `askedId`, `answers` (`n`, `chosen`, `recommended`, `kind` as in the divergence log, `ok` or `relay`) |
+| `veto` | hook, UserPromptSubmit | a human prompt starting with the word `вето` (any case; the bot's veto button types `вето NNNN`): `by: stas`, `n: 1`, `adr` (`NNNN` or `null`) |
+| `adr` | `claude-wt notify` | a fresh send of an OP_ID `autopilot-<sid8>-<repo>-<NNNN>`: `by: autopilot`, `op`, `adr`; `taste-*` and `report-*` are not decisions, `replayed` writes nothing |
+| `self`, `up`, `veto` | `claude-wt decision count` | `source: cli` — see [`decision count`](claude-wt.md#decision-count-decisions-with-no-event) |
+
+Questions up are sent in the body of `SendMessage` (measured on 2026-12-06:
+153 such calls in the transcripts, questions only in a final answer are rare),
+so the hook keeps them in `~/.ccfzf/decisions/up/<id>.json` (next to the
+journal: not in `~/.claude/claude-wt/`, which windows11-manager reads) until
+the head answers. Heads answer in prose ("head: 1a - …", "Решения: 1a и 2a",
+"вопрос 2 - a"), not with a bare `1a 2b` at the start (3 of 132 replies), so
+the answer is searched in the whole message: a token `1a` (not inside a word,
+a path or a hash), `вопрос N - a` / `вопрос N … вариант a` or `на N — a` /
+`по N: a`, only for a number among the waiting questions and a letter among
+its options. A number mentioned with two different letters ("варианты 1a и
+1b") is no answer, and neither is one with "Стасу" before it in the same
+sentence ("переслал Стасу 1a" is an escalation). An answer with `Стас` as a
+word or "решение/ок/ответ/выбор Стаса" before it on its line, or under a
+heading line like "Решение Стаса:" (until a blank line), relays Stas's
+decision ("Решения Стаса 02.12: 1a", "Стас глянул пикер («1a»)"): it gets
+`relay: true` and does not count for the head. "3a - решил сам, 1 и 2 ушли
+Стасу" is the head's own 3a. A new batch adds to the
+waiting questions (a question with the same number is replaced). Answered
+questions leave the file, the rest wait for the next turn of the head; a head
+turn with no answer found writes nothing and keeps them (a report, "передаю
+Стасу"). Sending and answering hold a `flock` on `up/<id>.json.lock`, so a
+batch sent in between is not lost. Each waiting question keeps the `askedId`
+of its batch, and so does its answer. Waiting questions older than 2 days, or sent to another head
+(the child was moved by `head adopt`), are no answer: the next head turn
+drops them. The questions of the last final answer (`<id>.asked.json`, see
+above) are matched too, next to the waiting ones (a number in both is the
+waiting one), and its unanswered questions move to the waiting file, as the
+hook removes `asked.json` on that turn.
+
+Python ([`decisions.py`](../hooks/decisions.py), `DECISIONS_PY` overrides the
+path, 2-second timeout) starts only for these events: PostToolUse of
+`SendMessage` outside a subagent, from a session with a record in
+`~/.ccfzf/children`, whose raw input has a number at the start of a line
+(`\n1.`, `\n**1.**`, or the message's first line) and an option `a)`, `a.` or
+`a:` after a line break; a head turn with a
+waiting file; a human prompt starting with `вето`. Everything else is decided
+by bash builtins. Errors are silent: the hook's output and the state stay as
+they were.
+
+Stas's answers to numbered questions are not copied here: `stats decisions`
+reads `divergence.jsonl` directly, without a double count.
 
 ## Board fields
 

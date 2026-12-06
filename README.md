@@ -149,6 +149,8 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_VAULTS_CONFIG` | `~/.claude/vaults-config.md` | Obsidian vaults whose `tasks.md` gives a session its `task` in `--state` and the sessions dump (a `- Сессия <name>` sub-item under the task); missing file — no field, empty turns it off |
 | `CCFZF_DOCK_SKILLS_FILE` | `~/.claude/claude-wt/dock-skills.json` | the board's learned skill lists, written by `ccfzf --dock-skills` ([hooks.md](docs/hooks.md#learned-skill-lists)); empty turns it off |
 | `CCFZF_DOCK_SKILLS_LOG` | `~/.ccfzf/dock-skills.jsonl` | journal of slash commands, appended by `wt-progress.sh` on each human prompt; empty turns logging off |
+| `CCFZF_DIVERGENCE_LOG` | `~/.ccfzf/decisions/divergence.jsonl` | the human's answers to numbered questions against the recommended option, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#divergence-log)); empty turns logging off |
+| `CCFZF_DECISIONS_LOG` | `~/.ccfzf/decisions/decisions.jsonl` | journal of decisions: questions up, heads' answers, vetoes (`wt-progress.sh`), ADRs (`claude-wt notify`), `claude-wt decision count`; read by `claude-wt stats decisions` ([hooks.md](docs/hooks.md#decisions-journal)); empty turns writing off |
 | `CCFZF_DOCK_SKILLS_SEED` | `~/.ccfzf/dock-skills-seed.jsonl` | the same journal seeded from history by `ccfzf --dock-skills-seed` |
 | `CCFZF_DOCK_SKILLS_CONFIG` | `~/.ccfzf/dock-skills-config.json` | `{"ignore": [...], "inbox": [...]}`, command names that override the defaults per key |
 | `CCFZF_HEADS_DIR` | `~/.ccfzf/heads` | head marks: `claude-wt-new` opens a child only for a running session marked here |
@@ -200,6 +202,8 @@ claude-wt deploy claim --target nb:windows11-manager --branch <b> --wait  # queu
 claude-wt review --context-file pr.md   # code review of the branch by codex exec --sandbox read-only
 claude-wt review --plan plan.md         # review a plan by codex before handing its tasks out
 claude-wt stats cost <head> --since 2026-12-06T00:00  # cost of a head's whole tree, with cents, per session
+claude-wt stats decisions --by tree     # who decided how much: Stas, autopilot, heads, coords
+claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines
 ```
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.

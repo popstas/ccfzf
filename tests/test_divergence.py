@@ -103,3 +103,13 @@ def test_parse_answer():
     assert parse_answer("1. сделай X") == ([], None)
     assert parse_answer("1 сделай") == ([], None)
     assert parse_answer("1a" + " x" * 400)[1] == ("x " * 250)[:500].strip()
+
+
+def test_ok_question_is_marked(tmp_path):
+    """Вопрос-ок (метка в choices.py) пишется с `ok: true`, прочие — без ключа."""
+    asked = {"id": "q2", "questions": [
+        {"n": 1, "text": "Мержим? (ок)", "options": {"a": "да", "b": "нет"}, "recommended": None, "ok": True},
+        {"n": 2, "text": "Как?", "options": {"a": "так", "b": "иначе"}, "recommended": "a"}]}
+    rows = run(tmp_path, "1a 2b", asked)
+    assert [r.get("ok") for r in rows] == [True, None]
+    assert "ok" not in rows[1]

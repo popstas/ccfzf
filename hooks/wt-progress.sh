@@ -13,6 +13,7 @@ input="$(cat 2>/dev/null || true)"
 state_dir="${CLAUDE_WT_STATE_DIR:-$HOME/.claude/claude-wt}"
 children_dir="${CCFZF_CHILDREN_DIR:-$HOME/.ccfzf/children}"
 sessions_dir="$HOME/.claude/sessions"
+heads_dir="${CCFZF_HEADS_DIR:-$HOME/.ccfzf/heads}"
 # Журнал `claude-wt session type|compact` (cli/lib/commands/session-type.mjs).
 typed_log="${CLAUDE_WT_TYPED_LOG:-$HOME/.ccfzf/typed.jsonl}"
 
@@ -1245,6 +1246,70 @@ divergence_log() {
   return 0
 }
 
+# Журнал решений (decisions.py, docs/hooks.md «Decisions journal»): вопросы
+# вверх своему head, ответы head на них, вето Стаса. Сюда доходят только
+# редкие события — всё прочее отсекается встроенными `[`, `case` и `[[`, без
+# единого процесса. Сбой журнала молчит, stdout хука не трогает.
+
+decisions_run() {
+  local log="$1"
+  shift
+  timeout 2 python3 -I "${DECISIONS_PY:-$(hook_dir)/decisions.py}" "$@" --session "$in_session_id" \
+    --cwd "$in_cwd" --log "$log" --children "$children_dir" --heads "$heads_dir" \
+    --sessions "$sessions_dir" >/dev/null 2>&1 || true
+}
+
+# PostToolUse SendMessage с пронумерованными вопросами из сессии-ребёнка:
+# decisions.py сам разберёт вопросы (choices.py --questions) и сверит
+# адресата со своим head. Здесь — грубый отсев по сырому JSON: номер в начале
+# строки текста (`\n1.`, `\n**1.**` — перевод строки в JSON экранирован — или
+# первой строкой сообщения) и где-то после перевода строки вариант `a)`/`a.`/
+# `a:`. Post, а не Pre: отказанный в разрешении вызов сообщения не отправил.
+decisions_up() {
+  local sid="$in_session_id" log
+  [ "$in_tool_name" = SendMessage ] && [ -z "$in_agent_id" ] && [ -n "$sid" ] || return 0
+  [ -e "$children_dir/$sid.json" ] || return 0
+  case "$input" in
+    *'\n'[0-9]* | *'\n**'[0-9]* | *'"message":"'[0-9]* | *'"message":"**'[0-9]* \
+      | *'"message": "'[0-9]* | *'"message": "**'[0-9]*) ;;
+    *) return 0 ;;
+  esac
+  case "$input" in *'\n'*a[.\):]*) ;; *) return 0 ;; esac
+  log="${CCFZF_DECISIONS_LOG-$HOME/.ccfzf/decisions/decisions.jsonl}"
+  [ -n "$log" ] || return 0
+  printf '%s' "$input" | decisions_run "$log" up
+  return 0
+}
+
+# Start: ход своего head при ждущих вопросах (`up/<id>.json` рядом с
+# журналом или `<id>.asked.json`) — его ответ; промпт человека «вето …» —
+# вето. Зовётся до divergence_log: тот на ходе head забирает asked.json.
+decisions_on_prompt() {
+  local sid="$in_session_id" log raw dir
+  [ -n "$sid" ] || return 0
+  case "${TURN_ORIGIN:-}" in
+    head)
+      log="${CCFZF_DECISIONS_LOG-$HOME/.ccfzf/decisions/decisions.jsonl}"
+      [ -n "$log" ] || return 0
+      # Каталог журнала — как dirname в decisions.py: путь без `/` — текущий.
+      case "$log" in */*) dir="${log%/*}" ;; *) dir=. ;; esac
+      [ -e "${dir:-/}/up/$sid.json" ] || [ -e "$state_dir/$sid.asked.json" ] || return 0
+      printf '%s' "$in_prompt" | decisions_run "$log" answer --asked "$state_dir/$sid.asked.json"
+      ;;
+    human)
+      raw="${in_prompt#"${in_prompt%%[![:space:]]*}"}"
+      case "$raw" in
+        'вето' | 'вето'[[:space:]]* | 'Вето' | 'Вето'[[:space:]]* | 'ВЕТО' | 'ВЕТО'[[:space:]]*) ;;
+        *) return 0 ;;
+      esac
+      log="${CCFZF_DECISIONS_LOG-$HOME/.ccfzf/decisions/decisions.jsonl}"
+      [ -n "$log" ] || return 0
+      printf '%s' "$raw" | decisions_run "$log" veto
+      ;;
+  esac
+  return 0
+}
+
 # Head сессии по записи claude-wt-new (`<id>.json` в children): headId или пусто.
 head_of() {
   [ -n "${1:-}" ] || return 0
@@ -1569,8 +1634,10 @@ case "$event" in
     save_state active || true
     if [ "$event" = "start" ]; then
       prune_state || true; wait_clear_on_prompt || true; dock_skills_log || true
+      decisions_on_prompt || true
       divergence_log || true
     fi
+    [ "$event" = "tool-done" ] && { decisions_up || true; }
     emit "$BAR_BUSY"
     ;;
 
