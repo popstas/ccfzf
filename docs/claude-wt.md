@@ -36,6 +36,8 @@ claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--co
                                          a code review of the branch by codex exec --sandbox read-only
 claude-wt review --plan <file> [--context-file f] [--model m] [--effort e] [--timeout <min>] [--json]
                                          a review of a plan by codex before its tasks are handed out
+claude-wt inbox open --spec <base64-JSON>
+                                         the session for one inbox file (run by windows11-manager)
 
 claude-wt session find --session-id <id> [--timeout s] [--interval s] | --name <n> | --list [--cwd c]
 claude-wt session rename --session-id <id> --to <name> | --cancel [--settings f]
@@ -862,6 +864,88 @@ plan would lose data, break a main path or rests on a false assumption; MAJOR:
 the result would be wrong or incomplete; MINOR: wording, nits), the output, the
 JSON and the exit codes are those of the branch review.
 
+### `inbox open`: the session for one inbox file
+
+```
+claude-wt inbox open --spec <base64-JSON>
+```
+
+windows11-manager on nb watches an inbox folder (Telegram forwards, mail, the
+morning review of yesterday) and, when a file settles, opens a terminal window
+that runs this command over ssh in the vault (`cd -- <cwd> && exec ~/bin/claude-wt
+inbox open --spec '<b64>'`; the manager's template is `launchInboxSpec`, its one
+slot `{specB64}`). The command does what the per-vault `*-incoming` scripts did:
+checks the spec, moves the file, writes a log line and starts
+`claude -n <name> "/<skill> @<dest>"`. Why one command and one base64 slot:
+[ADR 0004](adr/0004-inbox-open.md). Output is plain text for the window, not JSON:
+`claude` takes the terminal over afterwards.
+
+**Spec v1** is `base64(JSON, utf-8)` (standard alphabet; padding is not required).
+The manager sends every field; the command fills the defaults below for a field
+that is missing. Unknown fields are ignored; `v` other than `1` is refused.
+
+| Field | Type | Default | Rule |
+|---|---|---|---|
+| `v` | number | required | exactly `1` |
+| `file` | string | required | path from the cwd, `/` as separator, `<fileDir>/<name>.md`: at least two segments, not absolute (no leading `/`, no `C:`), no `..`, `.` or empty segments; the name passes the manager's `inboxSkipReason` (a `.md` file, not hidden, not a syncthing temp or conflict copy) |
+| `inbox` | string | required | the inbox name, the `[<inbox>]` in the log line |
+| `name` | string | required | the session name for `claude -n`, as the manager gave it |
+| `skill` | string | required | the skill without `/`, already chosen by the manager (`skillByUser` is applied there); no whitespace or `/` |
+| `once` | boolean | `false` | one session per file key, see below |
+| `retry` | boolean | `false` | the manager repeats a launch whose window was lost: a file that is no longer in the folder but is in `processed/` is skipped (exit 0, no session) even with `once: false`, instead of being opened again |
+| `processedDir`, `duplicatesDir` | string | `processed`, `duplicates` | one directory name inside the directory of `file` (no `/`, `.` or `..`); the two must differ |
+| `canonicalName` | string | none | the name by the template without the `-2`, `-3` the manager adds for a taken one; with `once` a live session with it counts, too |
+| `log` | string | `~/log/inbox.log` | an absolute path or one starting with `~/` (expanded under `HOME`); `CCFZF_INBOX_LOG` beats it |
+
+`inbox`, `name`, `skill` and `canonicalName` pass the manager's `UNSAFE_NAME`
+rule (no semicolon, double or single quote, backtick, dollar sign or backslash, no
+control characters), have no whitespace at
+the ends and don't start with `-` (claude would read it as a flag); `file` and
+`processedDir` pass the same character rule. The whole spec is checked before
+anything on disk is touched, and a refused spec writes nothing, not even the log
+line (its path comes from the spec).
+
+**What it does**, in order (the key is the file name without `.md`):
+
+1. A refused spec: exit 1, the reason on stderr, nothing touched.
+2. The file is not in `<fileDir>/`. In `<fileDir>/<processedDir>/` with `once: true`:
+   a `skip` log line, exit 0, no session. In `processed/` with `once: false`: the
+   session opens from there (this is how a lost window is opened again), the file
+   stays; with `retry: true`, in `processed/` is a `retry skipped` log line, exit 0, no session, for either `once`. In neither: a `missing` log line, the reason on stderr, exit 2.
+3. With `once: true`, a file in the folder is a duplicate when `processed/<name>`
+   exists or when a live session is named `canonicalName` or `name` (a process
+   with `pid > 0` in `claude agents --json`, as `session find` sees it; when that
+   list can't be read there are no live sessions, a warning goes to stderr:
+   losing an inbox file is worse than opening a second window). A duplicate is
+   moved to `<duplicatesDir>/<key>.<YYYYmmdd-HHMMSS>.md` (`-2`, `-3` appended to
+   the stamp when taken; the move never replaces a file: link, then unlink), a
+   `duplicate` log line, exit 0, no session. The
+   `claude-wt session find` of the old script is this same lookup, in-process, no `jq`.
+4. Otherwise the file moves to `<fileDir>/<processedDir>/<name>` (created; the
+   path is a contract of the skills, which write `.reply.md` and `.sent` next to
+   it). With `once: true` the move never replaces: a `processed/<name>` that
+   appeared meanwhile (two runs for one key) makes it a duplicate of step 3, and a
+   file a parallel run took first is a `skip` line, exit 0. With `once: false` a
+   file of the same name in `processed/` is overwritten with the newer one.
+   A file or a destination that is a symlink or a directory, or one that can't
+   be looked at (permissions, I/O), is exit 1: only a missing file is exit 2.
+5. The log line `<YYYY-MM-DD HH:MM:SS> [<inbox>] open: <dest> as <name> (<skill>)`,
+   then `claude -n <name> "/<skill> @<dest>"` with the cwd and the terminal of the
+   command; `dest` is relative to the cwd. `claude` is `CLAUDE_BIN`, else `~/.local/bin/claude` when it exists
+   (where the installer puts it; the old scripts' default, and ssh may not have it in
+   `PATH`), else `claude` from `PATH`; the same binary answers the live-session lookup. It is a child process, not `exec`
+   (Node can't replace itself); its exit code is the command's. A `claude` that
+   can't start is exit 1 (the file is already in `processed/`).
+
+A log that can't be written is a warning on stderr; the session still opens.
+`dry-run: true` in a file is read by the skill itself, the command passes no flag.
+
+Exit codes: `0` claude's own code, or a duplicate / an already processed
+`once` file (no session), `1` the spec or the move was refused, `2` the file is in
+neither the inbox folder nor `processed/`. On `1` and `2` the reason is on stderr
+and, when stdin and stderr are a terminal, the window waits for Enter instead of
+closing under it.
+
 ## Session and head commands
 
 `session find`, `session rename`, `session close`, `session spawn`, `head mark`
@@ -914,6 +998,8 @@ A snapshot that lists no sessions by id is refused: an empty list means
 | 2 | not found: session, window, snapshot or machine |
 | 3 | outcome unknown (timeout, or the connection dropped after the request was sent). `focus`, `layout`, `place`, `session unread`, `session seen`, `window icon`, `window badge` and `window taskbar` are safe to retry; `snapshot restore`, `session open` and `session spawn` are not — they could open a second window; `session type` only after `--check` (see above); `session compact` never (`reason: unknown`) |
 | 4 | `deploy claim --wait` gave up after `--timeout`: `timedOut: true`, out of the queue, nothing claimed; safe to run again |
+
+`inbox open` also has its own codes (claude's own, `1` refused, `2` the file is gone), see [above](#inbox-open-the-session-for-one-inbox-file).
 
 ## Bus mail between agents
 
@@ -1539,7 +1625,9 @@ and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
 `CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `stats decisions`, `decision count`
 and `notify` `CCFZF_DECISIONS_LOG` (`~/.ccfzf/decisions/decisions.jsonl`; empty turns
 writing off) and `CCFZF_DIVERGENCE_LOG` (`~/.ccfzf/decisions/divergence.jsonl`, read only), for `review` `CODEX_BIN` (`codex`),
-`CODEX_MODEL` (`gpt-6.2-sol`) and `CODEX_EFFORT` (`high`). The session
+`CODEX_MODEL` (`gpt-6.2-sol`) and `CODEX_EFFORT` (`high`), for `inbox open`
+`CCFZF_INBOX_LOG` (the log file; beats `spec.log`, default `~/log/inbox.log`; tests only,
+with `HOME` and `CLAUDE_BIN` pointed at a scratch directory). The session
 commands read `~/.claude/sessions` and `~/.ccfzf/prompts` under `HOME`, and
 keep the overrides of their scripts: `SESSION_RENAME_DIR` (the rename queue)
 and `SPAWN_TEST_HEAD_MODE` (tests only: the head's permission mode instead of

@@ -2037,24 +2037,47 @@ def heads_dir():
             or os.path.join(os.path.expanduser("~"), ".ccfzf", "heads"))
 
 
-def parent_ids(children_dir, cache=None, facts=None, marks_dir=None, edges=None):
+def parent_ids(children_dir, cache=None, facts=None, marks_dir=None, edges=None,
+               live=None, live_heads=()):
     """Сессии, у которых есть дети: id → для поля `leaf` (False у них).
 
-    Ребёнок — запись claude-wt-new с `headId` этой сессии, любая, и закрытого
-    ребёнка тоже: каталог никто не чистит. Сессия с меткой head (`~/.ccfzf/heads/<id>.json`)
-    не лист и без детей — метку ставит сама голова, ещё никого не открыв.
+    Ребёнок — запись claude-wt-new с `headId` этой сессии. Закрытый ребёнок
+    (его нет в `live`) голову не держит: каталог записей никто не чистит, и
+    голова, чьи дети все закрыты, снова лист. `live=None` — как прежде,
+    считаются все записи; так зовут тесты и тот, кому «жив» знать неоткуда.
+    Ребёнок codex в `live` не значится: его запись называет spawn id, а жив
+    его тред, — головы живых строк codex вызывающий передаёт в `live_heads`.
+
+    Сессия с меткой head (`~/.ccfzf/heads/<id>.json`) не лист, пока у неё нет
+    ни одной записи ребёнка: метку ставит сама голова, ещё никого не открыв.
+    Метка вечная и не снимается, но когда записи детей есть и все закрыты,
+    голова снова лист (решение 06.12; контракт 05.12 «нет детей и метки»
+    заменён).
 
     В отличие от read_children нужен каждый файл каталога: обратного указателя
     у головы нет: разбор и его памятка — в child_edges. `edges` — уже
-    собранные рёбра, когда они нужны вызывающему и для суммы дерева.
+    собранные рёбра, когда они нужны вызывающему и для суммы дерева (она
+    считает и закрытых детей, поэтому рёбра живостью не режутся).
     """
-    out = set(child_edges(children_dir, cache, facts) if edges is None else edges)
+    edges = child_edges(children_dir, cache, facts) if edges is None else edges
+    if live is None:
+        out = set(edges)
+    else:
+        out = {h for h, kids in edges.items() if any(k[0] in live for k in kids)}
+    out.update(live_heads)
     try:
         names = os.listdir(marks_dir if marks_dir is not None else heads_dir())
     except OSError:
         names = []
-    out.update(n[:-5] for n in names if n.endswith(".json") and UUID_RE.match(n[:-5]))
+    # Метка держит только голову, у которой записей детей нет вовсе.
+    out.update(n[:-5] for n in names
+               if n.endswith(".json") and UUID_RE.match(n[:-5]) and n[:-5] not in edges)
     return out
+
+
+def live_heads_of(rows):
+    """headId живых строк (codex): головы, у которых есть живой ребёнок-тред."""
+    return {r["headId"] for r in rows if r.get("live") and r.get("headId")}
 
 
 def created_sec(v):
@@ -5805,7 +5828,8 @@ DOCK_SKILLS_TOP = 10
 # считается как любая другая.
 DOCK_SKILLS_DEFAULTS = {
     "ignore": ["compact", "clear"],
-    "inbox": ["telegram-message-analyze", "planfix-inbox-analyze", "morning-time"],
+    "inbox": ["telegram-message-analyze", "planfix-inbox-analyze", "morning-time",
+              "email-message-reply", "yesterday-analyze"],
 }
 # `/имя` в начале строки или после пробела, и за ним пробел или конец: путь
 # `/home/x` (за именем `/`) и `a/b` (перед `/` буква) командами не считаются.
@@ -6292,8 +6316,6 @@ elif mode == "dump":
 
         cache = load_facts(FACTS_FILE)
         facts = {}
-        # `leaf` — так же, как `headId` и `deploy`: файл пишут оба режима.
-        parents = parent_ids(children_dir, cache, facts)
         rows = []
         for path, mtime, cwd, fresh_title in [(p, m, c, None) for p, m, c in picked] + extra:
             sid = sid_of(path)
@@ -6329,12 +6351,16 @@ elif mode == "dump":
                 "worktree": worktree_field(cwd),
                 "headId": heads.get(sid, {}).get("headId", ""),
                 "task": pick_task(vault_tasks.get(f.get("title") or "")) or "",
-                "leaf": sid not in parents,
+                "leaf": True,  # ниже, когда известны и строки codex
             })
         # Codex-участники шины - после Claude: их строки свои, и строки Claude
         # от них не меняются.
         codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
-        for r in codex_rows:
+        # `leaf` — так же, как `headId` и `deploy`: файл пишут оба режима.
+        # Закрытый ребёнок голову не держит: нужен `live` и живые строки codex.
+        parents = parent_ids(children_dir, cache, facts, live=live,
+                             live_heads=live_heads_of(codex_rows))
+        for r in rows + codex_rows:
             r["leaf"] = r["id"] not in parents
         sessions = [dump_record(r) for r in put_deploy(rows + codex_rows, deploys)]
         total += len(codex_rows)
@@ -6440,7 +6466,6 @@ elif mode == "state":
     # У каких сессий есть дети (или метка head) — для поля `leaf`; рёбра —
     # ещё и для суммы стоимости дерева (put_tree_cost).
     edges = child_edges(children_dir, cache, facts)
-    parents = parent_ids(children_dir, cache, facts, edges=edges)
     sessions = []
     for path, mtime, cwd, fresh_title in [(p, m, c, None) for p, m, c in picked] + extra:
         sid = sid_of(path)
@@ -6527,13 +6552,14 @@ elif mode == "state":
             # сессии-руководителя, `headId` — её id. Ключей нет у обычной
             # сессии. Не `parent`: тот у фоновых форков, см. read_children.
             **heads.get(sid, {}),
-            # Лист дерева сессий: детей нет ни одного (записи claude-wt-new с
-            # `headId` этой сессии, и закрытые тоже) и метки head нет. По нему
+            # Лист дерева сессий: живых детей нет (записи claude-wt-new с
+            # `headId` этой сессии; закрытый ребёнок не считается) и нет метки
+            # head без единой записи ребёнка (свежий head не лист). Значение ставится после цикла (parent_ids). По нему
             # карточки исполнителей решают, рисовать ли букву модели
             # (`agent.modelFamily`); какие листья брать — решает читатель.
             # Булев всегда, даже `true`: ccfzf прошлой версии поля не пишет, и
             # «нет поля» читатель обязан отличать от ответа.
-            "leaf": sid not in parents,
+            "leaf": True,  # ниже, когда известны и строки codex
             "title": f["title"], "gist": (f["gist"] or f["doing"])[:200],
             "doing": f["doing"],
             "mtime": mtime, "age": ago(mtime, now),
@@ -6581,6 +6607,10 @@ elif mode == "state":
     # Codex-участники шины (codex_sessions) - после Claude. Окно трекера и
     # комментарий - как у Claude: менеджер привязывает окно codex по заголовку.
     codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
+    parents = parent_ids(children_dir, cache, facts, edges=edges, live=live,
+                         live_heads=live_heads_of(codex_rows))
+    for r in sessions:
+        r["leaf"] = r["id"] not in parents
     for r in codex_rows:
         r["leaf"] = r["id"] not in parents
         wins = windows.get(r["id"])
