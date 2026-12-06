@@ -13,8 +13,11 @@ export function fakeLoki(events, { maxSeries = Infinity, fail = null } = {}) {
     const rangeNs = BigInt(range[1]) * (range[2] === 'ms' ? 1000000n : 1000000000n);
     const raw = u.searchParams.get('time');
     const t = raw.includes('.') || raw.length <= 10 ? BigInt(Math.round(Number(raw) * 1e9)) : BigInt(raw);
+    // Фильтр `| session_id=~"a|b"` (costBySession с sessions) - как у настоящего Loki: только эти сессии.
+    const only = /session_id=~"([^"]*)"/.exec(q)?.[1].split('|');
     const sums = new Map();
     for (const e of events) {
+      if (only && !only.includes(e.session)) continue;
       const ts = toNs(e.at);
       if (!(ts > t - rangeNs && ts <= t)) continue;
       const k = JSON.stringify([e.session, e.project === undefined ? 'proj' : e.project, e.model === undefined ? 'claude-opus-5-5' : e.model]);

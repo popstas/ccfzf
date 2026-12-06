@@ -151,3 +151,24 @@ test('пустой период и сегмент, который не дели�
   assert.equal(r.ok, false);
   assert.match(r.error, /maximum number of series/);
 });
+
+test('costBySession: sessions - фильтр session_id=~ в запросе, чужие сессии не считаются; пустой список - пусто без запроса', async () => {
+  const a = '11111111-0000-4000-8000-000000000001';
+  const b = '11111111-0000-4000-8000-000000000002';
+  const c = '11111111-0000-4000-8000-000000000003';
+  const from = Date.parse('2026-12-03T00:00:00+01:00');
+  const { fetchImpl, calls } = fakeLoki([
+    { at: from + 1000, session: a, usd: 1 }, { at: from + 2000, session: b, usd: 2 }, { at: from + 3000, session: c, usd: 4 },
+  ]);
+  const r = await costBySession({ url: 'http://loki', fromMs: from, toMs: from + 3600000, fetchImpl, sessions: [a, b] });
+  assert.equal(r.ok, true);
+  assert.equal(r.total, 3);
+  assert.deepEqual([...r.byId.keys()].sort(), [a, b]);
+  assert.match(calls[0].searchParams.get('query'), /\| session_id=~"[0-9a-f-]+\|[0-9a-f-]+" \|/);
+  const none = await costBySession({ url: 'http://loki', fromMs: from, toMs: from + 3600000, fetchImpl, sessions: [] });
+  assert.equal(none.ok, true);
+  assert.equal(none.total, 0);
+  assert.equal(calls.length, 1);
+  const bad = await costBySession({ url: 'http://loki', fromMs: from, toMs: from + 3600000, fetchImpl, sessions: ['x"|.*'] });
+  assert.equal(bad.ok, false);
+});

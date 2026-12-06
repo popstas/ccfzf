@@ -64,8 +64,12 @@ export function daySegments(fromMs, toMs) {
 
 // --- запросы ---
 
-const QUERY = (rangeMs) => 'sum by (session_id, project, model) (sum_over_time('
-  + `{service_name="claude-code"} | event_name="api_request" | unwrap cost_usd [${rangeMs}ms]))`;
+// sessions - только эти сессии (фильтр `| session_id=~"a|b"`): stats outcomes считает окна одного исполнителя и
+// его потомков, без тысячи чужих серий.
+const QUERY = (rangeMs, sessions) => 'sum by (session_id, project, model) (sum_over_time('
+  + `{service_name="claude-code"} | event_name="api_request"${sessions ? ` | session_id=~"${sessions.join('|')}"` : ''}`
+  + ` | unwrap cost_usd [${rangeMs}ms]))`;
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Отказ по лимиту серий Loki: HTTP 400, тело (проверено на живом Loki 06.12): «maximum number of series (5000) reached
 // for a single query; consider reducing ...». У других версий текст другой - ловим и близкие формулировки.
@@ -76,8 +80,8 @@ class LimitError extends Error {}
 const micro = (x) => Math.round(x * 1e6);
 const usdOf = (m) => m / 1e6;
 
-async function querySegment(url, fromMs, toMs, fetchImpl, timeoutMs) {
-  const params = new URLSearchParams({ query: QUERY(toMs - fromMs), time: String(BigInt(toMs) * 1000000n - 1n) });
+async function querySegment(url, fromMs, toMs, fetchImpl, timeoutMs, sessions) {
+  const params = new URLSearchParams({ query: QUERY(toMs - fromMs, sessions), time: String(BigInt(toMs) * 1000000n - 1n) });
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   let res;
@@ -109,13 +113,13 @@ async function querySegment(url, fromMs, toMs, fetchImpl, timeoutMs) {
 }
 
 // Сегмент целиком, а при отказе по лимиту серий - двумя половинами (до миллисекунды).
-async function segment(url, fromMs, toMs, fetchImpl, timeoutMs) {
+async function segment(url, fromMs, toMs, fetchImpl, timeoutMs, sessions) {
   try {
-    return await querySegment(url, fromMs, toMs, fetchImpl, timeoutMs);
+    return await querySegment(url, fromMs, toMs, fetchImpl, timeoutMs, sessions);
   } catch (e) {
     if (!(e instanceof LimitError) || toMs - fromMs < 2) throw e;
     const mid = fromMs + Math.floor((toMs - fromMs) / 2);
-    return [...await segment(url, fromMs, mid, fetchImpl, timeoutMs), ...await segment(url, mid, toMs, fetchImpl, timeoutMs)];
+    return [...await segment(url, fromMs, mid, fetchImpl, timeoutMs, sessions), ...await segment(url, mid, toMs, fetchImpl, timeoutMs, sessions)];
   }
 }
 
@@ -143,15 +147,19 @@ async function pool(items, limit, fn) {
   return out;
 }
 
-// Деньги за [fromMs, toMs): rows - по (сессия, проект, модель), byId - свёрнутые по сессии (для cost и
+// Деньги за [fromMs, toMs) (sessions - только этих сессий): rows - по (сессия, проект, модель), byId - свёрнутые по сессии (для cost и
 // outcomes), byDay - те же rows по суткам (для spend --by day), total - итог. Сессия без метки session_id
 // остаётся в rows с sessionId null и в total, в byId её нет.
-export async function costBySession({ url, fromMs, toMs, fetchImpl = fetch, timeoutMs = 5000, concurrency = 6 }) {
+export async function costBySession({ url, fromMs, toMs, fetchImpl = fetch, timeoutMs = 5000, concurrency = 6, sessions }) {
   if (!(toMs > fromMs)) return { ok: false, error: 'empty period' };
+  if (sessions !== undefined) {
+    if (!Array.isArray(sessions) || !sessions.every((s) => SESSION_ID.test(s))) return { ok: false, error: 'sessions must be session ids' };
+    if (!sessions.length) return { ok: true, rows: [], byId: new Map(), byDay: new Map(), total: 0 };
+  }
   const segs = daySegments(fromMs, toMs);
   let parts;
   try {
-    parts = await pool(segs, concurrency, (s) => segment(url, s.fromMs, s.toMs, fetchImpl, timeoutMs));
+    parts = await pool(segs, concurrency, (s) => segment(url, s.fromMs, s.toMs, fetchImpl, timeoutMs, sessions));
   } catch (e) {
     return { ok: false, error: `${url}: ${e.message}` };
   }
