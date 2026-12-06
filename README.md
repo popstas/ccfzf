@@ -142,7 +142,8 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_AUTOCOMPACT_FILE` | `~/.ccfzf.autocompact.json` | sessions whose auto-compact in the picker is turned off (`ccfzf --auto-compact <id> on\|off [host]`), shown as `autoCompact: false` in `--state`; empty turns it off |
 | `CCFZF_CHILDREN_DIR` | `~/.ccfzf/children` | records of sessions started by `claude-wt-new`, read by `--state` and `--dump`; empty turns it off |
 | `CCFZF_HEADS_DIR` | `~/.ccfzf/heads` | head marks of `claude-wt head mark`: a marked session is not a `leaf` in `--state` and `--dump` even without children; empty means the default |
-| `CCFZF_DEPLOY_DIR` | `~/.ccfzf/deploy` | deploy target claims of `claude-wt deploy` ([ADR 0002](docs/adr/0002-deploy-claim.md)), shown as `deploy` on the live holder's row in `--state` and `--dump`; empty means the default, as in the CLI |
+| `CCFZF_DEPLOY_DIR` | `~/.ccfzf/deploy` | deploy target claims of `claude-wt deploy` ([ADR 0002](docs/adr/0002-deploy-claim.md)), shown as `deploy` on the live holder's row in `--state` and `--dump`; empty means the default, as in the CLI. The queue of `deploy claim --wait` ([ADR 0003](docs/adr/0003-deploy-queue.md)) is `<target>.queue.json` next to the claims |
+| `CCFZF_DEPLOY_POLL_MS` | `5000` | how often `claude-wt deploy claim --wait` polls a held target (whole milliseconds above 0) |
 | `CCFZF_VAULTS_CONFIG` | `~/.claude/vaults-config.md` | Obsidian vaults whose `tasks.md` gives a session its `task` in `--state` and the sessions dump (a `- Сессия <name>` sub-item under the task); missing file — no field, empty turns it off |
 | `CCFZF_DOCK_SKILLS_FILE` | `~/.claude/claude-wt/dock-skills.json` | the board's learned skill lists, written by `ccfzf --dock-skills` ([hooks.md](docs/hooks.md#learned-skill-lists)); empty turns it off |
 | `CCFZF_DOCK_SKILLS_LOG` | `~/.ccfzf/dock-skills.jsonl` | journal of slash commands, appended by `wt-progress.sh` on each human prompt; empty turns logging off |
@@ -193,12 +194,13 @@ claude-wt window place <session> --zone 3:1  # move an existing window into a Fa
 claude-wt snapshot restore last         # restore the newest snapshot of your own sessions
 claude-wt session open <session>        # open a window for your session that has none
 claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge
+claude-wt deploy claim --target nb:windows11-manager --branch <b> --wait  # queue for a held one (run in background)
 claude-wt review --context-file pr.md   # code review of the branch by codex exec --sandbox read-only
 ```
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.
 
-Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown; `review` has its own (`1` findings, `2` reviewer failed). `hooks/install.sh` links it into `~/bin/`.
+Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown, `4` `deploy claim --wait` timed out; `review` has its own (`1` findings, `2` reviewer failed). `hooks/install.sh` links it into `~/bin/`.
 
 → Commands, ownership rules, where a command goes, the session commands: [docs/claude-wt.md](docs/claude-wt.md).
 

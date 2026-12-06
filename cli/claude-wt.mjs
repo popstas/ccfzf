@@ -58,7 +58,14 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          held by another live session - exit 1 with "holder"; a dead holder's
                                          claim is taken over ("replaced"); a descendant's - by its ancestor
                                          ("takenFrom"). codex: the bus member of its window (claude-wt agent
-                                         codex), not on the bus - exit 1. No session (a terminal) - "manual"
+                                         codex), not on the bus - exit 1. No session (a terminal) - "manual".
+                                         A free target with live waiters in its queue - exit 1 with "queue"
+  deploy claim --target <t> --branch <b> --wait [--timeout S] [--pr N] [--session <id>]
+                                         held: join the target's queue (FIFO) and block until the target is
+                                         free and you are the first live waiter; exit 0 with "waited". Run it
+                                         in the background (Bash run_in_background): the harness wakes you on
+                                         exit. --timeout default 3600 s - exit 4, "timedOut": true; SIGINT or
+                                         SIGTERM - exit 1, "interrupted"; either way you leave the queue
   deploy release --target <t> [--session <id>] [--force]
                                          let your claim go (after the target is back on master, main for
                                          pc-virt:ccfzf); someone else's - exit 1; a manual claim (and anyone
@@ -66,7 +73,7 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
   deploy check --target <t> --branch <b> [--session <id>] [--no-remote]
                                          before the merge: the claim is yours for this branch, and the working
                                          copy on the target is on it (ssh; unreachable - headVerified: false)
-  deploy status [--target <t>]           who holds what, and whether the holder is alive
+  deploy status [--target <t>]           who holds what, whether the holder is alive, and who waits ("queue")
   Targets: pc-virt:ccfzf, nb:windows11-manager, nb:ccfzf-picker, mac:ccfzf-picker, mac:macos-windows-manager;
   an unknown target - exit 2 with the list
 
@@ -153,8 +160,9 @@ Options:
   --reply-to ID     msg send: the letter answers this letter id
   --reply-within M  msg send: tell me if no reply comes in M minutes
   --ack             msg read: take the letters out of the mailbox
-  --wait            msg read: wait for letters and take them
-  --timeout S       msg read --wait: give up after S seconds (empty list, exit 0)
+  --wait            msg read: wait for letters and take them; deploy claim: queue for a held target
+  --timeout S       msg read --wait: give up after S seconds (empty list, exit 0); deploy claim --wait:
+                    give up after S seconds (default 3600, exit 4)
   --name N          msg join, agent codex: the name other members see (Claude shows its own session name first)
   --resume ID       agent codex: run codex resume ID
   --prompt-file F   agent codex: the first prompt from this file instead of READY (session spawn's intro)
@@ -170,6 +178,7 @@ Exit codes:
      session type: never resend blindly, the text could double. Run session type <child> --check first:
      an empty input box or exactly your text in it — the same command again is safe (a text already
      in the box is not typed twice, --enter only presses Enter); anything else — leave it to the human
+  4  deploy claim --wait: gave up after --timeout, out of the queue, nothing claimed
 `;
 
 // Флаги без значения у любой команды: имя в opts - без «--».
@@ -186,7 +195,7 @@ const GROUP_FLAGS = {
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin'] },
   bot: { value: [], list: [], bool: ['--once'] },
   say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
-  deploy: { value: ['--target', '--branch', '--pr', '--session'], list: [], bool: ['--force', '--no-remote'] },
+  deploy: { value: ['--target', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },
 };
 // Группы, чей вывод — JSON-строка всегда, без --json: их читают скрипты выкатки.
 const ALWAYS_JSON = new Set(['deploy']);

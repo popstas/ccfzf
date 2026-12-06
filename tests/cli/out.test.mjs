@@ -22,7 +22,7 @@ function capture(fn) {
 }
 
 test('коды выхода по смыслу', () => {
-  assert.deepEqual(EXIT, { OK: 0, REFUSED: 1, NOT_FOUND: 2, UNKNOWN: 3 });
+  assert.deepEqual(EXIT, { OK: 0, REFUSED: 1, NOT_FOUND: 2, UNKNOWN: 3, TIMEOUT: 4 });
 });
 
 test('emit json печатает одну строку и возвращает code', () => {
