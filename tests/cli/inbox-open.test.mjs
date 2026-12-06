@@ -360,10 +360,20 @@ test('once: файл взял параллельный запуск - skip, вы
   put(FILE);
   const deps = {
     tty: false, spawn: () => { throw new Error('claude не должен запускаться'); },
-    liveNames: () => { rmSync(join(t.vault, FILE)); return new Set(); },
+    liveNames: () => { rmSync(join(t.vault, FILE)); put(`${DIR}/processed/2026-12-05.md`); return new Set(); },
   };
   assert.equal(await inVault(argvOf(SPEC), deps), 0);
   assert.match(logLines().at(-1), /skip: .* was taken by a parallel run/);
+});
+
+test('once: файл исчез, а в processed/ не появился - это потеря: код 2, а не параллельный запуск', async () => {
+  put(FILE);
+  const deps = {
+    tty: false, spawn: () => { throw new Error('claude не должен запускаться'); },
+    liveNames: () => { rmSync(join(t.vault, FILE)); return new Set(); },
+  };
+  assert.equal(await inVault(argvOf(SPEC), deps), 2);
+  assert.match(logLines().at(-1), /missing: /);
 });
 
 test('симлинк на месте файла или архива, каталог вместо файла - отказ 1, ничего не перенесено', () => {

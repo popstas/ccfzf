@@ -46,10 +46,23 @@ export function moveNoReplace(src, dest) {
     if (e.code === 'ENOENT' && probe(src) === null) return 'gone';
     throw e;
   }
-  // Файл по имени источника успели подменить (syncthing довёз новый): он не наш, его не удаляем.
+  // Что стало с именем источника после link. Новый файл на его месте (syncthing довёз) - не наш, его не трогаем,
+  // а наш лежит в dest. Симлинк на месте источника подменили до link - свою ссылку убираем и отказываем. Не вышло
+  // удалить источник - откат ссылки, иначе повтор сочтёт файл дублем и сессии не будет.
+  let s;
+  try { s = lstatSync(src); } catch (e) { if (e.code === 'ENOENT') return 'moved'; throw e; }
+  if (s.ino !== lstatSync(dest).ino) return 'moved';
+  if (!s.isFile()) {
+    unlinkSync(dest);
+    throw new Error(`${src} is not a regular file`);
+  }
   try {
-    if (lstatSync(src).ino === lstatSync(dest).ino) unlinkSync(src);
-  } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    unlinkSync(src);
+  } catch (e) {
+    if (e.code === 'ENOENT') return 'moved';
+    try { unlinkSync(dest); } catch { /* уже нет */ }
+    throw e;
+  }
   return 'moved';
 }
 
@@ -203,6 +216,13 @@ export default async function inboxOpen(argv, env, { usage = '', deps = {} } = {
   };
   // Файл только что взял параллельный запуск: он и откроет сессию (once).
   const taken = () => {
+    // Исчез и в архиве не появился (никто не переносил) - это потеря файла, а не параллельный запуск.
+    let archived = false;
+    try { archived = probe(dest) === 'file'; } catch { /* как нет */ }
+    if (!archived) {
+      note(`missing: ${spec.file}`);
+      return fail(CODE.NOT_FOUND, `file not found: ${spec.file} (gone while checking, not in ${posix.join(fileDir, spec.processedDir)}/)`);
+    }
     note(`skip: ${spec.file} was taken by a parallel run, no new session`);
     process.stdout.write(`${who}: ${base} was taken by a parallel run, no new session\n`);
     return CODE.OK;
