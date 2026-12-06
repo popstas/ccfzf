@@ -27,6 +27,11 @@
 #   ccfzf --auto-compact <id> on|off [host]
 #                               turn the picker's auto-compact of a session on or
 #                               off; --state then shows "autoCompact": false
+#   ccfzf --tree-cost <id> [--since <unix seconds>]
+#                               cost of a session's tree (itself and every
+#                               descendant by the children records) with a
+#                               per-session breakdown, json on stdout; --since
+#                               counts only descendants created at or after it
 #
 # Besides the sessions themselves the list offers: new session, up to three
 # custom commands and a shell. Hotkeys act on the directory of the highlighted
@@ -155,6 +160,10 @@ autocompact_host=""
 project=""
 session_id=""
 codex_new=""
+# --tree-cost <id> [--since <unix>]: стоимость дерева head с разбивкой для
+# `claude-wt stats cost`.
+tree_cost_id=""
+tree_since=""
 # Сколько новейших сессий ccfzf вообще рассматривает. 10.08 урезали 200 → 100
 # ради CPU на pc-virt (двести хвостов на каждый опрос); памятка фактов сняла эту
 # цену — тёплый вызов почти не зависит от лимита. 16.11 сто сессий покрывали
@@ -192,6 +201,12 @@ while (($#)); do
       [[ -n $autocompact_id && $autocompact_id != -* ]] || { echo "ccfzf: --auto-compact requires a session id" >&2; exit 2; }
       [[ $autocompact_value == on || $autocompact_value == off ]] || { echo "ccfzf: --auto-compact <id> on|off [host]" >&2; exit 2; }
       shift 3; [[ -n $autocompact_host ]] && shift ;;
+    --tree-cost) tree_cost_id="${2-}"
+      [[ -n $tree_cost_id && $tree_cost_id != -* ]] || { echo "ccfzf: --tree-cost requires a session id" >&2; exit 2; }
+      shift 2 ;;
+    --since) tree_since="${2-}"
+      [[ $tree_since =~ ^[0-9]+$ ]] || { echo "ccfzf: --since requires unix seconds" >&2; exit 2; }
+      shift 2 ;;
     --session) session_id="${2-}"; [[ -n $session_id && $session_id != -* ]] || { echo "ccfzf: --session requires a session id" >&2; exit 2; }; shift 2 ;;
     --session=*) session_id="${1#*=}"; [[ -n $session_id ]] || { echo "ccfzf: --session requires a session id" >&2; exit 2; }; shift ;;
     --codex-new) codex_new="${2-}"; [[ -n $codex_new && $codex_new != -* ]] || { echo "ccfzf: --codex-new requires a directory" >&2; exit 2; }; shift 2 ;;
@@ -213,6 +228,10 @@ done
   echo "ccfzf: --state takes no other mode flags" >&2; exit 2;
 }
 ((${#if_changed} && !state_only)) && { echo "ccfzf: --if-changed goes only with --state" >&2; exit 2; }
+((${#tree_since} && !${#tree_cost_id})) && { echo "ccfzf: --since goes only with --tree-cost" >&2; exit 2; }
+((${#tree_cost_id} && (kiosk || print_mode || dump_only || state_only || ${#session_id} || ${#project} || ${#codex_new}))) && {
+  echo "ccfzf: --tree-cost takes no other mode flags" >&2; exit 2;
+}
 ((${#codex_new} && (${#session_id} || ${#project}))) && { echo "ccfzf: --codex-new takes no session or project" >&2; exit 2; }
 
 # trailing arguments belong to claude, not to the project commands
@@ -227,7 +246,7 @@ claude_tail=${claude_tail% }
 # читал это как отсутствие самого ccfzf. Временный каталог заводит та же
 # интерактивная ветка, и это верно: комментарий выходит из скрипта раньше,
 # чем `$tmp` кому-то понадобится.
-if ((dump_only || state_only)) || [[ -n $comment_id || -n $autocompact_id ]]; then
+if ((dump_only || state_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
   command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
 else
   for dep in fzf python3; do
@@ -2018,7 +2037,7 @@ def heads_dir():
             or os.path.join(os.path.expanduser("~"), ".ccfzf", "heads"))
 
 
-def parent_ids(children_dir, cache=None, facts=None, marks_dir=None):
+def parent_ids(children_dir, cache=None, facts=None, marks_dir=None, edges=None):
     """Сессии, у которых есть дети: id → для поля `leaf` (False у них).
 
     Ребёнок — запись claude-wt-new с `headId` этой сессии, любая, и закрытого
@@ -2026,35 +2045,197 @@ def parent_ids(children_dir, cache=None, facts=None, marks_dir=None):
     не лист и без детей — метку ставит сама голова, ещё никого не открыв.
 
     В отличие от read_children нужен каждый файл каталога: обратного указателя
-    у головы нет. Разбор (несколько сотен записей, ~5 мс) лежит в памятке по
-    mtime каталога, как у codex_heads_by_agent: claude-wt-new и хук пишут
-    записи через rename, и mtime каталога сдвигается. Проверка та же, что у
-    read_children: имя файла и `sessionId` внутри сходятся, `headId` — UUID.
+    у головы нет: разбор и его памятка — в child_edges. `edges` — уже
+    собранные рёбра, когда они нужны вызывающему и для суммы дерева.
     """
-    out = set()
-    d = os.path.expanduser(children_dir) if children_dir else ""
-    if d:
-        try:
-            dir_mtime = os.path.getmtime(d)
-        except OSError:
-            dir_mtime = None
-        if dir_mtime is not None:
-            old = (cache or {}).get("parent-ids") or {}
-            if (old.get("dir") == d and old.get("mtime") == dir_mtime
-                    and isinstance(old.get("ids"), list)):
-                ids = old["ids"]
-            else:
-                ids = sorted({rec["headId"] for _, rec in child_records(d)
-                              if "headId" in child_head(rec)})
-            if facts is not None:
-                facts["parent-ids"] = {"dir": d, "mtime": dir_mtime, "ids": ids}
-            out.update(ids)
+    out = set(child_edges(children_dir, cache, facts) if edges is None else edges)
     try:
         names = os.listdir(marks_dir if marks_dir is not None else heads_dir())
     except OSError:
         names = []
     out.update(n[:-5] for n in names if n.endswith(".json") and UUID_RE.match(n[:-5]))
     return out
+
+
+def created_sec(v):
+    """`createdAt` записи ребёнка в unix-секундах, 0 — нет или не разобрать.
+
+    claude-wt-new и head-adopt пишут секунды, но записи правят руками, и
+    бывают миллисекунды и ISO — то же правило, что `createdAtMs` в
+    session-spawn.mjs.
+    """
+    if isinstance(v, bool):
+        return 0
+    if isinstance(v, (int, float)):
+        return int(v / 1000) if v >= 1e12 else int(v) if v > 0 else 0
+    if isinstance(v, str) and v.strip():
+        try:
+            return int(float(v)) if re.match(r"^\d+(\.\d+)?$", v.strip()) else int(
+                datetime.datetime.fromisoformat(v.strip().replace("Z", "+00:00")).timestamp())
+        except (ValueError, OverflowError):
+            return 0
+    return 0
+
+
+def child_edges(children_dir, cache=None, facts=None):
+    """Рёбра дерева сессий: headId → [[id, createdAt, имя], …] по записям детей.
+
+    Каталог перечисляется целиком: обратного указателя у головы нет. Разбор
+    (несколько сотен записей, ~5 мс) лежит в памятке по mtime каталога, как у
+    codex_heads_by_agent: claude-wt-new и хук пишут записи через rename, и
+    mtime каталога сдвигается. Памятка — под прежним ключом `parent-ids`
+    вместе с `ids`: тот же файл читает ccfzf прошлой версии, пока основной
+    checkout и рабочая копия живут рядом. В `facts` она кладётся и при
+    попадании, иначе `facts != cache` и файл переписывался бы каждый опрос.
+
+    Запись, где headId равен своему id, ребром не считается. Проверка та же,
+    что у read_children: имя файла и `sessionId` внутри сходятся, `headId` —
+    UUID. Ребёнок codex несёт ещё `agentId` (id треда) четвёртым элементом:
+    его стоимость ищется и под ним.
+    """
+    d = os.path.expanduser(children_dir) if children_dir else ""
+    if not d:
+        return {}
+    try:
+        dir_mtime = os.path.getmtime(d)
+    except OSError:
+        return {}
+    old = (cache or {}).get("parent-ids") or {}
+    if (old.get("dir") == d and old.get("mtime") == dir_mtime
+            and isinstance(old.get("edges"), dict) and isinstance(old.get("ids"), list)):
+        edges = old["edges"]
+    else:
+        edges = {}
+        for sid, rec in child_records(d):
+            head_id = child_head(rec).get("headId")
+            if not head_id or head_id == sid:
+                continue
+            name = rec.get("name") if isinstance(rec.get("name"), str) else ""
+            agent_id = rec.get("agentId") if (rec.get("agent") == "codex"
+                                              and isinstance(rec.get("agentId"), str)
+                                              and UUID_RE.match(rec["agentId"])) else ""
+            edges.setdefault(head_id, []).append([sid, created_sec(rec.get("createdAt")), name, agent_id])
+        for kids in edges.values():
+            kids.sort()
+    if facts is not None:
+        facts["parent-ids"] = {"dir": d, "mtime": dir_mtime, "ids": sorted(edges), "edges": edges}
+    return edges
+
+
+def session_cost(sid):
+    """(центы, точные ли, модель) сессии из её status.json, или None — данных нет.
+
+    Читается status.json напрямую, а не строка `--state`: там только
+    DUMP_SESSIONS свежих, а закрытые исполнители выпадают первыми. Точное поле
+    `costUsdExact` (статуслайн с центами), иначе целый `costUsd` старой записи —
+    тогда `exact` ложь. Нет файла (чистка prune_state через неделю, codex, agy,
+    сессия другой машины) или нет обоих чисел — None, и сумма дерева становится
+    нижней границей. Центы целые: сумма float в разном порядке обхода могла бы
+    разойтись в последнем бите и дёргать отпечаток `--if-changed`.
+    """
+    try:
+        with open(os.path.join(STATUS_DIR, sid + ".status.json"), encoding="utf-8") as fh:
+            o = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(o, dict):
+        return None
+    model = o.get("model") if isinstance(o.get("model"), str) else ""
+    for key, exact in (("costUsdExact", True), ("costUsd", False)):
+        v = o.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+            return int(round(v * 100)), exact, model
+    return None
+
+
+def tree_cost(root, edges, since=None, memo=None):
+    """Стоимость дерева сессии `root`: она сама плюс потомки по `edges` вглубь.
+
+    Обход в ширину с памятью посещённых, как `descendants` в lineage.mjs и
+    nestByHead пикера: записи правят руками, и цикл (A ребёнок B, B ребёнок A)
+    обходится один раз. Суммы поддеревьев не запоминаются — в цикле такая
+    память дала бы другому корню неверную сумму; `memo` хранит только
+    стоимость отдельной сессии (общая на весь ответ `--state`).
+
+    `since` (unix-секунды): потомок идёт в сумму, только если создан не раньше
+    (`createdAt`); без `createdAt` — не идёт (`reason: undated`). Обход за ним
+    не обрывается: старый coord бывает и родителем новых исполнителей.
+    Корень идёт в сумму всегда и целиком: его стоимость накопительная и по
+    времени не делится.
+
+    Потомок, вошедший в сумму без данных о стоимости, делает её нижней
+    границей (`lowerBound`) и попадает в `missing`; корень — тоже. Ребёнок
+    codex с известным id треда помечен `agent: "codex"`.
+    """
+    memo = {} if memo is None else memo
+
+    def cost(sid, agent_id=""):
+        for key in (sid, agent_id):
+            if not key:
+                continue
+            if key not in memo:
+                memo[key] = session_cost(key)
+            if memo[key] is not None:
+                return memo[key]
+        return None
+
+    nodes, missing, heads = [], [], []
+    total = 0
+    seen = {root}
+    queue = [(root, "", 0, 0, "", "")]
+    while queue:
+        sid, parent, depth, created, name, agent_id = queue.pop(0)
+        counted, reason = True, ""
+        if depth and since is not None:
+            if not created:
+                counted, reason = False, "undated"
+            elif created < since:
+                counted, reason = False, "before-since"
+        c = cost(sid, agent_id)
+        node = {"id": sid, "parentId": parent, "depth": depth, "name": name,
+                "createdAt": created, "counted": counted}
+        if reason:
+            node["reason"] = reason
+        if agent_id:
+            node["agent"] = "codex"
+        if c is None:
+            node["usd"] = None
+            if counted:
+                missing.append(sid)
+        else:
+            node.update(usd=c[0] / 100, exact=c[1], model=c[2])
+            if counted:
+                total += c[0]
+        nodes.append(node)
+        kids = edges.get(sid) or []
+        if kids:
+            heads.append(sid)
+        for kid, kid_created, kid_name, kid_agent in kids:
+            if kid in seen:
+                continue
+            seen.add(kid)
+            queue.append((kid, sid, depth + 1, kid_created, kid_name, kid_agent))
+    return {"root": root, "since": since, "totalCents": total, "totalUsd": total / 100,
+            "lowerBound": bool(missing), "missing": missing, "heads": heads, "nodes": nodes}
+
+
+def put_tree_cost(sessions, edges):
+    """`treeCostUsd` (и `treeCostLowerBound: true`) строкам `--state` с потомками.
+
+    Потомки — записи детей с `headId` этой сессии; метка head без детей
+    потомком не считается. Стоимость отдельной сессии читается один раз на
+    ответ (общая `memo`). Ноль и ложь state_record выбросит сам: поля нет —
+    потомков нет или сумма нулевая.
+    """
+    memo = {}
+    for s in sessions:
+        if not edges.get(s.get("id")):
+            continue
+        t = tree_cost(s["id"], edges, memo=memo)
+        if t["totalCents"]:
+            s["treeCostUsd"] = t["totalUsd"]
+        if t["lowerBound"]:
+            s["treeCostLowerBound"] = True
 
 
 def deploy_dir():
@@ -6256,8 +6437,10 @@ elif mode == "state":
 
     cache = load_facts(FACTS_FILE)
     facts = {}
-    # У каких сессий есть дети (или метка head) — для поля `leaf`.
-    parents = parent_ids(children_dir, cache, facts)
+    # У каких сессий есть дети (или метка head) — для поля `leaf`; рёбра —
+    # ещё и для суммы стоимости дерева (put_tree_cost).
+    edges = child_edges(children_dir, cache, facts)
+    parents = parent_ids(children_dir, cache, facts, edges=edges)
     sessions = []
     for path, mtime, cwd, fresh_title in [(p, m, c, None) for p, m, c in picked] + extra:
         sid = sid_of(path)
@@ -6409,6 +6592,10 @@ elif mode == "state":
     # Цели выкатки, которые держат живые сессии (`claude-wt deploy`, ADR 0002):
     # пикер рисует по ним метку в круге контекста. Ключа нет без захватов.
     put_deploy(sessions, read_deploy())
+    # Стоимость всего дерева у строк с потомками (`treeCostUsd`): пикер
+    # рисует её рядом со своей, `$6 · Σ$28`. Только в ответе `--state`, в
+    # дамп не едет (DUMP_KEEP).
+    put_tree_cost(sessions, edges)
 
     # Записи файлов, выпавших из среза, в памятку не попали — чистка выходит
     # сама. Пишем только при отличии: иначе каждый опрос пикера стоил бы
@@ -6509,6 +6696,19 @@ elif mode == "state":
     # dumps, а не dump: тот же текст, но dump идёт медленным кодером на
     # python (C-кодер у json только для разового dumps), ~8 мс на полном ответе.
     sys.stdout.write(json.dumps(answer, ensure_ascii=False, separators=(",", ":")))
+
+elif mode == "tree-cost":
+    # Стоимость дерева head с разбивкой — для `claude-wt stats cost`: id корня,
+    # `since` (unix-секунды или пусто), каталог детей. Тот же tree_cost, что
+    # даёт `treeCostUsd` в `--state`: логика суммы одна на оба вызова.
+    root = sys.argv[2] if len(sys.argv) > 2 else ""
+    if not UUID_RE.match(root):
+        sys.stderr.write("ccfzf: --tree-cost needs a session id\n")
+        sys.exit(2)
+    since = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else None
+    edges = child_edges(sys.argv[4] if len(sys.argv) > 4 else "")
+    sys.stdout.write(json.dumps(tree_cost(root, edges, since), ensure_ascii=False,
+                                separators=(",", ":")))
 
 elif mode == "codex-target":
     # Для `--session`: продолжает ли он codex-участника шины. Три строки:
@@ -6667,6 +6867,13 @@ fi
 if [[ -n $autocompact_id ]]; then
   [[ -n $AUTOCOMPACT_FILE ]] || { echo "ccfzf: auto-compact file is off" >&2; exit 2; }
   py autocompact "$autocompact_id" "$AUTOCOMPACT_FILE" "$autocompact_value" "$autocompact_host"
+  exit $?
+fi
+
+# Стоимость дерева — тоже до всего остального: список ей не нужен, только
+# записи детей и status.json.
+if [[ -n $tree_cost_id ]]; then
+  py tree-cost "$tree_cost_id" "$tree_since" "$CHILDREN_DIR"
   exit $?
 fi
 

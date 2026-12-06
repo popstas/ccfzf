@@ -141,6 +141,23 @@ def test_ask_user_question_sets_question():
         h.close()
 
 
+def test_statusline_keeps_cents_apart_from_the_whole_dollars():
+    """$0.4049 — целый `costUsd` 0 (как прежде), `costUsdExact` с центами."""
+    h = Home()
+    try:
+        stub = h.root / "bin"
+        stub.mkdir()
+        (stub / "ccstatusline").write_text("#!/bin/sh\ncat >/dev/null\n")
+        (stub / "ccstatusline").chmod(0o755)
+        res = h.run("claude-wt-statusline.sh", stdin=h.stdin(cost={"total_cost_usd": 0.4049}),
+                    env={"PATH": "%s:%s" % (stub, PATH)})
+        assert res.returncode == 0, res.stderr
+        status = json.loads((h.state_dir / (SID + ".status.json")).read_text())
+        assert status["costUsd"] == 0 and status["costUsdExact"] == 0.4, status
+    finally:
+        h.close()
+
+
 def test_statusline_numbers_reach_state():
     """Статуслайн кладёт деньги и контекст рядом, wt-progress переносит их в state.json."""
     h = Home()
@@ -161,6 +178,7 @@ def test_statusline_numbers_reach_state():
         assert res.stdout.strip() == "STATUS-LINE"
         status = json.loads((h.state_dir / (SID + ".status.json")).read_text())
         assert status["costUsd"] == 4
+        assert status["costUsdExact"] == 3.6
         assert status["contextPct"] == 50
         res = h.run("wt-progress.sh", "start",
                     stdin=h.stdin(hook_event_name="UserPromptSubmit", prompt="дальше"))
@@ -168,6 +186,8 @@ def test_statusline_numbers_reach_state():
         st = h.state()
         assert st["costUsd"] == 4
         assert st["contextPct"] == 50
+        # Точное поле — только в status.json: валидатор state.json обнулил бы дробное.
+        assert "costUsdExact" not in st
     finally:
         h.close()
 
