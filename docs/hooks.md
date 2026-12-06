@@ -227,7 +227,7 @@ the created PR — Claude Code's `gitOperation.pr` with `action: created`, else
 the last non-empty line of stdout is the PR URL and the only one; "already
 exists" (gh pointing at an existing PR) and an interrupted command write nothing.
 
-```json
+```
 {"at": "2026-12-07T10:00:00.000Z", "sessionId": "<creator>", "headId": "<its head or null>",
  "project": "ccfzf", "cwd": "<session cwd>", "branch": "feat/x", "branchSource": "github",
  "repo": "owner/repo", "number": 101, "url": "https://github.com/owner/repo/pull/101",
@@ -246,7 +246,7 @@ as the decisions journal's `up`); `down` — to exactly one of the sender's
 children in `~/.ccfzf/children` (by name or socket; two children with that name
 write nothing). Letters to anyone else are not written.
 
-```json
+```
 {"at": "2026-12-07T10:00:00.000Z", "sessionId": "<sender>", "toolUseId": "toolu_…",
  "fromId": "<sender>", "toId": "<head or child>", "dir": "up", "questions": false, "source": "hook"}
 ```
