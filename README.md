@@ -151,9 +151,12 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_DOCK_SKILLS_FILE` | `~/.claude/claude-wt/dock-skills.json` | the board's learned skill lists, written by `ccfzf --dock-skills` ([hooks.md](docs/hooks.md#learned-skill-lists)); empty turns it off |
 | `CCFZF_DOCK_SKILLS_LOG` | `~/.ccfzf/dock-skills.jsonl` | journal of slash commands, appended by `wt-progress.sh` on each human prompt; empty turns logging off |
 | `CCFZF_DIVERGENCE_LOG` | `~/.ccfzf/decisions/divergence.jsonl` | the human's answers to numbered questions against the recommended option, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#divergence-log)); empty turns logging off |
-| `CCFZF_LOKI_URL` | `http://127.0.0.1:33100` | Loki of the claude-otel stack: where `claude-wt stats cost` and `stats spend` read Claude's money (`api_request` events, `cost_usd`); down — `stats cost` falls back to `status.json` (an open period) or shows `?`, `stats spend` shows `?`, exit 0 |
+| `CCFZF_LOKI_URL` | `http://127.0.0.1:33100` | Loki of the claude-otel stack: where `claude-wt stats cost`, `stats spend` and `stats outcomes` read Claude's money (`api_request` events, `cost_usd`); down — `stats cost` falls back to `status.json` (an open period) or shows `?`, `stats spend` shows `?`, exit 0 |
 | `CCFZF_DECISIONS_LOG` | `~/.ccfzf/decisions/decisions.jsonl` | journal of decisions: questions up, heads' answers, vetoes (`wt-progress.sh`), ADRs (`claude-wt notify`), `claude-wt decision count`; read by `claude-wt stats decisions` ([hooks.md](docs/hooks.md#decisions-journal)); empty turns writing off |
 | `CCFZF_REVIEWS_LOG` | `~/.ccfzf/stats/reviews.jsonl` | journal of `claude-wt review` runs: outcome, counters, branch, codex session (no prompts, no findings); read by `claude-wt stats review`; empty turns writing off ([docs/claude-wt.md](docs/claude-wt.md#review-a-code-review-of-the-branch-by-codex)) |
+| `CCFZF_PRS_LOG` | `~/.ccfzf/stats/prs.jsonl` | journal of the PRs a session created with `gh pr create`, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#outcomes-journals)); read by `claude-wt stats outcomes` and the fix-PR line of `stats review`; empty turns writing off |
+| `CCFZF_MESSAGES_LOG` | `~/.ccfzf/stats/messages.jsonl` | journal of `SendMessage` letters between a head and its child (direction, numbered questions or not, no text), appended by `wt-progress.sh`; read by `claude-wt stats outcomes` (rounds); empty turns writing off |
+| `CCFZF_GH_CACHE_DIR` | `~/.ccfzf/stats/cache` | `gh` answers for merged PRs (and fix-PR lists of closed 7-day windows) cached by `claude-wt stats outcomes` |
 | `CCFZF_DOCK_SKILLS_SEED` | `~/.ccfzf/dock-skills-seed.jsonl` | the same journal seeded from history by `ccfzf --dock-skills-seed` |
 | `CCFZF_DOCK_SKILLS_CONFIG` | `~/.ccfzf/dock-skills-config.json` | `{"ignore": [...], "inbox": [...]}`, command names that override the defaults per key |
 | `FZF_MARKS_FILE` | `~/.fzf-marks` | where the marks live |
@@ -209,6 +212,7 @@ claude-wt stats spend --since 2026-11-25 --by role  # Claude's money by day, pro
 claude-wt stats decisions --by tree     # who decided how much: Stas, autopilot, heads, coords
 claude-wt stats codex --since 2026-12-01 --until 2026-12-08  # codex runs by kind: tokens, quota, time (rollout files)
 claude-wt stats review               # codex review runs: clean / issues / failed, rounds per branch
+claude-wt stats outcomes --by model  # merged PRs: cost, time, rounds, review, fix-PR, escalation per model
 claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines
 ```
 

@@ -373,7 +373,7 @@ else, and `session type` keeps its children-only rule.
 
 ### The period of the reports
 
-`stats models`, `stats decisions`, `stats codex` and `stats review` take `--since YYYY-MM-DD` and
+`stats models`, `stats decisions`, `stats codex`, `stats review` and `stats outcomes` take `--since YYYY-MM-DD` and
 `--until YYYY-MM-DD`: the period is the half-open `[since, until)`, so two neighbouring weeks never
 overlap (a closed last week is `--since 2026-11-30 --until 2026-12-07`, not a difference of two
 totals). A day is a calendar day of **Europe/Belgrade**, whatever the time zone of the process:
@@ -639,6 +639,82 @@ a usage limit in its stderr (`2`/`limit`). A leftover is skipped when its rollou
 its stderr header, else by `cwd` and the time); a pair of a source and a live line without a `codexSession` is joined by `cwd`,
 time (two minutes) and `headSha`, only when it is the only such pair on both sides. A repeat run writes
 nothing (`added 0`); `--dry-run` does not touch the journal. Lines carry `backfill: true`.
+
+With the PR journal (`prs.jsonl`, [`stats outcomes`](#stats-outcomes-task-outcomes-by-pr)) the report ends with
+one more line: the share of merged PRs of the period that got a fix-PR within 7 days, for PRs with a completed
+branch review (`code` 0 or 1, by `repo` + the PR's head branch, before the merge and after an earlier merge of
+the same branch) and without one; PRs whose 7 days are not over yet and PRs where `gh` gave no full answer are
+left out and counted apart. `--json` adds `fixPr: {reviewed, unreviewed, windowOpen, unknown, prs}`, each part
+`{prs, counted, fix, share}`. No PR journal - no line and no `gh` call; Loki is not read.
+
+### `stats outcomes`: task outcomes by PR
+
+```
+claude-wt stats outcomes [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|model] [--spawns-extra <file>] [--json]
+```
+
+A line per PR merged in the period (`[since, until)`, by the day of `mergedAt` in Europe/Belgrade). The PRs and
+their creators come from `~/.ccfzf/stats/prs.jsonl`, the letters between heads and children from
+`~/.ccfzf/stats/messages.jsonl` (both written by the hook, [hooks.md](hooks.md#outcomes-journals), and by the
+backfill below); the state, dates, head branch, files and commits of a PR from `gh pr view` (a merged PR is
+cached in `~/.ccfzf/stats/cache/`, `CCFZF_GH_CACHE_DIR`, written whole through a temp file and a rename; a broken
+cache file is fetched again). Per PR:
+
+- executor (the session that ran `gh pr create`), its model, `--no-advisor` and effort from `spawn-models.jsonl`
+  (`--spawns-extra <file>` adds lines, for example the output of `spawn-models-backfill.mjs --out`, joined by
+  `sessionId`, the live journal first), and the model it really used — the family with the most money in Loki;
+- time: spawn → PR opened → merge (`hoursToMerge` from spawn);
+- cost: the PR's window — from the spawn (the first PR of the executor) or from its previous merge to this
+  merge — for the executor and all its descendants (`~/.ccfzf/children` and `spawn-models.jsonl`), from Loki
+  with a `session_id` filter; money after an executor's last merge is the separate `after the last merge`;
+- rounds: **a report of the executor after the PR opened → a down to it → a new commit in the PR before the
+  next down or the merge** (head's decision of 2026-12-07, after the rule without the commit failed on the live
+  history: approvals and "merge it" orders counted as rounds). Two reports before one down are one pair; a down
+  that answers numbered questions (`questions: true`) closes the pair without a round; letters before the PR
+  opened ("готов, cwd …", a contract) are not reports on it;
+- review: branch runs of `claude-wt review` for `repo` + the PR's head branch before the merge (`reviewRuns`),
+  `reviewed` when one of them completed (`code` 0 or 1; a limit, a timeout or `--plan` is no review), and
+  `reviewWorst` — the worst severity of the first completed run;
+- fix-PR: a PR merged in the same repo within 7 days after the merge whose branch starts with `fix` (`fix/`,
+  `fix-`) or whose title starts with `fix` (`fix:`, `fix(scope):`), sharing a file with this PR. A PR whose 7
+  days are not over is `windowOpen` and stays out of the share; a `gh` failure or an incomplete answer (the list
+  hit its limit, a file list cut short) is `unknown`, also out of the share — "no fix-PR" is only a confirmed one.
+  The list of a closed window is cached, an open one is fetched every time;
+- escalation: after the executor's spawn and before its merge the same head started an executor in the same
+  `cwd` with another confirmed model family (a model without `?`, else the Loki one; `opus?` → `opus` is not an
+  escalation) — in a worktree that is a restart; in the main checkout only with the same name without a tail
+  `-opus|-sonnet|-haiku|-N`, so parallel executors of one head are not escalations;
+- API errors: transcript records with `isApiErrorMessage: true` in the PR's window (the words "API Error" in a
+  conversation are not one).
+
+The first line counts the executors of the period (`role: executor` in `spawn-models.jsonl`, `ok: true`),
+those with no PR line at all and their money, and launches not confirmed (`ok: "unknown"`) apart. A child
+created in the period with no `spawn-models` line is a warning (`spawns skipped`). Then the table (or `--by day|
+project|model` groups: PRs, median time, cost, median cost, rounds, PRs with rounds, fix-PR share with review
+and without, escalations; the model is the real family, or the chosen one with `?` when Loki is down), the
+fix-PR line and the totals. Loki down: exit 0, cost `?`, a warning. `gh` down for a PR: the PR is left out
+with a warning. `--json`: `{since, until, by, rounds, loki, executors, noPr: {executors, cost}, unconfirmed,
+afterMerge, total, groups, rows}`, a row being `{url, repo, number, project, branch, executor, name, role, model,
+modelActual, noAdvisor, effort, spawnAt, openedAt, mergedAt, hoursToMerge, cost, rounds, reviewRuns, reviewed,
+reviewWorst, fixPr (url, null or "unknown"), windowOpen, escalated, escalation, apiErrors, backfill}`.
+
+The history since 1 December comes from a one-off backfill over the transcripts:
+
+```
+node cli/scripts/outcomes-backfill.mjs [--since 2026-12-01] [--dry-run] [--projects <dir>] [--children <dir>]
+  [--heads <dir>] [--prs-file <path>] [--messages-file <path>] [--worktrees <path>]
+```
+
+It reads `~/.claude/projects/*/<id>.jsonl` (not `subagents/`), skips what comes before the last fork intro
+(a fork's copy of its head) and sidechain records, and writes lines in the hook's format with `backfill: true`:
+a `gh pr create` whose result confirms the PR (as the hook does), and a successful `SendMessage` of a session of
+the tree that names its head (`up`) or exactly one of its children (`down`). Names come from the child records,
+the head marks, the `head` field of the children and the spawn intros; a `uds:` address is the name of the last
+letter that came to the sender from that socket (pids are reused, so only the sender's own transcript counts);
+a renamed head is found by its letter: the text a head sent shows up as a `<cross-session-message>` in the
+child's transcript, with the socket and the name the child knows it by (only when one socket matches). Keys
+already in a journal are not written again, so a repeat adds 0. It prints `prs added N, messages added M,
+unresolved K` (letters it could not place: an unknown socket, two children with one name) and a JSON line.
 
 ### `decision count`: decisions with no event
 

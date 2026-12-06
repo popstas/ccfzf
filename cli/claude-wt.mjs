@@ -75,7 +75,14 @@ Commands:
   stats review [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
                                          codex review runs from ~/.ccfzf/stats/reviews.jsonl that "review" writes:
                                          clean / with CRITICAL/MAJOR / failed (usage limit apart) / unconfirmed,
-                                         average time, quota per run, rounds per branch
+                                         average time, quota per run, rounds per branch; with the PR journal, the
+                                         share of fix-PRs after the merge for PRs with a review and without
+  stats outcomes [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|model] [--spawns-extra <file>] [--json]
+                                         task outcomes by merged PR from ~/.ccfzf/stats/prs.jsonl and messages.jsonl
+                                         (the hook writes them): executor and model, spawn→merge, cost of the PR's
+                                         window (executor and descendants, Loki), rounds (a report after the PR
+                                         opened → a down → a new commit in the PR), codex review, fix-PR within 7
+                                         days, escalation, API errors; executors without a PR apart
   decision count --self N [--up M] [--veto K] [--session <id>] [--json]
                                          decisions with no event, as a delta for a head's or coord's report:
                                          --self decided alone (not ADRs, not answers to children - those are
@@ -192,14 +199,16 @@ Options:
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
   --min-idle MIN    session compact: refuse unless idle this many minutes (since cacheAt)
-  --since DATE      stats models, decisions, codex, review, spend: only events on or after this day (YYYY-MM-DD,
+  --since DATE      stats models, decisions, codex, review, spend, outcomes: only events on or after this day (YYYY-MM-DD,
                     Europe/Belgrade day; spend: default the start of Loki data);
                     stats cost: the same, or YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone, unix seconds
   --until DATE      same commands: only events before this day (YYYY-MM-DD, exclusive: the period is
                     [since, until)); stats cost: also the longer forms of --since
   --by day|project  stats models: a table by day or by project (main repo of a worktree);
                     stats decisions: also tree (by the root head); stats codex: also kind;
-                    stats spend: also model, role
+                    stats spend: also model, role; stats outcomes: day, project, model
+  --spawns-extra F  stats outcomes: more spawn-models lines (spawn-models-backfill.mjs --out), merged by
+                    sessionId, the live journal first
   --file PATH       msg send: read the letter from a regular file (65536 bytes at most);
                     stats models, decisions, review: the journal to read
   --dry-run         session compact: every check and the probe, nothing typed or logged
@@ -242,7 +251,7 @@ const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--ki
 const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
-  stats: { value: ['--since', '--until', '--by', '--file'], list: [], bool: [] },
+  stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra'], list: [], bool: [] },
   decision: { value: ['--self', '--up', '--veto', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin'] },
   bot: { value: [], list: [], bool: ['--once'] },
@@ -330,6 +339,7 @@ const COMMANDS = {
   'stats decisions': cmd('stats', 'decisions'),
   'stats codex': cmd('stats', 'codex'),
   'stats review': cmd('stats', 'review'),
+  'stats outcomes': cmd('stats', 'outcomes'),
   'decision count': cmd('decision', 'count'),
   notify: cmd('notify'),
   bot: cmd('bot'),
