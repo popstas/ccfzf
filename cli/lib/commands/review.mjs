@@ -4,7 +4,8 @@
 // 127 codex не найден. Поэтому команда идёт мимо общего разбора и вывода claude-wt (там 1 - отказ) и сама
 // печатает результат. Грабли (docs/claude-wt.md, "review"): stdin codex - /dev/null; промпт - одним аргументом
 // argv после `--`, без шелла; stderr codex - в файл, находки только из stdout; свой потолок времени; база в промпте -
-// полным SHA.
+// полным SHA. С `--plan <файл>` - ревью плана до раздачи задач: codex читает план и код рабочей копии, база и
+// diff не нужны, свой промпт, те же severity и коды выхода.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ import { join, resolve } from 'node:path';
 
 export const DEFAULTS = { model: 'gpt-6.2-sol', effort: 'high', timeoutMin: 15 };
 const CODE = { CLEAN: 0, ISSUES: 1, ERROR: 2, NOT_FOUND: 127 };
-const VALUE_FLAGS = new Set(['--base', '--model', '--effort', '--prompt-file', '--context-file', '--timeout']);
+const VALUE_FLAGS = new Set(['--base', '--model', '--effort', '--prompt-file', '--context-file', '--timeout', '--plan']);
 // Метки, с которыми codex SessionStart-хук ставит codex в шину (cli/lib/bus/adapters/codex*.mjs). Ревьюер не
 // член шины: унаследуй он их от `claude-wt agent codex`, встал бы в шину под именем той сессии.
 const BUS_ENV = ['CLAUDE_WT_AGENT', 'CLAUDE_WT_AGENT_NAME', 'CLAUDE_WT_SPAWN_ID', 'CLAUDE_WT_AGENT_FLAGS'];
@@ -119,6 +120,33 @@ If nothing found: ${MARKER}.
 `;
 }
 
+// Промпт ревью плана. План и намерение - абсолютными путями, не текстом: один аргумент argv в Linux - не больше
+// 128 KiB, а планы в docs/superpowers/plans бывают по 110 KB.
+export function planPrompt({ plan, contextFile }) {
+  const intent = contextFile
+    ? `Read the intent at ${contextFile} (the task or spec this plan implements) before evaluating findings — a step the intent asks for is not a defect, a requirement of the intent the plan misses is. `
+    : '';
+  return `First read these project guidance files if present: AGENTS.md, CLAUDE.md, docs/adr/. They hold the project's rules and the decisions already taken.
+
+Review the implementation plan at ${plan} before any of it is implemented. Read the plan in full, then read the source files, tests and docs it touches in this working copy (the code as it is now, before the plan) to check the plan against the real code. ${intent}Check for:
+- wrong assumptions about the code: files, functions, flags, fields, formats or behavior the plan relies on that do not exist or work differently;
+- missing steps and dependencies: a wrong order, a caller or reader of a changed thing left out, docs, tests or config that must change together with the code;
+- data and race risks: data loss or corruption, concurrent writers, partial writes, programs that read the output and would break;
+- no verification: a step whose result nothing checks (no test, no command, no expected output);
+- contradictions with AGENTS.md, CLAUDE.md or docs/adr/.
+Do not implement the plan and do not modify any file. If you cannot read the plan file, say so and do not print ${MARKER}.
+
+Tag each finding with severity:
+- CRITICAL: the plan as written would lose or corrupt data, break a main path, or rests on a wrong assumption that invalidates it
+- MAJOR: the result would be wrong or incomplete — a wrong assumption, a missing step or dependency, a risky step with no verification, a contradiction with AGENTS.md or an ADR
+- MINOR: unclear wording, doc nits, optional improvements
+
+Format each finding on its own single line as: \`SEVERITY: file:line - description\`, where file:line is the plan line (${plan}:<line>) or the code location the finding is about. For each finding propose a concrete fix of the plan at the end of its description, on the same line: \`... Fix: <what to change in the plan>\`.
+
+If nothing found: ${MARKER}.
+`;
+}
+
 // ---- запуск codex
 
 function runCodex({ bin, args, cwd, env, timeoutMs, stderrFile }) {
@@ -213,6 +241,70 @@ function emit(res, { json, stdout = '' }) {
 }
 
 
+function headOf(top) {
+  try { return git(['rev-parse', '--verify', 'HEAD^{commit}'], top); } catch { return null; }
+}
+
+function readContextFile(o, cwd) {
+  if (!o['context-file']) return { path: null };
+  const path = resolve(cwd, o['context-file']);
+  try {
+    if (!statSync(path).isFile()) return { error: `--context-file is not a file: ${path}` };
+  } catch (e) { return { error: `--context-file: ${e.message}` }; }
+  return { path };
+}
+
+// Ревью ветки: база, diff <база>...HEAD, предупреждение о грязном дереве - и промпт по ним.
+function branchTarget(o, top, cwd) {
+  const base = o.base ?? defaultBase(top);
+  if (!base) return { error: 'no default branch of origin (origin/HEAD, origin/main, origin/master); pass --base <ref>' };
+  // В промпт - полный SHA, не имя: имя ref может нести `$` и обратные кавычки, а codex выполнит строку шеллом.
+  let baseSha;
+  try {
+    if (base.startsWith('-')) throw new Error('starts with -');
+    baseSha = git(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], top);
+  } catch { return { error: `base not found: ${base}` }; }
+  // HEAD - тоже SHA, снятый до запуска: коммит или checkout во время ревью не подменят ревизию в промпте.
+  const headSha = git(['rev-parse', '--verify', 'HEAD^{commit}'], top);
+  // diff --quiet: 1 - есть изменения, 0 - нечего ревьюить, прочее - git не смог (нет merge base в shallow clone):
+  // тогда и codex не получит diff.
+  const d = spawnSync('git', ['diff', '--quiet', `${baseSha}...${headSha}`], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
+  if (d.status === 0) return { error: `nothing to review: no changes between ${base} and HEAD` };
+  if (d.status !== 1) return { error: `git diff ${base}...HEAD failed (${d.status ?? d.signal}): ${(d.stderr || d.error?.message || '').trim()}` };
+  const warnings = [];
+  // Неотслеживаемые (не игнорируемые) файлы - тоже грязь: неотслеживаемый модуль закроет импорт, которого нет в коммите.
+  const dirty = Boolean(git(['status', '--porcelain'], top));
+  if (dirty) warnings.push('uncommitted changes and untracked files are not reviewed: only commits up to HEAD');
+
+  let prompt;
+  if (o['prompt-file']) {
+    try { prompt = readFileSync(resolve(cwd, o['prompt-file']), 'utf8'); } catch (e) { return { error: `--prompt-file: ${e.message}` }; }
+    if (!prompt.trim()) return { error: `--prompt-file is empty: ${o['prompt-file']}` };
+  } else {
+    const ctx = readContextFile(o, cwd);
+    if (ctx.error) return ctx;
+    prompt = defaultPrompt({ base: baseSha, head: headSha, contextFile: ctx.path, dirty });
+  }
+  return { prompt, headSha, warnings, fields: { base, baseSha } };
+}
+
+// Ревью плана: ни базы, ни diff (пустой diff - не ошибка), ни предупреждения о грязном дереве - codex читает
+// рабочую копию как есть, а сам план обычно не закоммичен.
+function planTarget(o, top, cwd) {
+  if (o['prompt-file']) return { error: '--plan uses its own prompt; with --prompt-file name the plan in your own prompt' };
+  if (o.base !== undefined) return { error: '--base has no meaning with --plan: a plan review reads no diff' };
+  const plan = resolve(cwd, o.plan);
+  let text;
+  try {
+    if (!statSync(plan).isFile()) return { error: `--plan is not a file: ${plan}` };
+    text = readFileSync(plan, 'utf8');
+  } catch (e) { return { error: `--plan: ${e.message}` }; }
+  if (!text.trim()) return { error: `--plan is empty: ${plan}` };
+  const ctx = readContextFile(o, cwd);
+  if (ctx.error) return ctx;
+  return { prompt: planPrompt({ plan, contextFile: ctx.path }), headSha: headOf(top), warnings: [], fields: { plan } };
+}
+
 async function review(o, env) {
   const cwd = process.cwd();
   let top;
@@ -226,40 +318,9 @@ async function review(o, env) {
     return fail('--context-file goes into the default prompt; with --prompt-file name the file in your own prompt');
   }
 
-  const base = o.base ?? defaultBase(top);
-  if (!base) return fail('no default branch of origin (origin/HEAD, origin/main, origin/master); pass --base <ref>');
-  // В промпт - полный SHA, не имя: имя ref может нести `$` и обратные кавычки, а codex выполнит строку шеллом.
-  let baseSha;
-  try {
-    if (base.startsWith('-')) throw new Error('starts with -');
-    baseSha = git(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], top);
-  } catch { return fail(`base not found: ${base}`); }
-  // HEAD - тоже SHA, снятый до запуска: коммит или checkout во время ревью не подменят ревизию в промпте.
-  const headSha = git(['rev-parse', '--verify', 'HEAD^{commit}'], top);
-  // diff --quiet: 1 - есть изменения, 0 - нечего ревьюить, прочее - git не смог (нет merge base в shallow clone):
-  // тогда и codex не получит diff.
-  const d = spawnSync('git', ['diff', '--quiet', `${baseSha}...${headSha}`], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
-  if (d.status === 0) return fail(`nothing to review: no changes between ${base} and HEAD`);
-  if (d.status !== 1) return fail(`git diff ${base}...HEAD failed (${d.status ?? d.signal}): ${(d.stderr || d.error?.message || '').trim()}`);
-  const warnings = [];
-  // Неотслеживаемые (не игнорируемые) файлы - тоже грязь: неотслеживаемый модуль закроет импорт, которого нет в коммите.
-  const dirty = Boolean(git(['status', '--porcelain'], top));
-  if (dirty) warnings.push('uncommitted changes and untracked files are not reviewed: only commits up to HEAD');
-
-  let prompt;
-  if (o['prompt-file']) {
-    try { prompt = readFileSync(resolve(cwd, o['prompt-file']), 'utf8'); } catch (e) { return fail(`--prompt-file: ${e.message}`); }
-    if (!prompt.trim()) return fail(`--prompt-file is empty: ${o['prompt-file']}`);
-  } else {
-    let contextFile = null;
-    if (o['context-file']) {
-      contextFile = resolve(cwd, o['context-file']);
-      try {
-        if (!statSync(contextFile).isFile()) return fail(`--context-file is not a file: ${contextFile}`);
-      } catch (e) { return fail(`--context-file: ${e.message}`); }
-    }
-    prompt = defaultPrompt({ base: baseSha, head: headSha, contextFile, dirty });
-  }
+  const target = o.plan === undefined ? branchTarget(o, top, cwd) : planTarget(o, top, cwd);
+  if (target.error) return fail(target.error);
+  const { prompt, headSha, warnings, fields } = target;
 
   const model = o.model ?? (env.CODEX_MODEL || DEFAULTS.model);
   const effort = o.effort ?? (env.CODEX_EFFORT || DEFAULTS.effort);
@@ -283,10 +344,10 @@ async function review(o, env) {
   const seconds = Math.round((Date.now() - t0) / 100) / 10;
   if (run.stdout) writeFileSync(join(dir, 'codex.stdout'), run.stdout);
   const verdict = judge({ ...run, timeoutMin });
-  let headNow = null;
-  try { headNow = git(['rev-parse', '--verify', 'HEAD^{commit}'], top); } catch { /* HEAD пропал - тоже сдвиг */ }
-  if (headNow !== headSha) warnings.push(`HEAD moved during the review: the verdict is about ${headSha}, HEAD is now ${headNow ?? 'unknown'}`);
-  return { ...verdict, stderrFile, seconds, base, baseSha, headSha, model, effort, warnings, stdout: run.stdout };
+  // HEAD пропал - тоже сдвиг.
+  const headNow = headOf(top);
+  if (headNow !== headSha) warnings.push(`HEAD moved during the review: the verdict is about ${headSha ?? 'no commit'}, HEAD is now ${headNow ?? 'unknown'}`);
+  return { ...verdict, stderrFile, seconds, ...fields, headSha, model, effort, warnings, stdout: run.stdout };
 }
 
 export default async function run(argv, env, { usage = '' } = {}) {

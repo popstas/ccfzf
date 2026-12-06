@@ -79,6 +79,7 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
 
 Code review of the branch by codex (docs/claude-wt.md, "review"; run from the branch's working copy):
   review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--timeout <min>] [--json]
+  review --plan <file> [--context-file f] [--model m] [--effort e] [--timeout <min>] [--json]
                                          codex exec --sandbox read-only on git diff <base>...HEAD (base: the default
                                          branch of origin). Findings on stdout as codex printed them, one per line
                                          "SEVERITY: file:line - description"; --json: one line {verdict, counts,
@@ -86,7 +87,9 @@ Code review of the branch by codex (docs/claude-wt.md, "review"; run from the br
                                          CODEX_MODEL, CODEX_EFFORT; a flag beats env), timeout 15 min. --context-file:
                                          the intent (PR description, plan) for codex to read first. Its own exit codes:
                                          0 clean or MINOR only, 1 CRITICAL/MAJOR found, 2 reviewer failed or bad
-                                         arguments, 127 codex not found
+                                         arguments, 127 codex not found. --plan: review a plan before it is handed
+                                         out (wrong assumptions about the code, missing steps, data/race risks, no
+                                         verification, AGENTS.md/ADR conflicts) - no base, no diff, same codes
 
 Telegram bot @popstas_claude_wt_bot (docs/claude-wt.md, "Telegram bot"; config ~/.config/claude-wt-bot.env):
   notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
