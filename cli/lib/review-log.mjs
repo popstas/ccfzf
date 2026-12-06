@@ -20,6 +20,10 @@ export function repoFromUrl(url) {
   return m ? m[1] : null;
 }
 
+export function branchOf(top) {
+  try { return execFileSync('git', ['branch', '--show-current'], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; } catch { return null; }
+}
+
 export function repoOf(top) {
   try {
     return repoFromUrl(execFileSync('git', ['remote', 'get-url', 'origin'], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
@@ -68,8 +72,9 @@ export function reviewRow({ env, ctx, res }) {
   if (id) {
     try { if (findRolloutById(rolloutsDir(env), id, { sinceMs: startMs - 86400000 })) codexSession = id; } catch { /* нет подтверждения - null */ }
   }
-  let branch = null;
-  try { branch = execFileSync('git', ['branch', '--show-current'], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; } catch { /* вне git */ }
+  // Ветка - снятая до запуска codex вместе с SHA (ctx.branch): переключение во время ревью не должно приписать
+  // проверенный коммит другой ветке.
+  const branch = ctx.branch !== undefined ? ctx.branch : branchOf(top);
   const c = res.counts ?? { critical: 0, major: 0, minor: 0 };
   return {
     at: new Date(startMs).toISOString(),
@@ -106,14 +111,17 @@ export const appendReview = (env, row) => appendJsonl(reviewsFile(env), row);
 // Ключ прогона: id rollout codex, иначе момент старта + корень + HEAD.
 export const reviewKey = (r) => r.codexSession || `${r.at}|${r.cwd ?? ''}|${r.headSha ?? ''}`;
 
-// Дубли схлопываются на чтении: запись O_APPEND не делает «проверил ключ, дописал» атомарным. Живая строка
-// важнее строки истории; порядок - по первому появлению ключа.
+// Приоритет источников: живая строка > история из rollout > история из /tmp (`unconfirmed`, код выхода неизвестен).
+export const rankOf = (r) => (!r.backfill ? 3 : r.reason === 'unconfirmed' ? 1 : 2);
+
+// Дубли схлопываются на чтении: запись O_APPEND не делает «проверил ключ, дописал» атомарным. Побеждает строка
+// старшего источника (при равных - первая); порядок - по первому появлению ключа.
 export function dedupeReviews(rows) {
   const best = new Map();
   for (const r of rows) {
     const k = reviewKey(r);
     const prev = best.get(k);
-    if (!prev || (prev.backfill && !r.backfill)) best.set(k, r);
+    if (!prev || rankOf(r) > rankOf(prev)) best.set(k, r);
   }
   return [...best.values()];
 }

@@ -56,6 +56,8 @@ function windowOf(snapshots, pick) {
   const a = seen[0];
   const b = seen[seen.length - 1];
   let used = b.used_percent - a.used_percent;
+  // Один снимок - не измерение: разницы нет, расход неизвестен, а не ноль.
+  if (seen.length < 2) used = null;
   // Окно сбросилось посередине (другой resets_at) или процент упал - расход неизвестен, не ноль и не минус.
   const jump = Number.isFinite(a.resets_at) && Number.isFinite(b.resets_at) && Math.abs(b.resets_at - a.resets_at) > RESET_JITTER_S;
   if (jump || used < 0) used = null;

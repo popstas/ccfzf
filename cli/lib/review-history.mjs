@@ -6,20 +6,21 @@
 //   3. /tmp/claude-wt-review-*/ (codex.stdout, codex.stderr, prompt.md) - запасной, для прогонов без rollout.
 //      Кода выхода там нет, поэтому успех не подтверждён: `code: null, reason: "unconfirmed"`, кроме лимита по stderr.
 // Пары «источник - живая строка» склеиваются, только если неоднозначности нет ни с одной стороны.
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { listRollouts, readRollout } from './codex-rollouts.mjs';
 import { parseFindings } from './commands/review.mjs';
-import { codeOfFindings, limitInStderr, repoFromUrl, repoOf, reviewKey, sessionIdFromStderr } from './review-log.mjs';
-import { projectOf } from './stats.mjs';
+import { codeOfFindings, limitInStderr, rankOf, repoFromUrl, repoOf, reviewKey, sessionIdFromStderr } from './review-log.mjs';
+import { localDate, projectOf } from './stats.mjs';
 
 const WINDOW_MS = 120000; // живая строка пишет момент запуска, rollout - старт сессии codex через секунды
 const RUNNING_MS = 30 * 60000; // rollout без task_complete и свежий - codex ещё работает
 
-const planOf = (prompt) => /Review the implementation plan at (\S+) before any/.exec(prompt ?? '')?.[1] ?? null;
+// Путь плана - всё между фиксированными фразами промпта (в пути могут быть пробелы).
+const planOf = (prompt) => /Review the implementation plan at (.+?) before any of it is implemented/.exec(prompt ?? '')?.[1] ?? null;
 const commitOf = (prompt) => /Review code changes of commit ([0-9a-f]{7,40})/.exec(prompt ?? '')?.[1] ?? null;
 
-const near = (a, b) => a.cwd === b.cwd && Math.abs(a.startMs - b.startMs) <= WINDOW_MS && (!a.headSha || !b.headSha || a.headSha === b.headSha);
+const near = (a, b) => a.cwd === b.cwd && a.mode === b.mode && Math.abs(a.startMs - b.startMs) <= WINDOW_MS && (!a.headSha || !b.headSha || a.headSha === b.headSha);
 
 // Строка из rollout-файла: вердикт по правилам judge().
 export function rowFromRollout(r, { recall } = {}) {
@@ -72,8 +73,21 @@ function header(stderr) {
   return out;
 }
 
-const mtimeMs = (f) => { try { return statSync(f).mtimeMs; } catch { return null; } };
-const read = (f) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } };
+// /tmp общий: каталог и файлы читаем, только если они свои (владелец - текущий пользователь), обычные (не ссылка,
+// не FIFO: чтение FIFO повисло бы) и не огромные; иначе - как будто их нет.
+const MAX_FILE = 32 * 1024 * 1024;
+const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+function ownStat(path, kind) {
+  try {
+    const st = lstatSync(path);
+    if (kind === 'dir' ? !st.isDirectory() : !st.isFile()) return null;
+    if (uid !== null && st.uid !== uid) return null;
+    if (kind === 'file' && st.size > MAX_FILE) return null;
+    return st;
+  } catch { return null; }
+}
+const mtimeMs = (f) => ownStat(f, 'file')?.mtimeMs ?? null;
+const read = (f) => { if (!ownStat(f, 'file')) return ''; try { return readFileSync(f, 'utf8'); } catch { return ''; } };
 
 // Прогоны из каталогов claude-wt-review-* в tmp; без prompt.md или без разбираемого заголовка - не прогон.
 export function readTmpRuns(tmp) {
@@ -82,13 +96,14 @@ export function readTmpRuns(tmp) {
   const runs = [];
   for (const n of names.sort()) {
     const dir = join(tmp, n);
+    if (!ownStat(dir, 'dir')) continue;
     const prompt = read(join(dir, 'prompt.md'));
     const stderr = read(join(dir, 'codex.stderr'));
     const startMs = mtimeMs(join(dir, 'prompt.md'));
     if (!prompt || startMs == null) continue;
     const h = header(stderr);
     if (!h.workdir) continue;
-    const endMs = Math.max(startMs, mtimeMs(join(dir, 'codex.stderr')) ?? 0, existsSync(join(dir, 'codex.stdout')) ? mtimeMs(join(dir, 'codex.stdout')) : 0);
+    const endMs = Math.max(startMs, mtimeMs(join(dir, 'codex.stderr')) ?? 0, mtimeMs(join(dir, 'codex.stdout')) ?? 0);
     runs.push({ dir, prompt, stderr, stdout: read(join(dir, 'codex.stdout')), startMs, endMs, header: h, session: sessionIdFromStderr(stderr) });
   }
   return runs;
@@ -125,50 +140,60 @@ export function rowFromTmp(t, { recall } = {}) {
 
 // ---- сборка
 
-// existing - строки журнала (уже со схлопнутыми дублями). Возвращает { rows, skipped: {...}, sources }.
-export function buildHistory({ existing, sessionsDir, tmpDir, sinceMs, recall, now = Date.now() }) {
+// existing - строки журнала; since - день YYYY-MM-DD по Europe/Belgrade (как у отчётов). Возвращает
+// { rows, skipped: {...}, sources }. Строка источника пишется, если в журнале по её ключу нет строки такого же или
+// старшего источника (живая > rollout > /tmp): /tmp-строка с id, к которой позже нашёлся rollout, не мешает ему.
+export function buildHistory({ existing, sessionsDir, tmpDir, since, recall, now = Date.now() }) {
   const skipped = { existing: 0, live: 0, running: 0, 'has-rollout': 0, ambiguous: 0 };
-  const have = new Set(existing.map(reviewKey));
-  const sessions = new Set(existing.map((r) => r.codexSession).filter(Boolean));
-  const live = existing.filter((r) => !r.backfill && !r.codexSession).map((r) => ({ row: r, cwd: r.cwd, startMs: Date.parse(r.at), headSha: r.headSha, items: [] }));
+  const rank = new Map();
+  for (const r of existing) rank.set(reviewKey(r), Math.max(rank.get(reviewKey(r)) ?? 0, rankOf(r)));
+  const covered = (key, r) => (rank.get(key) ?? 0) >= rankOf(r);
+  const sinceMs = Date.parse(`${since}T00:00:00Z`) - 86400000;
+  const inSince = (ms) => localDate(ms) >= since;
+  // Живые строки без codexSession - кандидаты на пару. Исходы до запуска codex (пустой diff, нет codex) прогонам
+  // источников не соответствуют.
+  const live = existing
+    .filter((r) => !r.backfill && !r.codexSession && r.reason !== 'empty-diff' && r.reason !== 'not-found')
+    .map((r) => ({ row: r, cwd: r.cwd, mode: r.mode ?? 'branch', startMs: Date.parse(r.at), headSha: r.headSha, items: [] }));
 
-  // Источники как элементы с моментом старта, чтобы сопоставлять с живыми строками.
+  // Ревью - промпт claude-wt review у codex_exec; интерактивная сессия с таким же текстом - не ревью.
   const rollouts = [];
   for (const f of listRollouts(sessionsDir, { sinceMs })) {
     const r = readRollout(f);
-    if (r?.isReviewPrompt && r.startMs != null && r.startMs >= sinceMs) rollouts.push(r);
+    if (r?.isReviewPrompt && r.originator === 'codex_exec' && r.startMs != null && inSince(r.startMs)) rollouts.push(r);
   }
   const rolloutIds = new Set(rollouts.map((r) => r.id));
-  const items = rollouts.map((r) => ({ kind: 'rollout', r, id: r.id, cwd: r.cwd, startMs: r.startMs, headSha: commitOf(r.reviewPrompt) ?? r.git?.commitHash ?? null }));
-  const tmpRuns = tmpDir ? readTmpRuns(tmpDir).filter((t) => t.startMs >= sinceMs) : [];
+  const items = rollouts.map((r) => ({
+    kind: 'rollout', r, id: r.id, cwd: r.cwd, mode: planOf(r.reviewPrompt) ? 'plan' : 'branch', startMs: r.startMs,
+    headSha: (planOf(r.reviewPrompt) ? null : commitOf(r.reviewPrompt)) ?? r.git?.commitHash ?? null,
+  }));
+  // /tmp: сначала решаем, не принадлежит ли прогон rollout-у (по id заголовка, иначе по cwd, режиму и времени),
+  // и только оставшиеся сопоставляем с живыми строками: иначе прогон без id и его rollout конкурировали бы за одну строку.
+  const tmpRuns = tmpDir ? readTmpRuns(tmpDir).filter((t) => inSince(t.startMs)) : [];
   for (const t of tmpRuns) {
-    // Прогон, чей rollout уже в отчёте (id из заголовка stderr), источником не нужен.
-    if (t.session && (rolloutIds.has(t.session) || sessions.has(t.session))) { skipped['has-rollout']++; continue; }
-    items.push({ kind: 'tmp', t, id: t.session, cwd: t.header.workdir, startMs: t.startMs, headSha: commitOf(t.prompt) });
+    const mode = planOf(t.prompt) ? 'plan' : 'branch';
+    const it = { kind: 'tmp', t, id: t.session, cwd: t.header.workdir, mode, startMs: t.startMs, headSha: mode === 'plan' ? null : commitOf(t.prompt) };
+    if (t.session && rolloutIds.has(t.session)) { skipped['has-rollout']++; continue; }
+    if (!t.session) {
+      const cand = rollouts.filter((r) => near({ cwd: r.cwd, mode: planOf(r.reviewPrompt) ? 'plan' : 'branch', startMs: r.startMs, headSha: null }, it));
+      if (cand.length) { skipped[cand.length === 1 ? 'has-rollout' : 'ambiguous']++; continue; }
+    }
+    items.push(it);
   }
-  const pending = items.filter((it) => !(it.id && sessions.has(it.id)));
-  skipped.existing += items.length - pending.length; // id уже записан в журнале
-  // Элемент tmp без id, у которого по cwd и времени есть rollout, - тот же прогон либо неоднозначность: не пишем.
+
+  for (const it of items) {
+    for (const l of live) if (near(it, l)) { (it.nearLive ??= []).push(l); l.items.push(it); }
+  }
   const out = [];
-  for (const it of pending) {
-    for (const l of live) if (near(it, l)) { it.nearLive = [...(it.nearLive ?? []), l]; l.items.push(it); }
-  }
-  for (const it of pending) {
+  for (const it of items) {
     if (it.nearLive?.length === 1 && it.nearLive[0].items.length === 1) { skipped.live++; continue; }
     if (it.kind === 'rollout') {
       const r = it.r;
       if (!r.completed && now - (r.endMs ?? 0) < RUNNING_MS) { skipped.running++; continue; }
       out.push(rowFromRollout(r, { recall }));
-    } else {
-      // Rollout этого прогона мог не попасть в окно или не читаться: нашёлся кандидат по cwd и времени - не пишем.
-      // С id из заголовка stderr rollout этого прогона точно не среди найденных (иначе он был бы выше).
-      const cand = it.id ? [] : rollouts.filter((r) => near({ cwd: r.cwd, startMs: r.startMs, headSha: null }, it));
-      if (cand.length) { skipped[cand.length === 1 ? 'has-rollout' : 'ambiguous']++; continue; }
-      out.push(rowFromTmp(it.t, { recall }));
-    }
+    } else out.push(rowFromTmp(it.t, { recall }));
   }
-  // Повторный запуск: строки с тем же ключом уже в журнале.
-  const rows = out.filter((r) => !have.has(reviewKey(r)));
+  const rows = out.filter((r) => !covered(reviewKey(r), r));
   skipped.existing += out.length - rows.length;
   rows.sort((a, b) => a.at.localeCompare(b.at));
   return { rows, skipped, sources: { rollouts: rollouts.length, tmp: tmpRuns.length } };

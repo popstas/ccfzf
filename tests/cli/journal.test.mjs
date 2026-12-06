@@ -73,3 +73,12 @@ test('appendJsonl: нельзя записать (каталог - файл) - �
   assert.equal(off.ok, false);
   assert.equal(existsSync(join(dir, '.lock')), false);
 }));
+
+test('appendJsonl: большая строка (несколько МБ) пишется целиком', () => withDir(async (dir) => {
+  const f = join(dir, 'j.jsonl');
+  const big = 'x'.repeat(6 * 1024 * 1024);
+  assert.deepEqual(await appendJsonl(f, { n: 1, big }), { ok: true });
+  const rows = lines(f).map((l) => JSON.parse(l));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].big.length, big.length);
+}));

@@ -41,6 +41,13 @@ test('classify: журнал ревью, промпт ревью, дочерни
   assert.equal(classify({ ...base, originator: 'codex-tui', isReviewPrompt: true }, ctx), 'tui');
 });
 
+test('summarizeCodex: неизвестный расход считается по окнам отдельно', () => {
+  const run = (p, w) => ({ kind: 'review', tokens: null, durationMs: 0, quota: { primary: { used: p }, secondary: { used: w } } });
+  const s = summarizeCodex([run(1, null), run(null, 2), run(null, null), run(3, 4)]);
+  assert.deepEqual([s.quotaUnknown5h, s.quotaUnknownWeek, s.quotaUnknown], [2, 2, 3]);
+  assert.deepEqual([s.quota5h, s.quotaWeek], [4, 6]);
+});
+
 test('summarizeCodex: токены и квота суммируются, сброс окна - в quotaUnknown, не в сумму', () => {
   const run = (kind, used5, usedW, tokens) => ({ kind, tokens, durationMs: 60000, quota: used5 === undefined ? null : { primary: { used: used5 }, secondary: { used: usedW } } });
   const s = summarizeCodex([

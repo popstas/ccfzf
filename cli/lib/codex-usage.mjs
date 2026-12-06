@@ -26,7 +26,7 @@ export function classify(r, { reviewIds = new Set(), childIds = new Set() } = {}
 }
 
 const zeroTokens = () => ({ input: 0, cached: 0, output: 0, reasoning: 0 });
-const emptyGroup = () => ({ runs: 0, tokens: zeroTokens(), quota5h: 0, quotaWeek: 0, quotaUnknown: 0, durationMs: 0 });
+const emptyGroup = () => ({ runs: 0, tokens: zeroTokens(), quota5h: 0, quotaWeek: 0, quotaUnknown: 0, quotaUnknown5h: 0, quotaUnknownWeek: 0, durationMs: 0 });
 
 function add(g, r) {
   g.runs++;
@@ -36,6 +36,8 @@ function add(g, r) {
   if (Number.isFinite(p)) g.quota5h += p;
   if (Number.isFinite(w)) g.quotaWeek += w;
   // Окно сбросилось посередине или снимков квоты нет - расход неизвестен: в сумму не входит, запуск считается.
+  if (!Number.isFinite(p)) g.quotaUnknown5h++;
+  if (!Number.isFinite(w)) g.quotaUnknownWeek++;
   if (!Number.isFinite(p) || !Number.isFinite(w)) g.quotaUnknown++;
   g.durationMs += r.durationMs ?? 0;
 }
@@ -48,7 +50,7 @@ export function summarizeCodex(rollouts) {
     add(total, r);
     add(byKind[r.kind] ?? (byKind[r.kind] = emptyGroup()), r);
   }
-  return { runs: total.runs, tokens: total.tokens, quota5h: total.quota5h, quotaWeek: total.quotaWeek, durationMs: total.durationMs, quotaUnknown: total.quotaUnknown, byKind };
+  return { runs: total.runs, tokens: total.tokens, quota5h: total.quota5h, quotaWeek: total.quotaWeek, durationMs: total.durationMs, quotaUnknown: total.quotaUnknown, quotaUnknown5h: total.quotaUnknown5h, quotaUnknownWeek: total.quotaUnknownWeek, byKind };
 }
 
 const quotaCell = (v, unknown) => `≈${Math.round(v)}%${unknown ? `+${unknown}?` : ''}`;
@@ -56,7 +58,7 @@ const quotaCell = (v, unknown) => `≈${Math.round(v)}%${unknown ? `+${unknown}?
 function renderTable(by, groups, total) {
   const head = [by, 'runs', 'input', 'cached', 'output', 'reasoning', '5h', 'week', 'time'];
   const cells = (key, s) => [key, s.runs, human(s.tokens.input), human(s.tokens.cached), human(s.tokens.output), human(s.tokens.reasoning),
-    quotaCell(s.quota5h, s.quotaUnknown), quotaCell(s.quotaWeek, 0), minutes(s.durationMs)].map(String);
+    quotaCell(s.quota5h, s.quotaUnknown5h), quotaCell(s.quotaWeek, s.quotaUnknownWeek), minutes(s.durationMs)].map(String);
   return alignTable([head, ...groups.map((g) => cells(g.key, g)), cells('total', total)]);
 }
 

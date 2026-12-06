@@ -10,7 +10,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { closeSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { appendReview, codeOfFindings, isLoggedOutcome, limitInStderr, reviewRow, reviewsFile } from '../review-log.mjs';
+import { appendReview, branchOf, codeOfFindings, isLoggedOutcome, limitInStderr, reviewRow, reviewsFile } from '../review-log.mjs';
 
 export const DEFAULTS = { model: 'gpt-6.2-sol', effort: 'high', timeoutMin: 15 };
 const CODE = { CLEAN: 0, ISSUES: 1, ERROR: 2, NOT_FOUND: 127 };
@@ -344,7 +344,7 @@ async function review(o, env) {
     // Пустой diff - исход, который журналируется (codex не запускался); прочие сбои до запуска - нет.
     if (target.reason !== 'empty-diff') return fail(target.error);
     const now = Date.now();
-    return { ...fail(target.error, 'empty-diff'), ...target.fields, headSha: target.headSha, journal: { top, mode, startMs: now, endMs: now, stderrText: '' } };
+    return { ...fail(target.error, 'empty-diff'), ...target.fields, headSha: target.headSha, journal: { top, mode, branch: branchOf(top), startMs: now, endMs: now, stderrText: '' } };
   }
   const { prompt, headSha, warnings, fields } = target;
 
@@ -365,6 +365,8 @@ async function review(o, env) {
   const dir = mkdtempSync(join(tmpdir(), 'claude-wt-review-'));
   writeFileSync(join(dir, 'prompt.md'), prompt);
   const stderrFile = join(dir, 'codex.stderr');
+  // Ветка - до запуска, вместе с headSha: переключение во время ревью не должно сменить ветку в журнале.
+  const branch = branchOf(top);
   const t0 = Date.now();
   const run = await runCodex({ bin: env.CODEX_BIN || 'codex', args, cwd: top, env: childEnv, timeoutMs: timeoutMin * 60000, stderrFile });
   const t1 = Date.now();
@@ -375,7 +377,7 @@ async function review(o, env) {
   // HEAD пропал - тоже сдвиг.
   const headNow = headOf(top);
   if (headNow !== headSha) warnings.push(`HEAD moved during the review: the verdict is about ${headSha ?? 'no commit'}, HEAD is now ${headNow ?? 'unknown'}`);
-  return { ...verdict, stderrFile, seconds, ...fields, headSha, model, effort, warnings, stdout: run.stdout, journal: { top, mode, startMs: t0, endMs: t1, stderrText } };
+  return { ...verdict, stderrFile, seconds, ...fields, headSha, model, effort, warnings, stdout: run.stdout, journal: { top, mode, branch, startMs: t0, endMs: t1, stderrText } };
 }
 
 export default async function run(argv, env, { usage = '' } = {}) {

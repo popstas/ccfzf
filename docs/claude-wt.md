@@ -410,7 +410,7 @@ are not in the shares. `--since` keeps lines from that day on and `--until` keep
 before that day (the period is `[since, until)`, see [the period](#the-period-of-the-reports)), `--by` prints
 a table by day or by project with a `total` row, `--file` reads another journal (a
 test one, a backfill). No journal is an empty report with a warning; an
-unreadable line is skipped with a warning. `--json` gives `{file, since, by, total,
+unreadable line is skipped with a warning. `--json` gives `{file, since, until, by, total,
 groups}`, each summary being `{launches, executors, withModel, withModelShare,
 models, noAdvisor, noAdvisorShare, withEffort, effort, coord, coordModels, codex,
 unknown, backfill}`; a share is a fraction with three digits, `null` without
@@ -510,7 +510,7 @@ and a tree group has `rootHead`), with a `total` row. An ADR whose OP_ID is in
 the journal twice (`notify` and the backfill) counts once, the `notify` line
 kept. `--file` reads another decisions journal (a copy, a backfill).
 No journal is a warning and an empty count; an unreadable line is skipped with
-a warning. `--json` gives `{file, divergenceFile, since, by, total, groups}`,
+a warning. `--json` gives `{file, divergenceFile, since, until, by, total, groups}`,
 a summary being `{decisions, stasShare, veto, vetoReported, backfill, roles}`,
 `roles.<role>` `{decided, self, answered, adr, up, upReported, ok, relayed}`;
 `stasShare` is a fraction with three digits, `null` with no decisions.
@@ -548,13 +548,15 @@ The quota is the account's, so parallel runs mix: the quota of a run is the chan
 from its first to its last snapshot, shown with `≈`. A window that was reset in the middle (a
 `resets_at` that jumped by more than a minute; it jitters by seconds inside a window) or a percent that
 fell makes the spend unknown, not zero and not negative: the run counts in `runs`, not in the sum of that
-window, and the first line says how many were left out (`+N?`). A rollout that is still being written (the
+window, and the table says how many were left out of each column (`+N?`); a single snapshot of a window is no
+measurement either (the change is unknown, not zero). A rollout that is still being written (the
 last line cut) is read from its whole lines.
 
 `--by kind` (the default) is a table by kind, `--by day` by the Belgrade day of the start,
 `--by project` by the main repo of the `cwd` (a worktree counts as its main repo, as in `stats models`);
 a `total` row follows. `--json`: `{sessionsDir, since, until, by, total, byKind, groups}`, a summary being
-`{runs, tokens: {input, cached, output, reasoning}, quota5h, quotaWeek, quotaUnknown, durationMs}`, with
+`{runs, tokens: {input, cached, output, reasoning}, quota5h, quotaWeek, quotaUnknown, quotaUnknown5h,
+quotaUnknownWeek, durationMs}`, with
 `byKind` always present. No rollouts is an empty report; `--file` is refused.
 
 ### `stats review`: how the reviews went

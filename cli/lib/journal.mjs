@@ -48,7 +48,14 @@ export async function appendJsonl(file, rows, { waitMs = JOURNAL_LOCK_WAIT_MS } 
       readSync(fd, b, 0, 1, size - 1);
       if (b[0] !== 0x0a) lead = '\n';
     }
-    writeSync(fd, lead + list.map((r) => `${JSON.stringify(r)}\n`).join(''));
+    // Короткая запись (write вернул меньше байт) - дописываем остаток под той же блокировкой; 0 байт - сбой.
+    const buf = Buffer.from(lead + list.map((r) => `${JSON.stringify(r)}\n`).join(''));
+    let off = 0;
+    while (off < buf.length) {
+      const n = writeSync(fd, buf, off, buf.length - off);
+      if (!(n > 0)) throw new Error(`short write: ${off} of ${buf.length} bytes`);
+      off += n;
+    }
     return { ok: true };
   } catch (e) {
     return { ok: false, warning: `journal not written (${file}): ${e.code ?? e.message}` };

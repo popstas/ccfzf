@@ -78,6 +78,13 @@ test('readRollout: resets_at дрожит на секунды внутри ок�
   assert.equal(r.quota.primary.used, 2);
 }));
 
+test('readRollout: один снимок квоты - не измерение, used null (не ноль)', () => withDir((dir) => {
+  const r = readRollout(writeRollout(dir, { id: idN(40), start: '2026-12-02T10:00:00Z', snaps: [{ p: [10, R1], s: [5, W1] }] }));
+  assert.equal(r.quota.primary.start, 10);
+  assert.equal(r.quota.primary.used, null);
+  assert.equal(r.quota.secondary.used, null);
+}));
+
 test('readRollout: без rate_limits - quota null; токены без info - tokens null', () => withDir((dir) => {
   const r = readRollout(writeRollout(dir, { id: idN(8), start: '2026-12-02T10:00:00Z' }));
   assert.equal(r.quota, null);

@@ -3,11 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { symlinkSync } from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TEST_TMP } from './tmp.mjs';
 import { BASE_SHA, SHA, idN, planPromptText, reviewPromptText, writeRollout } from './codex-fixtures.mjs';
+import { dedupeReviews } from '../../cli/lib/review-log.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'scripts', 'reviews-backfill.mjs');
 const OLD = '2026-12-02T10:00:00Z';
@@ -37,7 +39,7 @@ function world() {
   w.rows = () => (existsSync(w.file) ? readFileSync(w.file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   w.run = (...extra) => {
     const r = spawnSync(process.execPath, [SCRIPT, '--file', w.file, '--sessions', w.sessions, '--tmp', w.tmp, '--since', '2026-11-25', ...extra],
-      { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: w.dir } });
+      { encoding: 'utf8', timeout: 15000, env: { PATH: process.env.PATH, HOME: w.dir, TZ: w.tz ?? 'Europe/Belgrade' } });
     const m = /added (\d+), skipped (\d+)/.exec(r.stdout);
     return { ...r, added: m ? Number(m[1]) : null, skipped: m ? Number(m[2]) : null, json: r.stdout.includes('{') ? JSON.parse(r.stdout.split('\n').find((l) => l.startsWith('{'))) : null };
   };
@@ -212,5 +214,102 @@ test('история: нет каталогов и нет журнала - added
     assert.match(r.stdout, /added 0, skipped 0/);
     assert.equal(spawnSync(process.execPath, [SCRIPT, '--since', 'вчера'], { encoding: 'utf8' }).status, 1);
     assert.equal(spawnSync(process.execPath, [SCRIPT, '--bogus'], { encoding: 'utf8' }).status, 1);
+  } finally { w.cleanup(); }
+});
+
+// ---- поправки по ревью codex (круг 1)
+
+test('/tmp читается только как свои обычные файлы: FIFO не вешает скрипт, симлинк на prompt.md - не прогон', () => {
+  const w = world();
+  try {
+    const d = w.tmpRun({ stdout: undefined, at: '2026-12-03T10:00:00Z' });
+    assert.equal(spawnSync('mkfifo', [join(d, 'codex.stdout')]).status, 0);
+    const l = join(w.tmp, 'claude-wt-review-linked');
+    mkdirSync(l);
+    writeFileSync(join(w.dir, 'real-prompt.md'), reviewPromptText());
+    symlinkSync(join(w.dir, 'real-prompt.md'), join(l, 'prompt.md'));
+    writeFileSync(join(l, 'codex.stderr'), `--------\nworkdir: /work/demo\n--------\n`);
+    const r = w.run();
+    assert.equal(r.status, 0, r.stderr); // не повисло (timeout 15 с у spawnSync)
+    assert.equal(r.added, 1);
+    assert.equal(w.rows()[0].reason, 'unconfirmed');
+  } finally { w.cleanup(); }
+});
+
+test('строка /tmp с id не мешает позже найденному rollout: он дописывается и при чтении главнее', () => {
+  const w = world();
+  try {
+    w.tmpRun({ session: idN(60), stdout: CLEAN });
+    assert.equal(w.run().added, 1);
+    assert.equal(w.rows()[0].reason, 'unconfirmed');
+    w.rollout({ id: idN(60), text: MAJOR });
+    assert.equal(w.run().added, 1);
+    assert.equal(w.run().added, 0);
+    const read = dedupeReviews(w.rows());
+    assert.equal(read.length, 1);
+    assert.deepEqual([read[0].code, read[0].reason], [1, null]);
+    // Порядок строк в файле не важен.
+    assert.deepEqual(dedupeReviews([...w.rows()].reverse()).map((r) => r.code), [1]);
+  } finally { w.cleanup(); }
+});
+
+test('живой empty-diff и not-found - не пара rollout-у; режим (plan/branch) должен совпадать', () => {
+  const w = world();
+  try {
+    w.rollout({ id: idN(1), text: CLEAN });
+    w.live([liveRow({ at: '2026-12-02T10:00:00Z', code: 2, reason: 'empty-diff', durationMs: 0 }), liveRow({ at: '2026-12-02T10:00:10Z', code: 127, reason: 'not-found', durationMs: 0 })]);
+    assert.equal(w.run().added, 1); // rollout не склеен с исходами до запуска codex
+    const w2 = world();
+    try {
+      w2.rollout({ id: idN(2), text: CLEAN });
+      w2.live([liveRow({ at: '2026-12-02T10:00:00Z', mode: 'plan', plan: '/work/demo/p.md' })]);
+      assert.equal(w2.run().added, 1); // живая строка plan, rollout - branch
+    } finally { w2.cleanup(); }
+  } finally { w.cleanup(); }
+});
+
+test('прогон /tmp без id и его rollout не конкурируют за одну живую строку: всё склеено, ничего не дописано', () => {
+  const w = world();
+  try {
+    w.rollout({ id: idN(1), text: CLEAN, start: '2026-12-02T10:00:05Z' });
+    w.tmpRun({ stdout: CLEAN, at: '2026-12-02T10:00:03Z' });
+    w.live([liveRow({ at: '2026-12-02T10:00:00Z' })]);
+    const r = w.run();
+    assert.equal(r.added, 0);
+    assert.equal(r.json.skipped.live, 1);
+    assert.equal(r.json.skipped['has-rollout'], 1);
+  } finally { w.cleanup(); }
+});
+
+test('интерактивная сессия с промптом ревью - не ревью: в журнал не попадает', () => {
+  const w = world();
+  try {
+    w.rollout({ id: idN(1), originator: 'codex-tui', text: CLEAN });
+    w.rollout({ id: idN(2), text: CLEAN, start: '2026-12-02T11:00:00Z' });
+    assert.equal(w.run().added, 1);
+    assert.equal(w.rows()[0].codexSession, idN(2));
+  } finally { w.cleanup(); }
+});
+
+test('ревью плана с пробелами в пути - mode plan и весь путь', () => {
+  const w = world();
+  try {
+    w.rollout({ id: idN(1), text: CLEAN, prompts: [planPromptText({ plan: '/work/my project/docs/the plan.md' })] });
+    w.run();
+    assert.deepEqual([w.rows()[0].mode, w.rows()[0].plan], ['plan', '/work/my project/docs/the plan.md']);
+  } finally { w.cleanup(); }
+});
+
+test('--since: день по Белграду, не по зоне процесса (UTC); невозможная дата - отказ', () => {
+  const w = world();
+  try {
+    w.tz = 'UTC';
+    w.rollout({ id: idN(1), text: CLEAN, start: '2026-11-24T23:30:00Z' }); // 00:30 25 ноября в Белграде
+    w.rollout({ id: idN(2), text: CLEAN, start: '2026-11-24T22:30:00Z' }); // 23:30 24 ноября
+    assert.equal(w.run().added, 1);
+    assert.equal(w.rows()[0].codexSession, idN(1));
+    const bad = spawnSync(process.execPath, [SCRIPT, '--since', '2026-02-30'], { encoding: 'utf8' });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /--since must be a date/);
   } finally { w.cleanup(); }
 });
