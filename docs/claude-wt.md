@@ -779,8 +779,8 @@ be wiped). One JSON object, one line is enough:
 
 | Field | Rule |
 |---|---|
-| `commit` | full sha, 40 hex characters (64 for sha256 repos); a short one is a broken stamp |
-| `branch` | exactly what `git rev-parse --abbrev-ref HEAD` printed in the repo that was built: `HEAD` when detached (it is not equal to any claimed branch, so `check` refuses) |
+| `commit` | full sha, exactly 40 hex characters (64 for a sha256 repo); anything else is a broken stamp |
+| `branch` | exactly what `git rev-parse --abbrev-ref HEAD` printed in the repo that was built, compared as is, without trimming; `HEAD` (detached) is refused whatever `--branch` is |
 | `dirty` | boolean: the working tree had uncommitted changes when it was built (`git status --porcelain` not empty) |
 | `plugin` | the plugin's uuid, the same as in the folder name; a stamp that names another plugin is broken (the folder was copied whole) |
 | `builtAt` | ISO 8601 UTC, informational; `null` in the answer when absent |
@@ -808,10 +808,13 @@ The claim is checked first, as for every target. Then, per plugin:
 - `dirty: true` is a warning (`built from a dirty working tree`), not a refusal; so
   is a different `commit` in the two stamps of one branch (a partial deploy?).
 
-`headVerified: true` needs at least one valid stamp and no wrong branch; `head` is
-the branch, `stamps` is `{<uuid>: {commit, branch, dirty, builtAt}}` of the valid
-ones, `warnings` only when there are any. No valid stamp at all, an unreachable nb, a
-cut or unexpected answer (no `##end`) is `headVerified: false`, `head: null` and a
+`headVerified: true` means a valid stamp was read (the exit code says whether the
+branches match: a refusal has it `true` too, with the wrong `head`); a successful
+`check` needs at least one valid stamp and no wrong branch. `head` is the branch,
+`stamps` is `{<uuid>: {commit, branch, dirty, builtAt}}` of the valid ones,
+`warnings` (a refusal carries them too) only when there are any. No valid stamp at all, an unreachable nb, a
+cut or unexpected answer (the listing is not exactly one record per plugin in the
+requested order and one `##end`: a marker line inside a stamp file breaks it too) is `headVerified: false`, `head: null` and a
 warning, as for the other targets. `--no-remote` skips all this.
 
 State: `~/.ccfzf/deploy/<target>.json` on pc-virt, where every deploy runs from.

@@ -674,7 +674,7 @@ export async function release(args, opts, env) {
 
 // Штамп плагина (deploy-stamp.json, пишет скрипт выкатки): объект или причина, по которой ему нельзя верить.
 // Файл мог лечь с BOM (PowerShell) и CRLF; JSON.parse переживает CRLF, BOM снимаем сами.
-const STAMP_COMMIT = /^[0-9a-f]{40,64}$/i;
+const STAMP_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 function parseStamp(text, plugin) {
   let o;
   try { o = JSON.parse(text.replace(/^\uFEFF/, '').trim()); } catch { return { bad: 'is not valid JSON' }; }
@@ -684,7 +684,7 @@ function parseStamp(text, plugin) {
   if (typeof o.dirty !== 'boolean') return { bad: 'has no boolean dirty' };
   // Штамп чужого плагина в этой папке (скопировали папку целиком) — не доказательство про этот.
   if (o.plugin !== plugin) return { bad: `is the stamp of ${o.plugin === undefined ? 'no plugin' : JSON.stringify(o.plugin)}` };
-  return { stamp: { commit: o.commit.toLowerCase(), branch: o.branch.trim(), dirty: o.dirty, builtAt: typeof o.builtAt === 'string' ? o.builtAt : null } };
+  return { stamp: { commit: o.commit.toLowerCase(), branch: o.branch, dirty: o.dirty, builtAt: typeof o.builtAt === 'string' ? o.builtAt : null } };
 }
 
 // Штампы плагинов цели одним ssh (cmd.exe на цели раскрывает %APPDATA%): {stamps: {плагин: штамп}, notes}
@@ -700,18 +700,20 @@ function remoteStamps(target, env) {
   const why = String(r.stderr ?? '').trim().split(/\r?\n/).slice(-1)[0] || r.error?.message || (r.signal ? `killed by ${r.signal}` : `exit code ${r.status}`);
   if (r.error || r.signal || r.status === 255) return { warning: `${where} is not reachable (${why}): the deployed build is not verified` };
   if (r.status !== 0) return { warning: `cannot read the deploy stamps on ${where} (${why}): not verified` };
+  // Ровно по одному маркеру каждого плагина, в порядке запроса, и один ##end: строка-маркер внутри чужого
+  // файла (или лишний вывод) не должна затереть соседний штамп — такой ответ не верим целиком.
   const body = new Map();
+  const markers = [];
   let cur = null;
-  let ended = false;
   for (const line of String(r.stdout).split(/\r?\n/)) {
     const m = /^##(?:stamp (\S+)|(end))\s*$/.exec(line.replace(/^\uFEFF/, ''));
     if (m) {
+      markers.push(m[1] ?? '##end');
       cur = m[1] ?? null;
-      if (m[2]) ended = true;
-      else body.set(cur, []);
+      if (cur) body.set(cur, []);
     } else if (cur) body.get(cur).push(line);
   }
-  if (!ended || plugins.some((p) => !body.has(p))) return { warning: `unexpected answer from ${where} (no end of the stamp listing): not verified` };
+  if (markers.join('\n') !== [...plugins, '##end'].join('\n')) return { warning: `unexpected answer from ${where} (the stamp listing is not one record per plugin and an end marker): not verified` };
   const stamps = {};
   const notes = [];
   for (const p of plugins) {
@@ -735,15 +737,16 @@ function judgeStamps(h, branch, target) {
     return { ok: { headVerified: false, head: null, warnings: [...warnings, `no plugin of ${target} carries a deploy stamp: the deployed build is not verified`] } };
   }
   const stamps = Object.fromEntries(entries);
-  const wrong = entries.filter(([, s]) => s.branch !== branch);
-  if (wrong.length) {
-    const heads = [...new Set(wrong.map(([, s]) => s.branch))].join(', ');
-    return { refuse: { error: `${target}: the deployed build is from ${wrong.map(([p, s]) => `${p} ${s.branch} (${s.commit.slice(0, 9)})`).join(', ')}, not ${branch}`, headVerified: true, head: heads, stamps } };
-  }
   for (const [p, s] of entries) {
     if (s.dirty) warnings.push(`${p} was built from a dirty working tree (commit ${s.commit.slice(0, 9)})`);
   }
-  if (new Set(entries.map(([, s]) => s.commit)).size > 1) warnings.push('the plugins are built from different commits of the branch (a partial deploy?)');
+  if (new Set(entries.map(([, s]) => s.commit)).size > 1) warnings.push('the plugins are built from different commits (a partial deploy?)');
+  // Ветка штампа — как её напечатал git, без обрезки; HEAD — отсоединённая сборка, не ветка ни при каком --branch.
+  const wrong = entries.filter(([, s]) => s.branch !== branch || s.branch === 'HEAD');
+  if (wrong.length) {
+    const heads = [...new Set(wrong.map(([, s]) => s.branch))].join(', ');
+    return { refuse: { error: `${target}: the deployed build is from ${wrong.map(([p, s]) => `${p} ${s.branch === 'HEAD' ? 'detached HEAD' : s.branch} (${s.commit.slice(0, 9)})`).join(', ')}, not ${branch}`, headVerified: true, head: heads, stamps, ...(warnings.length ? { warnings } : {}) } };
+  }
   return { ok: { headVerified: true, head: branch, stamps, ...(warnings.length ? { warnings } : {}) } };
 }
 

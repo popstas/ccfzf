@@ -1303,6 +1303,18 @@ test('check штампов: ветка не совпала — отказ с в�
     const d = sdCheck(x, both({ branch: 'HEAD' }, { branch: 'HEAD' }));
     assert.equal(d.status, 1);
     assert.equal(d.json.head, 'HEAD');
+    // HEAD отказ и при --branch HEAD; ветка сравнивается как есть, без обрезки пробелов
+    dep(['claim', '--target', SD, '--branch', 'HEAD'], x.as(A));
+    const head = dep(['check', '--target', SD, '--branch', 'HEAD'], x.as(A, { FAKE_SSH_OUT: both({ branch: 'HEAD' }, { branch: 'HEAD' }) }));
+    assert.equal(head.status, 1);
+    assert.match(head.json.error, /detached HEAD/);
+    dep(['claim', '--target', SD, '--branch', 'feat/a'], x.as(A));
+    const nbsp = sdCheck(x, both({ branch: 'feat/a\u00a0' }));
+    assert.equal(nbsp.status, 1);
+    // отказ не прячет предупреждения о соседях
+    const warn = sdCheck(x, listing({ [P1]: stampOf(P1, { branch: 'feat/z', dirty: true }), [P2]: null }));
+    assert.equal(warn.status, 1);
+    assert.equal(warn.json.warnings.length, 2);
     // чужая ветка у единственного штампа — тоже отказ
     const one = sdCheck(x, listing({ [P1]: stampOf(P1, { branch: 'feat/z' }), [P2]: null }));
     assert.equal(one.status, 1);
@@ -1325,7 +1337,7 @@ test('check штампов: dirty — warning, разные коммиты од�
 test('check штампов: битый штамп — warning и пропуск, не падение и не «ок» по нему', () => {
   const x = sdWorld();
   try {
-    const broken = ['{"commit": ', '[]', JSON.stringify({ branch: 'feat/a', dirty: false, plugin: P1 }), stampOf(P1, { commit: 'abc' }), stampOf(P1, { dirty: 'no' }), 'Access is denied.'];
+    const broken = ['{"commit": ', '[]', JSON.stringify({ branch: 'feat/a', dirty: false, plugin: P1 }), stampOf(P1, { commit: 'abc' }), stampOf(P1, { commit: 'a'.repeat(41) }), stampOf(P1, { dirty: 'no' }), 'Access is denied.'];
     for (const bad of broken) {
       const one = sdCheck(x, listing({ [P1]: bad, [P2]: stampOf(P2) }));
       assert.equal(one.status, 0, `${bad}: ${one.stderr}`);
@@ -1361,6 +1373,25 @@ test('check штампов: BOM и CRLF, JSON в несколько строк �
     // type не дописал перевод строки: маркер следующего плагина не слипается с JSON (echo. ставит пустую строку)
     const raw = `##stamp ${P1} \r\n${stampOf(P1)}\r\n##stamp ${P2} \r\n${stampOf(P2)}\r\n\r\n##end \r\n`;
     assert.equal(sdCheck(x, raw).json.headVerified, true);
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: маркер внутри файла, лишний, повторный или переставленный — ответ не верим целиком', () => {
+  const x = sdWorld();
+  try {
+    const wrongOne = stampOf(P2, { branch: 'feat/other' });
+    const cases = {
+      'маркер соседа внутри файла': `##stamp ${P1} \r\n{"x":1}\r\n##stamp ${P2} \r\n${stampOf(P2)}\r\n\r\n##stamp ${P2} \r\n${wrongOne}\r\n\r\n##end \r\n`,
+      'лишний ##end': both() + '##end \r\n',
+      'порядок': `##stamp ${P2} \r\n${stampOf(P2)}\r\n\r\n##stamp ${P1} \r\n${stampOf(P1)}\r\n\r\n##end \r\n`,
+      'без ##end': both().replace(/##end.*$/s, ''),
+    };
+    for (const [what, out] of Object.entries(cases)) {
+      const r = sdCheck(x, out);
+      assert.equal(r.status, 0, what);
+      assert.equal(r.json.headVerified, false, what);
+      assert.match(r.json.warnings[0], /unexpected answer/, what);
+    }
   } finally { x.w.cleanup(); }
 });
 
