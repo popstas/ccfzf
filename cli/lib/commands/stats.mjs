@@ -202,3 +202,14 @@ export async function decisions(args, opts, env) {
   const text = `${headLine}\n${by ? groupsTable(groups, total, by) : rolesTable(total)}`;
   return { code: EXIT.OK, warnings, text, file, divergenceFile: divFile, since: period.since, until: period.until, by: by ?? null, total, groups };
 }
+
+// claude-wt stats codex [--since] [--until] [--by day|project|kind] [--json]: запуски codex по rollout-файлам
+// (cli/lib/codex-usage.mjs). stats review - журнал ревью (cli/lib/review-stats.mjs). Логика - в своих модулях.
+export async function codex(args, opts, env) {
+  return (await import('../codex-usage.mjs')).codexReport(args, opts, env);
+}
+
+// claude-wt stats review [--since] [--until] [--by day|project] [--file <path>] [--json]: журнал ревью.
+export async function review(args, opts, env) {
+  return (await import('../review-stats.mjs')).reviewReport(args, opts, env);
+}

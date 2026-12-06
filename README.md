@@ -205,6 +205,8 @@ claude-wt review --context-file pr.md   # code review of the branch by codex exe
 claude-wt review --plan plan.md         # review a plan by codex before handing its tasks out
 claude-wt stats cost <head> --since 2026-12-06T00:00  # cost of a head's whole tree, with cents, per session
 claude-wt stats decisions --by tree     # who decided how much: Stas, autopilot, heads, coords
+claude-wt stats codex --since 2026-12-01 --until 2026-12-08  # codex runs by kind: tokens, quota, time (rollout files)
+claude-wt stats review               # codex review runs: clean / issues / failed, rounds per branch
 claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines
 ```
 
