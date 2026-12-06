@@ -434,3 +434,17 @@ test('moveNoReplace: нет каталога назначения - ошибка
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /cannot look at/);
 });
+
+test('retry: файла нет в корне, есть в processed/ - выход 0 без сессии даже при once false; файл в корне - обычный запуск; нигде - 2', () => {
+  put(`${DIR}/processed/2026-12-05.md`);
+  const skip = run({ ...SPEC, once: false, retry: true });
+  assert.equal(skip.status, 0, skip.stderr);
+  assert.equal(called(), null);
+  assert.match(skip.stdout, /retry: no new session/);
+  assert.match(logLines().at(-1), /\[yesterday\] retry skipped: .* already processed .*no new session$/);
+  rmSync(join(t.vault, DIR, 'processed'), { recursive: true });
+  assert.equal(run({ ...SPEC, once: false, retry: true }).status, 2);
+  put(FILE);
+  assert.equal(run({ ...SPEC, once: false, retry: true }).status, 0);
+  assert.ok(called(), 'файл в корне открывается как обычно');
+});

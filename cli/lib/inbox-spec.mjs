@@ -100,6 +100,7 @@ export function parseSpec(b64) {
   p = skillProblem(o.skill);
   if (p) return bad('skill', p);
   if (o.once !== undefined && typeof o.once !== 'boolean') return bad('once', 'must be a boolean');
+  if (o.retry !== undefined && typeof o.retry !== 'boolean') return bad('retry', 'must be a boolean');
   for (const f of ['processedDir', 'duplicatesDir']) {
     if (o[f] === undefined) continue;
     p = dirNameProblem(o[f]);
@@ -124,6 +125,7 @@ export function parseSpec(b64) {
       name: o.name,
       skill: o.skill,
       once: o.once === true,
+      retry: o.retry === true,
       processedDir: o.processedDir ?? DEFAULT_PROCESSED,
       duplicatesDir: o.duplicatesDir ?? DEFAULT_DUPLICATES,
       canonicalName,

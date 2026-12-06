@@ -12,10 +12,10 @@ const withField = (k, v) => ({ ...GOOD, [k]: v });
 
 test('полный spec менеджера разбирается, умолчания и canonicalName', () => {
   const r = parseSpec(b64(GOOD));
-  assert.deepEqual(r.spec, { ...GOOD, canonicalName: null });
+  assert.deepEqual(r.spec, { ...GOOD, canonicalName: null, retry: false });
   const min = parseSpec(b64({ v: 1, inbox: 'email', file: 'files/in/a.md', name: 'n', skill: 's' }));
   assert.deepEqual(min.spec, {
-    v: 1, inbox: 'email', file: 'files/in/a.md', name: 'n', skill: 's', once: false,
+    v: 1, inbox: 'email', file: 'files/in/a.md', name: 'n', skill: 's', once: false, retry: false,
     processedDir: 'processed', duplicatesDir: 'duplicates', canonicalName: null, log: null,
   });
   assert.equal(parseSpec(b64(withField('canonicalName', 'yesterday-2026-12-05'))).spec.canonicalName, 'yesterday-2026-12-05');
@@ -100,6 +100,8 @@ test('skill: UNSAFE_NAME, пробелы, косая черта (скилл бе
 
 test('once: только boolean; каталоги: одно имя, не совпадают', () => {
   for (const v of ['true', 1, null]) assert.match(parseSpec(b64(withField('once', v))).error, /^spec\.once /, String(v));
+  for (const v of ['true', 1, null]) assert.match(parseSpec(b64(withField('retry', v))).error, /^spec\.retry /, String(v));
+  assert.equal(parseSpec(b64(withField('retry', true))).spec.retry, true);
   for (const f of ['processedDir', 'duplicatesDir']) {
     for (const v of ['..', '.', 'a/b', '/abs', '', 'a\\b', 'a;b', 5, '../x']) {
       assert.match(parseSpec(b64(withField(f, v))).error ?? 'OK', new RegExp(`^spec\\.${f} `), `${f} ${JSON.stringify(v)}`);

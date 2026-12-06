@@ -233,6 +233,12 @@ export default async function inboxOpen(argv, env, { usage = '', deps = {} } = {
       note(`missing: ${spec.file}`);
       return fail(CODE.NOT_FOUND, `file not found: ${spec.file} (and not in ${posix.join(fileDir, spec.processedDir)}/)`);
     }
+    if (spec.retry) {
+      // Повтор потерянного окна: файл уже унесён в processed/ (syncthing на nb отстал) - окно было, второго не нужно.
+      note(`retry skipped: ${spec.file} already processed (${dest}), no new session`);
+      process.stdout.write(`${who}: ${base} was already processed (${dest}), retry: no new session\n`);
+      return CODE.OK;
+    }
     if (spec.once) {
       note(`skip: ${spec.file} already processed, no new session`);
       process.stdout.write(`${who}: ${base} was already processed (${dest}), no new session\n`);

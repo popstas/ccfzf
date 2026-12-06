@@ -892,6 +892,7 @@ that is missing. Unknown fields are ignored; `v` other than `1` is refused.
 | `name` | string | required | the session name for `claude -n`, as the manager gave it |
 | `skill` | string | required | the skill without `/`, already chosen by the manager (`skillByUser` is applied there); no whitespace or `/` |
 | `once` | boolean | `false` | one session per file key, see below |
+| `retry` | boolean | `false` | the manager repeats a launch whose window was lost: a file that is no longer in the folder but is in `processed/` is skipped (exit 0, no session) even with `once: false`, instead of being opened again |
 | `processedDir`, `duplicatesDir` | string | `processed`, `duplicates` | one directory name inside the directory of `file` (no `/`, `.` or `..`); the two must differ |
 | `canonicalName` | string | none | the name by the template without the `-2`, `-3` the manager adds for a taken one; with `once` a live session with it counts, too |
 | `log` | string | `~/log/inbox.log` | an absolute path or one starting with `~/` (expanded under `HOME`); `CCFZF_INBOX_LOG` beats it |
@@ -910,7 +911,7 @@ line (its path comes from the spec).
 2. The file is not in `<fileDir>/`. In `<fileDir>/<processedDir>/` with `once: true`:
    a `skip` log line, exit 0, no session. In `processed/` with `once: false`: the
    session opens from there (this is how a lost window is opened again), the file
-   stays. In neither: a `missing` log line, the reason on stderr, exit 2.
+   stays; with `retry: true`, in `processed/` is a `retry skipped` log line, exit 0, no session, for either `once`. In neither: a `missing` log line, the reason on stderr, exit 2.
 3. With `once: true`, a file in the folder is a duplicate when `processed/<name>`
    exists or when a live session is named `canonicalName` or `name` (a process
    with `pid > 0` in `claude agents --json`, as `session find` sees it; when that
