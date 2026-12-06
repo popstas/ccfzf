@@ -119,6 +119,11 @@ save_status() {
   # Размер кладётся в файл и сам (contextSize): по нему режим --compact считает
   # процент, когда входа статуслайна под рукой нет.
   #
+  # `costUsdExact` — те же деньги с центами, для суммы по дереву head
+  # (ccfzf tree_cost): десять сессий по $0.4 в целых долларах дают $0.
+  # `costUsd` остаётся целым — его читают пикер, сортировка и windows11-manager.
+  # В state.json точное поле не едет: wt-progress.sh переносит только costUsd.
+  #
   # Ноль токенов при известном окне — не пустой контекст, а счётчики, которые
   # Claude Code обнулил до следующего запроса (см. context_estimate).
   [ "$tokens" = 0 ] && est="$(context_estimate "$transcript")"
@@ -132,6 +137,7 @@ save_status() {
       | {
           sessionId: (.session_id // ""),
           costUsd: (((.cost // {}).total_cost_usd // 0) | round),
+          costUsdExact: (((.cost // {}).total_cost_usd // 0) * 100 | round / 100),
           contextPct: (if $size > 0 then ($used / $size * 100 | round) else 0 end),
           contextSize: $size,
           updated: $now
