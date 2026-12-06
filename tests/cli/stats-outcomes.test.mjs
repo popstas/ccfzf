@@ -119,8 +119,8 @@ test('apiErrorsIn: только записи isApiErrorMessage в окне; «AP
     { type: 'assistant', timestamp: '2026-12-03T13:00:00Z', isApiErrorMessage: true },
   ].map((r) => JSON.stringify(r)).join('\n');
   assert.equal(apiErrorsIn(raw, T('2026-12-03T10:00:00Z'), T('2026-12-03T12:00:00Z')), 1);
-  assert.equal(reviewWorstOf([{ critical: 0, major: 2, minor: 1 }, { critical: 1 }]), 'MAJOR', 'худшая - первого прогона');
-  assert.equal(reviewWorstOf([{ critical: 0, major: 0, minor: 0 }]), 'clean');
+  assert.equal(reviewWorstOf([{ firstRunWorst: 'MAJOR' }, { firstRunWorst: 'MAJOR' }]), 'MAJOR');
+  assert.equal(reviewWorstOf([{ firstRunWorst: 'NONE' }]), 'NONE');
   assert.equal(reviewWorstOf([]), null);
 });
 

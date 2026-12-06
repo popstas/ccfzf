@@ -75,7 +75,8 @@ Commands:
   stats review [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
                                          codex review runs from ~/.ccfzf/stats/reviews.jsonl that "review" writes:
                                          clean / with CRITICAL/MAJOR / failed (usage limit apart) / unconfirmed,
-                                         average time, quota per run, rounds per branch; with the PR journal, the
+                                         average time, quota per run, findings of the FIRST run of a branch (the payback),
+                                         runs 2+ (with --rejected, [REPEAT]), runs per branch, last run clean; with the PR journal, the
                                          share of fix-PRs after the merge for PRs with a review and without
   stats outcomes [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|model] [--spawns-extra <file>] [--json]
                                          task outcomes by merged PR from ~/.ccfzf/stats/prs.jsonl and messages.jsonl
@@ -115,8 +116,8 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
   an unknown target - exit 2 with the list
 
 Code review of the branch by codex (docs/claude-wt.md, "review"; run from the branch's working copy):
-  review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--timeout <min>] [--json]
-  review --plan <file> [--context-file f] [--model m] [--effort e] [--timeout <min>] [--json]
+  review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--json]
+  review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--json]
                                          codex exec --sandbox read-only on git diff <base>...HEAD (base: the default
                                          branch of origin). Findings on stdout as codex printed them, one per line
                                          "SEVERITY: file:line - description"; --json: one line {verdict, counts,
@@ -129,7 +130,11 @@ Code review of the branch by codex (docs/claude-wt.md, "review"; run from the br
                                          verification, AGENTS.md/ADR conflicts) - no base, no diff, same codes
                                          Every run that reached codex (and an empty diff) is a line in
                                          ~/.ccfzf/stats/reviews.jsonl (CCFZF_REVIEWS_LOG; reason of code 2: limit,
-                                         timeout, empty-diff, failed); --json adds marker and reason. Reports: stats review
+                                         timeout, empty-diff, failed), with run, rejectedGiven, repeats; --json adds marker,
+                                         reason, repeats. --rejected f: a markdown list of findings the author already
+                                         rejected, with reasons - codex does not repeat them while the reason holds, else
+                                         tags the finding [REPEAT] (no effect on the code); a bad file is exit 2.
+                                         Reports: stats review
 
 Inbox sessions (docs/claude-wt.md, "inbox open"; run by windows11-manager in a terminal window, cwd = the vault):
   inbox open --spec <base64-JSON>        open the session for one inbox file: check the spec (v1: file, inbox, name,

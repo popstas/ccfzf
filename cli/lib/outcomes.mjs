@@ -13,6 +13,7 @@ import { EXIT } from './out.mjs';
 import { messagesFile, prsFile, readMessages, readPrs } from './outcomes-log.mjs';
 import { alignTable, pct } from './report-table.mjs';
 import { readReviews, reviewsFile } from './review-log.mjs';
+import { reviewsByBranch } from './review-stats.mjs';
 import { jsonFiles, readJson } from './sources.mjs';
 import { buildTree } from './spend.mjs';
 import { inPeriod, localDate, parsePeriod, periodLabel, readStats, statsFile } from './stats.mjs';
@@ -94,13 +95,9 @@ export function findFix(source, candidates) {
   return partial ? { status: 'unknown', reason: 'file list incomplete' } : { status: 'none' };
 }
 
-// Худшая severity ПЕРВОГО завершённого прогона ветки (решение head 07.12: повторы с отклонёнными находками
-// искажают худшую за все прогоны). Когда reviewsByBranch отдаст firstRunWorst - взять его здесь.
-export function reviewWorstOf(doneRuns) {
-  const r = doneRuns[0];
-  if (!r) return null;
-  return r.critical > 0 ? 'CRITICAL' : r.major > 0 ? 'MAJOR' : r.minor > 0 ? 'MINOR' : 'clean';
-}
+// Худшая severity ПЕРВОГО завершённого прогона ветки - firstRunWorst из reviewsByBranch (решение head 07.12:
+// повторы с отклонёнными находками искажают худшую за все прогоны). CRITICAL | MAJOR | MINOR | NONE | null.
+export const reviewWorstOf = (doneRuns) => doneRuns[0]?.firstRunWorst ?? null;
 
 // --- эскалация ---
 
@@ -218,10 +215,7 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
   const childOf = new Map(children.map((c) => [c.sessionId, c]));
   const recall = readJson(env.CCFZF_WORKTREES_FILE || join(home, '.ccfzf', 'worktrees.json')) ?? {};
   const cacheDir = env.CCFZF_GH_CACHE_DIR || join(home, '.ccfzf', 'stats', 'cache');
-  // Прогоны ревью по времени, как reviewsByBranch (review-stats.mjs), но с числом находок - для reviewWorstOf.
-  const reviews = readReviews(reviewsFile(env) || join(home, '.ccfzf', 'stats', 'reviews.jsonl')).rows
-    .map((r) => ({ ...r, mode: r.mode ?? 'branch', code: r.code ?? null }))
-    .sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const reviews = reviewsByBranch(readReviews(reviewsFile(env) || join(home, '.ccfzf', 'stats', 'reviews.jsonl')).rows);
   const periodEndMs = period.until ? dayStartMs(period.until) : now;
   const periodStartMs = period.since ? dayStartMs(period.since) : null;
 

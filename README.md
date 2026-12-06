@@ -153,7 +153,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_DIVERGENCE_LOG` | `~/.ccfzf/decisions/divergence.jsonl` | the human's answers to numbered questions against the recommended option, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#divergence-log)); empty turns logging off |
 | `CCFZF_LOKI_URL` | `http://127.0.0.1:33100` | Loki of the claude-otel stack: where `claude-wt stats cost`, `stats spend` and `stats outcomes` read Claude's money (`api_request` events, `cost_usd`); down — `stats cost` falls back to `status.json` (an open period) or shows `?`, `stats spend` shows `?`, exit 0 |
 | `CCFZF_DECISIONS_LOG` | `~/.ccfzf/decisions/decisions.jsonl` | journal of decisions: questions up, heads' answers, vetoes (`wt-progress.sh`), ADRs (`claude-wt notify`), `claude-wt decision count`; read by `claude-wt stats decisions` ([hooks.md](docs/hooks.md#decisions-journal)); empty turns writing off |
-| `CCFZF_REVIEWS_LOG` | `~/.ccfzf/stats/reviews.jsonl` | journal of `claude-wt review` runs: outcome, counters, branch, codex session (no prompts, no findings); read by `claude-wt stats review`; empty turns writing off ([docs/claude-wt.md](docs/claude-wt.md#review-a-code-review-of-the-branch-by-codex)) |
+| `CCFZF_REVIEWS_LOG` | `~/.ccfzf/stats/reviews.jsonl` | journal of `claude-wt review` runs: outcome, counters, branch, run number, codex session (no prompts, no findings); read by `claude-wt stats review`; empty turns writing off ([docs/claude-wt.md](docs/claude-wt.md#review-a-code-review-of-the-branch-by-codex)) |
 | `CCFZF_PRS_LOG` | `~/.ccfzf/stats/prs.jsonl` | journal of the PRs a session created with `gh pr create`, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#outcomes-journals)); read by `claude-wt stats outcomes` and the fix-PR line of `stats review`; empty turns writing off |
 | `CCFZF_MESSAGES_LOG` | `~/.ccfzf/stats/messages.jsonl` | journal of `SendMessage` letters between a head and its child (direction, numbered questions or not, no text), appended by `wt-progress.sh`; read by `claude-wt stats outcomes` (rounds); empty turns writing off |
 | `CCFZF_GH_CACHE_DIR` | `~/.ccfzf/stats/cache` | `gh` answers for merged PRs (and fix-PR lists of closed 7-day windows) cached by `claude-wt stats outcomes` |
@@ -207,11 +207,12 @@ claude-wt deploy claim --target nb:windows11-manager --branch <b> --wait  # queu
 claude-wt inbox open --spec <base64>    # one inbox file -> processed/ + claude session (run by windows11-manager, ADR 0004)
 claude-wt review --context-file pr.md   # code review of the branch by codex exec --sandbox read-only
 claude-wt review --plan plan.md         # review a plan by codex before handing its tasks out
+claude-wt review --rejected rejected.md   # findings already rejected, with reasons: codex does not repeat them ([REPEAT] if the reason is wrong)
 claude-wt stats cost <head> --since 2026-12-06T00:00  # cost of a head's whole tree, with cents, per session (from Loki)
 claude-wt stats spend --since 2026-11-25 --by role  # Claude's money by day, project, model or role (from Loki)
 claude-wt stats decisions --by tree     # who decided how much: Stas, autopilot, heads, coords
 claude-wt stats codex --since 2026-12-01 --until 2026-12-08  # codex runs by kind: tokens, quota, time (rollout files)
-claude-wt stats review               # codex review runs: clean / issues / failed, rounds per branch
+claude-wt stats review               # codex review runs: clean / issues / failed, findings of a branch's first run, runs 2+
 claude-wt stats outcomes --by model  # merged PRs: cost, time, rounds, review, fix-PR, escalation per model
 claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines
 ```

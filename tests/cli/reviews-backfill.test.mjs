@@ -356,3 +356,13 @@ test('/tmp без id: пара с rollout - по SHA и только одноз�
     } finally { w2.cleanup(); }
   } finally { w.cleanup(); }
 });
+
+test('история: run и rejectedGiven - null (номер считается при чтении), repeats - по тексту', () => {
+  const w = world();
+  try {
+    w.rollout({ id: idN(1), text: CLEAN });
+    w.tmpRun({ session: idN(2), stdout: MAJOR, at: '2026-12-03T10:00:00Z' });
+    w.run();
+    for (const r of w.rows()) assert.deepEqual([r.run, r.rejectedGiven, r.repeats], [null, null, 0]);
+  } finally { w.cleanup(); }
+});
