@@ -60,6 +60,28 @@ export function codeOfFindings({ counts, findings, marker }) {
   return 2;
 }
 
+// ---- номер прогона ветки
+
+// Ветка прогона: repo (иначе project) + имя ветки; для --plan - путь плана. Без ветки (detached HEAD) - null.
+export const runKey = (r) => (r.mode === 'plan' ? (r.plan ? `plan:${r.plan}` : null) : (r.branch ? `${r.repo ?? r.project ?? '?'}:${r.branch}` : null));
+export const isCompleted = (r) => r.code === 0 || r.code === 1;
+
+// run = 1 + число завершённых прогонов (code 0/1) той же ветки раньше: лимит, таймаут и пустой diff ревью не дали и
+// номер не двигают. Строки по возрастанию `at` (при равных - по порядку в файле). Map строка -> run | null.
+export function runNumbers(rows) {
+  const order = rows.map((r, i) => [r, i]).sort((a, b) => String(a[0].at).localeCompare(String(b[0].at)) || a[1] - b[1]);
+  const done = new Map();
+  const out = new Map();
+  for (const [r] of order) {
+    const k = runKey(r);
+    if (k === null) { out.set(r, null); continue; }
+    const n = done.get(k) ?? 0;
+    out.set(r, n + 1);
+    if (isCompleted(r)) done.set(k, n + 1);
+  }
+  return out;
+}
+
 // ---- строка живого прогона
 
 export function reviewRow({ env, ctx, res }) {
@@ -76,7 +98,7 @@ export function reviewRow({ env, ctx, res }) {
   // проверенный коммит другой ветке.
   const branch = ctx.branch !== undefined ? ctx.branch : branchOf(top);
   const c = res.counts ?? { critical: 0, major: 0, minor: 0 };
-  return {
+  const row = {
     at: new Date(startMs).toISOString(),
     durationMs: Math.max(0, endMs - startMs),
     mode,
@@ -97,7 +119,14 @@ export function reviewRow({ env, ctx, res }) {
     minor: c.minor,
     marker: Boolean(res.marker),
     codexSession,
+    run: null,
+    rejectedGiven: ctx.rejectedGiven ?? 0,
+    repeats: res.repeats ?? 0,
   };
+  // Номер прогона - по журналу на момент записи; отчёты пересчитывают его при чтении (история номера не хранит).
+  const all = [...(ctx.existing ?? []), row];
+  row.run = runNumbers(all).get(row);
+  return row;
 }
 
 // Какие исходы журналируются: 0, 1, 127 и 2 с причиной (limit|timeout|empty-diff|failed). Ошибка аргументов и

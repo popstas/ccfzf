@@ -740,3 +740,81 @@ test('review --json: reason и marker в ответе', async () => {
   const b = await review(['--json'], { stdout: '', exit: 5, env: { CCFZF_REVIEWS_LOG: '' } });
   assert.equal(b.json.reason, 'failed');
 });
+
+// ---- --rejected, [REPEAT], run/rejectedGiven/repeats в журнале
+
+const REJECTED = '# Rejected\n\n- cli/a.mjs:10 - "race in X": single writer, see ADR 0003\n- docs/b.md:3 - wording: intended\n1. third item\n';
+const rejectedFile = (name, text = REJECTED) => { const f = join(root, name); writeFileSync(f, text); return f; };
+
+test('parseFindings: [REPEAT] помечает находку и считается в repeats только у CRITICAL/MAJOR; на вердикт не влияет', () => {
+  const r = parseFindings('MAJOR: a.js:1 - [REPEAT] same race, the code changed in b.js\nMINOR: b.js:2 - [REPEAT] nit again\nCRITICAL: c.js:3 - fresh one\nMAJOR: d.js:4 - [REPEAT] and another\n');
+  assert.equal(r.repeats, 2);
+  assert.deepEqual(r.counts, { critical: 1, major: 2, minor: 1 });
+  assert.equal(r.findings[0].repeat, true);
+  assert.equal(r.findings[1].repeat, true);
+  assert.equal('repeat' in r.findings[2], false);
+  assert.equal(parseFindings(CLEAN).repeats, 0);
+});
+
+test('--rejected: блок с файлом и тегом [REPEAT] в промпте ветки и плана; без флага блока нет', async () => {
+  const f = rejectedFile('rej-1.md');
+  const a = await review(['--json', '--rejected', f], { stdout: CLEAN, env: { CCFZF_REVIEWS_LOG: '' } });
+  assert.equal(a.status, 0);
+  assert.ok(promptOf(a.got).includes(`read ${f}`), promptOf(a.got));
+  assert.match(promptOf(a.got), /already rejected some earlier findings/);
+  assert.match(promptOf(a.got), /\[REPEAT\]/);
+  const plan = join(root, 'plan-rej.md');
+  writeFileSync(plan, '# Plan\n\n1. Ship it\n');
+  const p = await review(['--json', '--plan', plan, '--rejected', f], { stdout: CLEAN, env: { CCFZF_REVIEWS_LOG: '' } });
+  assert.equal(p.status, 0);
+  assert.ok(promptOf(p.got).includes(`read ${f}`));
+  const none = await review(['--json'], { stdout: CLEAN, env: { CCFZF_REVIEWS_LOG: '' } });
+  assert.doesNotMatch(promptOf(none.got), /rejected some earlier/);
+});
+
+test('--rejected: нет файла, каталог, пустой файл, вместе с --prompt-file - exit 2, codex не запускался, строки журнала нет', async () => {
+  const log = REVIEWS('rej-bad');
+  const empty = rejectedFile('rej-empty.md', ' \n\n');
+  const own = join(root, 'own-prompt.md');
+  writeFileSync(own, 'my prompt');
+  const cases = [['--rejected', join(root, 'нет.md')], ['--rejected', root], ['--rejected', empty], ['--rejected', rejectedFile('rej-2.md'), '--prompt-file', own]];
+  for (const args of cases) {
+    const r = await review(['--json', ...args], { stdout: CLEAN, env: { CCFZF_REVIEWS_LOG: log } });
+    assert.equal(r.status, 2, args.join(' '));
+    assert.equal(r.got, null);
+    assert.match(r.json.error, /--rejected|prompt-file/);
+  }
+  assert.equal(existsSync(log), false);
+});
+
+test('журнал: run, rejectedGiven, repeats - номер прогона ветки по журналу, пункты файла, повторы CRITICAL/MAJOR', async () => {
+  const log = REVIEWS('run');
+  const env = { CCFZF_REVIEWS_LOG: log };
+  await review(['--json'], { stdout: BLOCKING, env }); // run 1, code 1
+  await review(['--json'], { stdout: '', stderr: LIMIT_STDERR, exit: 1, env }); // лимит: ревью не дал, номер не двигает
+  const f = rejectedFile('rej-3.md');
+  await review(['--json', '--rejected', f], { stdout: 'MAJOR: a.js:1 - [REPEAT] code changed\nMAJOR: b.js:2 - new\n', env }); // run 2
+  await review(['--json', '--rejected', f], { stdout: CLEAN, env }); // run 3
+  const rows = readLog(log);
+  assert.deepEqual(rows.map((l) => [l.code, l.run, l.rejectedGiven, l.repeats]), [[1, 1, 0, 0], [2, 2, 0, 0], [1, 2, 3, 1], [0, 3, 3, 0]]);
+});
+
+test('журнал: run для --plan - по пути плана, независимо от ветки', async () => {
+  const log = REVIEWS('run-plan');
+  const env = { CCFZF_REVIEWS_LOG: log };
+  const p1 = join(root, 'plan-run-1.md');
+  const p2 = join(root, 'plan-run-2.md');
+  writeFileSync(p1, '# P1\n\n1. a\n');
+  writeFileSync(p2, '# P2\n\n1. b\n');
+  await review(['--json', '--plan', p1], { stdout: BLOCKING, env });
+  await review(['--json', '--plan', p1], { stdout: CLEAN, env });
+  await review(['--json', '--plan', p2], { stdout: CLEAN, env });
+  await review(['--json'], { stdout: CLEAN, env }); // ветка main - свой счёт
+  assert.deepEqual(readLog(log).map((l) => [l.mode, l.run]), [['plan', 1], ['plan', 2], ['plan', 1], ['branch', 1]]);
+});
+
+test('review --json: repeats в ответе', async () => {
+  const r = await review(['--json'], { stdout: 'MAJOR: a.js:1 - [REPEAT] x\n', env: { CCFZF_REVIEWS_LOG: '' } });
+  assert.equal(r.json.repeats, 1);
+  assert.equal(r.json.code, 1);
+});
