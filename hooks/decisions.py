@@ -114,6 +114,17 @@ def project_of(cwd):
         d = parent
 
 
+def parse_address(to):
+    """Адрес SendMessage: ("uds", "<pid>.sock") для сокета, ("name", имя) для имени — хвост ` [ref]`
+    отрезается; пусто — None. Общий разбор для decisions.py и outcomes.py."""
+    if not isinstance(to, str) or not to.strip():
+        return None
+    to = to.strip()
+    if to.startswith("uds:"):
+        return ("uds", to.rsplit("/", 1)[-1])
+    return ("name", re.sub(r"\s+\[[^\]]*\]$", "", to))
+
+
 class Tree:
     """Записи детей (~/.ccfzf/children), метки head и реестр процессов Claude Code."""
 
@@ -136,6 +147,9 @@ class Tree:
             if isinstance(rec.get("headId"), str) and rec["headId"]:
                 self.has_kids.add(rec["headId"])
         self._registry = None
+
+    def kids_of(self, sid):
+        return [k for k, rec in self.records.items() if rec.get("headId") == sid and k != sid]
 
     def head_of(self, sid):
         h = (self.records.get(sid) or {}).get("headId")
@@ -200,21 +214,29 @@ class Tree:
         out.update(extra)
         return out
 
+    def addresses(self, sid, to):
+        """`to` у SendMessage называет сессию sid: её сокет по живому реестру ~/.claude/sessions, её имя
+        (реестр, запись ребёнка, метка head; хвост ` [ref]` не в счёт) или сам sessionId."""
+        addr = parse_address(to)
+        if not addr or not sid:
+            return False
+        live = self.registry().get(sid, [])
+        if addr[0] == "uds":
+            return any(addr[1] == pid + ".sock" for pid, _ in live)
+        names = {n for n in [name for _, name in live] + [
+                     (self.records.get(sid) or {}).get("name"), (self.head_mark(sid) or {}).get("name")]
+                 if isinstance(n, str) and n}
+        return addr[1] in names or to.strip() == sid
+
     def is_head_address(self, sid, to):
         """`to` у SendMessage называет своего head: имя (с ` [ref]`) или его сокет."""
         head = self.head_of(sid)
-        if not head or not isinstance(to, str) or not to.strip():
-            return None
-        to = to.strip()
-        live = self.registry().get(head, [])
-        if to.startswith("uds:"):
-            sock = to.rsplit("/", 1)[-1]
-            return head if any(sock == pid + ".sock" for pid, _ in live) else None
-        bare = re.sub(r"\s+\[[^\]]*\]$", "", to)
-        names = {n for n in [name for _, name in live] + [
-                     (self.records.get(head) or {}).get("name"), (self.head_mark(head) or {}).get("name")]
-                 if isinstance(n, str) and n}
-        return head if bare in names or to == head else None
+        return head if head and self.addresses(head, to) else None
+
+    def child_address(self, sid, to):
+        """`to` называет ровно одного ребёнка sid (по записям children): его id; нет или двое — None."""
+        hits = [k for k in self.kids_of(sid) if self.addresses(k, to)]
+        return hits[0] if len(hits) == 1 else None
 
 
 def append(path, row):
@@ -226,6 +248,33 @@ def append(path, row):
         os.write(fd, data)
     finally:
         os.close(fd)
+
+
+def append_locked(path, row):
+    """Строка журнала статистики (~/.ccfzf/stats/*.jsonl) под flock на `<журнал>.lock` — тот же файл блокировки,
+    что берёт CLI (cli/lib/journal.mjs). Обрыв прошлой записи (нет `\n` в конце) — `\n` перед строкой в том же
+    write: новая строка не склеивается с обрывком."""
+    import fcntl
+    data = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    lock = os.open(path + ".lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            size = os.fstat(fd).st_size
+            if size and os.pread(fd, 1, size - 1) != b"\n":
+                data = b"\n" + data
+            view = memoryview(data)
+            while view:
+                n = os.write(fd, view)
+                if n <= 0:
+                    raise OSError("short write")
+                view = view[n:]
+        finally:
+            os.close(fd)
+    finally:
+        os.close(lock)
 
 
 def write_atomic(path, data):
