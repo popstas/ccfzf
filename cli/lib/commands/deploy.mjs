@@ -71,6 +71,7 @@ const queueFileOf = (env, target) => join(dirOf(env), `${target}.queue.json`);
 
 // claim --wait: срок по умолчанию и шаг опроса (CCFZF_DEPLOY_POLL_MS, целое > 0, мс — для тестов).
 const WAIT_TIMEOUT_S = 3600;
+const LEAVE_LOCK_MS = 2000; // уборка после срока или сигнала: блокировку ждём недолго
 const POLL_MS = 5000;
 function pollMs(env) {
   const raw = env.CCFZF_DEPLOY_POLL_MS;
@@ -375,7 +376,30 @@ async function whoCalls(opts, ctx, target) {
 }
 const nameOf = (me, ctx) => (me.id === MANUAL ? MANUAL : (me.name ?? snapOf(ctx).agents?.find((a) => a.sessionId === me.id)?.name ?? null));
 
+// SIGINT/SIGTERM у claim --wait: только флаг и побудка сна. Ставится до первого снимка claude agents,
+// иначе сигнал во время снимка убил бы процесс без обещанной JSON-строки.
+function trapSignals() {
+  const stop = { sig: null, wake: null };
+  const on = (sig) => () => { stop.sig ??= sig; stop.wake?.(); };
+  const onInt = on('SIGINT');
+  const onTerm = on('SIGTERM');
+  process.on('SIGINT', onInt);
+  process.on('SIGTERM', onTerm);
+  stop.off = () => { process.off('SIGINT', onInt); process.off('SIGTERM', onTerm); stop.wake?.(); };
+  return stop;
+}
+
 export async function claim(args, opts, env) {
+  if (opts.wait !== true) return claimAs(args, opts, env, null);
+  const stop = trapSignals();
+  try {
+    return await claimAs(args, opts, env, stop);
+  } finally {
+    stop.off();
+  }
+}
+
+async function claimAs(args, opts, env, stop) {
   const t0 = Date.now(); // срок --wait считается от начала команды, снимки живости — внутри него
   const p = prepare('claim', args, opts, env);
   if (p.fail) return p.fail;
@@ -403,7 +427,7 @@ export async function claim(args, opts, env) {
 
   const self = selfProc(ctx);
   if (!self) return { code: EXIT.REFUSED, error: 'claim --wait cannot read its own process in /proc: other waiters would take its queue entry for dead; nothing changed', target };
-  return waitLoop(env, target, me, ctx, fields, self, timeoutS, t0);
+  return waitLoop(env, target, me, ctx, fields, self, timeoutS, t0, stop);
 }
 
 // Одно решение под блокировкой цели: захват ({code: 0, ...}), отказ ({code: 1, ...}) или, у ждущего
@@ -423,9 +447,11 @@ function step(env, target, me, ctx, kids, fields, self, w = {}) {
   const rec = recordOf(me, myName, { ...fields, since: now, updated: now });
   const extra = {};
   const live = cur ? liveness(cur, ctx) : null;
+  // Сначала захват, потом очередь: status без блокировки читает очередь раньше захвата и поэтому не
+  // увидит посреди передачи «свободна, никто не ждёт».
   const take = () => {
-    save(queue.filter((e) => !isSelf(e)));
     writeClaim(env, target, rec);
+    save(queue.filter((e) => !isSelf(e)));
     return { code: EXIT.OK, target, claim: rec, ...extra, text: `${target}: claimed by ${rec.name ?? me.id} for ${fields.branch}` };
   };
   const at = queue.findIndex(isSelf);
@@ -439,6 +465,13 @@ function step(env, target, me, ctx, kids, fields, self, w = {}) {
     }
     selfDead = true;
   }
+  // Та же сессия уже ждёт другим живым процессом — отказ до любого захвата (свой, потомка, свободной цели):
+  // иначе два ждущих одной сессии оба ответили бы успехом.
+  const twin = self && at < 0 ? queue.find((e) => e.sessionId === me.id) : null;
+  if (twin) {
+    save(queue);
+    return { code: EXIT.REFUSED, error: `${target}: this session already waits in its queue (pid ${twin.pid}); stop that claim --wait first`, target, holder: cur ? holderOf(cur, live) : null, queue: queue.map((e) => waiterOf(e)) };
+  }
   if (self && selfDead) {
     // Первый опрос без своей сессии: ничего не берём и не занимаем, ждём подтверждения.
     save(queue);
@@ -447,7 +480,7 @@ function step(env, target, me, ctx, kids, fields, self, w = {}) {
   if (cur && isMine(cur, me, live)) {
     // Ждущий уже в очереди, а цель тем временем взяла его же сессия обычным claim на другую ветку или PR:
     // не затираем её захват, уходим с отказом (иначе обе команды ответили бы успехом про разные ветки).
-    if (self && at >= 0 && (cur.branch !== fields.branch || (cur.pr ?? null) !== fields.pr)) {
+    if (self && (at >= 0 || w.joined) && (cur.branch !== fields.branch || (cur.pr ?? null) !== fields.pr)) {
       save(queue.filter((e) => !isSelf(e)));
       const holder = holderOf(cur, live);
       return { code: EXIT.REFUSED, error: `${target}: this session took it meanwhile for ${heldBy(holder)}, not ${fields.branch}; left the queue`, target, holder };
@@ -493,12 +526,6 @@ function step(env, target, me, ctx, kids, fields, self, w = {}) {
   let mine = queue;
   let requeued = false;
   if (at < 0) {
-    // Та же сессия уже ждёт другим живым процессом — второй ждущий на одну сессию запутал бы, кто отвечает.
-    const twin = queue.find((e) => e.sessionId === me.id);
-    if (twin) {
-      save(queue);
-      return { code: EXIT.REFUSED, error: `${target}: this session already waits in its queue (pid ${twin.pid}); stop that claim --wait first`, target, holder, queue: waiters };
-    }
     const entry = recordOf(me, myName, { branch: fields.branch, pr: fields.pr, ...self, since: now, updated: now, renewed: now, pollMs: pollMs(env) });
     mine = [...queue, entry];
     requeued = true;
@@ -516,32 +543,28 @@ const nap = (ms, stop) => new Promise((resolve) => {
 // claim --wait: опрос под блокировкой до захвата, срока или сигнала. Сигнал только ставит флаг и
 // будит сон — запись из очереди снимает сам цикл под блокировкой, иначе итерация могла бы взять
 // захват, пока обработчик отвечает «прервано».
-async function waitLoop(env, target, me, ctx0, fields, self, timeoutS, started) {
+async function waitLoop(env, target, me, ctx0, fields, self, timeoutS, started, stop) {
   const deadline = started + timeoutS * 1000;
   const poll = pollMs(env);
-  const stop = { sig: null, wake: null };
-  const onSig = (sig) => { stop.sig ??= sig; stop.wake?.(); };
-  const onInt = () => onSig('SIGINT');
-  const onTerm = () => onSig('SIGTERM');
-  process.on('SIGINT', onInt);
-  process.on('SIGTERM', onTerm);
   let ctx = ctx0;
-  let joins = 0;
+  let queuedAt = null; // первое вступление в очередь: от него считается waited
   let last = null;
-  const w = { deadBefore: null, selfDeadBefore: false, joinedAt: new Date(started).toISOString() };
+  // joined — команда хоть раз вставала в очередь (её запись могли потом снять по аренде).
+  const w = { deadBefore: null, selfDeadBefore: false, joinedAt: new Date(started).toISOString(), joined: false };
   const leave = async () => {
-    // Снять свою запись. Не вышло (блокировка, сигнал по flock) — процесс всё равно уходит, и его запись
-    // снимет следующий читатель очереди по мёртвому pid.
+    // Снять свою запись — только если вставали в очередь; без снимка живости (чужих судят по процессу и
+    // аренде) и с коротким ожиданием блокировки. Не вышло — процесс всё равно уходит, и его запись снимет
+    // следующий claim по мёртвому pid.
+    if (!w.joined) return null;
     for (let i = 0; i < 2; i++) {
       try {
         const c = { env, at: Date.now() };
-        snapOf(c);
         return await withLock({ dir: dirOf(env), env }, lockName(target), () => {
           const q0 = readQueue(env, target);
           const q = q0.filter((e) => !(e.sessionId === me.id && e.pid === self.pid && e.pidStarted === self.pidStarted) && waiterAlive(e, c));
           if (q.length !== q0.length) writeQueue(env, target, q);
           return q.map((e) => waiterOf(e));
-        });
+        }, { waitMs: LEAVE_LOCK_MS });
       } catch { /* ещё раз */ }
     }
     return null;
@@ -566,8 +589,13 @@ async function waitLoop(env, target, me, ctx0, fields, self, timeoutS, started) 
           await leave();
           return { code: EXIT.REFUSED, error: e.message, target };
         }
-        // Блокировку не дали за срок или flock прервал сигнал — следующий круг.
-        if (stop.sig || e.message === 'lock timeout') r = null;
+        // Блокировку не дали за срок или flock прервал сигнал — следующий круг. Опрос не состоялся:
+        // счёт «мёртв два опроса подряд» начинается заново.
+        if (stop.sig || e.message === 'lock timeout') {
+          r = null;
+          w.deadBefore = null;
+          w.selfDeadBefore = false;
+        }
         else {
           await leave();
           throw e;
@@ -575,12 +603,15 @@ async function waitLoop(env, target, me, ctx0, fields, self, timeoutS, started) 
       }
       ctx = null; // каждый круг — свежий снимок живости
       if (r && !r.waiting) {
-        if (r.code === EXIT.OK && joins) r.waited = Math.round((Date.now() - started) / 1000);
+        if (r.code === EXIT.OK && queuedAt !== null) r.waited = Math.round((Date.now() - queuedAt) / 1000);
         return r;
       }
       if (r) {
         last = r;
-        if (r.joined) joins++;
+        if (r.joined) {
+          w.joined = true;
+          queuedAt ??= Date.now();
+        }
         w.deadBefore = r.deadKey; // не мёртв на этом опросе — счёт заново
         w.selfDeadBefore = Boolean(r.selfDead);
       }
@@ -592,8 +623,6 @@ async function waitLoop(env, target, me, ctx0, fields, self, timeoutS, started) 
     if (stop.sig) return { code: EXIT.REFUSED, error: `${target}: claim --wait interrupted by ${stop.sig}; left the queue`, interrupted: stop.sig, ...tail };
     return { code: EXIT.TIMEOUT, error: `${target}: gave up waiting after ${timeoutS} s; left the queue`, timedOut: true, ...tail };
   } finally {
-    process.off('SIGINT', onInt);
-    process.off('SIGTERM', onTerm);
     stop.wake?.();
   }
 }
@@ -733,8 +762,9 @@ export async function status(args, opts, env) {
     }
   };
   const rows = list.map((target) => {
-    const c = readOr(() => readClaim(env, target));
+    // Очередь раньше захвата: при передаче цели захват пишется раньше очереди (step, take).
     const q = readOr(() => readQueue(env, target));
+    const c = readOr(() => readClaim(env, target));
     const queue = (q.value ?? []).map((e) => waiterOf(e, ctx)).filter((e) => e.alive).map(({ alive: _a, ...e }) => e);
     const error = [c.error, q.error].filter(Boolean).join('; ') || undefined;
     return {

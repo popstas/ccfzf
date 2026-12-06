@@ -1167,3 +1167,38 @@ test('срок --wait считается от начала команды: ме�
     assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
   } finally { x.w.cleanup(); }
 });
+
+test('второй claim --wait той же сессии не берёт захват потомка мимо проверки двойника', { timeout: 60000 }, async () => {
+  const x = qenv({ children: [{ sessionId: KID, headId: B }] });
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    const b = waiter(x, B, 'feat/b', [], SLOW);
+    await untilQueue(x, [B]);
+    const now = new Date().toISOString();
+    x.put({ sessionId: KID, name: 'kid', branch: 'feat/k', pr: null, since: now, updated: now });
+    const twin = await waiter(x, B, 'feat/b').done;
+    assert.equal(twin.status, 1, twin.stdout);
+    assert.match(twin.json.error, /already waits in its queue/);
+    const r = await b.done; // первый ждущий берёт захват потомка на своём опросе
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.json.takenFrom.sessionId, KID);
+  } finally { x.w.cleanup(); }
+});
+
+test('claim --wait: SIGTERM во время первого снимка claude agents — всё равно одна JSON-строка', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    const slow = join(x.w.dir, 'bin', 'claude-slow');
+    writeFileSync(slow, `#!/bin/sh\nsleep 1\ncat '${join(x.w.dir, 'agents.json')}'\n`);
+    chmodSync(slow, 0o755);
+    const b = waiter(x, B, 'feat/b', [], { CLAUDE_BIN: slow });
+    await new Promise((r) => setTimeout(r, 400));
+    b.p.kill('SIGTERM');
+    const r = await b.done;
+    assert.equal(r.signal, null, 'не убит сигналом');
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.json.interrupted, 'SIGTERM');
+    assert.equal(r.stdout.trim().split('\n').length, 1);
+    assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
+  } finally { x.w.cleanup(); }
+});
