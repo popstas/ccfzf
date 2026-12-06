@@ -86,14 +86,60 @@ def test_leaf_everywhere():
             assert rows[B]["headId"] == A, (who, rows[B])
 
 
-def test_a_closed_child_still_counts():
-    """Ребёнок закрыт и в срез не попал — запись есть, голова не лист."""
+def test_a_closed_child_does_not_hold_the_head():
+    """Ребёнок закрыт (нет ни процесса, ни окна) - запись есть, голова снова лист."""
     with tempfile.TemporaryDirectory() as tmp:
         build_home(tmp, [A])
         make_live(tmp, A)
         child(tmp, C, A)  # у C транскрипта нет вовсе
         for who, rows in zip(("state", "dump/state", "dump/dump"), both(tmp)):
+            assert rows[A]["leaf"] is True, (who, rows[A])
+
+
+def test_a_closed_child_with_a_transcript_does_not_hold_the_head():
+    """Закрытый ребёнок с транскриптом (строка в списке, live=false) - то же."""
+    with tempfile.TemporaryDirectory() as tmp:
+        build_home(tmp, [A, B])
+        make_live(tmp, A)  # B - транскрипт без процесса
+        child(tmp, B, A)
+        for who, rows in zip(("state", "dump/state", "dump/dump"), both(tmp)):
+            assert rows[B]["live"] is False, (who, rows[B])
+            assert rows[A]["leaf"] is True, (who, rows[A])
+
+
+def test_a_live_child_keeps_the_head_a_parent_next_to_a_closed_one():
+    with tempfile.TemporaryDirectory() as tmp:
+        build_home(tmp, [A, B])
+        make_live(tmp, A, B)
+        child(tmp, B, A)
+        child(tmp, C, A)  # закрытый брат
+        for who, rows in zip(("state", "dump/state", "dump/dump"), both(tmp)):
             assert rows[A]["leaf"] is False, (who, rows[A])
+
+
+def test_a_head_mark_survives_closed_children():
+    """Метка вечная: голова с меткой и закрытыми детьми остаётся не-листом."""
+    with tempfile.TemporaryDirectory() as tmp:
+        build_home(tmp, [A])
+        make_live(tmp, A)
+        head_mark(tmp, A)
+        child(tmp, C, A)
+        for who, rows in zip(("state", "dump/state", "dump/dump"), both(tmp)):
+            assert rows[A]["leaf"] is False, (who, rows[A])
+
+
+def test_live_filter_only_in_parent_ids_not_in_edges():
+    """Рёбра (сумма дерева) считают и закрытых: срез по живости - только в parent_ids."""
+    with tempfile.TemporaryDirectory() as tmp:
+        child(tmp, B, A)
+        child(tmp, C, A)
+        d = os.path.join(tmp, ".ccfzf", "children")
+        marks = os.path.join(tmp, "no-marks")
+        assert CC["child_edges"](d)[A] == [[B, 1, "kid", ""], [C, 1, "kid", ""]]
+        assert CC["parent_ids"](d, None, None, marks, live=set()) == set()
+        assert CC["parent_ids"](d, None, None, marks, live={C}) == {A}
+        assert CC["parent_ids"](d, None, None, marks, live=set(), live_heads={B}) == {B}
+        assert CC["parent_ids"](d, None, None, marks) == {A}
 
 
 def test_a_head_mark_without_children_is_not_a_leaf():

@@ -59,8 +59,9 @@ saves it a network `stat` per candidate. `kind` is `interactive` or `background`
 and `parent` names the session a background agent was forked from.
 
 `leaf` is a boolean on every row, `true` included, as in [`--state`](state.md):
-the session has no children (no record in `CCFZF_CHILDREN_DIR` names it as
-`headId`) and no head mark. windows11-manager decides by it whether to draw the
+the session has no live children (no record of a live child in
+`CCFZF_CHILDREN_DIR` names it as `headId`; a closed child does not count) and
+no head mark. windows11-manager decides by it whether to draw the
 model letter on a card; the model itself is not in the dump, the manager reads
 `model`/`modelFamily` from `<id>.state.json`.
 

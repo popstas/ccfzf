@@ -108,9 +108,12 @@ before `/clear` while its row has the new one: the claim goes to the row at the
 end of the bus members' `movedTo` chain. The picker draws the deploy mark in the
 context circle by it; the dump carries the same field.
 
-`leaf` is `true` when the session has no children: no record in
-`CCFZF_CHILDREN_DIR` (`~/.ccfzf/children/*.json`) names it as `headId`, a
-closed child's record included (nothing prunes the directory), and it has no
+`leaf` is `true` when the session has no live children: no record in
+`CCFZF_CHILDREN_DIR` (`~/.ccfzf/children/*.json`) names it as `headId` for a
+child that is live (the same `live` as the row's own; a codex child counts
+through its live row). A closed child does not hold its parent, although its
+record stays (nothing prunes the directory) and still counts in
+`treeCostUsd`. The session also has no
 head mark (`$CCFZF_HEADS_DIR/<id>.json`, default `~/.ccfzf/heads`, set by
 `claude-wt head mark`): a head is not a leaf before it opens its first child.
 Records are checked as for `headId` (file name equals `sessionId`, `headId` is
