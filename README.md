@@ -32,7 +32,7 @@ Then the sessions of the one you picked, newest first:
 - **Running sessions are marked** — `●`, from process state and the agent's own hooks rather than from guesswork.
 - **Kiosk mode** — stay inside ccfzf: quit a session and land back on the row you came from.
 - **Your own commands** — up to three per project, on `ctrl-s` / `ctrl-f` / `ctrl-g`, plus a shell on `ctrl-d`.
-- **zsh widget and completion** — `ctrl-t` from anywhere, and completion for flags and marks.
+- **zsh widget and completion** — `ctrl-t` from anywhere, and completion for the `-k`, `--print` and `-h` flags and for marks.
 - **Machine-readable dumps** — every run leaves a JSON list of sessions and projects for whatever else you script.
 - **`--state` for remote readers** — one JSON answer a picker on another machine can live on.
 
@@ -60,7 +60,7 @@ Set `CCFZF_KEY` before sourcing to move the binding, or bind `ccfzf-widget` to `
 
 ### zsh completion
 
-[`_ccfzf`](_ccfzf) completes the flags, the marks from `~/.fzf-marks` and directories. Put the repository on your `fpath` **before** `compinit` runs:
+[`_ccfzf`](_ccfzf) completes only the flags `-k`/`--kiosk`, `--print` and `-h`/`--help` (the machine flags such as `--state` and `--dump` are not completed), the marks from `~/.fzf-marks` and directories. Put the repository on your `fpath` **before** `compinit` runs:
 
 ```sh
 fpath=(/path/to/ccfzf $fpath)
@@ -143,7 +143,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_WORKTREES_FILE` | `~/.ccfzf/worktrees.json` | memory of git worktrees seen (worktree → main repo, branch), so the sessions of a removed worktree stay under the main project; empty turns writing it off |
 | `CCFZF_AUTOCOMPACT_FILE` | `~/.ccfzf.autocompact.json` | sessions whose auto-compact in the picker is turned off (`ccfzf --auto-compact <id> on\|off [host]`), shown as `autoCompact: false` in `--state`; empty turns it off |
 | `CCFZF_CHILDREN_DIR` | `~/.ccfzf/children` | records of sessions started by `claude-wt-new`, read by `--state` and `--dump`; empty turns it off |
-| `CCFZF_HEADS_DIR` | `~/.ccfzf/heads` | head marks of `claude-wt head mark`: a marked session is not a `leaf` in `--state` and `--dump` while it has no child record at all (a fresh head); once it has records and none is live it is a leaf again, the mark stays; empty means the default |
+| `CCFZF_HEADS_DIR` | `~/.ccfzf/heads` | head marks of `claude-wt head mark`: a marked session is not a `leaf` in `--state` and `--dump` while it has no child record at all (a fresh head); once it has records and none is live it is a leaf again, the mark stays, and `claude-wt-new` opens a child only for a running session marked here; empty means the default |
 | `CCFZF_INBOX_LOG` | `~/log/inbox.log` | the log file of `claude-wt inbox open` ([ADR 0004](docs/adr/0004-inbox-open.md)); beats `log` of the spec, used by tests to keep the live log untouched |
 | `CCFZF_DEPLOY_DIR` | `~/.ccfzf/deploy` | deploy target claims of `claude-wt deploy` ([ADR 0002](docs/adr/0002-deploy-claim.md)), shown as `deploy` on the live holder's row in `--state` and `--dump`; empty means the default, as in the CLI. The queue of `deploy claim --wait` ([ADR 0003](docs/adr/0003-deploy-queue.md)) is `<target>.queue.json` next to the claims |
 | `CCFZF_DEPLOY_POLL_MS` | `5000` | how often `claude-wt deploy claim --wait` polls a held target (whole milliseconds above 0) |
@@ -154,7 +154,6 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_DECISIONS_LOG` | `~/.ccfzf/decisions/decisions.jsonl` | journal of decisions: questions up, heads' answers, vetoes (`wt-progress.sh`), ADRs (`claude-wt notify`), `claude-wt decision count`; read by `claude-wt stats decisions` ([hooks.md](docs/hooks.md#decisions-journal)); empty turns writing off |
 | `CCFZF_DOCK_SKILLS_SEED` | `~/.ccfzf/dock-skills-seed.jsonl` | the same journal seeded from history by `ccfzf --dock-skills-seed` |
 | `CCFZF_DOCK_SKILLS_CONFIG` | `~/.ccfzf/dock-skills-config.json` | `{"ignore": [...], "inbox": [...]}`, command names that override the defaults per key |
-| `CCFZF_HEADS_DIR` | `~/.ccfzf/heads` | head marks: `claude-wt-new` opens a child only for a running session marked here |
 | `FZF_MARKS_FILE` | `~/.fzf-marks` | where the marks live |
 
 An empty command drops both its list entry and its hotkey. A command may carry arguments (`CCFZF_PROJECT_COMMAND2="codex --yolo"`). Every command value is a shell fragment, so quoting works as usual (`CCFZF_CLAUDE_COMMAND='"/opt/my tools/claude"'`).
