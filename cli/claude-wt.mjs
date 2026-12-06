@@ -224,7 +224,7 @@ const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--ki
 const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
-  stats: { value: ['--since', '--by', '--file'], list: [], bool: [] },
+  stats: { value: ['--since', '--until', '--by', '--file'], list: [], bool: [] },
   decision: { value: ['--self', '--up', '--veto', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin'] },
   bot: { value: [], list: [], bool: ['--once'] },

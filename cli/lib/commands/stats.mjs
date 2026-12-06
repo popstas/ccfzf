@@ -3,22 +3,13 @@
 // docs/superpowers/specs/2026-12-04-model-stats-design.md.
 import { homedir } from 'node:os';
 import { EXIT } from '../out.mjs';
-import { localDate, readStats, statsFile, summarize } from '../stats.mjs';
+import { inPeriod, localDate, parsePeriod, periodLabel, readStats, statsFile, summarize } from '../stats.mjs';
 import { paths, readAgents, readState, UUID } from '../sources.mjs';
 import { resolveSession, resolveError } from '../resolve.mjs';
 import { buildReport, parseSince, readTreeCost, renderReport } from '../tree-cost.mjs';
 import { decisionsFile, divergenceFile, fromDivergence, readJsonl, readTree, ROLES, summarizeDecisions } from '../decisions.mjs';
 
 const BY = { day: (r) => localDate(r.at), project: (r) => r.project ?? '?' };
-const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-function validDate(s) {
-  const m = DATE.exec(s ?? '');
-  if (!m) return false;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  return d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]);
-}
-
 const pct = (x) => (x == null ? '' : `${Math.round(x * 100)}%`);
 const list = (o) => Object.entries(o).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) => `${k} ${n}`).join(', ');
 
@@ -56,13 +47,13 @@ function table(groups, total, by) {
 
 export async function models(args, opts, env) {
   if (args.length) return { code: EXIT.REFUSED, error: `stats models takes no arguments, got: ${args.join(' ')}` };
-  const since = opts.since;
-  if (since !== undefined && !validDate(since)) return { code: EXIT.REFUSED, error: `--since must be a date YYYY-MM-DD, got: ${since}` };
+  const period = parsePeriod(opts);
+  if (period.error) return { code: EXIT.REFUSED, error: period.error };
   const by = opts.by;
   if (by !== undefined && !Object.hasOwn(BY, by)) return { code: EXIT.REFUSED, error: `--by must be day or project, got: ${by}` };
   const file = opts.file ?? statsFile(env.HOME || homedir());
   const { rows: all, bad, missing } = readStats(file);
-  const rows = since ? all.filter((r) => localDate(r.at) >= since) : all;
+  const rows = all.filter((r) => inPeriod(r.at, period));
   const warnings = [];
   if (missing) warnings.push(`no journal yet: ${file}`);
   if (bad) warnings.push(`${bad} unreadable line${bad === 1 ? '' : 's'} skipped in ${file}`);
@@ -78,9 +69,9 @@ export async function models(args, opts, env) {
     }
     for (const k of [...buckets.keys()].sort()) groups.push({ key: k, ...summarize(buckets.get(k)) });
   }
-  const head = `${file}: ${total.launches} launches${since ? ` since ${since}` : ''}`;
+  const head = `${file}: ${total.launches} launches${periodLabel(period)}`;
   const text = by ? `${head}\n${table(groups, total, by)}` : overview(total, head);
-  return { code: EXIT.OK, warnings, text, file, since: since ?? null, by: by ?? null, total, groups };
+  return { code: EXIT.OK, warnings, text, file, since: period.since, until: period.until, by: by ?? null, total, groups };
 }
 
 // claude-wt stats cost [<session>] [--since <время>]: стоимость дерева head - он сам и все потомки по
@@ -95,6 +86,7 @@ export async function cost(args, opts, env) {
     }
   }
   if (opts.by !== undefined || opts.file !== undefined) return { code: EXIT.REFUSED, error: 'stats cost takes no --by or --file' };
+  if (opts.until !== undefined) return { code: EXIT.REFUSED, error: 'stats cost does not take --until yet' };
   const p = paths(env);
   const warnings = [];
   const arg = args[0] ?? env.CLAUDE_CODE_SESSION_ID;
@@ -170,8 +162,8 @@ function groupsTable(groups, total, by) {
 
 export async function decisions(args, opts, env) {
   if (args.length) return { code: EXIT.REFUSED, error: `stats decisions takes no arguments, got: ${args.join(' ')}` };
-  const since = opts.since;
-  if (since !== undefined && !validDate(since)) return { code: EXIT.REFUSED, error: `--since must be a date YYYY-MM-DD, got: ${since}` };
+  const period = parsePeriod(opts);
+  if (period.error) return { code: EXIT.REFUSED, error: period.error };
   const by = opts.by;
   if (by !== undefined && !Object.hasOwn(DECISIONS_BY, by)) return { code: EXIT.REFUSED, error: `--by must be day, project or tree, got: ${by}` };
   const file = opts.file ?? decisionsFile(env);
@@ -188,7 +180,7 @@ export async function decisions(args, opts, env) {
   const cache = new Map();
   const all = [...read(file, 'at'), ...read(divFile, 'ts').map((r) => fromDivergence(r, tree, cache))];
   const deduped = dedupeAdr(all);
-  const rows = since ? deduped.filter((r) => localDate(r.at) >= since) : deduped;
+  const rows = deduped.filter((r) => inPeriod(r.at, period));
   const total = summarizeDecisions(rows);
   const groups = [];
   if (by) {
@@ -204,9 +196,9 @@ export async function decisions(args, opts, env) {
       groups.push({ key: label.get(k), ...(by === 'tree' && k !== '?' ? { rootHead: k } : {}), ...summarizeDecisions(buckets.get(k)) });
     }
   }
-  const headLine = `${total.decisions} decisions${since ? ` since ${since}` : ''}: Stas ${total.roles.stas.decided}`
+  const headLine = `${total.decisions} decisions${periodLabel(period)}: Stas ${total.roles.stas.decided}`
     + `${total.stasShare == null ? '' : ` (${pct(total.stasShare)})`}, veto ${total.veto}`
     + `${total.vetoReported ? ` (reported ${total.vetoReported})` : ''}${total.backfill ? `, backfill ${total.backfill}` : ''}`;
   const text = `${headLine}\n${by ? groupsTable(groups, total, by) : rolesTable(total)}`;
-  return { code: EXIT.OK, warnings, text, file, divergenceFile: divFile, since: since ?? null, by: by ?? null, total, groups };
+  return { code: EXIT.OK, warnings, text, file, divergenceFile: divFile, since: period.since, until: period.until, by: by ?? null, total, groups };
 }
