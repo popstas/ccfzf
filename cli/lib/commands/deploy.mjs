@@ -684,7 +684,7 @@ function parseStamp(text, plugin) {
   if (typeof o.branch !== 'string' || !o.branch.trim()) return { bad: 'has no branch' };
   if (typeof o.dirty !== 'boolean') return { bad: 'has no boolean dirty' };
   // Штамп чужого плагина в этой папке (скопировали папку целиком) — не доказательство про этот.
-  if (o.plugin !== plugin) return { bad: `is the stamp of ${o.plugin === undefined ? 'no plugin' : JSON.stringify(o.plugin)}` };
+  if (o.plugin !== plugin) return { bad: `is the stamp of ${typeof o.plugin === 'string' ? JSON.stringify(o.plugin) : 'no plugin'}` };
   return { stamp: { commit: o.commit.toLowerCase(), branch: o.branch, dirty: o.dirty, builtAt: typeof o.builtAt === 'string' ? o.builtAt : null } };
 }
 

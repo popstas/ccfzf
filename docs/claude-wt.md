@@ -771,7 +771,10 @@ it deploys, `--no-build` too: it ships an old build, but it still replaces the p
 The script writes `deploy-stamp.json` in the root of the built plugin folder,
 `dist-opendeck/<uuid>.sdPlugin/deploy-stamp.json`, **before** the tar (`robocopy /MIR`
 deletes on the target everything the source doesn't have, so a stamp laid later would
-be wiped). One JSON object, one line is enough:
+be wiped). The stamp says what the build was made from, so it is written when the
+build is made: a deploy that only ships an existing build (`--no-build`) ships the
+stamp that build already has and must not write a new one from the current checkout.
+One JSON object, one line is enough:
 
 ```json
 {"commit":"<full sha of HEAD of the repo>","branch":"<git rev-parse --abbrev-ref HEAD>","dirty":false,"plugin":"<uuid>","builtAt":"2026-12-07T10:00:00Z"}
