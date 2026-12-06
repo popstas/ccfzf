@@ -144,7 +144,10 @@ one `O_APPEND` write:
 
 - `by` — `stas`, `autopilot`, `head`, `coord` or `executor`. The role comes from
   `~/.ccfzf/children`: a name starting with `co-` is a coord; a session with
-  children or a head mark (`~/.ccfzf/heads`) is a head; else an executor.
+  children or a head mark (`~/.ccfzf/heads/<id>.json` with that `sessionId`)
+  is a head; else an executor. The name is the child record's, else the head
+  mark's, else the live one in `~/.claude/sessions` — the same order in the
+  hook and the CLI.
 - `rootHead` — up the `headId` chain to a session with no head (itself for a root).
 - `project` — the basename of the main repo of `cwd`, a worktree counting as its
   main repo (the rule of `stats models`); for an ADR, the repo of its OP_ID.
@@ -170,20 +173,25 @@ the head answers. Heads answer in prose ("head: 1a - …", "Решения: 1a �
 the answer is searched in the whole message: a token `1a` (not inside a word,
 a path or a hash), `вопрос N - a` / `вопрос N … вариант a` or `на N — a` /
 `по N: a`, only for a number among the waiting questions and a letter among
-its options, the first mention wins. An answer with `Стас` as a word or
-"решение/ок/ответ/выбор Стаса" before it on its line relays Stas's decision
-("Решения Стаса 02.12: 1a", "Стас глянул пикер («1a»)"): it gets
+its options. A number mentioned with two different letters ("варианты 1a и
+1b") is no answer, and neither is one with "Стасу" before it in the same
+sentence ("переслал Стасу 1a" is an escalation). An answer with `Стас` as a
+word or "решение/ок/ответ/выбор Стаса" before it on its line, or under a
+heading line like "Решение Стаса:" (until a blank line), relays Stas's
+decision ("Решения Стаса 02.12: 1a", "Стас глянул пикер («1a»)"): it gets
 `relay: true` and does not count for the head. "3a - решил сам, 1 и 2 ушли
 Стасу" is the head's own 3a. A new batch adds to the
 waiting questions (a question with the same number is replaced). Answered
 questions leave the file, the rest wait for the next turn of the head; a head
 turn with no answer found writes nothing and keeps them (a report, "передаю
-Стасу"). The file is re-read before it is rewritten, so a batch sent in
-between stays. Waiting questions older than 2 days, or sent to another head
+Стасу"). Sending and answering hold a `flock` on `up/<id>.json.lock`, so a
+batch sent in between is not lost. Each waiting question keeps the `askedId`
+of its batch, and so does its answer. Waiting questions older than 2 days, or sent to another head
 (the child was moved by `head adopt`), are no answer: the next head turn
-drops them. With no waiting file, the questions of the last final answer
-(`<id>.asked.json`, see above) are used the same way, and the unanswered ones
-move to the waiting file, as the hook removes `asked.json` on that turn.
+drops them. The questions of the last final answer (`<id>.asked.json`, see
+above) are matched too, next to the waiting ones (a number in both is the
+waiting one), and its unanswered questions move to the waiting file, as the
+hook removes `asked.json` on that turn.
 
 Python ([`decisions.py`](../hooks/decisions.py), `DECISIONS_PY` overrides the
 path, 2-second timeout) starts only for these events: PostToolUse of

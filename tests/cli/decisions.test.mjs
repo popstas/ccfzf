@@ -107,7 +107,9 @@ const DECISIONS = [
   D(6, { sessionId: EXEC, by: 'executor', kind: 'up', n: 1 }),
 ];
 const DIV = (d, fields) => ({ ts: `2026-12-0${d}T13:00:00+01:00`, session: ROOT, cwd: '/nonexistent/vault', n: 1, kind: 'match', ...fields });
-const DIVERGENCE = [DIV(4, {}), DIV(5, { kind: 'norec', ok: true }), DIV(6, { kind: 'diverge', session: LONE, cwd: '/nonexistent/other' })];
+const DIVERGENCE = [DIV(4, { chosen: 'a', options: { a: 'x', b: 'y' } }), DIV(5, { kind: 'norec', ok: true }),
+  DIV(6, { kind: 'diverge', session: LONE, cwd: '/nonexistent/other' }),
+  DIV(6, { kind: 'diverge', chosen: 'z', options: { a: 'x', b: 'y' } })];
 
 function files(w) {
   const dir = join(w.dir, '.ccfzf', 'decisions');
@@ -200,6 +202,16 @@ test('stats decisions: ADR одного op из notify и бэкфилла - о�
   const t = stats(w, ['--json']).json.total;
   assert.equal(t.roles.autopilot.adr, 2);
   assert.equal(t.backfill, 0, 'осталась живая строка');
+}));
+
+test('decision count: роль coord по имени из реестра, чужая метка head не делает head', () => withWorld((w, log) => {
+  const sid = 'eeeeeeee-0000-4000-8000-000000000005';
+  mkdirSync(join(w.dir, '.claude', 'sessions'), { recursive: true });
+  writeFileSync(join(w.dir, '.claude', 'sessions', '5.json'), JSON.stringify({ pid: 5, sessionId: sid, name: 'co-live' }));
+  writeFileSync(join(w.dir, 'heads', `${LONE}.json`), JSON.stringify({ sessionId: 'someone-else' }));
+  assert.equal(runCli(['decision', 'count', '--self', '1', '--session', sid], w.env).status, 0);
+  assert.equal(runCli(['decision', 'count', '--self', '1', '--session', LONE], w.env).status, 0);
+  assert.deepEqual(lines(log).map((r) => r.by), ['coord', 'executor']);
 }));
 
 test('summarizeDecisions: неизвестная роль и кривой n не ломают сумму', () => {

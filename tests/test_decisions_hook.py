@@ -130,9 +130,10 @@ def test_head_answer_in_prose():
         assert ans["kind"] == "answer" and ans["sessionId"] == HEAD and ans["childId"] == SID
         assert ans["by"] == "head" and ans["n"] == 1 and ans["ok"] == 1 and ans["relayed"] == 0
         assert ans["askedId"] == up["askedId"] and ans["project"] == "proj"
+        aid = up["askedId"]
         assert ans["answers"] == [
-            {"n": 1, "chosen": "b", "recommended": "a", "kind": "diverge"},
-            {"n": 2, "chosen": "a", "recommended": None, "kind": "norec", "ok": True}]
+            {"n": 1, "chosen": "b", "recommended": "a", "kind": "diverge", "askedId": aid},
+            {"n": 2, "chosen": "a", "recommended": None, "kind": "norec", "ok": True, "askedId": aid}]
         assert not pending(w).exists(), "на все вопросы ответили"
     finally:
         w.close()
@@ -396,5 +397,21 @@ def test_relative_log_path():
         assert (w.cwd / "up" / (SID + ".json")).exists()
         w.hook("start", env=env, hook_event_name="UserPromptSubmit", prompt=peer(HEAD_PID, "1a"))
         assert [json.loads(l)["kind"] for l in (w.cwd / "d.jsonl").read_text().splitlines()] == ["up", "answer"]
+    finally:
+        w.close()
+
+
+def test_waiting_and_final_text_questions_together():
+    """Письмо вверх — вопрос 1-2, финальный ответ — вопрос 3: head отвечает на оба источника."""
+    w = named(World())
+    try:
+        send(w, "my-head", QUESTIONS)
+        stop(w, "Вступление ответа, по нему видно экран.\n\n" + BATCH2)
+        assert asked_file(w).exists()
+        w.start(peer(HEAD_PID, "1a, 3b"))
+        ans = journal(w)[-1]
+        assert [(a["n"], a["chosen"]) for a in ans["answers"]] == [(1, "a"), (3, "b")]
+        assert ans["answers"][0]["askedId"] != ans["answers"][1]["askedId"]
+        assert [q["n"] for q in json.loads(pending(w).read_text())["questions"]] == [2]
     finally:
         w.close()

@@ -473,8 +473,9 @@ not copied into the decisions journal, so nothing counts twice. Per role
 
 - `decided` = `self` + `answered` + `adr` — the role's decisions;
 - `self` — decided alone, from `decision count --self`;
-- `answered` — answers to numbered questions: Stas's (divergence log) and a
-  head's or coord's to its children (the hook);
+- `answered` — answers to numbered questions: Stas's (divergence log; a letter
+  that is not among the question's options, a typo like `1z`, is not counted)
+  and a head's or coord's to its children (the hook);
 - `adr` — the autopilot's ADRs (`notify`);
 - `up` — questions sent up to the own head (the hook); `up(cli)` — the same
   as reported by `decision count --up`, for a cross-check, never added to `up`;

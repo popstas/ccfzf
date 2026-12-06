@@ -34,8 +34,19 @@ def test_not_answers():
     assert find_answers("Решение: 1a.", QS) == {1: ("a", False)}
 
 
-def test_first_mention_wins():
-    assert find_answers("1a. Не 1b, а именно 1a", QS) == {1: ("a", False)}
+def test_one_letter_per_question():
+    assert find_answers("1a. Ещё раз: 1a", QS) == {1: ("a", False)}
+    # разные буквы одного номера — перечисление вариантов, не ответ
+    assert find_answers("Варианты 1a и 1b, жду. 2c", QS) == {2: ("c", False)}
+
+
+def test_escalation_is_not_answer():
+    assert find_answers("Переслал Стасу варианты 1a, жду его ответа. 3b - сам", QS) == {3: ("b", False)}
+
+
+def test_relay_heading_carries():
+    got = find_answers("Решение Стаса:\n- 1a\n- 2b\n\nСам: 3a", QS)
+    assert got == {1: ("a", True), 2: ("b", True), 3: ("a", False)}
 
 
 def test_relay_before_the_answer():

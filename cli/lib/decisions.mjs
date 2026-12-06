@@ -35,7 +35,11 @@ export function readTree(env) {
     records.set(r.sessionId, r);
     if (typeof r.headId === 'string' && r.headId) hasKids.add(r.headId);
   }
-  const headMark = (sid) => readJson(join(p.headsDir, `${sid}.json`));
+  // Метка head - только своя: sessionId внутри совпадает (как head_mark в decisions.py).
+  const headMark = (sid) => {
+    const m = readJson(join(p.headsDir, `${sid}.json`));
+    return m?.sessionId === sid ? m : null;
+  };
   const headOf = (sid) => {
     const h = records.get(sid)?.headId;
     return typeof h === 'string' && h ? h : null;
@@ -61,17 +65,17 @@ export function readTree(env) {
     }
     return registry.get(sid) ?? null;
   };
+  // Имя: запись ребёнка, метка head, реестр - тот же порядок, что name_of в hooks/decisions.py.
   const nameOf = (sid) => {
-    const n = records.get(sid)?.name ?? headMark(sid)?.name;
-    return typeof n === 'string' && n ? n : null;
+    for (const n of [records.get(sid)?.name, headMark(sid)?.name]) if (typeof n === 'string' && n) return n;
+    return registryName(sid);
   };
-  // Для подписи в отчёте: и живое имя из реестра.
-  const labelOf = (sid) => nameOf(sid) ?? registryName(sid);
+  const labelOf = nameOf;
   // coord - имя co-*; head - есть дети или метка head; иначе executor. Тот же порядок, что в decisions.py.
   const roleOf = (sid, name) => {
     const n = name ?? nameOf(sid);
     if (typeof n === 'string' && n.startsWith('co-')) return 'coord';
-    if (hasKids.has(sid) || headMark(sid)?.sessionId === sid) return 'head';
+    if (hasKids.has(sid) || headMark(sid)) return 'head';
     return 'executor';
   };
   return { records, headOf, rootOf, nameOf, labelOf, roleOf };
@@ -140,10 +144,13 @@ export function fromDivergence(r, tree, projectCache = new Map()) {
   const cwd = typeof r.cwd === 'string' ? r.cwd : null;
   if (cwd && !projectCache.has(cwd)) projectCache.set(cwd, projectOf(cwd));
   const ok = r.ok === true;
+  // Буква вне вариантов вопроса («1z» на a/b) - опечатка, не решение; свободный ответ (chosen null) - решение.
+  const invalid = typeof r.chosen === 'string' && r.options && typeof r.options === 'object' && !Object.hasOwn(r.options, r.chosen);
   return {
     at: r.ts, sessionId: r.session ?? null, headId: r.session ? tree.headOf(r.session) : null,
     rootHead: r.session ? tree.rootOf(r.session) : null, project: cwd ? projectCache.get(cwd) : null,
-    cwd, by: 'stas', kind: 'answer', n: ok ? 0 : 1, ok: ok ? 1 : 0, source: 'divergence',
+    cwd, by: 'stas', kind: 'answer', n: ok || invalid ? 0 : 1, ok: ok && !invalid ? 1 : 0, source: 'divergence',
+    ...(invalid ? { invalid: 1 } : {}),
   };
 }
 
