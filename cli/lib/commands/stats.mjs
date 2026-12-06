@@ -4,9 +4,11 @@
 import { homedir } from 'node:os';
 import { EXIT } from '../out.mjs';
 import { localDate, readStats, statsFile, summarize } from '../stats.mjs';
-import { paths, readAgents, readState, UUID } from '../sources.mjs';
+import { paths, readAgents, readChildren, readHeads, readState, UUID } from '../sources.mjs';
 import { resolveSession, resolveError } from '../resolve.mjs';
-import { buildReport, parseSince, readTreeCost, renderReport } from '../tree-cost.mjs';
+import { buildReport, parseSince, readTreeCost, renderReport, usd } from '../tree-cost.mjs';
+import { costBySession, lokiUrl } from '../loki.mjs';
+import { buildTree, parseDay, periodOf, projectsOf, rolesOf, summarizeSpend } from '../spend.mjs';
 import { decisionsFile, divergenceFile, fromDivergence, readJsonl, readTree, ROLES, summarizeDecisions } from '../decisions.mjs';
 
 const BY = { day: (r) => localDate(r.at), project: (r) => r.project ?? '?' };
@@ -56,6 +58,7 @@ function table(groups, total, by) {
 
 export async function models(args, opts, env) {
   if (args.length) return { code: EXIT.REFUSED, error: `stats models takes no arguments, got: ${args.join(' ')}` };
+  if (opts.until !== undefined) return { code: EXIT.REFUSED, error: 'stats models takes no --until' };
   const since = opts.since;
   if (since !== undefined && !validDate(since)) return { code: EXIT.REFUSED, error: `--since must be a date YYYY-MM-DD, got: ${since}` };
   const by = opts.by;
@@ -83,18 +86,23 @@ export async function models(args, opts, env) {
   return { code: EXIT.OK, warnings, text, file, since: since ?? null, by: by ?? null, total, groups };
 }
 
-// claude-wt stats cost [<session>] [--since <время>]: стоимость дерева head - он сам и все потомки по
-// ~/.ccfzf/children, закрытые тоже, пока жив их status.json. Сумму считает ccfzf --tree-cost.
-export async function cost(args, opts, env) {
+// claude-wt stats cost [<session>] [--since <время>] [--until <время>]: стоимость дерева head - он сам и все
+// потомки по ~/.ccfzf/children и spawn-models.jsonl, закрытые тоже. Деньги - из Loki за период [since, until):
+// сессия входит, если расход в периоде был, дата её создания значения не имеет. Loki недоступен: открытый
+// период (только --since) - как раньше по status.json (`ccfzf --tree-cost`, накопленная стоимость, потомки
+// отбираются по дате создания) с предупреждением; закрытый (--until) - деньги `?`, status.json его не даёт.
+// deps.fetchImpl и deps.now - подмена сети и часов в тестах.
+export async function cost(args, opts, env, deps = {}) {
   if (args.length > 1) return { code: EXIT.REFUSED, error: `stats cost takes one session at most, got: ${args.join(' ')}` };
-  let since = null;
-  if (opts.since !== undefined) {
-    since = parseSince(opts.since);
-    if (since == null) {
-      return { code: EXIT.REFUSED, error: `--since must be YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone or unix seconds, got: ${opts.since}` };
-    }
-  }
   if (opts.by !== undefined || opts.file !== undefined) return { code: EXIT.REFUSED, error: 'stats cost takes no --by or --file' };
+  const sec = (v) => { const t = parseSince(v); return t == null ? null : t * 1000; };
+  const period = periodOf(opts, sec, deps.now);
+  if (period.error === '--since' || period.error === '--until') {
+    return { code: EXIT.REFUSED, error: `${period.error} must be YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone or unix seconds, got: ${opts[period.error.slice(2)]}` };
+  }
+  if (period.error) return { code: EXIT.REFUSED, error: period.error };
+  const since = period.since == null ? null : period.since / 1000;
+  const until = period.until == null ? null : period.until / 1000;
   const p = paths(env);
   const warnings = [];
   const arg = args[0] ?? env.CLAUDE_CODE_SESSION_ID;
@@ -111,11 +119,62 @@ export async function cost(args, opts, env) {
     if (r.error) return { code: r.error === 'ambiguous' ? EXIT.REFUSED : EXIT.NOT_FOUND, error: resolveError(arg, r), warnings };
     id = r.id;
   }
-  const tree = readTreeCost(p.ccfzfBin, id, since);
   const titles = new Map((state?.sessions ?? []).filter((s) => s.title).map((s) => [s.id, s.title]));
   const live = agents ? new Map(agents.filter((a) => a?.sessionId).map((a) => [a.sessionId, a])) : null;
-  const report = buildReport(tree, { titles, live });
+  const home = env.HOME || homedir();
+  const tree = buildTree({ root: id, children: readChildren(p.childrenDir), spawns: readStats(statsFile(home)).rows });
+  const loki = await costBySession({ url: lokiUrl(env), fromMs: period.fromMs, toMs: period.toMs, fetchImpl: deps.fetchImpl });
+  let report;
+  if (loki.ok) {
+    report = buildReport({ ...tree, since }, { titles, live, costs: loki, source: 'loki', until });
+  } else {
+    warnings.push(`loki unavailable: ${loki.error}`);
+    if (until != null) {
+      warnings.push('--until needs Loki: status.json keeps the cost of a session whole, not of a closed period; costs are unknown');
+      report = buildReport({ ...tree, since }, { titles, live, source: 'none', until });
+    } else {
+      report = buildReport(readTreeCost(p.ccfzfBin, id, since), { titles, live, source: 'status.json' });
+    }
+  }
   return { code: EXIT.OK, warnings, text: renderReport(report), ...report };
+}
+
+// claude-wt stats spend [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|model|role] [--json]: деньги
+// Claude из Loki за период [since, until) по разрезам; без --by - по ролям. Роль - по журналу запусков
+// (head/coord/executor/codex), по меткам head и записям детей; сессия вне них - other. Loki недоступен:
+// код 0, total null, предупреждение (своего журнала денег нет, считать нечем).
+const SPEND_BY = ['day', 'project', 'model', 'role'];
+
+export async function spend(args, opts, env, deps = {}) {
+  if (args.length) return { code: EXIT.REFUSED, error: `stats spend takes no arguments, got: ${args.join(' ')}` };
+  if (opts.file !== undefined) return { code: EXIT.REFUSED, error: 'stats spend takes no --file' };
+  const by = opts.by ?? 'role';
+  if (!SPEND_BY.includes(by)) return { code: EXIT.REFUSED, error: `--by must be day, project, model or role, got: ${opts.by}` };
+  const period = periodOf(opts, parseDay, deps.now);
+  if (period.error === '--since' || period.error === '--until') {
+    return { code: EXIT.REFUSED, error: `${period.error} must be a date YYYY-MM-DD, got: ${opts[period.error.slice(2)]}` };
+  }
+  if (period.error) return { code: EXIT.REFUSED, error: period.error };
+  const p = paths(env);
+  const home = env.HOME || homedir();
+  const warnings = [];
+  const { rows: spawns, bad } = readStats(statsFile(home));
+  if (bad) warnings.push(`${bad} unreadable line${bad === 1 ? '' : 's'} skipped in the spawn journal`);
+  const children = readChildren(p.childrenDir);
+  const loki = await costBySession({ url: lokiUrl(env), fromMs: period.fromMs, toMs: period.toMs, fetchImpl: deps.fetchImpl });
+  const head = { since: opts.since ?? null, until: opts.until ?? null, by, source: 'loki' };
+  const span = `${opts.since ? ` since ${opts.since}` : ''}${opts.until ? ` until ${opts.until}` : ''}`;
+  if (!loki.ok) {
+    warnings.push(`loki unavailable: ${loki.error}`);
+    return { code: EXIT.OK, warnings, text: `spend${span}: ? (Loki unavailable)`, ...head, source: null, total: null, sessions: null, groups: [] };
+  }
+  const ctx = { roleOf: rolesOf({ spawns, children, heads: readHeads(p.headsDir) }), projectOf: projectsOf(spawns) };
+  const sum = summarizeSpend(loki, ctx, by);
+  const table = [[by, 'cost', 'sessions', '%'], ...sum.groups.map((g) => [g.key, usd(g.usd), String(g.sessions), pct(g.share)]),
+    ['total', usd(sum.total), String(sum.sessions), sum.total ? '100%' : '']];
+  const width = table[0].map((_, i) => Math.max(...table.map((r) => r[i].length)));
+  const lines = table.map((r) => r.map((c, i) => (i === 0 ? c.padEnd(width[i]) : c.padStart(width[i]))).join('  ').trimEnd());
+  return { code: EXIT.OK, warnings, text: `spend${span}: ${usd(sum.total)}\n${lines.join('\n')}`, ...head, total: sum.total, sessions: sum.sessions, groups: sum.groups };
 }
 
 // claude-wt stats decisions [--since YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]: кто
@@ -170,6 +229,7 @@ function groupsTable(groups, total, by) {
 
 export async function decisions(args, opts, env) {
   if (args.length) return { code: EXIT.REFUSED, error: `stats decisions takes no arguments, got: ${args.join(' ')}` };
+  if (opts.until !== undefined) return { code: EXIT.REFUSED, error: 'stats decisions takes no --until' };
   const since = opts.since;
   if (since !== undefined && !validDate(since)) return { code: EXIT.REFUSED, error: `--since must be a date YYYY-MM-DD, got: ${since}` };
   const by = opts.by;

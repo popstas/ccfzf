@@ -57,13 +57,25 @@ export function readTreeCost(bin, id, since) {
   }
 }
 
-// Ответ ccfzf + имена (живое имя из `claude agents`, иначе заголовок из `--state`, иначе имя
-// записи ребёнка) и открытость (есть в `claude agents`) → строки отчёта и итог.
+// Самая дорогая модель сессии по строкам Loki: фактическая, а не запрошенная при запуске.
+function lokiModel(rows, id) {
+  let best = null;
+  for (const r of rows ?? []) if (r.sessionId === id && r.model && (!best || r.usd > best.usd)) best = r;
+  return best?.model ?? null;
+}
+
+// Дерево + имена (живое имя из `claude agents`, иначе заголовок из `--state`, иначе имя записи ребёнка) и
+// открытость (есть в `claude agents`) → строки отчёта и итог.
 // open: true/false, null - список живых получить не удалось или ребёнок codex (его нет в `claude agents`).
-export function buildReport(tree, { titles = new Map(), live = null } = {}) {
+// Источник денег - `source`: 'status.json' (дерево от `ccfzf --tree-cost`, суммы и граница оттуда), 'loki'
+// (`costs` - ответ costBySession: деньги каждой сессии за период, итог и пропуски пересчитываются здесь же из
+// них; закрытая сессия и старый потомок входят, если расход в периоде был), 'none' (Loki нужен, но не
+// ответил: деньги неизвестны, `?`).
+export function buildReport(tree, { titles = new Map(), live = null, costs = null, source = 'status.json', until = null } = {}) {
+  const loki = source === 'loki' ? costs : null;
   const rows = tree.nodes.map((n) => {
     const name = live?.get(n.id)?.name || titles.get(n.id) || n.name || '';
-    return {
+    const row = {
       id: n.id,
       parentId: n.parentId || null,
       depth: n.depth,
@@ -78,14 +90,40 @@ export function buildReport(tree, { titles = new Map(), live = null } = {}) {
       ...(n.reason ? { reason: n.reason } : {}),
       createdAt: n.createdAt || null,
     };
+    if (source === 'none') {
+      row.usd = null;
+      row.exact = null;
+    } else if (loki && n.agent === 'codex') {
+      // Ребёнок codex в Loki не бывает: его деньги не Claude, в сумму не входят.
+      Object.assign(row, { usd: null, exact: null, counted: false, reason: 'codex' });
+    } else if (loki) {
+      row.usd = loki.byId.get(n.id) ?? 0;
+      row.exact = true;
+      row.counted = true;
+      delete row.reason;
+      row.model = lokiModel(loki.rows, n.id) || row.model;
+    }
+    return row;
   });
   const nameOf = new Map(rows.map((r) => [r.id, r.name]));
+  let totalUsd = tree.totalUsd;
+  let lowerBound = tree.lowerBound;
+  let missingIds = tree.missing;
+  if (source !== 'status.json') {
+    // Один источник: итог и пропуски - из тех же строк, что показаны, а не из ответа ccfzf.
+    const counted = rows.filter((r) => r.counted && r.usd != null);
+    totalUsd = source === 'none' ? null : counted.reduce((s, r) => s + Math.round(r.usd * 1e6), 0) / 1e6;
+    lowerBound = false;
+    missingIds = [];
+  }
   return {
     root: tree.root,
     since: tree.since ?? null,
-    totalUsd: tree.totalUsd,
-    lowerBound: tree.lowerBound,
-    missing: tree.missing.map((id) => ({ id, name: nameOf.get(id) || null })),
+    until,
+    source,
+    totalUsd,
+    lowerBound,
+    missing: missingIds.map((id) => ({ id, name: nameOf.get(id) || null })),
     heads: tree.heads.map((id) => ({ id, name: nameOf.get(id) || null })),
     excluded: rows.filter((r) => !r.counted).map((r) => ({ id: r.id, name: r.name || null, reason: r.reason })),
     sessions: rows,
@@ -125,13 +163,16 @@ export function depthFirst(sessions) {
 export function renderReport(r) {
   const total = `${r.lowerBound ? '≥' : ''}${usd(r.totalUsd)}`;
   const rootName = r.sessions[0]?.name || r.root;
-  const out = [`tree of ${rootName} (${r.root})${r.since != null ? ` since ${sinceText(r.since)}` : ''}: ${total}`];
+  const period = `${r.since != null ? ` since ${sinceText(r.since)}` : ''}${r.until != null ? ` until ${sinceText(r.until)}` : ''}`;
+  const out = [`tree of ${rootName} (${r.root})${period}: ${total}`];
   const cells = depthFirst(r.sessions).map((s) => {
     const notes = [];
-    if (s.depth === 0 && r.since != null) notes.push('head for all time');
+    // Накопленная стоимость head в status.json по времени не делится; деньги из Loki - за период.
+    if (s.depth === 0 && r.since != null && r.source === 'status.json') notes.push('head for all time');
     if (s.usd == null) notes.push('no cost data');
     if (s.reason === 'before-since') notes.push('created before --since, not counted');
     if (s.reason === 'undated') notes.push('no createdAt, not counted');
+    if (s.reason === 'codex') notes.push('codex: not in Loki, not counted');
     return [
       `${'  '.repeat(s.depth)}${s.name || s.id.slice(0, 8)}`,
       s.role,

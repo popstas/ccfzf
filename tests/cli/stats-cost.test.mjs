@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { runCli } from './helpers.mjs';
 import { TEST_TMP } from './tmp.mjs';
 import { buildReport, modelShort, parseSince, renderReport, roleOf } from '../../cli/lib/tree-cost.mjs';
+import { cost } from '../../cli/lib/commands/stats.mjs';
+import { fakeLoki } from './loki-fake.mjs';
 
 const CCFZF = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'ccfzf');
 const HEAD = '11111111-0000-0000-0000-000000000001';
@@ -48,8 +50,10 @@ function home({ agents = [] } = {}) {
     CCFZF_WINDOWS_FILE: '',
     CCFZF_FACTS_FILE: join(dir, 'facts.json'),
     XDG_CACHE_HOME: join(dir, 'cache'),
+    // Живой Loki в тестах не трогаем: закрытый порт - Loki недоступен, `stats cost` идёт по status.json.
+    CCFZF_LOKI_URL: 'http://127.0.0.1:1',
   };
-  return { env, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  return { env, dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 const run = (args, opts) => {
@@ -158,4 +162,154 @@ test('renderReport: дерево в глубину - дети под своим 
   const names = renderReport(r).split('\n').slice(2, 8).map((l) => l.trim().split(/\s{2,}/)[0]);
   assert.deepEqual(names, ['head', 'co-one', '.one-a', '.one-b', 'co-two', '.two-a']);
   assert.deepEqual(r.sessions.map((s) => s.name), ['head', 'co-one', 'co-two', '.one-a', '.one-b', '.two-a'], 'JSON - как отдал ccfzf');
+});
+
+// --- деньги из Loki ---
+
+const EX3 = '11111111-0000-0000-0000-000000000006';
+const at = (y, m, d, h = 12) => new Date(y, m - 1, d, h).getTime();
+
+// Дерево как в home() плюс EX3 только в журнале запусков (записи ребёнка нет). Расходы - события Loki.
+function lokiHome() {
+  const h = home({ agents: [{ sessionId: HEAD, name: 'proj-head' }] });
+  const spawn = (row) => ({ at: '2026-12-05T10:00:00.000Z', ok: true, role: 'executor', model: 'sonnet', noAdvisor: false, effort: null, fork: false, project: 'proj', cwd: '/x', ...row });
+  mkdirSync(join(h.dir, '.ccfzf', 'stats'), { recursive: true });
+  writeFileSync(join(h.dir, '.ccfzf', 'stats', 'spawn-models.jsonl'), [
+    spawn({ sessionId: EX3, name: '.ex3', headId: EX1 }),
+    // Расхождение родителей: запись ребёнка (COORD) важнее журнала (HEAD).
+    spawn({ sessionId: EX2, name: '.ex2', headId: HEAD }),
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  return h;
+}
+const events = [
+  { at: at(2026, 12, 5), session: HEAD, usd: 5, model: 'claude-opus-5-5' },
+  { at: at(2026, 12, 5), session: COORD, usd: 3, model: 'claude-sonnet-5-5' },
+  { at: at(2026, 12, 5), session: EX1, usd: 0.4, model: 'claude-sonnet-5-5' },
+  { at: at(2026, 12, 5), session: EX3, usd: 1, model: 'claude-haiku-5-5' },
+  { at: at(2026, 12, 5), session: GONE, usd: 0.7, model: 'claude-sonnet-5-5' },
+  { at: at(2026, 12, 5), session: 'ffffffff-0000-0000-0000-000000000000', usd: 99, model: 'claude-opus-5-5' },
+];
+const runCost = async (args, evs = events, extra = {}) => {
+  const h = lokiHome();
+  try {
+    const fake = fakeLoki(evs, extra);
+    const r = await cost(args, extra.opts ?? {}, h.env, { fetchImpl: fake.fetchImpl, now: at(2026, 12, 6, 12) });
+    return { r, fake };
+  } finally {
+    h.cleanup();
+  }
+};
+
+test('stats cost из Loki: сессия без status.json и потомок только из журнала в сумме, без ≥; старый coord, расход внутри периода', async () => {
+  const { r } = await runCost([HEAD], events, { opts: { since: '2026-12-05' } });
+  assert.equal(r.code, 0);
+  assert.equal(r.source, 'loki');
+  // 5 + 3 (coord создан в 1970, расход в периоде) + 0.4 + 1 (EX3 - только spawn-models) + 0.7 (GONE без status.json); EX2 в периоде не тратил.
+  assert.equal(r.totalUsd, 10.1);
+  assert.equal(r.lowerBound, false);
+  assert.deepEqual(r.missing, []);
+  const by = Object.fromEntries(r.sessions.map((s) => [s.id, s]));
+  assert.equal(by[GONE].usd, 0.7);
+  assert.equal(by[GONE].exact, true, 'без ≈: деньги из Loki точные');
+  assert.equal(by[EX2].usd, 0);
+  assert.equal(by[EX3].parentId, EX1);
+  assert.equal(by[EX3].depth, 3);
+  assert.equal(by[EX2].parentId, COORD, 'конфликт родителей: запись ребёнка важнее журнала');
+  assert.equal(by[COORD].model, 'claude-sonnet-5-5', 'модель - фактическая из Loki');
+  assert.equal(by[HEAD].name, 'proj-head');
+  assert.equal(r.excluded.length, 0);
+  assert.doesNotMatch(r.text, /≥|≈|head for all time|before-since/);
+  assert.match(r.text, /^total \$10\.10$/m);
+});
+
+test('stats cost из Loki: итоги пересчитаны из тех же строк, что показаны (сумма строк = totalUsd)', async () => {
+  const { r } = await runCost([HEAD], events, { opts: { since: '2026-12-05' } });
+  const sum = r.sessions.filter((s) => s.counted).reduce((a, s) => a + Math.round(s.usd * 100), 0);
+  assert.equal(sum, Math.round(r.totalUsd * 100));
+});
+
+test('stats cost из Loki: период [since, until) - событие на until не входит, до since - не входит', async () => {
+  const evs = [
+    { at: at(2026, 12, 4, 23), session: HEAD, usd: 100 },
+    { at: at(2026, 12, 5, 0), session: HEAD, usd: 1 },
+    { at: at(2026, 12, 6, 0) - 1, session: HEAD, usd: 2 },
+    { at: at(2026, 12, 6, 0), session: HEAD, usd: 200 },
+  ];
+  const { r } = await runCost([HEAD], evs, { opts: { since: '2026-12-05', until: '2026-12-06' } });
+  assert.equal(r.totalUsd, 3);
+  assert.equal(r.until, Math.floor(at(2026, 12, 6, 0) / 1000));
+  assert.match(r.text, /since .* until .*: \$3\.00/);
+});
+
+test('stats cost: --until не позже --since и мусорный --until - отказ', async () => {
+  const h = home();
+  try {
+    const a = runCli(['stats', 'cost', HEAD, '--since', '2026-12-06', '--until', '2026-12-06'], h.env);
+    assert.equal(a.status, 1);
+    assert.match(a.stderr, /--until must be after --since/);
+    const b = runCli(['stats', 'cost', HEAD, '--until', 'yesterday'], h.env);
+    assert.equal(b.status, 1);
+    assert.match(b.stderr, /--until must be/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('stats cost: Loki недоступен, открытый период - status.json, предупреждение, head за всё время', () => {
+  const r = run([HEAD, '--since', '2500', '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.o.source, 'status.json');
+  assert.equal(r.o.totalUsd, 8.1);
+  assert.ok(r.o.warnings.some((w) => /^loki unavailable: /.test(w)), JSON.stringify(r.o.warnings));
+  const t = run([HEAD, '--since', '2500']);
+  assert.match(t.stdout, /head for all time/);
+});
+
+test('stats cost: Loki недоступен, закрытый период - деньги ?, предупреждение, код 0, без head за всё время', () => {
+  const r = run([HEAD, '--since', '2500', '--until', '3500', '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.o.source, 'none');
+  assert.equal(r.o.totalUsd, null);
+  assert.ok(r.o.sessions.every((s) => s.usd == null));
+  assert.ok(r.o.warnings.some((w) => /^loki unavailable: /.test(w)));
+  assert.ok(r.o.warnings.some((w) => /--until needs Loki/.test(w)));
+  const t = run([HEAD, '--since', '2500', '--until', '3500']);
+  assert.equal(t.status, 0);
+  assert.match(t.stdout, /: \?$/m);
+  assert.match(t.stdout, /^total \?$/m);
+  assert.doesNotMatch(t.stdout, /head for all time/);
+});
+
+test('stats cost: без Loki и без периода - как раньше, по status.json', () => {
+  const r = run([HEAD, '--json']);
+  assert.equal(r.o.totalUsd, 12.7);
+  assert.equal(r.o.source, 'status.json');
+  assert.equal(r.o.lowerBound, true);
+});
+
+test('stats models и decisions: --until пока не знают - отказ, а не молча проигнорированный флаг', () => {
+  const h = home();
+  try {
+    for (const sub of ['models', 'decisions']) {
+      const r = runCli(['stats', sub, '--until', '2026-12-06'], h.env);
+      assert.equal(r.status, 1, sub);
+      assert.match(r.stderr, /takes no --until/);
+    }
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('buildReport: ребёнок codex при деньгах из Loki - не в сумме, с пометкой; источник none - всё ?', () => {
+  const tree = { root: HEAD, since: null, heads: [HEAD], nodes: [
+    { id: HEAD, parentId: '', depth: 0, name: 'h', createdAt: 0, counted: true },
+    { id: EX1, parentId: HEAD, depth: 1, name: '.cx', createdAt: 5, counted: true, agent: 'codex' },
+  ] };
+  const r = buildReport(tree, { costs: { byId: new Map([[HEAD, 2]]), rows: [] }, source: 'loki' });
+  assert.equal(r.totalUsd, 2);
+  assert.deepEqual(r.excluded, [{ id: EX1, name: '.cx', reason: 'codex' }]);
+  assert.match(renderReport(r), /codex: not in Loki/);
+  const none = buildReport(tree, { source: 'none' });
+  assert.equal(none.totalUsd, null);
+  assert.match(renderReport(none), /^total \?$/m);
 });
