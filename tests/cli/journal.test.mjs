@@ -1,7 +1,7 @@
 // Запись в журнал статистики (cli/lib/journal.mjs): flock на <журнал>.lock, разделитель и строка одним write.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,4 +81,16 @@ test('appendJsonl: большая строка (несколько МБ) пиш�
   const rows = lines(f).map((l) => JSON.parse(l));
   assert.equal(rows.length, 1);
   assert.equal(rows[0].big.length, big.length);
+}));
+
+test('appendJsonl: FIFO на месте журнала или блокировки - предупреждение сразу, не зависает', () => withDir(async (dir) => {
+  for (const name of ['j.jsonl', 'k.jsonl.lock']) {
+    assert.equal(spawnSync('mkfifo', [join(dir, name)]).status, 0);
+  }
+  const t0 = Date.now();
+  const a = await appendJsonl(join(dir, 'j.jsonl'), { n: 1 });
+  const b = await appendJsonl(join(dir, 'k.jsonl'), { n: 1 });
+  assert.deepEqual([a.ok, b.ok], [false, false]);
+  assert.match(a.warning, /journal not written/);
+  assert.ok(Date.now() - t0 < 3000);
 }));

@@ -111,8 +111,9 @@ export const appendReview = (env, row) => appendJsonl(reviewsFile(env), row);
 // Ключ прогона: id rollout codex, иначе момент старта + корень + HEAD.
 export const reviewKey = (r) => r.codexSession || `${r.at}|${r.cwd ?? ''}|${r.headSha ?? ''}`;
 
-// Приоритет источников: живая строка > история из rollout > история из /tmp (`unconfirmed`, код выхода неизвестен).
-export const rankOf = (r) => (!r.backfill ? 3 : r.reason === 'unconfirmed' ? 1 : 2);
+// Приоритет источников: живая строка > история из rollout > история из /tmp (`source: "tmp"`; код выхода там
+// неизвестен, а лимит по stderr - всё равно запасной источник: rollout того же прогона главнее).
+export const rankOf = (r) => (!r.backfill ? 3 : (r.source === 'tmp' || r.reason === 'unconfirmed') ? 1 : 2);
 
 // Дубли схлопываются на чтении: запись O_APPEND не делает «проверил ключ, дописал» атомарным. Побеждает строка
 // старшего источника (при равных - первая); порядок - по первому появлению ключа.

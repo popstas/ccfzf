@@ -1,7 +1,7 @@
 // claude-wt stats codex: отчёт по rollout-файлам codex (cli/lib/codex-usage.mjs). Фикстуры - синтетические.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TEST_TMP } from './tmp.mjs';
 import { runCli } from './helpers.mjs';
@@ -147,5 +147,17 @@ test('stats codex: недописанный rollout не роняет отчёт
     const r = w.run();
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.json.total.runs, 1);
+  } finally { w.cleanup(); }
+});
+
+test('stats codex: журнал ревью не читается - предупреждение, ревью узнаются по промпту, отчёт есть', () => {
+  const w = world();
+  try {
+    mkdirSync(w.env.CCFZF_REVIEWS_LOG); // каталог на месте журнала: чтение даёт EISDIR
+    w.rollout({ id: idN(1), start: '2026-12-02T10:00:00Z', prompts: [reviewPromptText()] });
+    const r = w.run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.json.byKind.review.runs, 1);
+    assert.match(r.stderr, /reviews journal unreadable/);
   } finally { w.cleanup(); }
 });

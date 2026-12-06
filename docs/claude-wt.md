@@ -930,12 +930,13 @@ before codex starts (not a git repository, an unknown base, a bad `--plan` file)
 `cwd` (the repo top), `project` (as in `stats models`), `repo` (`owner/repo` of `origin`, `null` without it),
 `branch`, `base` (the name; `null` with `--plan`), `headSha`, `plan` (the path), `model`, `effort`, `code`,
 `reason`, `critical`, `major`, `minor`, `marker`, `codexSession`, and `backfill: true` on history lines
-([`reviews-backfill`](#stats-review-how-the-reviews-went)). `codexSession` is the id codex prints in its stderr header
+([`reviews-backfill`](#stats-review-how-the-reviews-went); a line made from a `/tmp` leftover also has `source: "tmp"`, the lowest priority: live line > rollout > `/tmp`, when duplicates are folded). `codexSession` is the id codex prints in its stderr header
 (`session id:` between the two `--------` lines, not a line of the echoed prompt), taken only when a rollout
 file with that `session_meta.id` exists under `$CODEX_HOME/sessions`; otherwise `null` - a rollout found
 only by `cwd` and time could be another `codex exec` in the same repo. There are no prompts and no
 findings in it, only counters, ids and paths. The write takes a `flock` on `reviews.jsonl.lock` (the
-hook's lock too) and is one `O_APPEND` write; a tail without `\n` (a writer died mid-line) gets a `\n`
+hook's lock too; with no `flock(1)` in `PATH` it is written without the lock, as duplicates are folded on
+reading) and is one `O_APPEND` write; a journal or lock path that is not a regular file is a warning; a tail without `\n` (a writer died mid-line) gets a `\n`
 first. A write that fails (read-only folder, a lock held for 5 s) never changes the review's exit code:
 the warning is in `warnings` and on stderr.
 

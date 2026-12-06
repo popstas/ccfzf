@@ -1,7 +1,7 @@
 // Чтение rollout-файлов codex (cli/lib/codex-rollouts.mjs): фикстуры - синтетические, tests/cli/codex-fixtures.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { TEST_TMP } from './tmp.mjs';
 import { findRolloutById, listRollouts, readRollout, rolloutsDir } from '../../cli/lib/codex-rollouts.mjs';
@@ -150,4 +150,18 @@ test('findRolloutById: id из имени файла подтверждаетс�
   assert.equal(findRolloutById(dir, idN(31))?.id, idN(31));
   assert.equal(findRolloutById(dir, idN(32)), null);
   assert.equal(findRolloutById(dir, 'не-id'), null);
+}));
+
+test('readRollout: обрезанная последняя запись, кончающаяся на внутреннюю }, не сдвигает конец запуска', () => withDir((dir) => {
+  const f = writeRollout(dir, { id: idN(50), start: '2026-12-02T10:00:00Z', snaps: [{ p: [1, R1] }, { p: [2, R1] }] });
+  const before = readRollout(f);
+  // Запись оборвана перед закрывающей скобкой: строка начинается с { и кончается на }, но не разбирается.
+  appendFileSync(f, '{"timestamp":"2026-12-02T10:30:00.000Z","type":"event_msg","payload":{"type":"x","a":{}}');
+  const after = readRollout(f);
+  assert.equal(after.endAt, before.endAt);
+  assert.equal(after.durationMs, before.durationMs);
+  // Целая запись без \n в конце - берётся.
+  const g = writeRollout(dir, { id: idN(51), start: '2026-12-02T11:00:00Z' });
+  appendFileSync(g, '{"timestamp":"2026-12-02T11:30:00.000Z","type":"event_msg","payload":{"type":"x"}}');
+  assert.equal(readRollout(g).endAt, '2026-12-02T11:30:00.000Z');
 }));

@@ -78,8 +78,13 @@ export function readRollout(file) {
   let completed = false;
   let reviewPrompt = null;
   const limits = [];
-  for (const line of text.split('\n')) {
+  const parts = text.split('\n');
+  // Последняя запись без \n - codex ещё пишет её: берём, только если она разбирается целиком (обрезок может
+  // кончаться на внутренней `}` и сдвинул бы конец запуска).
+  const unterminated = !text.endsWith('\n') ? parts.length - 1 : -1;
+  for (const [i, line] of parts.entries()) {
     if (!line.startsWith('{') || !line.endsWith('}')) continue;
+    if (i === unterminated) { try { JSON.parse(line); } catch { continue; } }
     const ts = TS.exec(line);
     // Разбирать только нужные записи: rollout бывают мегабайтными.
     const wantMeta = !meta && line.includes('"type":"session_meta"');

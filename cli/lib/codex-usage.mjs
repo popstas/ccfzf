@@ -89,7 +89,11 @@ export async function codexReport(args, opts, env) {
   const { dir, rollouts, bad } = loadRollouts(env, period);
   if (bad) warnings.push(`${bad} rollout file${bad === 1 ? '' : 's'} unreadable, skipped`);
   const reviewFile = reviewsFile(env);
-  const reviewIds = new Set(reviewFile ? readReviews(reviewFile).rows.map((r) => r.codexSession).filter(Boolean) : []);
+  // Журнал ревью - только уточнение вида (review): не читается - предупреждение, ревью узнаются по промпту.
+  let reviewIds = new Set();
+  if (reviewFile) {
+    try { reviewIds = new Set(readReviews(reviewFile).rows.map((r) => r.codexSession).filter(Boolean)); } catch (e) { warnings.push(`reviews journal unreadable (${reviewFile}): ${e.code ?? e.message}`); }
+  }
   const sessions = readCodexSessions({ env });
   const childIds = new Set([...sessions.keys(), ...[...sessions.values()].flatMap((r) => r.movedFrom ?? [])]);
   const rows = rollouts.map((r) => ({ ...r, kind: classify(r, { reviewIds, childIds }) }));

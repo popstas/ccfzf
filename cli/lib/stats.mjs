@@ -121,15 +121,16 @@ export const REPORT_TZ = 'Europe/Belgrade';
 const dayFormats = new Map();
 function dayFormat(tz) {
   if (!dayFormats.has(tz)) {
-    // en-CA печатает YYYY-MM-DD.
-    dayFormats.set(tz, new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }));
+    dayFormats.set(tz, new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }));
   }
   return dayFormats.get(tz);
 }
 export function localDate(at, tz = REPORT_TZ) {
   const d = new Date(at);
   if (Number.isNaN(d.getTime())) return '?';
-  return dayFormat(tz).format(d);
+  // Порядок и разделители зависят от локали и версии ICU - собираем YYYY-MM-DD из частей, а не из строки формата.
+  const p = Object.fromEntries(dayFormat(tz).formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
 }
 
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;

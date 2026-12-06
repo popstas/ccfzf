@@ -4,7 +4,7 @@
 // склеивается с обрывком. Проверка последнего байта и запись - внутри блокировки: между ними другой писатель не
 // успеет дописать свою строку. Не бросает: возвращает { ok: true } или { ok: false, warning }.
 import { spawn } from 'node:child_process';
-import { closeSync, fchmodSync, fstatSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs';
+import { closeSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export const JOURNAL_LOCK_WAIT_MS = 5000;
@@ -30,6 +30,16 @@ function lock(fd, waitMs) {
   });
 }
 
+// Файл журнала и блокировки - обычные файлы (или ещё не существуют): open() на FIFO вешает вызывающего до появления
+// читателя, а ревью уже закончено и ждёт только запись строки.
+function regularOrMissing(path) {
+  try {
+    if (!lstatSync(path).isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTREG' });
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+}
+
 export async function appendJsonl(file, rows, { waitMs = JOURNAL_LOCK_WAIT_MS } = {}) {
   if (!file) return { ok: false, warning: 'journal is off (the path is empty)' };
   const list = Array.isArray(rows) ? rows : [rows];
@@ -37,6 +47,8 @@ export async function appendJsonl(file, rows, { waitMs = JOURNAL_LOCK_WAIT_MS } 
   let fd;
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    regularOrMissing(file);
+    regularOrMissing(`${file}.lock`);
     lockFd = openSync(`${file}.lock`, 'a', 0o600);
     try { fchmodSync(lockFd, 0o600); } catch { /* чужой файл блокировки: открыт - значит, блокировка работает */ }
     await lock(lockFd, waitMs);

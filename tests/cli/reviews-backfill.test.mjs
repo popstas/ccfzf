@@ -313,3 +313,46 @@ test('--since: день по Белграду, не по зоне процесс
     assert.match(bad.stderr, /--since must be a date/);
   } finally { w.cleanup(); }
 });
+
+// ---- поправки по ревью codex (круг 2)
+
+test('строка /tmp - source tmp; лимит по stderr с id не мешает позже найденному rollout того же прогона', () => {
+  const w = world();
+  try {
+    w.tmpRun({ session: idN(70), stdout: undefined, stderrTail: 'ERROR: You’ve hit your usage limit.\n' });
+    assert.equal(w.run().added, 1);
+    assert.deepEqual([w.rows()[0].reason, w.rows()[0].source], ['limit', 'tmp']);
+    w.rollout({ id: idN(70), error: 'You’ve hit your usage limit.', errorInfo: 'usage_limit_exceeded' });
+    assert.equal(w.run().added, 1);
+    const read = dedupeReviews(w.rows());
+    assert.equal(read.length, 1);
+    assert.equal(read[0].source, undefined); // победила строка rollout
+  } finally { w.cleanup(); }
+});
+
+test('/tmp без id: пара с rollout - по SHA и только однозначная; другой SHA рядом - не склеивается, неоднозначное - обе строки', () => {
+  const w = world();
+  try {
+    const A = SHA;
+    const B = BASE_SHA;
+    const C = 'c'.repeat(40);
+    w.rollout({ id: idN(1), text: CLEAN, start: '2026-12-02T10:00:00Z', prompts: [reviewPromptText({ head: A })], commit: A });
+    w.rollout({ id: idN(2), text: CLEAN, start: '2026-12-02T10:00:30Z', prompts: [reviewPromptText({ head: B })], commit: B });
+    w.tmpRun({ stdout: CLEAN, at: '2026-12-02T10:00:02Z', head: A }); // пара с rollout 1
+    w.tmpRun({ stdout: CLEAN, at: '2026-12-02T10:00:40Z', head: C }); // rollout этого прогона нет
+    const r = w.run();
+    assert.equal(r.added, 3, JSON.stringify(r.json));
+    assert.equal(r.json.skipped['has-rollout'], 1);
+    assert.deepEqual(w.rows().map((x) => x.headSha), [A, B, C]);
+    // Неоднозначно: два прогона /tmp без id на один rollout - обе строки остаются.
+    const w2 = world();
+    try {
+      w2.rollout({ id: idN(1), text: CLEAN, start: '2026-12-02T10:00:00Z', prompts: [reviewPromptText({ head: A })], commit: A });
+      w2.tmpRun({ stdout: CLEAN, at: '2026-12-02T10:00:02Z', head: A });
+      w2.tmpRun({ stdout: CLEAN, at: '2026-12-02T10:00:20Z', head: A });
+      const r2 = w2.run();
+      assert.equal(r2.added, 3);
+      assert.equal(r2.json.skipped.ambiguous, 2);
+    } finally { w2.cleanup(); }
+  } finally { w.cleanup(); }
+});

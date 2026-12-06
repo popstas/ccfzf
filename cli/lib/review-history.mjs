@@ -135,6 +135,7 @@ export function rowFromTmp(t, { recall } = {}) {
     marker: p.marker,
     codexSession: t.session,
     backfill: true,
+    source: 'tmp',
   };
 }
 
@@ -170,14 +171,22 @@ export function buildHistory({ existing, sessionsDir, tmpDir, since, recall, now
   // /tmp: сначала решаем, не принадлежит ли прогон rollout-у (по id заголовка, иначе по cwd, режиму и времени),
   // и только оставшиеся сопоставляем с живыми строками: иначе прогон без id и его rollout конкурировали бы за одну строку.
   const tmpRuns = tmpDir ? readTmpRuns(tmpDir).filter((t) => inSince(t.startMs)) : [];
+  const rolloutItems = items.slice();
+  const tmpItems = [];
   for (const t of tmpRuns) {
     const mode = planOf(t.prompt) ? 'plan' : 'branch';
     const it = { kind: 'tmp', t, id: t.session, cwd: t.header.workdir, mode, startMs: t.startMs, headSha: mode === 'plan' ? null : commitOf(t.prompt) };
     if (t.session && rolloutIds.has(t.session)) { skipped['has-rollout']++; continue; }
-    if (!t.session) {
-      const cand = rollouts.filter((r) => near({ cwd: r.cwd, mode: planOf(r.reviewPrompt) ? 'plan' : 'branch', startMs: r.startMs, headSha: null }, it));
-      if (cand.length) { skipped[cand.length === 1 ? 'has-rollout' : 'ambiguous']++; continue; }
-    }
+    tmpItems.push(it);
+  }
+  // Прогон без id в заголовке - тот же, что rollout, только если пара однозначна с обеих сторон (cwd, режим, SHA и
+  // время); иначе обе строки остаются, лучше дубль, чем потерянный прогон.
+  const idless = tmpItems.filter((it) => !it.id);
+  for (const it of idless) it.nearRollouts = rolloutItems.filter((r) => near(r, it));
+  for (const r of rolloutItems) r.nearTmp = idless.filter((it) => near(r, it));
+  for (const it of tmpItems) {
+    if (!it.id && it.nearRollouts.length === 1 && it.nearRollouts[0].nearTmp.length === 1) { skipped['has-rollout']++; continue; }
+    if (!it.id && it.nearRollouts.length) skipped.ambiguous++;
     items.push(it);
   }
 

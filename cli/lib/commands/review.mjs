@@ -286,10 +286,12 @@ function branchTarget(o, top, cwd) {
   } catch { return { error: `base not found: ${base}` }; }
   // HEAD - тоже SHA, снятый до запуска: коммит или checkout во время ревью не подменят ревизию в промпте.
   const headSha = git(['rev-parse', '--verify', 'HEAD^{commit}'], top);
+  // Ветка - в тот же момент, что и SHA: журнал пишет их парой (checkout во время ревью её не сменит).
+  const branch = branchOf(top);
   // diff --quiet: 1 - есть изменения, 0 - нечего ревьюить, прочее - git не смог (нет merge base в shallow clone):
   // тогда и codex не получит diff.
   const d = spawnSync('git', ['diff', '--quiet', `${baseSha}...${headSha}`], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
-  if (d.status === 0) return { error: `nothing to review: no changes between ${base} and HEAD`, reason: 'empty-diff', headSha, fields: { base, baseSha } };
+  if (d.status === 0) return { error: `nothing to review: no changes between ${base} and HEAD`, reason: 'empty-diff', headSha, branch, fields: { base, baseSha } };
   if (d.status !== 1) return { error: `git diff ${base}...HEAD failed (${d.status ?? d.signal}): ${(d.stderr || d.error?.message || '').trim()}` };
   const warnings = [];
   // Неотслеживаемые (не игнорируемые) файлы - тоже грязь: неотслеживаемый модуль закроет импорт, которого нет в коммите.
@@ -305,7 +307,7 @@ function branchTarget(o, top, cwd) {
     if (ctx.error) return ctx;
     prompt = defaultPrompt({ base: baseSha, head: headSha, contextFile: ctx.path, dirty });
   }
-  return { prompt, headSha, warnings, fields: { base, baseSha } };
+  return { prompt, headSha, branch, warnings, fields: { base, baseSha } };
 }
 
 // Ревью плана: ни базы, ни diff (пустой diff - не ошибка), ни предупреждения о грязном дереве - codex читает
@@ -322,7 +324,7 @@ function planTarget(o, top, cwd) {
   if (!text.trim()) return { error: `--plan is empty: ${plan}` };
   const ctx = readContextFile(o, cwd);
   if (ctx.error) return ctx;
-  return { prompt: planPrompt({ plan, contextFile: ctx.path }), headSha: headOf(top), warnings: [], fields: { plan } };
+  return { prompt: planPrompt({ plan, contextFile: ctx.path }), headSha: headOf(top), branch: branchOf(top), warnings: [], fields: { plan } };
 }
 
 async function review(o, env) {
@@ -344,7 +346,7 @@ async function review(o, env) {
     // Пустой diff - исход, который журналируется (codex не запускался); прочие сбои до запуска - нет.
     if (target.reason !== 'empty-diff') return fail(target.error);
     const now = Date.now();
-    return { ...fail(target.error, 'empty-diff'), ...target.fields, headSha: target.headSha, journal: { top, mode, branch: branchOf(top), startMs: now, endMs: now, stderrText: '' } };
+    return { ...fail(target.error, 'empty-diff'), ...target.fields, headSha: target.headSha, journal: { top, mode, branch: target.branch, startMs: now, endMs: now, stderrText: '' } };
   }
   const { prompt, headSha, warnings, fields } = target;
 
@@ -365,8 +367,6 @@ async function review(o, env) {
   const dir = mkdtempSync(join(tmpdir(), 'claude-wt-review-'));
   writeFileSync(join(dir, 'prompt.md'), prompt);
   const stderrFile = join(dir, 'codex.stderr');
-  // Ветка - до запуска, вместе с headSha: переключение во время ревью не должно сменить ветку в журнале.
-  const branch = branchOf(top);
   const t0 = Date.now();
   const run = await runCodex({ bin: env.CODEX_BIN || 'codex', args, cwd: top, env: childEnv, timeoutMs: timeoutMin * 60000, stderrFile });
   const t1 = Date.now();
@@ -377,7 +377,7 @@ async function review(o, env) {
   // HEAD пропал - тоже сдвиг.
   const headNow = headOf(top);
   if (headNow !== headSha) warnings.push(`HEAD moved during the review: the verdict is about ${headSha ?? 'no commit'}, HEAD is now ${headNow ?? 'unknown'}`);
-  return { ...verdict, stderrFile, seconds, ...fields, headSha, model, effort, warnings, stdout: run.stdout, journal: { top, mode, branch, startMs: t0, endMs: t1, stderrText } };
+  return { ...verdict, stderrFile, seconds, ...fields, headSha, model, effort, warnings, stdout: run.stdout, journal: { top, mode, branch: target.branch, startMs: t0, endMs: t1, stderrText } };
 }
 
 export default async function run(argv, env, { usage = '' } = {}) {
