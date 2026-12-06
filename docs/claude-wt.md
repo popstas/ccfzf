@@ -532,7 +532,8 @@ claude-wt stats codex [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|projec
 
 counts the codex runs of a period from the rollout files codex keeps itself,
 `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl` (`CODEX_HOME`, default `~/.codex`): there is no
-journal of ours for them. From a file: `session_meta` (`id`, `cwd`, `originator`, the start), the last
+journal of ours for them ([ADR 0005](adr/0005-efficiency-metrics-sources.md): a journal of our own only for
+events that stay nowhere else). From a file: `session_meta` (`id`, `cwd`, `originator`, the start), the last
 `token_count` (`total_token_usage`: input, cached, output, reasoning), the first and the last
 `rate_limits` snapshot (`primary` is the 5-hour window, `secondary` the week, in `used_percent`), the model
 and effort of `turn_context`, the end = the last record. The kind of a run:
