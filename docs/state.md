@@ -113,9 +113,10 @@ context circle by it; the dump carries the same field.
 child that is live (the same `live` as the row's own; a codex child counts
 through its live row). A closed child does not hold its parent, although its
 record stays (nothing prunes the directory) and still counts in
-`treeCostUsd`. The session also has no
-head mark (`$CCFZF_HEADS_DIR/<id>.json`, default `~/.ccfzf/heads`, set by
-`claude-wt head mark`): a head is not a leaf before it opens its first child.
+`treeCostUsd`. A head mark (`$CCFZF_HEADS_DIR/<id>.json`, default
+`~/.ccfzf/heads`, set by `claude-wt head mark`, never removed) keeps the session
+a non-leaf only while it has no child record at all: a head is not a leaf before
+it opens its first child, and is a leaf again once all its children are closed.
 Records are checked as for `headId` (file name equals `sessionId`, `headId` is
 a UUID). Every record has to be read, since a head has no pointer to its
 children; the result is kept in the facts memo by the directory's mtime

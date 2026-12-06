@@ -2048,9 +2048,11 @@ def parent_ids(children_dir, cache=None, facts=None, marks_dir=None, edges=None,
     Ребёнок codex в `live` не значится: его запись называет spawn id, а жив
     его тред, — головы живых строк codex вызывающий передаёт в `live_heads`.
 
-    Сессия с меткой head (`~/.ccfzf/heads/<id>.json`) не лист и без детей —
-    метку ставит сама голова, ещё никого не открыв. Метка вечная и от
-    закрытия детей не снимается.
+    Сессия с меткой head (`~/.ccfzf/heads/<id>.json`) не лист, пока у неё нет
+    ни одной записи ребёнка: метку ставит сама голова, ещё никого не открыв.
+    Метка вечная и не снимается, но когда записи детей есть и все закрыты,
+    голова снова лист (решение 06.12; контракт 05.12 «нет детей и метки»
+    заменён).
 
     В отличие от read_children нужен каждый файл каталога: обратного указателя
     у головы нет: разбор и его памятка — в child_edges. `edges` — уже
@@ -2067,7 +2069,9 @@ def parent_ids(children_dir, cache=None, facts=None, marks_dir=None, edges=None,
         names = os.listdir(marks_dir if marks_dir is not None else heads_dir())
     except OSError:
         names = []
-    out.update(n[:-5] for n in names if n.endswith(".json") and UUID_RE.match(n[:-5]))
+    # Метка держит только голову, у которой записей детей нет вовсе.
+    out.update(n[:-5] for n in names
+               if n.endswith(".json") and UUID_RE.match(n[:-5]) and n[:-5] not in edges)
     return out
 
 
@@ -6548,8 +6552,8 @@ elif mode == "state":
             # сессии. Не `parent`: тот у фоновых форков, см. read_children.
             **heads.get(sid, {}),
             # Лист дерева сессий: живых детей нет (записи claude-wt-new с
-            # `headId` этой сессии; закрытый ребёнок не считается) и метки head
-            # нет. Значение ставится после цикла (parent_ids). По нему
+            # `headId` этой сессии; закрытый ребёнок не считается) и нет метки
+            # head без единой записи ребёнка (свежий head не лист). Значение ставится после цикла (parent_ids). По нему
             # карточки исполнителей решают, рисовать ли букву модели
             # (`agent.modelFamily`); какие листья брать — решает читатель.
             # Булев всегда, даже `true`: ccfzf прошлой версии поля не пишет, и

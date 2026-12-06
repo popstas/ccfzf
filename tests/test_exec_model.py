@@ -2,7 +2,8 @@
 
 Модель — сырой model.id из входа статуслайна (status.json, затем state.json),
 семейство — слово после `claude-`. `leaf` — у сессии нет детей (записей
-claude-wt-new с её `headId`) и метки head.
+claude-wt-new с её `headId`, закрытый ребёнок не в счёт) и метки head без единой
+записи ребёнка (свежая голова).
 """
 import json
 import os
@@ -117,12 +118,23 @@ def test_a_live_child_keeps_the_head_a_parent_next_to_a_closed_one():
             assert rows[A]["leaf"] is False, (who, rows[A])
 
 
-def test_a_head_mark_survives_closed_children():
-    """Метка вечная: голова с меткой и закрытыми детьми остаётся не-листом."""
+def test_a_marked_head_with_only_closed_children_is_a_leaf():
+    """Метка вечная, но голова, чьи дети все закрыты, снова лист (решение 06.12)."""
     with tempfile.TemporaryDirectory() as tmp:
         build_home(tmp, [A])
         make_live(tmp, A)
         head_mark(tmp, A)
+        child(tmp, C, A)
+        for who, rows in zip(("state", "dump/state", "dump/dump"), both(tmp)):
+            assert rows[A]["leaf"] is True, (who, rows[A])
+
+
+def test_a_marked_head_with_a_live_child_is_not_a_leaf():
+    with tempfile.TemporaryDirectory() as tmp:
+        build_home(tmp, [A, B])
+        make_live(tmp, A, B)
+        head_mark(tmp, A)
+        child(tmp, B, A)
         child(tmp, C, A)
         for who, rows in zip(("state", "dump/state", "dump/dump"), both(tmp)):
             assert rows[A]["leaf"] is False, (who, rows[A])
@@ -139,7 +151,12 @@ def test_live_filter_only_in_parent_ids_not_in_edges():
         assert CC["parent_ids"](d, None, None, marks, live=set()) == set()
         assert CC["parent_ids"](d, None, None, marks, live={C}) == {A}
         assert CC["parent_ids"](d, None, None, marks, live=set(), live_heads={B}) == {B}
-        assert CC["parent_ids"](d, None, None, marks) == {A}
+        # Метка: держит голову без записей детей; с записями (все закрыты) - нет.
+        os.makedirs(marks)
+        for sid in (A, B):
+            open(os.path.join(marks, sid + ".json"), "w").close()
+        assert CC["parent_ids"](d, None, None, marks, live=set()) == {B}
+        assert CC["parent_ids"](d, None, None, marks) == {A, B}
 
 
 def test_a_head_mark_without_children_is_not_a_leaf():
