@@ -5805,7 +5805,8 @@ DOCK_SKILLS_TOP = 10
 # считается как любая другая.
 DOCK_SKILLS_DEFAULTS = {
     "ignore": ["compact", "clear"],
-    "inbox": ["telegram-message-analyze", "planfix-inbox-analyze", "morning-time"],
+    "inbox": ["telegram-message-analyze", "planfix-inbox-analyze", "morning-time",
+              "email-message-reply", "yesterday-analyze"],
 }
 # `/имя` в начале строки или после пробела, и за ним пробел или конец: путь
 # `/home/x` (за именем `/`) и `a/b` (перед `/` буква) командами не считаются.

@@ -111,6 +111,8 @@ def test_config_replaces_defaults_per_key():
     d = CC["dock_config"]("/nonexistent")
     assert d["ignore"] == ["compact", "clear"]
     assert "telegram-message-analyze" in d["inbox"]
+    # входящие почты и утреннего разбора (claude-wt inbox open, ADR 0004) тоже не «работа над проектом»
+    assert {"email-message-reply", "yesterday-analyze"} <= set(d["inbox"]), d["inbox"]
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
         json.dump({"inbox": ["/x-inbox"], "ignore": "не список"}, fh)
     try:

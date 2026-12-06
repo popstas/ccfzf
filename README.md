@@ -199,6 +199,7 @@ claude-wt snapshot restore last         # restore the newest snapshot of your ow
 claude-wt session open <session>        # open a window for your session that has none
 claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge
 claude-wt deploy claim --target nb:windows11-manager --branch <b> --wait  # queue for a held one (run in background)
+claude-wt inbox open --spec <base64>    # one inbox file -> processed/ + claude session (run by windows11-manager, ADR 0004)
 claude-wt review --context-file pr.md   # code review of the branch by codex exec --sandbox read-only
 claude-wt review --plan plan.md         # review a plan by codex before handing its tasks out
 claude-wt stats cost <head> --since 2026-12-06T00:00  # cost of a head's whole tree, with cents, per session
@@ -208,7 +209,7 @@ claude-wt decision count --self 3 --up 1  # a report's decisions with no event, 
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.
 
-Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown, `4` `deploy claim --wait` timed out; `review` has its own (`1` findings, `2` reviewer failed). `hooks/install.sh` links it into `~/bin/`.
+Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown, `4` `deploy claim --wait` timed out; `review` has its own (`1` findings, `2` reviewer failed), `inbox open` too (`1` spec refused, `2` file gone). `hooks/install.sh` links it into `~/bin/`.
 
 → Commands, ownership rules, where a command goes, the session commands: [docs/claude-wt.md](docs/claude-wt.md).
 
