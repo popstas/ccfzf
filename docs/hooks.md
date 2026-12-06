@@ -364,7 +364,7 @@ atomically, which windows11-manager reads from `V:` by TTL:
 - Not counted: the `ignore` list (default `compact`, `clear` — the board has
   its own rule for `/compact`) and whole sessions whose first command is in
   `inbox` (default `telegram-message-analyze`, `planfix-inbox-analyze`,
-  `morning-time`). Such sessions are opened by automation for one message or
+  `morning-time`, `email-message-reply`, `yesterday-analyze`). Such sessions are opened by automation for one message or
   the morning plan, and what the human types in them is about that item, not
   the project. The same command in the middle of an ordinary session counts.
   `~/.ccfzf/dock-skills-config.json` (`CCFZF_DOCK_SKILLS_CONFIG`) replaces

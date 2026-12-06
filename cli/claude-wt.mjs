@@ -109,6 +109,15 @@ Code review of the branch by codex (docs/claude-wt.md, "review"; run from the br
                                          out (wrong assumptions about the code, missing steps, data/race risks, no
                                          verification, AGENTS.md/ADR conflicts) - no base, no diff, same codes
 
+Inbox sessions (docs/claude-wt.md, "inbox open"; run by windows11-manager in a terminal window, cwd = the vault):
+  inbox open --spec <base64-JSON>        open the session for one inbox file: check the spec (v1: file, inbox, name,
+                                         skill, once, processedDir, duplicatesDir, canonicalName, log), with once a
+                                         duplicate goes to duplicates/, else the file moves to processed/, one line
+                                         "[<inbox>] ..." in ~/log/inbox.log, then claude -n <name> "/<skill> @<dest>".
+                                         Its own exit codes: 0 claude's own / duplicate / already processed (no
+                                         session), 1 spec refused (nothing touched), 2 file in neither the inbox
+                                         folder nor processed/; on 1 and 2 a terminal waits for Enter
+
 Telegram bot @popstas_claude_wt_bot (docs/claude-wt.md, "Telegram bot"; config ~/.config/claude-wt-bot.env):
   notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
                                          send a message to Stas through the bot; numbered questions get answer
@@ -334,6 +343,8 @@ async function legacy(argv) {
 
 async function main(argv) {
   // review: свои коды выхода (1 - есть находки, а не отказ), разбор и вывод - в самой команде.
+  // inbox open: свои коды выхода (2 - файла нет), вывод для окна терминала, не JSON.
+  if (argv[0] === 'inbox') return (await cmd('inbox-open')())(argv.slice(1), process.env, { usage: USAGE });
   if (argv[0] === 'review') return (await cmd('review')())(argv.slice(1), process.env, { usage: USAGE });
   if (argv.length >= 2 && Object.hasOwn(LEGACY, `${argv[0]} ${argv[1]}`)) return legacy(argv);
   const parsed = parseArgs(argv);
