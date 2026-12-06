@@ -90,9 +90,12 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          else's, by hand) goes only with --force
   deploy check --target <t> --branch <b> [--session <id>] [--no-remote]
                                          before the merge: the claim is yours for this branch, and the working
-                                         copy on the target is on it (ssh; unreachable - headVerified: false)
+                                         copy on the target is on it (ssh; unreachable - headVerified: false);
+                                         nb:streamdock-http-button has no git on nb: the deploy-stamp.json of each
+                                         plugin is read instead (docs/claude-wt.md, "deploy")
   deploy status [--target <t>]           who holds what, whether the holder is alive, and who waits ("queue")
-  Targets: pc-virt:ccfzf, nb:windows11-manager, nb:ccfzf-picker, mac:ccfzf-picker, mac:macos-windows-manager;
+  Targets: pc-virt:ccfzf, nb:windows11-manager, nb:ccfzf-picker, mac:ccfzf-picker, mac:macos-windows-manager,
+  nb:streamdock-http-button (both OpenDeck plugins of the board: one target for the repo);
   an unknown target - exit 2 with the list
 
 Code review of the branch by codex (docs/claude-wt.md, "review"; run from the branch's working copy):

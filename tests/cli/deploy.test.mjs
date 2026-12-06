@@ -55,6 +55,7 @@ printf '%s\\n' "$@" > '${join(w.dir, 'ssh-args')}'
 if [ -n "$FAKE_SSH_HOOK" ]; then sh -c "$FAKE_SSH_HOOK"; fi
 if [ -n "$FAKE_SSH_FAIL" ]; then echo "ssh: connect to host mac.popstas.pro port 22: Operation timed out" >&2; exit 255; fi
 if [ -n "$FAKE_SSH_GIT_FAIL" ]; then echo "fatal: not a git repository" >&2; exit 128; fi
+if [ -n "$FAKE_SSH_OUT" ]; then printf '%s' "$FAKE_SSH_OUT"; exit 0; fi
 printf '%s\\r\\n' "$FAKE_BRANCH"
 `);
   chmodSync(ssh, 0o755);
@@ -188,7 +189,7 @@ test('неизвестная цель — exit 2 со списком; без --t
       const r = dep([action[0], '--target', 'macbook:ccfzf-picker', ...action.slice(1)], x.as(A));
       assert.equal(r.status, 2, action[0]);
       assert.match(r.json.error, /unknown target macbook:ccfzf-picker/);
-      assert.deepEqual(r.json.targets, ['pc-virt:ccfzf', 'nb:windows11-manager', 'nb:ccfzf-picker', 'mac:ccfzf-picker', 'mac:macos-windows-manager']);
+      assert.deepEqual(r.json.targets, ['pc-virt:ccfzf', 'nb:windows11-manager', 'nb:ccfzf-picker', 'mac:ccfzf-picker', 'mac:macos-windows-manager', 'nb:streamdock-http-button']);
     }
     const m = dep(['claim', '--branch', 'b'], x.as(A));
     assert.equal(m.status, 1);
@@ -1133,7 +1134,7 @@ test('запись очереди без тождества процесса и�
     assert.match(dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A)).json.error, /queue of mac:ccfzf-picker is broken/);
     const s = dep(['status'], x.as(A));
     assert.match(s.json.targets.find((r) => r.target === T).error, /broken/);
-    assert.equal(s.json.targets.length, 5);
+    assert.equal(s.json.targets.length, 6);
   } finally { x.w.cleanup(); }
 });
 
@@ -1200,5 +1201,198 @@ test('claim --wait: SIGTERM во время первого снимка claude a
     assert.equal(r.json.interrupted, 'SIGTERM');
     assert.equal(r.stdout.trim().split('\n').length, 1);
     assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
+  } finally { x.w.cleanup(); }
+});
+
+// --- nb:streamdock-http-button: сборка без git-репо на цели, check по штампам плагинов ---
+const SD = 'nb:streamdock-http-button';
+const P1 = 'pro.popstas.httpbutton';
+const P2 = 'pro.popstas.claude-wt';
+const SHA = 'a'.repeat(40);
+const SHA2 = 'b'.repeat(40);
+const stampOf = (plugin, over = {}) => JSON.stringify({ commit: SHA, branch: 'feat/a', dirty: false, plugin, builtAt: '2026-12-07T10:00:00Z', ...over });
+// Что напечатает cmd на nb: маркер, файл (null — файла нет, type молчит), пустая строка от echo., в конце ##end.
+const listing = (files, { eol = '\r\n' } = {}) => [P1, P2].map((p) => `##stamp ${p} ${eol}${files[p] ?? ''}${files[p] == null ? '' : eol}${eol}`).join('') + `##end ${eol}`;
+const both = (over1 = {}, over2 = {}) => listing({ [P1]: stampOf(P1, over1), [P2]: stampOf(P2, over2) });
+const sdCheck = (x, out, extra = {}) => dep(['check', '--target', SD, '--branch', 'feat/a'], x.as(A, { FAKE_SSH_OUT: out, ...extra }));
+function sdWorld() {
+  const x = env();
+  assert.equal(dep(['claim', '--target', SD, '--branch', 'feat/a'], x.as(A)).status, 0);
+  return x;
+}
+
+test('цель nb:streamdock-http-button: claim, status, release, отказ чужому, захват свободной цели', () => {
+  const x = env();
+  try {
+    const c = dep(['claim', '--target', SD, '--branch', 'feat/a', '--pr', '12'], x.as(A));
+    assert.equal(c.status, 0, c.stderr);
+    assert.equal(c.json.created, true);
+    assert.equal(x.record(SD).branch, 'feat/a');
+    const st = dep(['status', '--target', SD], x.as(B));
+    assert.equal(st.json.targets[0].target, SD);
+    assert.equal(st.json.targets[0].holder.name, 'alpha');
+    const other = dep(['claim', '--target', SD, '--branch', 'feat/b'], x.as(B));
+    assert.equal(other.status, 1);
+    assert.match(other.json.error, /held by alpha/);
+    assert.equal(dep(['claim', '--target', T, '--branch', 'feat/b'], x.as(B)).status, 0, 'соседняя цель свободна');
+    const nr = dep(['check', '--target', SD, '--branch', 'feat/a', '--no-remote'], x.as(A));
+    assert.equal(nr.status, 0);
+    assert.equal(nr.json.headVerified, false);
+    assert.equal(dep(['release', '--target', SD], x.as(B)).status, 1);
+    assert.equal(dep(['release', '--target', SD], x.as(A)).status, 0);
+    assert.equal(existsSync(join(x.dir, `${SD}.json`)), false);
+    const all = dep(['status'], x.as(A));
+    assert.ok(all.json.targets.some((r) => r.target === SD && r.holder === null));
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: оба плагина с веткой захвата — headVerified, штампы в ответе, ssh одним вызовом type', () => {
+  const x = sdWorld();
+  try {
+    const r = sdCheck(x, both());
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.json.headVerified, true);
+    assert.equal(r.json.head, 'feat/a');
+    assert.equal(r.json.warnings, undefined);
+    assert.deepEqual(Object.keys(r.json.stamps), [P1, P2]);
+    assert.deepEqual(r.json.stamps[P1], { commit: SHA, branch: 'feat/a', dirty: false, builtAt: '2026-12-07T10:00:00Z' });
+    const a = x.sshArgs();
+    assert.equal(a.at(-2), 'nb.popstas.pro');
+    assert.equal(a.at(-1), `echo ##stamp ${P1} & type "%APPDATA%\\opendeck\\plugins\\${P1}.sdPlugin\\deploy-stamp.json" 2>nul & echo. & echo ##stamp ${P2} & type "%APPDATA%\\opendeck\\plugins\\${P2}.sdPlugin\\deploy-stamp.json" 2>nul & echo. & echo ##end`);
+    assert.deepEqual(a.slice(0, 4), ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5']);
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: один плагин совпал, второй без штампа — warning, не отказ', () => {
+  const x = sdWorld();
+  try {
+    const r = sdCheck(x, listing({ [P1]: stampOf(P1), [P2]: null }));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.json.headVerified, true);
+    assert.deepEqual(Object.keys(r.json.stamps), [P1]);
+    assert.equal(r.json.warnings.length, 1);
+    assert.match(r.json.warnings[0], /pro\.popstas\.claude-wt is not stamped/);
+    assert.match(r.stderr, /warning: .*not stamped/);
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: ни одного штампа — headVerified false и warning', () => {
+  const x = sdWorld();
+  try {
+    const r = sdCheck(x, listing({ [P1]: null, [P2]: null }));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.json.headVerified, false);
+    assert.equal(r.json.head, null);
+    assert.equal(r.json.stamps, undefined);
+    assert.ok(r.json.warnings.some((w) => /no plugin of nb:streamdock-http-button carries a deploy stamp/.test(w)));
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: ветка не совпала — отказ с веткой и коммитом каждого плагина', () => {
+  const x = sdWorld();
+  try {
+    const r = sdCheck(x, both({}, { branch: 'feat/other', commit: SHA2 }));
+    assert.equal(r.status, 1);
+    assert.match(r.json.error, /the deployed build is from pro\.popstas\.claude-wt feat\/other \(bbbbbbbbb\), not feat\/a/);
+    assert.equal(r.json.headVerified, true);
+    assert.equal(r.json.head, 'feat/other');
+    assert.equal(r.json.stamps[P1].branch, 'feat/a');
+    assert.equal(r.json.stamps[P2].commit, SHA2);
+    assert.equal(r.json.claim.sessionId, A);
+    // detached: git rev-parse --abbrev-ref даёт HEAD
+    const d = sdCheck(x, both({ branch: 'HEAD' }, { branch: 'HEAD' }));
+    assert.equal(d.status, 1);
+    assert.equal(d.json.head, 'HEAD');
+    // чужая ветка у единственного штампа — тоже отказ
+    const one = sdCheck(x, listing({ [P1]: stampOf(P1, { branch: 'feat/z' }), [P2]: null }));
+    assert.equal(one.status, 1);
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: dirty — warning, разные коммиты одной ветки — warning', () => {
+  const x = sdWorld();
+  try {
+    const d = sdCheck(x, both({ dirty: true }));
+    assert.equal(d.status, 0, d.stderr);
+    assert.equal(d.json.headVerified, true);
+    assert.match(d.json.warnings.join('\n'), /pro\.popstas\.httpbutton was built from a dirty working tree \(commit aaaaaaaaa\)/);
+    const diff = sdCheck(x, both({}, { commit: SHA2 }));
+    assert.equal(diff.status, 0);
+    assert.match(diff.json.warnings.join('\n'), /different commits/);
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: битый штамп — warning и пропуск, не падение и не «ок» по нему', () => {
+  const x = sdWorld();
+  try {
+    const broken = ['{"commit": ', '[]', JSON.stringify({ branch: 'feat/a', dirty: false, plugin: P1 }), stampOf(P1, { commit: 'abc' }), stampOf(P1, { dirty: 'no' }), 'Access is denied.'];
+    for (const bad of broken) {
+      const one = sdCheck(x, listing({ [P1]: bad, [P2]: stampOf(P2) }));
+      assert.equal(one.status, 0, `${bad}: ${one.stderr}`);
+      assert.deepEqual(Object.keys(one.json.stamps), [P2], bad);
+      assert.match(one.json.warnings[0], /the stamp of pro\.popstas\.httpbutton .*skipped/, bad);
+      const both2 = sdCheck(x, listing({ [P1]: bad, [P2]: bad }));
+      assert.equal(both2.status, 0, bad);
+      assert.equal(both2.json.headVerified, false, bad);
+      assert.equal(both2.json.stamps, undefined);
+    }
+    // битый штамп не прячет чужую ветку соседнего
+    const wrong = sdCheck(x, listing({ [P1]: '{"commit": ', [P2]: stampOf(P2, { branch: 'feat/other' }) }));
+    assert.equal(wrong.status, 1);
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: BOM и CRLF, JSON в несколько строк и без перевода строки в конце файла', () => {
+  const x = sdWorld();
+  try {
+    const bom = sdCheck(x, listing({ [P1]: `\uFEFF${stampOf(P1)}`, [P2]: stampOf(P2) }, { eol: '\r\n' }));
+    assert.equal(bom.status, 0, bom.stderr);
+    assert.equal(bom.json.headVerified, true);
+    assert.deepEqual(Object.keys(bom.json.stamps), [P1, P2]);
+    assert.equal(bom.json.warnings, undefined);
+    const lf = sdCheck(x, listing({ [P1]: stampOf(P1), [P2]: stampOf(P2) }, { eol: '\n' }));
+    assert.equal(lf.json.headVerified, true);
+    const multi = sdCheck(x, listing({ [P1]: JSON.stringify(JSON.parse(stampOf(P1)), null, 2).replace(/\n/g, '\r\n'), [P2]: stampOf(P2) }));
+    assert.equal(multi.json.headVerified, true);
+    assert.deepEqual(Object.keys(multi.json.stamps), [P1, P2]);
+    // BOM перед маркером первого плагина (вывод ssh начался с него)
+    const lead = sdCheck(x, `\uFEFF${both()}`);
+    assert.equal(lead.json.headVerified, true);
+    // type не дописал перевод строки: маркер следующего плагина не слипается с JSON (echo. ставит пустую строку)
+    const raw = `##stamp ${P1} \r\n${stampOf(P1)}\r\n##stamp ${P2} \r\n${stampOf(P2)}\r\n\r\n##end \r\n`;
+    assert.equal(sdCheck(x, raw).json.headVerified, true);
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: штамп чужого плагина в папке — битый; ssh недоступен или ответ оборван — headVerified false', () => {
+  const x = sdWorld();
+  try {
+    const mixed = sdCheck(x, listing({ [P1]: stampOf(P2), [P2]: stampOf(P2) }));
+    assert.equal(mixed.status, 0);
+    assert.deepEqual(Object.keys(mixed.json.stamps), [P2]);
+    assert.match(mixed.json.warnings[0], /pro\.popstas\.httpbutton is the stamp of "pro\.popstas\.claude-wt"/);
+    const down = sdCheck(x, '', { FAKE_SSH_FAIL: '1' });
+    assert.equal(down.status, 0, down.stderr);
+    assert.equal(down.json.headVerified, false);
+    assert.match(down.json.warnings[0], /not reachable/);
+    const cut = sdCheck(x, `##stamp ${P1} \r\n${stampOf(P1)}\r\n`);
+    assert.equal(cut.status, 0);
+    assert.equal(cut.json.headVerified, false);
+    assert.match(cut.json.warnings[0], /unexpected answer/);
+    const bad = sdCheck(x, 'Microsoft Windows [Version 10.0]\r\n');
+    assert.equal(bad.json.headVerified, false);
+    const err = sdCheck(x, '', { FAKE_SSH_GIT_FAIL: '1' });
+    assert.equal(err.json.headVerified, false);
+    assert.match(err.json.warnings[0], /cannot read the deploy stamps/);
+  } finally { x.w.cleanup(); }
+});
+
+test('check штампов: чужой захват — отказ до ssh', () => {
+  const x = sdWorld();
+  try {
+    const r = dep(['check', '--target', SD, '--branch', 'feat/a'], x.as(B, { FAKE_SSH_OUT: both() }));
+    assert.equal(r.status, 1);
+    assert.match(r.json.error, /held by alpha/);
+    assert.equal(r.json.stamps, undefined);
   } finally { x.w.cleanup(); }
 });

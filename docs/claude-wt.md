@@ -650,6 +650,7 @@ Targets are `<machine>:<repo>`, a table in `cli/lib/commands/deploy.mjs`:
 | `nb:ccfzf-picker` | `nb.popstas.pro`, `C:\projects\js\ccfzf-picker` |
 | `mac:ccfzf-picker` | `mac.popstas.pro`, `~/projects/ccfzf-picker` |
 | `mac:macos-windows-manager` | `mac.popstas.pro`, `~/projects/js/macos-windows-manager` |
+| `nb:streamdock-http-button` | `nb.popstas.pro`, `%APPDATA%\opendeck\plugins\<uuid>.sdPlugin`, a build, no git ([a stamp, not a branch](#the-deploy-stamp-nbstreamdock-http-button)) |
 
 An unknown target is exit 2 with the list in `targets`.
 
@@ -736,7 +737,8 @@ An unknown target is exit 2 with the list in `targets`.
   target: `git rev-parse --abbrev-ref HEAD` there (ssh with `BatchMode=yes` and
   `ConnectTimeout=5`; on Windows `cd /d <path> && git ...`; for `pc-virt` locally,
   without the caller's `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like, which
-  would point git at another repository).
+  would point git at another repository; `nb:streamdock-http-button` reads
+  stamps instead, see below).
   Another branch there is exit 1 with `head`. A machine that doesn't answer (the mac
   asleep) or a git error is not a failure: `headVerified: false` and a warning.
   The probe runs outside the lock (ssh takes up to 15 s); after it the claim is read
@@ -754,6 +756,63 @@ An unknown target is exit 2 with the list in `targets`.
   when its file doesn't exist. A broken queue file (an entry without its process
   identity or lease is broken too) makes `claim` exit 1 and is left as is;
   `status` shows it as the target's `error`; `release` and `check` don't read it.
+
+#### The deploy stamp: `nb:streamdock-http-button`
+
+An extension of [ADR 0002](adr/0002-deploy-claim.md), not a new decision: the claim
+works as for every target. One target holds the repo `~/projects/js/streamdock-http-button`
+and both OpenDeck plugins of the board under one claim, `pro.popstas.httpbutton` and
+`pro.popstas.claude-wt`. There is no git repo on nb: what goes there is a finished build
+(tar, scp, `robocopy /MIR` into `%APPDATA%\opendeck\plugins\<uuid>.sdPlugin`), so
+`deploy check` for this target asks the build what it was made from instead of
+`git rev-parse` on the target. `deploy-opendeck.sh` (outside git) takes the claim before
+it deploys, `--no-build` too: it ships an old build, but it still replaces the plugins.
+
+The script writes `deploy-stamp.json` in the root of the built plugin folder,
+`dist-opendeck/<uuid>.sdPlugin/deploy-stamp.json`, **before** the tar (`robocopy /MIR`
+deletes on the target everything the source doesn't have, so a stamp laid later would
+be wiped). One JSON object, one line is enough:
+
+```json
+{"commit":"<full sha of HEAD of the repo>","branch":"<git rev-parse --abbrev-ref HEAD>","dirty":false,"plugin":"<uuid>","builtAt":"2026-12-07T10:00:00Z"}
+```
+
+| Field | Rule |
+|---|---|
+| `commit` | full sha, 40 hex characters (64 for sha256 repos); a short one is a broken stamp |
+| `branch` | exactly what `git rev-parse --abbrev-ref HEAD` printed in the repo that was built: `HEAD` when detached (it is not equal to any claimed branch, so `check` refuses) |
+| `dirty` | boolean: the working tree had uncommitted changes when it was built (`git status --porcelain` not empty) |
+| `plugin` | the plugin's uuid, the same as in the folder name; a stamp that names another plugin is broken (the folder was copied whole) |
+| `builtAt` | ISO 8601 UTC, informational; `null` in the answer when absent |
+
+The reader tolerates a BOM, CRLF and an object spread over several lines; any other
+encoding (UTF-16 from a PowerShell `>`) is a broken stamp. Write it with `printf` or
+`jq` on pc-virt, where the build is made, not on nb.
+
+`check` runs one ssh (`BatchMode=yes`, `ConnectTimeout=5`; the shell on nb is
+`cmd.exe`, which expands `%APPDATA%`) that prints both stamps between markers:
+
+```
+echo ##stamp <uuid1> & type "%APPDATA%\opendeck\plugins\<uuid1>.sdPlugin\deploy-stamp.json" 2>nul & echo. & echo ##stamp <uuid2> & type "...<uuid2>.sdPlugin\deploy-stamp.json" 2>nul & echo. & echo ##end
+```
+
+The claim is checked first, as for every target. Then, per plugin:
+
+- no stamp (never deployed, or deployed by a script that writes none) is not an
+  error: a warning `<uuid> is not stamped`, the plugin is skipped;
+- a stamp that is not valid JSON, lacks a field or names another plugin is a warning
+  too, the plugin is skipped and is **not** counted as verified;
+- the stamp of any plugin with a `branch` other than `--branch` is exit 1: the
+  `error` names `branch (short sha)` of every wrong plugin, `head` is those
+  branches, `stamps` has every readable one;
+- `dirty: true` is a warning (`built from a dirty working tree`), not a refusal; so
+  is a different `commit` in the two stamps of one branch (a partial deploy?).
+
+`headVerified: true` needs at least one valid stamp and no wrong branch; `head` is
+the branch, `stamps` is `{<uuid>: {commit, branch, dirty, builtAt}}` of the valid
+ones, `warnings` only when there are any. No valid stamp at all, an unreachable nb, a
+cut or unexpected answer (no `##end`) is `headVerified: false`, `head: null` and a
+warning, as for the other targets. `--no-remote` skips all this.
 
 State: `~/.ccfzf/deploy/<target>.json` on pc-virt, where every deploy runs from.
 The queue is `~/.ccfzf/deploy/<target>.queue.json`, `{target, queue: [...]}`, an

@@ -43,12 +43,22 @@ import { currentMember, visibleName } from '../bus/members.mjs';
 import { isFullProc, processState } from '../bus/proc.mjs';
 
 // Цели: <машина>:<репо>. Пути — из скриптов выкатки (deploy-pc.sh, deploy-win.sh, deploy-mac.sh).
+// stamp (расширение ADR 0002) — у цели, куда едет готовая сборка без git-репо: check сверяет не
+// git rev-parse, а deploy-stamp.json в папке каждого плагина (plugins; dir — шаблон с {plugin}, его
+// раскрывает cmd на цели; path тогда только для текста). Формат штампа — docs/claude-wt.md.
 export const TARGETS = {
   'pc-virt:ccfzf': { host: null, os: 'local', path: '~/projects/shell/ccfzf' },
   'nb:windows11-manager': { host: 'nb.popstas.pro', os: 'win', path: 'C:\\projects\\js\\windows11-manager' },
   'nb:ccfzf-picker': { host: 'nb.popstas.pro', os: 'win', path: 'C:\\projects\\js\\ccfzf-picker' },
   'mac:ccfzf-picker': { host: 'mac.popstas.pro', os: 'posix', path: '~/projects/ccfzf-picker' },
   'mac:macos-windows-manager': { host: 'mac.popstas.pro', os: 'posix', path: '~/projects/js/macos-windows-manager' },
+  'nb:streamdock-http-button': {
+    host: 'nb.popstas.pro',
+    os: 'win',
+    // Сборка репо ~/projects/js/streamdock-http-button (pc-virt); на nb репо нет.
+    path: '%APPDATA%\\opendeck\\plugins',
+    stamp: { plugins: ['pro.popstas.httpbutton', 'pro.popstas.claude-wt'], dir: '%APPDATA%\\opendeck\\plugins\\{plugin}.sdPlugin', file: 'deploy-stamp.json' },
+  },
 };
 export const MANUAL = 'manual';
 const CODEX = 'codex';
@@ -662,9 +672,85 @@ export async function release(args, opts, env) {
   });
 }
 
+// Штамп плагина (deploy-stamp.json, пишет скрипт выкатки): объект или причина, по которой ему нельзя верить.
+// Файл мог лечь с BOM (PowerShell) и CRLF; JSON.parse переживает CRLF, BOM снимаем сами.
+const STAMP_COMMIT = /^[0-9a-f]{40,64}$/i;
+function parseStamp(text, plugin) {
+  let o;
+  try { o = JSON.parse(text.replace(/^\uFEFF/, '').trim()); } catch { return { bad: 'is not valid JSON' }; }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return { bad: 'is not a JSON object' };
+  if (typeof o.commit !== 'string' || !STAMP_COMMIT.test(o.commit)) return { bad: 'has no full commit sha' };
+  if (typeof o.branch !== 'string' || !o.branch.trim()) return { bad: 'has no branch' };
+  if (typeof o.dirty !== 'boolean') return { bad: 'has no boolean dirty' };
+  // Штамп чужого плагина в этой папке (скопировали папку целиком) — не доказательство про этот.
+  if (o.plugin !== plugin) return { bad: `is the stamp of ${o.plugin === undefined ? 'no plugin' : JSON.stringify(o.plugin)}` };
+  return { stamp: { commit: o.commit.toLowerCase(), branch: o.branch.trim(), dirty: o.dirty, builtAt: typeof o.builtAt === 'string' ? o.builtAt : null } };
+}
+
+// Штампы плагинов цели одним ssh (cmd.exe на цели раскрывает %APPDATA%): {stamps: {плагин: штамп}, notes}
+// или {warning} (не дошли, не прочли). Плагин без штампа и битый штамп — в notes, не отказ. Маркеры
+// ##stamp/##end разделяют файлы; echo. между ними — на случай файла без перевода строки в конце;
+// 2>nul — отсутствие файла не ошибка, ##end в конце — доказательство, что cmd дошёл до конца.
+function remoteStamps(target, env) {
+  const t = TARGETS[target];
+  const { plugins, dir, file } = t.stamp;
+  const cmd = `${plugins.map((p) => `echo ##stamp ${p} & type "${dir.replace('{plugin}', p)}\\${file}" 2>nul & echo.`).join(' & ')} & echo ##end`;
+  const r = spawnSync(env.CLAUDE_WT_SSH || 'ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', t.host, cmd], { encoding: 'utf8', timeout: SSH_TIMEOUT_MS, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const where = `${t.host}:${t.path}`;
+  const why = String(r.stderr ?? '').trim().split(/\r?\n/).slice(-1)[0] || r.error?.message || (r.signal ? `killed by ${r.signal}` : `exit code ${r.status}`);
+  if (r.error || r.signal || r.status === 255) return { warning: `${where} is not reachable (${why}): the deployed build is not verified` };
+  if (r.status !== 0) return { warning: `cannot read the deploy stamps on ${where} (${why}): not verified` };
+  const body = new Map();
+  let cur = null;
+  let ended = false;
+  for (const line of String(r.stdout).split(/\r?\n/)) {
+    const m = /^##(?:stamp (\S+)|(end))\s*$/.exec(line.replace(/^\uFEFF/, ''));
+    if (m) {
+      cur = m[1] ?? null;
+      if (m[2]) ended = true;
+      else body.set(cur, []);
+    } else if (cur) body.get(cur).push(line);
+  }
+  if (!ended || plugins.some((p) => !body.has(p))) return { warning: `unexpected answer from ${where} (no end of the stamp listing): not verified` };
+  const stamps = {};
+  const notes = [];
+  for (const p of plugins) {
+    const text = body.get(p).join('\n');
+    if (!text.trim()) {
+      notes.push(`${p} is not stamped (never deployed, or deployed by a script that writes no stamp): skipped`);
+      continue;
+    }
+    const s = parseStamp(text, p);
+    if (s.bad) notes.push(`the stamp of ${p} ${s.bad}: skipped`);
+    else stamps[p] = s.stamp;
+  }
+  return { stamps, notes };
+}
+
+// Вердикт check по штампам: {refuse: {...поля ответа}} или {ok: {...поля ответа}}.
+function judgeStamps(h, branch, target) {
+  const entries = Object.entries(h.stamps);
+  const warnings = [...h.notes];
+  if (!entries.length) {
+    return { ok: { headVerified: false, head: null, warnings: [...warnings, `no plugin of ${target} carries a deploy stamp: the deployed build is not verified`] } };
+  }
+  const stamps = Object.fromEntries(entries);
+  const wrong = entries.filter(([, s]) => s.branch !== branch);
+  if (wrong.length) {
+    const heads = [...new Set(wrong.map(([, s]) => s.branch))].join(', ');
+    return { refuse: { error: `${target}: the deployed build is from ${wrong.map(([p, s]) => `${p} ${s.branch} (${s.commit.slice(0, 9)})`).join(', ')}, not ${branch}`, headVerified: true, head: heads, stamps } };
+  }
+  for (const [p, s] of entries) {
+    if (s.dirty) warnings.push(`${p} was built from a dirty working tree (commit ${s.commit.slice(0, 9)})`);
+  }
+  if (new Set(entries.map(([, s]) => s.commit)).size > 1) warnings.push('the plugins are built from different commits of the branch (a partial deploy?)');
+  return { ok: { headVerified: true, head: branch, stamps, ...(warnings.length ? { warnings } : {}) } };
+}
+
 // Ветка рабочей копии на цели: {branch} или {warning} (не дошли, не прочли).
 function remoteHead(target, env) {
   const t = TARGETS[target];
+  if (t.stamp) return remoteStamps(target, env);
   let bin;
   let argv;
   let runEnv = env;
@@ -736,6 +822,12 @@ export async function check(args, opts, env) {
   });
   if (moved) return moved;
   if (h.warning) return { ...out, headVerified: false, head: null, warnings: [h.warning], text: `${target}: claimed by you for ${branch}; ${h.warning}` };
+  if (h.stamps) {
+    const v = judgeStamps(h, branch, target);
+    if (v.refuse) return { code: EXIT.REFUSED, ...v.refuse, target, claim: r.claim, ...(r.takenFrom ? { takenFrom: r.takenFrom } : {}) };
+    const stampNote = (v.ok.warnings ?? []).length ? `; ${v.ok.warnings.join('; ')}` : '';
+    return { ...out, ...v.ok, text: v.ok.headVerified ? `${target}: claimed by you, deployed build from ${branch}${stampNote}` : `${target}: claimed by you for ${branch}${stampNote}` };
+  }
   if (h.branch !== branch) {
     return { code: EXIT.REFUSED, error: `${target}: the working copy is on ${h.branch}, not ${branch}`, target, claim: r.claim, headVerified: true, head: h.branch, ...(r.takenFrom ? { takenFrom: r.takenFrom } : {}) };
   }
