@@ -584,12 +584,21 @@ An unknown target is exit 2 with the list in `targets`.
   background (Bash `run_in_background`): the harness wakes the agent when the
   command exits, there is no other wake-up channel. Waiting adds nothing to the
   deploy scripts: claim with `--wait` first, deploy after it exits 0.
-  - A waiter is its process (pid, start time and boot id, as a bus member) and its
-    session (live as a holder is). If either dies (the agent stopped the
-    background command, the session closed), the next `claim` of anyone drops the
-    entry, and `status` no longer shows it. A waiter whose own session is gone
-    leaves by itself: exit 1, `sessionGone: true`. A waiter whose process can't
-    be read from another pid namespace counts as alive.
+  - Others judge a waiter by its process (pid, start time and boot id, as a bus
+    member): when it is gone (the agent stopped the background command), the next
+    `claim` of anyone drops the entry, and `status` no longer shows it. A process
+    that can't be read (another pid namespace, `/proc` unreadable) is judged by
+    its lease: the waiter renews `renewed` on every poll, and an entry not renewed
+    for 3 of its polls plus 30 s is dead. Others don't judge the waiter's session:
+    one short `claude agents` answer would drop a live waiter. The waiter checks
+    its own session on every poll, queued or not; not live on two polls in a row,
+    it leaves without claiming: exit 1, `sessionGone: true`.
+  - Before acting, the waiter checks again under the lock that it is not past its
+    `--timeout` and not interrupted, and it waits for the lock no longer than the
+    time left: a signal or the deadline while it waited for `flock` claims nothing.
+  - A queued waiter whose own session took the target meanwhile with a plain
+    `claim` for another branch or PR is exit 1 and leaves the queue; the session's
+    claim stays as it is.
   - An ancestor takes a descendant's claim at once, past the queue, as without
     `--wait`. One session waits once: a second `--wait` of the same session while
     the first runs is exit 1 (`already waits in its queue (pid N)`). `release`
@@ -622,11 +631,13 @@ An unknown target is exit 2 with the list in `targets`.
   another target inside) is not a free target: `claim`,
   `release` and `check` are exit 1 and leave it as is; `status` shows the target
   with `error` and is exit 1. Fix or remove the file by hand. A target is free only
-  when its file doesn't exist. A broken queue file is the same: exit 1, left as is.
+  when its file doesn't exist. A broken queue file (an entry without its process
+  identity or lease is broken too) makes `claim` exit 1 and is left as is;
+  `status` shows it as the target's `error`; `release` and `check` don't read it.
 
 State: `~/.ccfzf/deploy/<target>.json` on pc-virt, where every deploy runs from.
 The queue is `~/.ccfzf/deploy/<target>.queue.json`, `{target, queue: [...]}`, an
-entry `{sessionId, name, branch, pr, pid, pidStarted, boot, pidNs, since, updated}`
+entry `{sessionId, name, branch, pr, pid, pidStarted, boot, pidNs, since, updated, renewed, pollMs}`
 (`agent: "codex"` for codex); an empty queue has no file. `ccfzf` skips it when it
 reads the claims for `--state` (its name is not `<target>.json`).
 Read-decide-write is under a per-target `flock` (`~/.ccfzf/deploy/locks/`, the bus

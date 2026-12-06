@@ -767,7 +767,7 @@ function selfEntry(sessionId, branch) {
   const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
   let pidNs = null;
   try { pidNs = readlinkSync('/proc/self/ns/pid'); } catch {}
-  return { sessionId, name: null, branch, pr: null, pid: process.pid, pidStarted: started, boot, pidNs, since: new Date().toISOString(), updated: new Date().toISOString() };
+  return { sessionId, name: null, branch, pr: null, pid: process.pid, pidStarted: started, boot, pidNs, since: new Date().toISOString(), updated: new Date().toISOString(), renewed: new Date().toISOString(), pollMs: 5000 };
 }
 
 test('claim --wait: FIFO из двух ждущих, release отдаёт цель первому, потом второму', { timeout: 60000 }, async () => {
@@ -1010,5 +1010,137 @@ test('claim --wait: держатель мёртв на одном снимке, 
     assert.equal(two.status, 0, two.stdout + two.stderr);
     assert.equal(two.json.replaced.sessionId, A);
     assert.equal(x.record().sessionId, B);
+  } finally { x.w.cleanup(); }
+});
+
+// --- Ревью codex этой ветки (очередь) ---
+
+// Свой claude для одного процесса: вызов номер N из dead — без exclude, остальные — все живые.
+function countingClaude(x, tag, exclude, dead) {
+  const all = [A, B, HEAD, KID, GRANDKID, KID2];
+  const list = (ids) => JSON.stringify(ids.map((id) => agent(id, 'x')));
+  const alive = join(x.w.dir, `alive-${tag}.json`);
+  const gone = join(x.w.dir, `gone-${tag}.json`);
+  writeFileSync(alive, list(all));
+  writeFileSync(gone, list(all.filter((id) => !exclude.includes(id))));
+  const p = join(x.w.dir, 'bin', `claude-${tag}`);
+  const cnt = join(x.w.dir, `cnt-${tag}`);
+  const cond = dead === 'from2' ? '[ "$n" -ge 2 ]' : `case " ${dead.join(' ')} " in *" $n "*) true;; *) false;; esac`;
+  writeFileSync(p, `#!/bin/sh\nn=$(cat '${cnt}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '${cnt}'\nif ${cond}; then cat '${gone}'; else cat '${alive}'; fi\n`);
+  chmodSync(p, 0o755);
+  return p;
+}
+
+test('живого ждущего не снимает чужой неполный снимок claude agents, и сам он не уходит после одного', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    // У ждущего B его сессия пропадает только на втором опросе.
+    const b = waiter(x, B, 'feat/b', [], { CLAUDE_BIN: countingClaude(x, 'b', [B], [2]) });
+    await untilQueue(x, [B]);
+    // Чужой claim видит снимок без B: процесс B жив — запись остаётся.
+    const k = dep(['claim', '--target', T, '--branch', 'feat/k'], x.as(KID2, { CLAUDE_BIN: countingClaude(x, 'k', [B], [1, 2, 3]) }));
+    assert.equal(k.status, 1);
+    assert.deepEqual(JSON.parse(readFileSync(x.queueFile, 'utf8')).queue.map((e) => e.sessionId), [B]);
+    await new Promise((r) => setTimeout(r, 500)); // опросы 2 (без B) и дальше
+    assert.equal(dep(['release', '--target', T], x.as(A)).status, 0);
+    const r = await b.done;
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.json.claim.sessionId, B);
+  } finally { x.w.cleanup(); }
+});
+
+test('осиротевший ждущий: сессия мертва два опроса — уходит, свободную цель не берёт', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    const b = waiter(x, B, 'feat/b', [], { CLAUDE_BIN: countingClaude(x, 'b', [B], 'from2'), CCFZF_DEPLOY_POLL_MS: '300' });
+    await untilQueue(x, [B]);
+    rmSync(x.queueFile); // запись сняли другие — проверка своей сессии всё равно идёт
+    assert.equal(dep(['release', '--target', T], x.as(A)).status, 0);
+    const r = await b.done;
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.equal(r.json.sessionGone, true);
+    assert.equal(existsSync(join(x.dir, `${T}.json`)), false, 'цель не взята мёртвой сессией');
+    assert.equal(existsSync(x.queueFile), false);
+  } finally { x.w.cleanup(); }
+});
+
+test('claim --wait: срок или сигнал, пока ждали flock, — захват не берётся', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    const lockFile = join(x.dir, 'locks', `deploy-${T.replace(/:/g, '.')}.lock`);
+    for (const how of ['timeout', 'SIGTERM']) {
+      dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+      const b = waiter(x, B, 'feat/b', how === 'timeout' ? ['--timeout', '1'] : []);
+      await untilQueue(x, [B]);
+      // Держим блокировку цели и освобождаем цель под ней — ждущий висит на flock.
+      const holder = spawn('flock', ['-x', lockFile, 'sh', '-c', `rm -f '${join(x.dir, `${T}.json`)}'; sleep 2`]);
+      const freed = new Promise((r) => holder.on('close', r));
+      await new Promise((r) => setTimeout(r, 300));
+      if (how === 'SIGTERM') b.p.kill('SIGTERM');
+      const r = await b.done;
+      await freed;
+      assert.equal(existsSync(join(x.dir, `${T}.json`)), false, `${how}: захвата нет`);
+      if (how === 'timeout') {
+        assert.equal(r.status, 4, r.stdout + r.stderr);
+        assert.equal(r.json.timedOut, true);
+      } else {
+        assert.equal(r.status, 1, r.stdout + r.stderr);
+        assert.equal(r.json.interrupted, 'SIGTERM');
+      }
+    }
+  } finally { x.w.cleanup(); }
+});
+
+test('ждущий в очереди, а его сессия взяла цель обычным claim на другую ветку — отказ, захват не затёрт', { timeout: 60000 }, async () => {
+  const x = qenv();
+  try {
+    dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    const b = waiter(x, B, 'feat/b', [], SLOW);
+    await untilQueue(x, [B]);
+    assert.equal(dep(['release', '--target', T], x.as(A)).status, 0);
+    const own = dep(['claim', '--target', T, '--branch', 'feat/c'], x.as(B));
+    assert.equal(own.status, 0, own.stderr);
+    const r = await b.done;
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.json.error, /took it meanwhile .*branch feat\/c.*not feat\/b; left the queue/);
+    assert.equal(x.record().branch, 'feat/c');
+    assert.equal(existsSync(x.queueFile), false);
+  } finally { x.w.cleanup(); }
+});
+
+test('запись очереди без тождества процесса или аренды — битая очередь, отказ без изменений', () => {
+  const x = qenv();
+  try {
+    mkdirSync(x.dir, { recursive: true });
+    const full = selfEntry(B, 'feat/b');
+    for (const drop of ['pidStarted', 'boot', 'pidNs', 'renewed', 'pollMs']) {
+      const { [drop]: _gone, ...e } = full;
+      writeFileSync(x.queueFile, JSON.stringify({ target: T, queue: [e] }));
+      const before = readFileSync(x.queueFile, 'utf8');
+      const r = dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+      assert.equal(r.status, 1, drop);
+      assert.match(r.json.error, /queue of mac:ccfzf-picker is broken/, drop);
+      assert.equal(readFileSync(x.queueFile, 'utf8'), before, drop);
+    }
+  } finally { x.w.cleanup(); }
+});
+
+test('ждущий из чужого пространства pid: живёт по аренде renewed, просроченная — снимается', () => {
+  const x = qenv();
+  try {
+    mkdirSync(x.dir, { recursive: true });
+    const foreign = { ...selfEntry(B, 'feat/b'), pid: 999999, pidNs: 'pid:[1]' };
+    writeFileSync(x.queueFile, JSON.stringify({ target: T, queue: [foreign] }));
+    const fresh = dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    assert.equal(fresh.status, 1, 'аренда свежая — ждущий живой, обычный claim уступает');
+    assert.equal(dep(['status', '--target', T], x.as(A)).json.targets[0].queue.length, 1);
+    const stale = new Date(Date.now() - (3 * 5000 + 31000)).toISOString();
+    writeFileSync(x.queueFile, JSON.stringify({ target: T, queue: [{ ...foreign, renewed: stale }] }));
+    assert.equal(dep(['status', '--target', T], x.as(A)).json.targets[0].queue.length, 0);
+    const r = dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
+    assert.equal(r.status, 0, r.stdout);
+    assert.equal(existsSync(x.queueFile), false);
   } finally { x.w.cleanup(); }
 });
