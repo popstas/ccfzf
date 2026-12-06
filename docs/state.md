@@ -9,7 +9,7 @@ The sessions are the same set as in [the dump](dumps.md). Each record carries
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
 `todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
-`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `leaf` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
+`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
 empty value — `""`, `0`, `false`, `null`, `[]` — is left out rather than sent;
 the reader treats a missing key exactly as it treated the empty one. Two
@@ -120,6 +120,26 @@ children; the result is kept in the facts memo by the directory's mtime
 it too. The executor cards draw the model letter (`agent.modelFamily`) on
 leaves; which leaves (only children of a head, or any) is the reader's choice,
 by `leaf` and `headId`. The dump carries the same field.
+
+`treeCostUsd` is the cost of a session's whole tree in dollars with cents: the
+session itself plus every descendant by the records in `CCFZF_CHILDREN_DIR`,
+followed by `headId` down any depth, closed descendants included. Each cost is
+read straight from `~/.claude/claude-wt/<id>.status.json` — `costUsdExact`
+(cents, written by the status line), else the whole-dollar `costUsd` of an
+older file — not from the rows of this answer, so a closed executor outside the
+`--limit` newest still counts while its `status.json` lives (pruned after a
+week of silence). A codex child is also looked up by its thread id. The walk
+remembers where it has been, so a cycle in the records is counted once. The
+sum is in whole cents, rounded to `0.01` only on output. `treeCostLowerBound`
+is `true` when some session of the tree (the root included) has no cost data:
+no `status.json` (pruned, codex, agy, a session of another machine) or no cost
+in it; the sum is then a lower bound and the picker shows `Σ≥$N`. Both keys are
+only on rows with children (records naming the session as `headId`; a head
+mark alone does not count); no children, a zero sum or a full sum gives no
+key. They are not in the dump. `ccfzf --tree-cost <id> [--since <unix>]` gives
+the same sum with a per-session breakdown, and `claude-wt stats cost` prints it
+([claude-wt.md](claude-wt.md#stats-cost-cost-of-a-heads-tree)). The agent's own
+`costUsd` stays in whole dollars.
 
 `agent.model` is the raw `model.id` from the status line input
 (`claude-sonnet-5-5`, `claude-opus-5-5[1m]`), and `agent.modelFamily` the word

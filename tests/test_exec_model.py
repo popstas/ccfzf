@@ -161,7 +161,11 @@ def test_parent_ids_memo_follows_the_directory():
         memo = facts["parent-ids"]
         assert memo["ids"] == [A] and memo["dir"] == d, memo
         # Попадание: файлы не читаются — подложенный ответ из памятки и уходит.
-        assert CC["parent_ids"](d, {"parent-ids": dict(memo, ids=[C])}, {}, marks) == {C}
+        # Ответ строится по рёбрам (`edges`, их же берёт сумма дерева), `ids` —
+        # для ccfzf прошлой версии, читающего тот же файл.
+        assert memo["edges"] == {A: [[B, 1, "kid", ""]]}, memo
+        assert CC["parent_ids"](d, {"parent-ids": dict(memo, ids=[C], edges={C: [[B, 0, "", ""]]})},
+                                {}, marks) == {C}
         # Новая запись сдвигает mtime каталога — памятка устарела.
         child(tmp, C, B)
         os.utime(d, (memo["mtime"] + 5, memo["mtime"] + 5))

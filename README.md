@@ -86,6 +86,8 @@ ccfzf --print               print the command instead of running it
 ccfzf --session <id|name>   go straight into a session by id or name, no picker
 ccfzf --codex-new <dir>     open a new codex (claude-wt agent codex) in <dir>
 ccfzf --limit <n>           how many newest sessions to look at at all (500)
+ccfzf --tree-cost <id> [--since <unix>]
+                            cost of a session's tree (itself and every descendant), json
 ```
 
 `--session` is for scripts, not people: a missing or unknown id is a hard error (message on stderr, exit 1) rather than a fall back to the picker, which would hang with nobody at the keyboard. It composes with `--kiosk` (runs the session, then lands on that project's session list) and with `--print` (prints the command instead of running it).
