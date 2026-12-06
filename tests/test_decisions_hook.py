@@ -86,6 +86,17 @@ def test_up_by_socket_and_ref_suffix():
             w.close()
 
 
+def test_up_to_head_with_several_registry_files():
+    """После resume у head два pid-файла: сокет любого из них — его адрес."""
+    w = named(World())
+    try:
+        (w.sessions / "7777.json").write_text(json.dumps({"pid": 7777, "sessionId": HEAD, "name": "my-head"}))
+        send(w, "uds:/run/user/1000/cc-socks/7777.sock", QUESTIONS)
+        assert [r["kind"] for r in journal(w)] == ["up"]
+    finally:
+        w.close()
+
+
 def test_up_to_someone_else_is_not_logged():
     w = named(World())
     try:
@@ -306,5 +317,84 @@ def test_executor_role_and_grand_root():
         assert res.returncode == 0, res.stderr
         r = journal(w)[0]
         assert (r["by"], r["sessionId"], r["headId"], r["rootHead"]) == ("executor", GRAND, CHILD, HEAD)
+    finally:
+        w.close()
+
+
+# --- после ревью codex ---
+
+BATCH2 = "Ещё вопрос.\n\n**3.** Куда кладём?\n- a) сюда (рекомендую)\n- b) туда"
+
+
+def test_second_batch_adds_to_waiting():
+    w = named(World())
+    try:
+        send(w, "my-head", QUESTIONS)
+        send(w, "my-head", BATCH2)
+        w.start(peer(HEAD_PID, "head: 1a, 3b"))
+        rows = journal(w)
+        assert [r["kind"] for r in rows] == ["up", "up", "answer"]
+        assert [(a["n"], a["chosen"]) for a in rows[2]["answers"]] == [(1, "a"), (3, "b")]
+        left = json.loads(pending(w).read_text())
+        assert [q["n"] for q in left["questions"]] == [2], "ок-вопрос 2 ещё ждёт"
+    finally:
+        w.close()
+
+
+def test_changed_options_are_a_new_batch():
+    w = named(World())
+    try:
+        send(w, "my-head", QUESTIONS)
+        send(w, "my-head", QUESTIONS.replace("Сразу B", "Сразу C"))
+        assert [r["kind"] for r in journal(w)] == ["up", "up"]
+    finally:
+        w.close()
+
+
+def test_questions_to_former_head_after_adopt():
+    """head adopt: ребёнок теперь у OTHER, вопросы ждали ответа HEAD — не ответ OTHER на них."""
+    w = named(World())
+    try:
+        send(w, "my-head", QUESTIONS)
+        w.child_of(SID, "88888888-2222-4333-8444-555555555555")  # OTHER
+        st = w.start(peer(OTHER_PID, "1a 2a"))
+        assert st["turnFrom"] == "head"
+        assert [r["kind"] for r in journal(w)] == ["up"] and not pending(w).exists()
+    finally:
+        w.close()
+
+
+def test_final_text_questions_wait_after_partial_answer():
+    w = World()
+    try:
+        w.start("что дальше?")
+        stop(w, "Вступление ответа, по нему видно экран.\n\n" + QUESTIONS)
+        w.start(peer(HEAD_PID, "по первому: 1b"))
+        assert not asked_file(w).exists() and pending(w).exists()
+        w.start(peer(HEAD_PID, "второй: 2a"))
+        rows = journal(w)
+        assert [(r["kind"], r["n"], r["ok"]) for r in rows] == [("answer", 1, 0), ("answer", 0, 1)], rows
+        assert not pending(w).exists()
+    finally:
+        w.close()
+
+
+def test_plain_numbered_questions_go_up():
+    w = named(World())
+    try:
+        send(w, "my-head", "Вопрос.\n\n1. Как строим?\n- a) так\n- b) иначе")
+        assert [(r["kind"], r["n"]) for r in journal(w)] == [("up", 1)]
+    finally:
+        w.close()
+
+
+def test_relative_log_path():
+    w = named(World())
+    try:
+        env = {"CCFZF_DECISIONS_LOG": "d.jsonl"}
+        send(w, "my-head", QUESTIONS, env=env)
+        assert (w.cwd / "up" / (SID + ".json")).exists()
+        w.hook("start", env=env, hook_event_name="UserPromptSubmit", prompt=peer(HEAD_PID, "1a"))
+        assert [json.loads(l)["kind"] for l in (w.cwd / "d.jsonl").read_text().splitlines()] == ["up", "answer"]
     finally:
         w.close()

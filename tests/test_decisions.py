@@ -30,6 +30,8 @@ def test_not_answers():
     # хеш, путь, якорь, буква вне вариантов, номер вне вопросов, слово
     assert find_answers("коммит 4df3a67, файл docs/1a.md, #2b, 3d, 7a, 1abc", QS) == {}
     assert find_answers("Вопрос 2 (a/b) я переслала head.", QS) == {}
+    assert find_answers("смотри 1a.json и 2b/x.md", QS) == {}
+    assert find_answers("Решение: 1a.", QS) == {1: ("a", False)}
 
 
 def test_first_mention_wins():

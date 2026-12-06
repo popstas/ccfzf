@@ -43,9 +43,10 @@ TEXT_MAX = 120
 DEPTH = 16
 
 # Ответ внутри прозы head: «head: 1a - …», «Решения: 1a и 2a», «3a, 4a и 5a».
-# Слева не буква/цифра и не часть пути или хеша, справа не буква/цифра/дефис:
-# «4df3a67», «#1a», «v1a-2» — не ответы.
-TOKEN = re.compile(r"(?<![\w/.#-])(\d{1,2})([a-z])(?![\w-])")
+# Слева не буква/цифра и не часть пути или хеша, справа не буква/цифра/дефис и не
+# продолжение имени файла: «4df3a67», «#1a», «v1a-2», «1a.json», «1a/x» — не ответы;
+# «1a.» в конце фразы — ответ.
+TOKEN = re.compile(r"(?<![\w/.#-])(\d{1,2})([a-z])(?![\w-]|[./]\w)")
 # «вопрос 2 - a», «на твой вопрос 1 (решение head): вариант a)».
 QUESTION_WORD = re.compile(
     r"(?i)вопрос\w*\s*(\d{1,2})(?:\s*[-—–:,]\s*|(?:(?!вопрос)[^\n]){0,60}?вариант\s*)([a-z])(?![\w])")
@@ -146,7 +147,7 @@ class Tree:
         return cur
 
     def registry(self):
-        """sessionId → (pid, имя) по ~/.claude/sessions/<pid>.json."""
+        """sessionId → [(pid, имя)] по ~/.claude/sessions/<pid>.json: после resume файлов бывает несколько."""
         if self._registry is None:
             self._registry = {}
             try:
@@ -158,14 +159,17 @@ class Tree:
                     continue
                 rec = read_json(os.path.join(self.sessions, name))
                 if isinstance(rec, dict) and isinstance(rec.get("sessionId"), str):
-                    self._registry[rec["sessionId"]] = (name[:-len(".json")], rec.get("name"))
+                    self._registry.setdefault(rec["sessionId"], []).append((name[:-len(".json")], rec.get("name")))
         return self._registry
 
     def name_of(self, sid):
         name = (self.records.get(sid) or {}).get("name")
         if isinstance(name, str) and name:
             return name
-        return self.registry().get(sid, (None, None))[1]
+        for _, n in self.registry().get(sid, []):
+            if isinstance(n, str) and n:
+                return n
+        return None
 
     def role_of(self, sid):
         """coord — имя `co-*`; head — есть дети или метка head; иначе executor."""
@@ -192,13 +196,14 @@ class Tree:
         if not head or not isinstance(to, str) or not to.strip():
             return None
         to = to.strip()
-        pid, name = self.registry().get(head, (None, None))
+        live = self.registry().get(head, [])
         if to.startswith("uds:"):
             sock = to.rsplit("/", 1)[-1]
-            return head if pid and sock == pid + ".sock" else None
+            return head if any(sock == pid + ".sock" for pid, _ in live) else None
         bare = re.sub(r"\s+\[[^\]]*\]$", "", to)
-        names = {n for n in (name, (self.records.get(head) or {}).get("name"),
-                             (read_json(os.path.join(self.heads, head + ".json")) or {}).get("name"))
+        names = {n for n in [name for _, name in live] + [
+                     (self.records.get(head) or {}).get("name"),
+                     (read_json(os.path.join(self.heads, head + ".json")) or {}).get("name")]
                  if isinstance(n, str) and n}
         return head if bare in names or to == head else None
 
@@ -233,6 +238,12 @@ def brief(q):
     return out
 
 
+def valid_pending(data, head):
+    """Ждущие вопросы годятся: свежие и отправлены этому head (после head adopt — нет)."""
+    return (isinstance(data, dict) and isinstance(data.get("questions"), list) and data.get("to") == head
+            and isinstance(data.get("at"), (int, float)) and time.time() - data["at"] < PENDING_TTL)
+
+
 def cmd_up(args, stdin, tree):
     event = json.loads(stdin)
     tool = event.get("tool_input") or {}
@@ -247,14 +258,20 @@ def cmd_up(args, stdin, tree):
         return
     sid, log = args["--session"], args["--log"]
     digest = hashlib.sha1(json.dumps(
-        [[q["n"], q["text"], sorted(q["options"])] for q in qs], ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+        [[q["n"], q["text"], q["options"], q.get("recommended"), q.get("ok") is True] for q in qs],
+        ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     pend = pending_path(log, sid)
     prev = read_json(pend)
+    prev = prev if valid_pending(prev, head) else None
     # Та же пачка вопросов второй раз (напоминание head) — не новые вопросы вверх.
-    if isinstance(prev, dict) and prev.get("digest") == digest and time.time() - prev.get("at", 0) < PENDING_TTL:
+    if prev and digest in prev.get("digests", []):
         return
+    # Новая пачка дополняет ждущие: вопрос с тем же номером заменяется, прочие ждут ответа дальше.
+    numbers = {q["n"] for q in qs}
+    kept = [q for q in (prev or {}).get("questions", []) if isinstance(q, dict) and q.get("n") not in numbers]
+    write_atomic(pend, {"id": digest, "digests": ((prev or {}).get("digests", []) + [digest])[-20:],
+                        "to": head, "at": time.time(), "questions": kept + qs})
     ok = sum(1 for q in qs if q.get("ok") is True)
-    write_atomic(pend, {"id": digest, "digest": digest, "to": head, "at": time.time(), "questions": qs})
     append(log, tree.row(sid, args.get("--cwd"), "up", len(qs) - ok, ok=ok, to=head,
                          askedId=digest, questions=[brief(q) for q in qs]))
 
@@ -274,6 +291,26 @@ def find_answers(body, questions):
     return found
 
 
+def drop_answered(pend, answered, fallback):
+    """Снять отвеченные вопросы из ждущих. Файл перечитывается перед записью: письмо вверх
+    могло добавить новую пачку, её вопросы остаются. Нет файла — остаток `fallback`
+    (вопросы финального ответа: asked.json хук сейчас удалит)."""
+    cur = read_json(pend)
+    if not (isinstance(cur, dict) and isinstance(cur.get("questions"), list)):
+        cur = fallback
+    if cur is None:
+        return
+    rest = [q for q in cur["questions"] if isinstance(q, dict)
+            and not (q.get("n") in answered and q.get("text") == answered[q.get("n")])]
+    if rest:
+        write_atomic(pend, {**cur, "questions": rest})
+    else:
+        try:
+            os.unlink(pend)
+        except OSError:
+            pass
+
+
 def cmd_answer(args, stdin, tree):
     sid, log = args["--session"], args["--log"]
     answerer = tree.head_of(sid)
@@ -282,48 +319,41 @@ def cmd_answer(args, stdin, tree):
     body = WRAPPER.sub("", stdin, count=1).split("</cross-session-message>", 1)[0]
     pend = pending_path(log, sid)
     source = read_json(pend)
-    fresh = isinstance(source, dict) and time.time() - source.get("at", 0) < PENDING_TTL
-    if not fresh:
+    fallback = None
+    if not valid_pending(source, answerer):
         if source is not None:
             try:
-                os.unlink(pend)
+                os.unlink(pend)  # устарели или отправлены прежнему head
             except OSError:
                 pass
         source = read_json(args["--asked"]) if args.get("--asked") else None
-        pend = None
-    if not isinstance(source, dict) or not isinstance(source.get("questions"), list):
-        return
+        if not isinstance(source, dict) or not isinstance(source.get("questions"), list):
+            return
+        fallback = {"id": source.get("id"), "digests": [], "to": answerer, "at": time.time(),
+                    "questions": source["questions"]}
     questions = {q["n"]: q for q in source["questions"]
                  if isinstance(q, dict) and isinstance(q.get("n"), int) and isinstance(q.get("options"), dict)}
     found = find_answers(body, questions)
-    if not found:
-        return  # ответ не разобран: вопросы ждут следующего хода head
-    answers, n, ok, relayed = [], 0, 0, 0
-    for num, (letter, relay) in found.items():
-        q = questions[num]
-        rec = q.get("recommended")
-        item = {"n": num, "chosen": letter, "recommended": rec,
-                "kind": "norec" if rec is None else ("match" if letter == rec else "diverge")}
-        if q.get("ok") is True:
-            item["ok"] = True
-            ok += 1
-        elif relay:
-            item["relay"] = True
-            relayed += 1
-        else:
-            n += 1
-        answers.append(item)
-    append(log, tree.row(answerer, args.get("--cwd"), "answer", n, ok=ok, relayed=relayed,
-                         childId=sid, askedId=source.get("id"), answers=answers))
-    if pend:
-        rest = [q for q in source["questions"] if not (isinstance(q, dict) and q.get("n") in found)]
-        if rest:
-            write_atomic(pend, {**source, "questions": rest})
-        else:
-            try:
-                os.unlink(pend)
-            except OSError:
-                pass
+    if found:
+        answers, n, ok, relayed = [], 0, 0, 0
+        for num, (letter, relay) in found.items():
+            q = questions[num]
+            rec = q.get("recommended")
+            item = {"n": num, "chosen": letter, "recommended": rec,
+                    "kind": "norec" if rec is None else ("match" if letter == rec else "diverge")}
+            if q.get("ok") is True:
+                item["ok"] = True
+                ok += 1
+            elif relay:
+                item["relay"] = True
+                relayed += 1
+            else:
+                n += 1
+            answers.append(item)
+        append(log, tree.row(answerer, args.get("--cwd"), "answer", n, ok=ok, relayed=relayed,
+                             childId=sid, askedId=source.get("id"), answers=answers))
+    # Неотвеченные ждут следующего хода head (неразобранный ход их не снимает).
+    drop_answered(pend, {num: questions[num].get("text") for num in found}, fallback)
 
 
 def cmd_veto(args, stdin, tree):

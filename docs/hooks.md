@@ -155,7 +155,7 @@ one `O_APPEND` write:
 
 | `kind` | Written by | When |
 |---|---|---|
-| `up` | hook, PostToolUse | a child session sends its own head (`to` is the head's name, `name [ref]` or its `uds:` socket, by `~/.claude/sessions`) a `SendMessage` with numbered questions, parsed like the bot's (`choices.py --questions`). `by` is the sender's role, `n` the questions without oks, plus `ok`, `to`, `askedId`, `questions` (`n`, `text` up to 120 characters, `recommended`, `ok`). The same batch again within 2 days (a reminder) writes nothing |
+| `up` | hook, PostToolUse | a child session sends its own head (`to` is the head's name, `name [ref]` or its `uds:` socket, by `~/.claude/sessions`) a `SendMessage` with numbered questions, parsed like the bot's (`choices.py --questions`). `by` is the sender's role, `n` the questions without oks, plus `ok`, `to`, `askedId`, `questions` (`n`, `text` up to 120 characters, `recommended`, `ok`). The same batch again within 2 days (a reminder: same numbers, texts, options, recommended and oks) writes nothing |
 | `answer` | hook, UserPromptSubmit | a turn from the session's own head (`turnFrom: head`) while questions wait. `sessionId`, `by`, `headId`, `rootHead` are the head's — it decided; `childId` is the session that asked, `project` and `cwd` are the child's. Plus `ok`, `relayed`, `askedId`, `answers` (`n`, `chosen`, `recommended`, `kind` as in the divergence log, `ok` or `relay`) |
 | `veto` | hook, UserPromptSubmit | a human prompt starting with the word `вето` (any case; the bot's veto button types `вето NNNN`): `by: stas`, `n: 1`, `adr` (`NNNN` or `null`) |
 | `adr` | `claude-wt notify` | a fresh send of an OP_ID `autopilot-<sid8>-<repo>-<NNNN>`: `by: autopilot`, `op`, `adr`; `taste-*` and `report-*` are not decisions, `replayed` writes nothing |
@@ -174,17 +174,23 @@ its options, the first mention wins. An answer with `Стас` as a word or
 "решение/ок/ответ/выбор Стаса" before it on its line relays Stas's decision
 ("Решения Стаса 02.12: 1a", "Стас глянул пикер («1a»)"): it gets
 `relay: true` and does not count for the head. "3a - решил сам, 1 и 2 ушли
-Стасу" is the head's own 3a. Answered questions
-leave the file, the rest wait for the next turn of the head; a head turn with
-no answer found writes nothing and keeps them (a report, "передаю Стасу").
-After 2 days the file is no answer: the next head turn drops it. With no
-waiting file, the questions of the last final answer (`<id>.asked.json`, see
-above) are used the same way.
+Стасу" is the head's own 3a. A new batch adds to the
+waiting questions (a question with the same number is replaced). Answered
+questions leave the file, the rest wait for the next turn of the head; a head
+turn with no answer found writes nothing and keeps them (a report, "передаю
+Стасу"). The file is re-read before it is rewritten, so a batch sent in
+between stays. Waiting questions older than 2 days, or sent to another head
+(the child was moved by `head adopt`), are no answer: the next head turn
+drops them. With no waiting file, the questions of the last final answer
+(`<id>.asked.json`, see above) are used the same way, and the unanswered ones
+move to the waiting file, as the hook removes `asked.json` on that turn.
 
 Python ([`decisions.py`](../hooks/decisions.py), `DECISIONS_PY` overrides the
 path, 2-second timeout) starts only for these events: PostToolUse of
 `SendMessage` outside a subagent, from a session with a record in
-`~/.ccfzf/children`, with `**` and a digit in the input; a head turn with a
+`~/.ccfzf/children`, whose raw input has a number at the start of a line
+(`\n1.`, `\n**1.**`, or the message's first line) and an option `a)`, `a.` or
+`a:` after a line break; a head turn with a
 waiting file; a human prompt starting with `вето`. Everything else is decided
 by bash builtins. Errors are silent: the hook's output and the state stay as
 they were.

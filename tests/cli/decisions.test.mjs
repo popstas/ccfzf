@@ -174,6 +174,34 @@ test('stats decisions: нет журналов - пустой отчёт с пр
   assert.match(r.stderr, /no journal yet/);
 }));
 
+test('stats decisions --by tree: корни с одним именем не сливаются, кривой rootHead не роняет отчёт', () => withWorld((w) => {
+  const dir = join(w.dir, '.ccfzf', 'decisions');
+  mkdirSync(dir, { recursive: true });
+  const twin = 'eeeeeeee-0000-4000-8000-000000000005';
+  const other = 'ffffffff-0000-4000-8000-000000000006';
+  writeFileSync(join(w.dir, 'heads', `${twin}.json`), JSON.stringify({ sessionId: twin, name: 'feature-head' }));
+  const rows = [D(4, { kind: 'self', n: 1, source: 'cli' }), D(4, { rootHead: twin, kind: 'self', n: 2, source: 'cli' }),
+    D(4, { rootHead: 42, project: 7, kind: 'self', n: 4, source: 'cli' }), D(4, { rootHead: other, kind: 'self', n: 8, source: 'cli' })];
+  writeFileSync(join(dir, 'decisions.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const r = stats(w, ['--by', 'tree', '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.json.groups.map((g) => [g.key, g.decisions, g.rootHead ?? null]), [
+    ['?', 4, null], ['feature-head (aaaaaaaa)', 1, ROOT], ['feature-head (eeeeeeee)', 2, twin], ['ffffffff', 8, other]]);
+  assert.equal(stats(w, ['--by', 'project', '--json']).status, 0);
+}));
+
+test('stats decisions: ADR одного op из notify и бэкфилла - один', () => withWorld((w) => {
+  const dir = join(w.dir, '.ccfzf', 'decisions');
+  mkdirSync(dir, { recursive: true });
+  const op = 'autopilot-aaaaaaaa-ccfzf-0001';
+  const rows = [D(5, { by: 'autopilot', kind: 'adr', source: 'backfill', backfill: true, op }),
+    D(5, { by: 'autopilot', kind: 'adr', source: 'ops', op }), D(5, { by: 'autopilot', kind: 'adr', source: 'ops', op: 'autopilot-aaaaaaaa-ccfzf-0002' })];
+  writeFileSync(join(dir, 'decisions.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const t = stats(w, ['--json']).json.total;
+  assert.equal(t.roles.autopilot.adr, 2);
+  assert.equal(t.backfill, 0, 'осталась живая строка');
+}));
+
 test('summarizeDecisions: неизвестная роль и кривой n не ломают сумму', () => {
   const s = summarizeDecisions([{ by: 'alien', kind: 'self', n: 5 }, { by: 'head', kind: 'self', n: -2 }, { by: 'head', kind: 'self', n: '3' }]);
   assert.equal(s.decisions, 0);

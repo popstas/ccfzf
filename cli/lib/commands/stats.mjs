@@ -121,11 +121,31 @@ export async function cost(args, opts, env) {
 // claude-wt stats decisions [--since YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]: кто
 // сколько решил - Стас (ответы без оков, divergence.jsonl), автопилот (ADR), head и coord (сами, ответы
 // детям, вопросы вверх), доля Стаса и вето. Журнал - ~/.ccfzf/decisions/decisions.jsonl (cli/lib/decisions.mjs).
+// Ключ группы - для разбиения, подпись - для таблицы: у деревьев ключ - полный id корня (имена и
+// префиксы id бывают одинаковыми), подпись - имя или первые 8 знаков.
+const str = (v) => (typeof v === 'string' && v ? v : null);
 const DECISIONS_BY = {
   day: (r) => localDate(r.at),
-  project: (r) => r.project ?? '?',
-  tree: (r, tree) => (r.rootHead ? (tree.labelOf(r.rootHead) ?? r.rootHead.slice(0, 8)) : '?'),
+  project: (r) => str(r.project) ?? '?',
+  tree: (r) => str(r.rootHead) ?? '?',
 };
+function treeLabels(keys, tree) {
+  const label = new Map(keys.map((k) => [k, k === '?' ? '?' : (tree.labelOf(k) ?? k.slice(0, 8))]));
+  const seen = new Map();
+  for (const l of label.values()) seen.set(l, (seen.get(l) ?? 0) + 1);
+  for (const [k, l] of label) if (seen.get(l) > 1 && k !== '?') label.set(k, `${l} (${k.slice(0, 8)})`);
+  return label;
+}
+// ADR одного OP_ID - одна строка: бэкфилл мог дописать его рядом со строкой notify. Живая важнее.
+function dedupeAdr(rows) {
+  const best = new Map();
+  for (const r of rows) {
+    if (r.kind !== 'adr' || typeof r.op !== 'string') continue;
+    const prev = best.get(r.op);
+    if (!prev || (prev.backfill && !r.backfill)) best.set(r.op, r);
+  }
+  return rows.filter((r) => r.kind !== 'adr' || typeof r.op !== 'string' || best.get(r.op) === r);
+}
 
 function rolesTable(s) {
   const head = ['by', 'decided', 'self', 'answered', 'adr', 'up', 'up(cli)', 'ok', 'relayed'];
@@ -167,17 +187,22 @@ export async function decisions(args, opts, env) {
   const tree = readTree(env);
   const cache = new Map();
   const all = [...read(file, 'at'), ...read(divFile, 'ts').map((r) => fromDivergence(r, tree, cache))];
-  const rows = since ? all.filter((r) => localDate(r.at) >= since) : all;
+  const deduped = dedupeAdr(all);
+  const rows = since ? deduped.filter((r) => localDate(r.at) >= since) : deduped;
   const total = summarizeDecisions(rows);
   const groups = [];
   if (by) {
     const buckets = new Map();
     for (const r of rows) {
-      const k = DECISIONS_BY[by](r, tree);
+      const k = DECISIONS_BY[by](r);
       if (!buckets.has(k)) buckets.set(k, []);
       buckets.get(k).push(r);
     }
-    for (const k of [...buckets.keys()].sort()) groups.push({ key: k, ...summarizeDecisions(buckets.get(k)) });
+    const label = by === 'tree' ? treeLabels([...buckets.keys()], tree) : new Map([...buckets.keys()].map((k) => [k, k]));
+    const keys = [...buckets.keys()].sort((a, b) => label.get(a).localeCompare(label.get(b)) || a.localeCompare(b));
+    for (const k of keys) {
+      groups.push({ key: label.get(k), ...(by === 'tree' && k !== '?' ? { rootHead: k } : {}), ...summarizeDecisions(buckets.get(k)) });
+    }
   }
   const headLine = `${total.decisions} decisions${since ? ` since ${since}` : ''}: Stas ${total.roles.stas.decided}`
     + `${total.stasShare == null ? '' : ` (${pct(total.stasShare)})`}, veto ${total.veto}`

@@ -489,8 +489,11 @@ a veto undoes an ADR that is already counted, so it is not in the total.
 by project (a worktree counts as its main repo; Stas's lines get it from the
 `cwd` of the divergence log when read) or by tree (the root head's name, by
 `~/.ccfzf/children`, `~/.ccfzf/heads` or `~/.claude/sessions`
-(`CLAUDE_WT_SESSIONS_DIR`), else its first 8 characters), with
-a `total` row. `--file` reads another decisions journal (a copy, a backfill).
+(`CLAUDE_WT_SESSIONS_DIR`), else its first 8 characters; roots are told apart
+by the full id, so two roots with one name are two rows, `name (<8 chars>)`,
+and a tree group has `rootHead`), with a `total` row. An ADR whose OP_ID is in
+the journal twice (`notify` and the backfill) counts once, the `notify` line
+kept. `--file` reads another decisions journal (a copy, a backfill).
 No journal is a warning and an empty count; an unreadable line is skipped with
 a warning. `--json` gives `{file, divergenceFile, since, by, total, groups}`,
 a summary being `{decisions, stasShare, veto, vetoReported, backfill, roles}`,
