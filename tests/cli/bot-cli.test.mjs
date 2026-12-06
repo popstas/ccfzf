@@ -141,6 +141,24 @@ test('notify: шапка с именем, кнопки по вопросам, п
   noToken(s);
 }));
 
+test('notify: ADR автопилота - строка журнала решений; taste, report и повтор OP_ID - нет', () => withSetup({}, async (s) => {
+  const log = join(s.dir, '.ccfzf', 'decisions', 'decisions.jsonl');
+  const rows = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  const op = 'autopilot-aaaaaaaa-windows11-manager-0005';
+  const r = await s.notify('ADR 0005: решил сам.', op);
+  assert.equal(r.status, 0, r.stderr);
+  for (const other of ['autopilot-aaaaaaaa-taste-202612061200', 'autopilot-aaaaaaaa-report-202612061200']) {
+    assert.equal((await s.notify('текст', other)).status, 0);
+  }
+  assert.equal((await s.notify('ADR 0005: решил сам.', op)).o.result, 'replayed');
+  const got = rows();
+  assert.equal(got.length, 1, JSON.stringify(got));
+  const [row] = got;
+  assert.deepEqual([row.by, row.kind, row.n, row.source, row.op, row.adr, row.project, row.sessionId],
+    ['autopilot', 'adr', 1, 'ops', op, '0005', 'windows11-manager', CHILD1]);
+  assert.equal(row.headId, HEAD);
+}));
+
 test('notify: имя уже в начале текста — шапка не дублируется; короткий вопрос — кнопки', () => withSetup({}, async (s) => {
   const r = await s.notify('.child-one: готово.\n\n**1.** Мержим?\n- a) Да\n- b) Нет');
   assert.equal(r.status, 0, r.stderr);

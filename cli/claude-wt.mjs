@@ -58,6 +58,17 @@ Commands:
                                          $ with cents, open/closed) and the total. --since counts only
                                          descendants created at or after it, the head's own cost is whole.
                                          Sessions with no cost data make the total a lower bound (≥) and are listed
+  stats decisions [--since YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]
+                                         who decided how much: Stas (answers to numbered questions without
+                                         oks, from ~/.ccfzf/decisions/divergence.jsonl), autopilot (ADR), head,
+                                         coord and executors (self, answered children, asked up), Stas's share,
+                                         vetoes; from ~/.ccfzf/decisions/decisions.jsonl that the hooks,
+                                         notify and decision count write
+  decision count --self N [--up M] [--veto K] [--session <id>] [--json]
+                                         decisions with no event, as a delta for a head's or coord's report:
+                                         --self decided alone (not ADRs, not answers to children - those are
+                                         logged already), --up and --veto self-reported, shown apart from the
+                                         hook's; role and tree from ~/.ccfzf/children; default session: this one
 
 Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; state in ~/.ccfzf/deploy/):
   deploy claim --target <t> --branch <b> [--pr N] [--session <id>]
@@ -157,12 +168,13 @@ Options:
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
   --min-idle MIN    session compact: refuse unless idle this many minutes (since cacheAt)
-  --since DATE      stats models: only launches on or after this local date (YYYY-MM-DD);
+  --since DATE      stats models, stats decisions: only lines on or after this local date (YYYY-MM-DD);
                     stats cost: only descendants created at or after it: YYYY-MM-DD[THH:MM[:SS]] (local
                     time), ISO with a zone or unix seconds
-  --by day|project  stats models: a table by day or by project (main repo of a worktree)
+  --by day|project  stats models: a table by day or by project (main repo of a worktree);
+                    stats decisions: also tree (by the root head)
   --file PATH       msg send: read the letter from a regular file (65536 bytes at most);
-                    stats models: the journal to read
+                    stats models, stats decisions: the journal to read
   --dry-run         session compact: every check and the probe, nothing typed or logged
   --to MEMBER       msg send: a recipient; repeat for more
   --stdin           msg send: read the letter from stdin; say: read the text from stdin
@@ -204,6 +216,7 @@ const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
   stats: { value: ['--since', '--by', '--file'], list: [], bool: [] },
+  decision: { value: ['--self', '--up', '--veto', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin'] },
   bot: { value: [], list: [], bool: ['--once'] },
   say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
@@ -286,6 +299,8 @@ const COMMANDS = {
   agent: cmd('agent'),
   'stats models': cmd('stats', 'models'),
   'stats cost': cmd('stats', 'cost'),
+  'stats decisions': cmd('stats', 'decisions'),
+  'decision count': cmd('decision', 'count'),
   notify: cmd('notify'),
   bot: cmd('bot'),
   say: cmd('say'),

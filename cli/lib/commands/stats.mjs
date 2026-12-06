@@ -7,6 +7,7 @@ import { localDate, readStats, statsFile, summarize } from '../stats.mjs';
 import { paths, readAgents, readState, UUID } from '../sources.mjs';
 import { resolveSession, resolveError } from '../resolve.mjs';
 import { buildReport, parseSince, readTreeCost, renderReport } from '../tree-cost.mjs';
+import { decisionsFile, divergenceFile, fromDivergence, readJsonl, readTree, ROLES, summarizeDecisions } from '../decisions.mjs';
 
 const BY = { day: (r) => localDate(r.at), project: (r) => r.project ?? '?' };
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -115,4 +116,72 @@ export async function cost(args, opts, env) {
   const live = agents ? new Map(agents.filter((a) => a?.sessionId).map((a) => [a.sessionId, a])) : null;
   const report = buildReport(tree, { titles, live });
   return { code: EXIT.OK, warnings, text: renderReport(report), ...report };
+}
+
+// claude-wt stats decisions [--since YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]: кто
+// сколько решил - Стас (ответы без оков, divergence.jsonl), автопилот (ADR), head и coord (сами, ответы
+// детям, вопросы вверх), доля Стаса и вето. Журнал - ~/.ccfzf/decisions/decisions.jsonl (cli/lib/decisions.mjs).
+const DECISIONS_BY = {
+  day: (r) => localDate(r.at),
+  project: (r) => r.project ?? '?',
+  tree: (r, tree) => (r.rootHead ? (tree.labelOf(r.rootHead) ?? r.rootHead.slice(0, 8)) : '?'),
+};
+
+function rolesTable(s) {
+  const head = ['by', 'decided', 'self', 'answered', 'adr', 'up', 'up(cli)', 'ok', 'relayed'];
+  const rows = [head, ...ROLES.map((k) => {
+    const r = s.roles[k];
+    return [k, r.decided, r.self, r.answered, r.adr, r.up, r.upReported, r.ok, r.relayed].map(String);
+  })];
+  return alignTable(rows);
+}
+
+function alignTable(rows) {
+  const width = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
+  return rows.map((r) => r.map((c, i) => (i === 0 ? c.padEnd(width[i]) : c.padStart(width[i]))).join('  ').trimEnd()).join('\n');
+}
+
+function groupsTable(groups, total, by) {
+  const head = [by, 'decided', 'stas', '%', 'autopilot', 'head', 'coord', 'executor', 'veto'];
+  const cells = (key, s) => [key, s.decisions, s.roles.stas.decided, pct(s.stasShare), s.roles.autopilot.decided,
+    s.roles.head.decided, s.roles.coord.decided, s.roles.executor.decided, s.veto].map(String);
+  return alignTable([head, ...groups.map((g) => cells(g.key, g)), cells('total', total)]);
+}
+
+export async function decisions(args, opts, env) {
+  if (args.length) return { code: EXIT.REFUSED, error: `stats decisions takes no arguments, got: ${args.join(' ')}` };
+  const since = opts.since;
+  if (since !== undefined && !validDate(since)) return { code: EXIT.REFUSED, error: `--since must be a date YYYY-MM-DD, got: ${since}` };
+  const by = opts.by;
+  if (by !== undefined && !Object.hasOwn(DECISIONS_BY, by)) return { code: EXIT.REFUSED, error: `--by must be day, project or tree, got: ${by}` };
+  const file = opts.file ?? decisionsFile(env);
+  const divFile = divergenceFile(env);
+  const warnings = [];
+  const read = (f, key) => {
+    if (!f) return [];
+    const { rows, bad, missing } = readJsonl(f, key);
+    if (missing) warnings.push(`no journal yet: ${f}`);
+    if (bad) warnings.push(`${bad} unreadable line${bad === 1 ? '' : 's'} skipped in ${f}`);
+    return rows;
+  };
+  const tree = readTree(env);
+  const cache = new Map();
+  const all = [...read(file, 'at'), ...read(divFile, 'ts').map((r) => fromDivergence(r, tree, cache))];
+  const rows = since ? all.filter((r) => localDate(r.at) >= since) : all;
+  const total = summarizeDecisions(rows);
+  const groups = [];
+  if (by) {
+    const buckets = new Map();
+    for (const r of rows) {
+      const k = DECISIONS_BY[by](r, tree);
+      if (!buckets.has(k)) buckets.set(k, []);
+      buckets.get(k).push(r);
+    }
+    for (const k of [...buckets.keys()].sort()) groups.push({ key: k, ...summarizeDecisions(buckets.get(k)) });
+  }
+  const headLine = `${total.decisions} decisions${since ? ` since ${since}` : ''}: Stas ${total.roles.stas.decided}`
+    + `${total.stasShare == null ? '' : ` (${pct(total.stasShare)})`}, veto ${total.veto}`
+    + `${total.vetoReported ? ` (reported ${total.vetoReported})` : ''}${total.backfill ? `, backfill ${total.backfill}` : ''}`;
+  const text = `${headLine}\n${by ? groupsTable(groups, total, by) : rolesTable(total)}`;
+  return { code: EXIT.OK, warnings, text, file, divergenceFile: divFile, since: since ?? null, by: by ?? null, total, groups };
 }

@@ -457,6 +457,75 @@ open, counted, reason?, agent?, createdAt}`, `usd` is `null` without data, `reas
 `null`: codex is not in `claude agents`). Counted on pc-virt, where the children records and
 the status files live; there is no remote mode.
 
+### `stats decisions`: who decided how much
+
+```
+claude-wt stats decisions [--since YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]
+```
+
+counts decisions by role from the decisions journal
+`~/.ccfzf/decisions/decisions.jsonl` (format and who writes what:
+[hooks.md, Decisions journal](hooks.md#decisions-journal)) and the divergence
+log `~/.ccfzf/decisions/divergence.jsonl` (`CCFZF_DIVERGENCE_LOG`), where
+every answer of Stas's to a numbered question is a line; Stas's answers are
+not copied into the decisions journal, so nothing counts twice. Per role
+(`stas`, `autopilot`, `head`, `coord`, `executor`):
+
+- `decided` = `self` + `answered` + `adr` — the role's decisions;
+- `self` — decided alone, from `decision count --self`;
+- `answered` — answers to numbered questions: Stas's (divergence log) and a
+  head's or coord's to its children (the hook);
+- `adr` — the autopilot's ADRs (`notify`);
+- `up` — questions sent up to the own head (the hook); `up(cli)` — the same
+  as reported by `decision count --up`, for a cross-check, never added to `up`;
+- `ok` — answered or asked oks (questions with the ` (ок)` mark), not decisions;
+- `relayed` — a head's answers that relay Stas's decision, not decisions of the head.
+
+A question up is not a decision: whoever answers it decides. The first line
+gives the total, Stas's share of it and the vetoes: the hook's (`вето` typed
+in a head's window) and, apart, the ones reported by `decision count --veto`;
+a veto undoes an ADR that is already counted, so it is not in the total.
+`--since` keeps lines from that local date on. `--by` prints a table by day,
+by project (a worktree counts as its main repo; Stas's lines get it from the
+`cwd` of the divergence log when read) or by tree (the root head's name, by
+`~/.ccfzf/children`, `~/.ccfzf/heads` or `~/.claude/sessions`
+(`CLAUDE_WT_SESSIONS_DIR`), else its first 8 characters), with
+a `total` row. `--file` reads another decisions journal (a copy, a backfill).
+No journal is a warning and an empty count; an unreadable line is skipped with
+a warning. `--json` gives `{file, divergenceFile, since, by, total, groups}`,
+a summary being `{decisions, stasShare, veto, vetoReported, backfill, roles}`,
+`roles.<role>` `{decided, self, answered, adr, up, upReported, ok, relayed}`;
+`stasShare` is a fraction with three digits, `null` with no decisions.
+
+The ADRs sent before the journal come from a one-off backfill,
+`node cli/scripts/decisions-backfill.mjs --out <path> [--ops <dir>] [--dry-run]`:
+the bot's sent OP_IDs `autopilot-<sid8>-<repo>-<NNNN>` in `~/.ccfzf/bot/ops/`
+(`sessionId`, `at`), `taste-*`, `report-*` and unsent ones skipped, lines with
+`source: backfill` and `backfill: true`. It appends to `--out` and skips the
+OP_IDs already there (written by `notify` or an earlier run), so a repeat
+writes nothing. Stas's answers need no backfill (the divergence log is read
+as it is), and the free-text counters in project notes are not carried over.
+
+### `decision count`: decisions with no event
+
+```
+claude-wt decision count --self N [--up M] [--veto K] [--session <id>] [--json]
+```
+
+is the counter in a head's or coord's report ("решил сам / ушло вверх /
+вето") as journal lines: the delta since the previous report, each nonzero
+number one line with `source: cli` (all zeros write nothing). The session is
+`--session` (a full id) or this one (`CLAUDE_CODE_SESSION_ID`); its role,
+`headId` and root come from `~/.ccfzf/children` and `~/.ccfzf/heads`, its
+`cwd` from `~/.claude/claude-wt/<id>.meta.json`, the child record, or the
+current directory. `--self` is what the session decided alone, without a
+question from below: an ADR (`notify` logs it) and an answer to a child's
+numbered questions (the hook logs it) are not in it. `--up` and `--veto` are
+self-reports: `stats decisions` shows them apart from the hook's lines and
+never adds them up; a veto line has `by: stas` and `reportedBy` the role. A
+number is a whole 0–9999. A journal that cannot be written is a refusal
+(exit 1) with the reason. `--json` gives `{file, role, rows}`.
+
 ### `say`: speak a text on a machine
 
 ```
@@ -1309,6 +1378,12 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
   holds. A press on a retired answer button is not typed.
 - **Veto.** `ADR NNNN` on the first line adds a **Вето** button that types
   `вето NNNN`.
+- **ADR in the decisions journal.** A fresh send (not `replayed`) whose OP_ID is
+  an autopilot ADR, `autopilot-<sid8>-<repo>-<NNNN>` (`taste-*` and
+  `report-*` are not), appends `by: autopilot, kind: adr` with `op`, `adr` and
+  `project` = `<repo>` to `~/.ccfzf/decisions/decisions.jsonl`
+  ([`stats decisions`](#stats-decisions-who-decided-how-much)). A failed write
+  is a warning: the message is sent.
 - **/rc.** There is no /rc button (Stas, 05.12): Remote Control for a head is
   the `/rc [name]` command to the bot. The record of a message from a head
   session (a mark in `~/.ccfzf/heads/`) still says `head`, so the **📱 /rc**
@@ -1457,7 +1532,9 @@ live machine: `CCFZF_BIN` (default `ccfzf`), `CLAUDE_BIN` (`claude`),
 and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
 (`~/.claude/claude-wt`), for `deploy` `CCFZF_DEPLOY_DIR` (`~/.ccfzf/deploy`),
 `CCFZF_DEPLOY_POLL_MS` (5000, how often `claim --wait` polls; whole milliseconds above 0) and
-`CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `review` `CODEX_BIN` (`codex`),
+`CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `stats decisions`, `decision count`
+and `notify` `CCFZF_DECISIONS_LOG` (`~/.ccfzf/decisions/decisions.jsonl`; empty turns
+writing off) and `CCFZF_DIVERGENCE_LOG` (`~/.ccfzf/decisions/divergence.jsonl`, read only), for `review` `CODEX_BIN` (`codex`),
 `CODEX_MODEL` (`gpt-6.2-sol`) and `CODEX_EFFORT` (`high`). The session
 commands read `~/.claude/sessions` and `~/.ccfzf/prompts` under `HOME`, and
 keep the overrides of their scripts: `SESSION_RENAME_DIR` (the rename queue)

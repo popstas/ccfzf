@@ -77,12 +77,16 @@ def lines(prompt, asked, session, cwd, now=None):
             kind = "norec"
         else:
             kind = "match" if letter == rec else "diverge"
-        out.append({
+        row = {
             "ts": ts, "session": session, "cwd": cwd, "askedId": asked.get("id"),
             "n": n, "question": q.get("text"), "options": q["options"],
             "recommended": rec, "chosen": letter, "plus": plus, "kind": kind,
             "comment": free if letter is None else comment,
-        })
+        }
+        # Вопрос-ок (метка в choices.py): строка пишется, в счёт решений не идёт.
+        if q.get("ok") is True:
+            row["ok"] = True
+        out.append(row)
     return out
 
 

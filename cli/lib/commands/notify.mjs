@@ -28,6 +28,7 @@ import { apiBase, createApi } from '../bot/api.mjs';
 import { botDir, createStore, OP_ID, SESSION_ID } from '../bot/store.mjs';
 import { headerOf, keyboard, storeQuestions, vetoOf } from '../bot/message.mjs';
 import { isParseError, renderParts } from '../bot/format.mjs';
+import { adrOfOp, appendDecisions, decisionRow, decisionsFile, readTree } from '../decisions.mjs';
 
 const USAGE = 'usage: notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)';
 const CHOICES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'hooks', 'choices.py');
@@ -129,6 +130,18 @@ export default async function notify(args, opts, env) {
   }
   store.putLast({ sessionId: session, messageId: main, at });
   store.putOp(op, { state: 'sent', sessionId: session, messageId: main, messageIds: ids, at });
+
+  // ADR автопилота (OP_ID autopilot-<sid8>-<repo>-<NNNN>) - строка журнала решений, только на свежую
+  // отправку: replayed выше уже вернулся. Сбой журнала - предупреждение, сообщение ушло.
+  const adr = adrOfOp(op);
+  if (adr) {
+    const row = decisionRow(readTree(env), {
+      sessionId: session, cwd: rec.cwd ?? null, project: adr.repo, kind: 'adr', n: 1, by: 'autopilot',
+      source: 'ops', at: new Date(at).toISOString(), op, adr: adr.adr,
+    });
+    const w = appendDecisions(decisionsFile(env), [row]);
+    if (w) warnings.push(w);
+  }
 
   // Прошлое уведомление этой сессии — старый контекст: его кнопки ответа на
   // вопросы снимаются, поздний `1a` не уйдёт в новый вопрос. «Вето» остаётся

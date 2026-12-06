@@ -378,3 +378,17 @@ def test_script_questions_mode(tmp_path):
     assert [(q["n"], list(q["options"])) for q in got] == [(1, ["a", "b"]), (2, ["a", "b", "c"])]
     assert run("Принял, жду.") == "null\n"
     assert list(tmp_path.iterdir()) == [], "режим ничего не пишет"
+
+
+def test_ok_mark_goes_to_full_questions_only():
+    """` (ок)` в конце строки вопроса — `ok: true` в asked/--questions; короткий `choices` прежний."""
+    text = ("Вступление ответа, по нему видно экран.\n\n"
+            "**1.** Мержим PR? (ок)\n- a) да\n- b) нет\n\n"
+            "**2.** Выкатываем? (OK)\n- a) да\n- b) нет\n\n"
+            "**3.** Как строим (ок) дальше?\n- a) так\n- b) иначе")
+    full = questions(text)
+    assert [q.get("ok") for q in full] == [True, True, None]
+    assert "ok" not in full[2]
+    assert [q.get("ok") for q in asked(text, "x")["questions"]] == [True, True, None]
+    assert choices(text, "x")["questions"] == [
+        {"n": 1, "options": ["a", "b"]}, {"n": 2, "options": ["a", "b"]}, {"n": 3, "options": ["a", "b"]}]

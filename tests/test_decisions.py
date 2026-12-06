@@ -1,0 +1,81 @@
+"""hooks/decisions.py: разбор ответа head в прозе и проект по cwd.
+
+Хуковые сценарии — test_decisions_hook.py; здесь чистые функции. project_of —
+порт projectOf из cli/lib/stats.mjs: на тех же каталогах оба дают одно имя.
+"""
+import json
+import pathlib
+import subprocess
+import sys
+
+HOOKS = pathlib.Path(__file__).resolve().parent.parent / "hooks"
+CLI = pathlib.Path(__file__).resolve().parent.parent / "cli"
+sys.path.insert(0, str(HOOKS))
+sys.dont_write_bytecode = True
+from decisions import VETO, find_answers, project_of  # noqa: E402
+
+QS = {1: {"n": 1, "options": {"a": "x", "b": "y"}},
+      2: {"n": 2, "options": {"a": "x", "b": "y", "c": "z"}},
+      3: {"n": 3, "options": {"a": "x", "b": "y"}}}
+
+
+def test_answers_in_prose():
+    assert find_answers("head: 1a - так. Решения: 2c и 3b", QS) == {1: ("a", False), 2: ("c", False), 3: ("b", False)}
+    assert find_answers("Ответ: 3a, 2b.", QS) == {3: ("a", False), 2: ("b", False)}
+    assert find_answers("вопрос 2 - c, а на вопрос 1 (решение head): вариант b)", QS) == {
+        2: ("c", False), 1: ("b", False)}
+
+
+def test_not_answers():
+    # хеш, путь, якорь, буква вне вариантов, номер вне вопросов, слово
+    assert find_answers("коммит 4df3a67, файл docs/1a.md, #2b, 3d, 7a, 1abc", QS) == {}
+    assert find_answers("Вопрос 2 (a/b) я переслала head.", QS) == {}
+
+
+def test_first_mention_wins():
+    assert find_answers("1a. Не 1b, а именно 1a", QS) == {1: ("a", False)}
+
+
+def test_relay_before_the_answer():
+    got = find_answers("Решение Стаса 02.12: 1a.\nОк Стаса на 2b\nСам: 3a", QS)
+    assert got == {1: ("a", True), 2: ("b", True), 3: ("a", False)}
+    assert find_answers("co-x: Стас глянул пикер 05.12 («1a»)", QS) == {1: ("a", True)}
+
+
+def test_not_relay():
+    # Стас после ответа, «Стасу» (эскалация), «по решениям Стаса», «ок» внутри слова
+    assert find_answers("Ответ head: 3a - решил сам. 1, 2 ушли Стасу, это его выборы", QS) == {3: ("a", False)}
+    assert find_answers("Решил head по решениям Стаса 03.12 (1a 2b), Стаса не спрашивал", QS) == {
+        1: ("a", False), 2: ("b", False)}
+    assert find_answers("Срок Стаса не трогаем; блок 2c", QS) == {2: ("c", False)}
+
+
+def test_preposition_answer():
+    assert find_answers("head: на 1 — a, решаю сам. По 3: b", QS) == {1: ("a", False), 3: ("b", False)}
+
+
+def test_veto_regex():
+    assert VETO.match("вето 0005").group(1) == "0005"
+    assert VETO.match("ВЕТО\nпочему").group(1) is None
+    assert VETO.match("ветошь") is None and VETO.match("вето0005") is None
+
+
+def node_project(cwd):
+    code = ("import('%s').then((m) => process.stdout.write(m.projectOf(process.argv[1])))"
+            % (CLI / "lib" / "stats.mjs").as_uri())
+    return subprocess.run(["node", "-e", code, str(cwd)], capture_output=True, text=True, check=True).stdout
+
+
+def test_project_matches_node(tmp_path):
+    main = tmp_path / "repo"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    (main / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (main / ".git" / "worktrees" / "wt" / "commondir").write_text("../..\n")
+    wt = tmp_path / "repo-wt"
+    (wt / "sub").mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: %s\n" % (main / ".git" / "worktrees" / "wt"))
+    plain = tmp_path / "plain" / "deep"
+    plain.mkdir(parents=True)
+    for cwd in (main, wt / "sub", plain, tmp_path / "gone"):
+        assert project_of(str(cwd)) == node_project(cwd), cwd
+    assert project_of(str(wt / "sub")) == "repo"
