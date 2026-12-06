@@ -32,9 +32,9 @@ claude-wt session type <child> --check   show your child's input box, type nothi
 claude-wt session compact <session> [--min-idle <min>] [--dry-run]
                                          /compact into an idle session's empty input box (the picker's auto-compact)
 claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]   speak the text on a machine (Silero, SAPI fallback)
-claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--timeout <min>] [--json]
+claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--json]
                                          a code review of the branch by codex exec --sandbox read-only
-claude-wt review --plan <file> [--context-file f] [--model m] [--effort e] [--timeout <min>] [--json]
+claude-wt review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--json]
                                          a review of a plan by codex before its tasks are handed out
 claude-wt inbox open --spec <base64-JSON>
                                          the session for one inbox file (run by windows11-manager)
@@ -612,14 +612,24 @@ CRITICAL/MAJOR, which is counted over completed runs only; the failures by reaso
 its own (a run that hit the limit is not clean); `unconfirmed` (a line of the history made from
 `/tmp/claude-wt-review-*` with no exit code, so success is not proven: neither clean nor failed); the average
 duration; the quota of the 5-hour window per run (≈, from the rollout of `codexSession`, over the runs that
-have one); and the rounds per branch: branches (`repo` + name, so equal names in two repos are two branches)
-and how many completed branch runs it took to the first `code 0` (limits, timeouts and `--plan` runs are not
-rounds). Lines are read with duplicates folded by the run key (`codexSession`, else `at`+`cwd`+`headSha`), a live
+have one); then the payback of the review and the runs per branch. A branch is `repo` + name (equal names in two
+repos are two branches); a `--plan` run is told by the plan path. Run numbers are counted over the whole
+journal (so a first run before `--since` is still the first), only completed runs count. **The main figure is the
+first run of a branch**: how many branches there are and how many had CRITICAL/MAJOR in their first completed
+run (the share and the number of findings): that is what the review finds before the author has answered
+anything. **Runs 2+** are on a line of their own: how many, how many with CRITICAL/MAJOR, how many with
+`--rejected` and the sum of `[REPEAT]`; they include repeats of rejected findings (codex words them
+differently, so text can't be matched), and without `--rejected` they cannot be told apart, which the output
+says in one line. Then the runs per branch (median and maximum) and the share of branches whose last
+completed run is clean (instead of the earlier "runs to the first clean", which repeats of rejected
+findings inflated). Lines are read with duplicates folded by the run key (`codexSession`, else `at`+`cwd`+`headSha`), a live
 line beating a `backfill: true` one. `--by day|project` is a table with a `total` row; `--file` reads another
 journal; no journal is an empty report with a warning, an unreadable line is skipped with a warning.
 `--json`: `{file, since, until, by, total, groups}`, a summary being `{runs, completed, clean, issues,
 issuesShare, failures: {limit, timeout, emptyDiff, failed, notFound}, unconfirmed, backfill, avgDurationMs,
-quotaPerRun, quotaRuns, branches: {total, clean, runsToClean: {avg, median, values}}}`.
+quotaPerRun, quotaRuns, repeats, firstRun: {branches, issues, share, findings}, firstRunPlan (the same for `--plan`),
+laterRuns: {runs, issues, withRejected, repeats}, branches: {total, runsPerBranch: {median, max}, lastClean: {branches,
+share}}}`.
 
 The history since 25 November comes from a one-off backfill:
 
@@ -896,8 +906,8 @@ one wins.
 
 ```
 claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f]
-                 [--context-file f] [--timeout <min>] [--json]
-claude-wt review --plan <file> [--context-file f] [--model m] [--effort e]
+                 [--context-file f] [--rejected f] [--timeout <min>] [--json]
+claude-wt review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e]
                  [--timeout <min>] [--json]
 ```
 
@@ -931,6 +941,15 @@ exit 2 without starting codex.
 - `--context-file` - the intent (a PR description, a plan): its absolute path goes
   into the prompt, codex reads it before judging findings, so a deliberate choice
   is not reported as a defect.
+- `--rejected` - a markdown file with the findings the author has already rejected, each with its
+  reason (a list; `- ` or `1. ` items). Its absolute path goes into the prompt (branch and `--plan`) as a
+  block of its own: do not repeat a finding listed there while its reason still holds; if the reason is wrong
+  or the code has changed, repeat it with the tag `[REPEAT]` at the start of its description and say what
+  changed. codex repeats a rejected finding in other words in 2-4 runs in a row, so text can't be matched:
+  without this the branch never reaches `code 0` and the share of CRITICAL/MAJOR is inflated. `parseFindings`
+  counts the CRITICAL/MAJOR findings with `[REPEAT]` as `repeats` (in `--json` and the journal); the tag does
+  not change `code`. A missing, empty or not-a-file `--rejected`, or one with `--prompt-file` (name the file
+  in your own prompt), is exit 2 before codex starts, with no journal line, as with `--context-file`.
 - `--prompt-file` - your own prompt instead of the default (then name the intent
   file in it yourself: `--context-file` with it is exit 2).
 - `--timeout` - minutes, 15 by default (at most 35791, the limit of a Node timer);
@@ -941,7 +960,7 @@ exit 2 without starting codex.
 Output: codex's stdout as it is, and a summary on stderr (verdict, counts, time,
 the file with codex's stderr). `--json` gives one line `{verdict, code, counts:
 {critical, major, minor}, findings: [{severity, file, line, description}],
-stderrFile, seconds, base, baseSha, headSha, model, effort, marker, reason, warnings}` (with `--plan`: `plan` in
+stderrFile, seconds, base, baseSha, headSha, model, effort, marker, reason, repeats, warnings}` (with `--plan`: `plan` in
 place of `base` and `baseSha`) and `error` on a failure; `marker` says whether `NO ISSUES FOUND` was
 printed, `reason` (why code 2: `limit`, `timeout`, `empty-diff`, `failed`; `not-found` for 127; `null` for
 0 and 1; absent for bad arguments and failures before codex starts); a
@@ -970,7 +989,11 @@ before codex starts (not a git repository, an unknown base, a bad `--plan` file)
 `at` (ISO, UTC, the start), `durationMs`, `mode` (`branch` | `plan`), `sessionId` (`CLAUDE_CODE_SESSION_ID`),
 `cwd` (the repo top), `project` (as in `stats models`), `repo` (`owner/repo` of `origin`, `null` without it),
 `branch`, `base` (the name; `null` with `--plan`), `headSha`, `plan` (the path), `model`, `effort`, `code`,
-`reason`, `critical`, `major`, `minor`, `marker`, `codexSession`, and `backfill: true` on history lines
+`reason`, `critical`, `major`, `minor`, `marker`, `codexSession`, `run` (the number of the run of this branch, for
+`--plan` of this plan path: 1 + the completed runs, `code` 0 or 1, of it before; a limit, a timeout or an empty diff
+do not move it; counted over the journal when the line is written, history lines have `null` and the reports count it
+when reading), `rejectedGiven` (the items of the `--rejected` file, `0` without it, `null` in history), `repeats`
+(the CRITICAL/MAJOR findings with `[REPEAT]`), and `backfill: true` on history lines
 ([`reviews-backfill`](#stats-review-how-the-reviews-went); a line made from a `/tmp` leftover also has `source: "tmp"`, the lowest priority: live line > rollout > `/tmp`, when duplicates are folded). `codexSession` is the id codex prints in its stderr header
 (`session id:` between the two `--------` lines, not a line of the echoed prompt), taken only when a rollout
 file with that `session_meta.id` exists under `$CODEX_HOME/sessions`; otherwise `null` - a rollout found

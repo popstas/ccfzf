@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TEST_TMP } from './tmp.mjs';
 import { runCli } from './helpers.mjs';
-import { reviewsByBranch, runsToClean, summarizeReviews } from '../../cli/lib/review-stats.mjs';
+import { reviewsByBranch, summarizeReviews } from '../../cli/lib/review-stats.mjs';
+import { runNumbers } from '../../cli/lib/review-log.mjs';
 import { idN, writeRollout } from './codex-fixtures.mjs';
 
 let n = 0;
@@ -35,32 +36,69 @@ test('summarizeReviews: расход квоты на прогон - по про�
   assert.equal(summarizeReviews(rows).quotaPerRun, null);
 });
 
-test('runsToClean: прогонов на ветку до первого code 0; лимит и plan - не круги; одноимённые ветки разных репо - разные', () => {
+test('runNumbers: 1 + завершённые прогоны той же ветки раньше; лимит номер не двигает; ветки разных репо и plan - отдельно', () => {
   const rows = [
-    row({ branch: 'feat/a', code: 1 }), row({ branch: 'feat/a', code: 2, reason: 'limit' }), row({ branch: 'feat/a', code: 1 }), row({ branch: 'feat/a', code: 0 }),
-    row({ branch: 'feat/b', code: 0 }),
-    row({ branch: 'feat/c', code: 1 }), // не дошла до чистого
+    row({ branch: 'feat/a', code: 2, reason: 'limit' }), row({ branch: 'feat/a', code: 1 }), row({ branch: 'feat/a', code: 1 }), row({ branch: 'feat/a', code: 0 }),
     row({ branch: 'feat/a', repo: 'demo/other', code: 0 }),
-    row({ branch: 'feat/p', mode: 'plan', code: 0 }),
+    row({ mode: 'plan', plan: '/p/a.md', branch: 'feat/a', code: 1 }), row({ mode: 'plan', plan: '/p/a.md', branch: 'feat/a', code: 0 }),
     row({ branch: null, code: 0 }),
   ];
-  const r = runsToClean(rows);
-  assert.equal(r.branches, 4); // a, b, c в demo/app и a в demo/other
-  assert.deepEqual(r.values.sort(), [1, 1, 3]);
-  assert.equal(r.avg, 1.67);
-  assert.equal(r.median, 1);
-  const s = summarizeReviews(rows);
-  assert.equal(s.branches.total, 4);
-  assert.equal(s.branches.clean, 3);
+  const r = runNumbers(rows);
+  assert.deepEqual(rows.map((x) => r.get(x)), [1, 1, 2, 3, 1, 1, 2, null]);
+  // Порядок строк в файле не важен: считается по at.
+  const shuffled = [...rows].reverse();
+  const r2 = runNumbers(shuffled);
+  assert.deepEqual(rows.map((x) => r2.get(x)), [1, 1, 2, 3, 1, 1, 2, null]);
 });
 
-test('reviewsByBranch: список прогонов по времени, а не свёрнутая карта', () => {
-  const a = row({ code: 1 });
-  const b = row({ code: 2, reason: 'limit' });
-  const list = reviewsByBranch([b, a]);
-  assert.equal(list.length, 2);
-  assert.deepEqual(Object.keys(list[0]).sort(), ['at', 'branch', 'code', 'headSha', 'mode', 'project', 'repo']);
-  assert.deepEqual(list.map((x) => x.code), [1, 2]);
+test('первый прогон ветки - главный показатель: доля веток с CRITICAL/MAJOR в первом прогоне; прогоны 2+ - отдельно', () => {
+  const rows = [
+    row({ branch: 'a', code: 1, major: 2 }), row({ branch: 'a', code: 1, major: 1, repeats: 1, rejectedGiven: 2 }), row({ branch: 'a', code: 0 }),
+    row({ branch: 'b', code: 0 }),
+    row({ branch: 'c', code: 2, reason: 'limit' }), row({ branch: 'c', code: 1, critical: 1, major: 1 }), row({ branch: 'c', code: 0, rejectedGiven: 3 }),
+    row({ branch: 'd', code: 1, major: 1 }),
+    row({ branch: 'e', code: 2, reason: 'limit' }),
+    row({ mode: 'plan', plan: '/p.md', branch: 'a', code: 1, major: 1 }),
+  ];
+  const s = summarizeReviews(rows);
+  assert.deepEqual(s.firstRun, { branches: 4, issues: 3, share: 0.75, findings: 2 + 2 + 1 });
+  assert.deepEqual(s.firstRunPlan, { branches: 1, issues: 1, share: 1, findings: 1 });
+  assert.deepEqual(s.laterRuns, { runs: 3, issues: 1, withRejected: 2, repeats: 1 });
+  assert.equal(s.repeats, 1);
+  assert.deepEqual(s.branches.runsPerBranch, { median: 1.5, max: 3 }); // a: 3, b: 1, c: 2, d: 1
+  assert.deepEqual(s.branches.lastClean, { branches: 3, share: 0.75 });
+  assert.equal(s.branches.total, 4);
+});
+
+test('первый прогон вне выбранных строк (до --since) - ветка в показатель первого прогона не входит', () => {
+  const all = [row({ branch: 'a', code: 1, major: 1 }), row({ branch: 'a', code: 0 }), row({ branch: 'b', code: 0 })];
+  const runs = runNumbers(all);
+  const s = summarizeReviews(all.slice(1), { runs }); // период начался после первого прогона a
+  assert.equal(s.firstRun.branches, 1); // только b
+  assert.equal(s.laterRuns.runs, 1);
+});
+
+test('reviewsByBranch: список прогонов с номером, severity первого прогона ветки и данными --rejected', () => {
+  const a1 = row({ branch: 'a', code: 1, major: 1, minor: 2 });
+  const lim = row({ branch: 'a', code: 2, reason: 'limit' });
+  const a2 = row({ branch: 'a', code: 0, rejectedGiven: 2, repeats: 0 });
+  const b1 = row({ branch: 'b', code: 0 });
+  const c1 = row({ branch: 'c', code: 1, critical: 1, major: 1 });
+  const d = row({ branch: 'd', code: 2, reason: 'timeout' });
+  const x = row({ branch: null, code: 0 });
+  const list = reviewsByBranch([a2, lim, a1, b1, c1, d, x]);
+  assert.equal(list.length, 7);
+  assert.deepEqual(Object.keys(list[0]).sort(), ['at', 'branch', 'code', 'firstRunWorst', 'headSha', 'mode', 'project', 'rejectedGiven', 'repeats', 'repo', 'run']);
+  const by = Object.fromEntries(list.map((l) => [`${l.branch}${l.run}${l.code}`, l]));
+  assert.equal(by.a11.firstRunWorst, 'MAJOR');
+  assert.equal(by.a22.firstRunWorst, 'MAJOR'); // лимит: run 1 по номеру, но первый завершённый - a1
+  assert.equal(by.a20.firstRunWorst, 'MAJOR');
+  assert.equal(by.a20.rejectedGiven, 2);
+  assert.equal(by.b10.firstRunWorst, 'NONE');
+  assert.equal(by.c11.firstRunWorst, 'CRITICAL');
+  assert.equal(by.d12.firstRunWorst, null); // нет завершённого прогона
+  assert.equal(by.nullnull0.firstRunWorst, null); // нет ветки
+  assert.deepEqual(list.map((l) => l.at), [...list.map((l) => l.at)].sort());
 });
 
 function world() {

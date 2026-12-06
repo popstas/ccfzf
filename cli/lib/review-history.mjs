@@ -27,7 +27,7 @@ export function rowFromRollout(r, { recall } = {}) {
   const plan = planOf(r.reviewPrompt);
   let code = 2;
   let reason = 'failed';
-  let p = { counts: { critical: 0, major: 0, minor: 0 }, findings: [], marker: false };
+  let p = { counts: { critical: 0, major: 0, minor: 0 }, findings: [], marker: false, repeats: 0 };
   if (r.error === 'limit') reason = 'limit';
   else if (!r.error && r.lastAgentText && r.lastAgentText.trim()) {
     p = parseFindings(r.lastAgentText);
@@ -55,6 +55,9 @@ export function rowFromRollout(r, { recall } = {}) {
     minor: p.counts.minor,
     marker: p.marker,
     codexSession: r.id,
+    run: null, // история номера не хранит: отчёты считают его при чтении
+    rejectedGiven: null, // --rejected появился позже истории
+    repeats: p.repeats,
     backfill: true,
   };
 }
@@ -134,6 +137,9 @@ export function rowFromTmp(t, { recall } = {}) {
     minor: p.counts.minor,
     marker: p.marker,
     codexSession: t.session,
+    run: null,
+    rejectedGiven: null,
+    repeats: p.repeats,
     backfill: true,
     source: 'tmp',
   };
