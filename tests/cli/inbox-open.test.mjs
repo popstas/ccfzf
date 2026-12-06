@@ -4,11 +4,11 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TEST_TMP } from './tmp.mjs';
 import { CLI } from './helpers.mjs';
-import inboxOpen from '../../cli/lib/commands/inbox-open.mjs';
+import inboxOpen, { moveNoReplace } from '../../cli/lib/commands/inbox-open.mjs';
 
 const DIR = 'files/incoming-yesterday';
 const FILE = `${DIR}/2026-12-05.md`;
@@ -326,4 +326,90 @@ test('два дубля в одну секунду не затирают дру�
   assert.deepEqual(ls(`${DIR}/duplicates`), ['2026-12-05.20261206-070000-2.md', '2026-12-05.20261206-070000.md']);
   assert.equal(readFileSync(join(t.vault, DIR, 'duplicates', '2026-12-05.20261206-070000.md'), 'utf8'), 'one\n');
   assert.match(readFileSync(join(t.home, 'log', 'inbox.log'), 'utf8'), /^2026-12-06 07:00:00 \[yesterday\] duplicate/);
+});
+
+// ---- ревью codex: гонки, симлинки, ошибки доступа, claude из ~/.local/bin
+
+test('moveNoReplace: назначение занято - exists и источник цел; источника нет - gone; иначе moved', () => {
+  put('a/src.md', 'new\n');
+  put('a/dest.md', 'old\n');
+  assert.equal(moveNoReplace(join(t.vault, 'a/src.md'), join(t.vault, 'a/dest.md')), 'exists');
+  assert.equal(readFileSync(join(t.vault, 'a/dest.md'), 'utf8'), 'old\n', 'архив не затёрт');
+  assert.equal(has('a/src.md'), true);
+  assert.equal(moveNoReplace(join(t.vault, 'a/nope.md'), join(t.vault, 'a/other.md')), 'gone');
+  assert.equal(moveNoReplace(join(t.vault, 'a/src.md'), join(t.vault, 'a/free.md')), 'moved');
+  assert.equal(has('a/src.md'), false);
+  assert.equal(readFileSync(join(t.vault, 'a/free.md'), 'utf8'), 'new\n');
+});
+
+test('once: processed/<name> появился между проверкой и переносом - дубль, архив цел', async () => {
+  put(FILE, 'second\n');
+  // Проверка dest видит пусто; перед переносом «параллельный запуск» кладёт архив: имитируем в liveNames,
+  // который вызывается между проверкой и переносом.
+  const deps = {
+    tty: false, spawn: () => { throw new Error('claude не должен запускаться'); },
+    liveNames: () => { put(`${DIR}/processed/2026-12-05.md`, 'first\n'); return new Set(); },
+  };
+  assert.equal(await inVault(argvOf(SPEC), deps), 0);
+  assert.equal(readFileSync(join(t.vault, DIR, 'processed', '2026-12-05.md'), 'utf8'), 'first\n');
+  assert.equal(ls(`${DIR}/duplicates`).length, 1);
+  assert.equal(has(FILE), false);
+});
+
+test('once: файл взял параллельный запуск - skip, выход 0, сессии нет', async () => {
+  put(FILE);
+  const deps = {
+    tty: false, spawn: () => { throw new Error('claude не должен запускаться'); },
+    liveNames: () => { rmSync(join(t.vault, FILE)); return new Set(); },
+  };
+  assert.equal(await inVault(argvOf(SPEC), deps), 0);
+  assert.match(logLines().at(-1), /skip: .* was taken by a parallel run/);
+});
+
+test('симлинк на месте файла или архива, каталог вместо файла - отказ 1, ничего не перенесено', () => {
+  mkdirSync(join(t.vault, 'elsewhere'));
+  writeFileSync(join(t.vault, 'elsewhere', 'real.md'), 'x\n');
+  symlinkSync('../../elsewhere/real.md', join(t.vault, FILE));
+  const r = run(SPEC);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /not a regular file/);
+  assert.equal(called(), null);
+  assert.equal(has(`${DIR}/processed`), false, 'ничего не создано');
+  rmSync(join(t.vault, FILE));
+  mkdirSync(join(t.vault, DIR, 'processed'));
+  symlinkSync('../../../elsewhere/real.md', join(t.vault, DIR, 'processed', '2026-12-05.md'));
+  const r2 = run({ ...SPEC, once: false });
+  assert.equal(r2.status, 1);
+  assert.match(r2.stderr, /not a regular file/);
+});
+
+test('ошибка доступа - не «файла нет»: код 1, а не 2', { skip: process.getuid?.() === 0 }, () => {
+  put(FILE);
+  chmodSync(join(t.vault, DIR), 0o000);
+  try {
+    const r = run(SPEC);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /cannot look at/);
+    assert.equal(called(), null);
+  } finally { chmodSync(join(t.vault, DIR), 0o755); }
+});
+
+test('без CLAUDE_BIN claude берётся из ~/.local/bin, и им же ищутся живые сессии', () => {
+  mkdirSync(join(t.home, '.local', 'bin'), { recursive: true });
+  const own = join(t.home, '.local', 'bin', 'claude');
+  writeFileSync(own, readFileSync(t.env.CLAUDE_BIN));
+  chmodSync(own, 0o755);
+  const env = { ...t.env };
+  delete env.CLAUDE_BIN;
+  agents([{ name: 'yesterday-2026-12-05', pid: 9 }]);
+  put(FILE);
+  const go = () => spawnSync(process.execPath, [CLI, 'inbox', 'open', '--spec', b64(SPEC)], { cwd: t.vault, encoding: 'utf8', env, input: '' });
+  assert.equal(go().status, 0);
+  assert.equal(called(), null, 'живую сессию нашёл тем же claude');
+  assert.equal(ls(`${DIR}/duplicates`).length, 1);
+  agents([]);
+  rmSync(join(t.vault, DIR, 'processed'), { recursive: true, force: true });
+  put(FILE);
+  assert.equal(go().status, 0);
+  assert.deepEqual(called().slice(1, 3), ['-n', 'yesterday-2026-12-05']);
 });

@@ -73,6 +73,8 @@ function logProblem(v) {
  */
 export function parseSpec(b64) {
   if (typeof b64 !== 'string' || !B64.test(b64) || b64.length % 4 === 1) return { error: 'spec is not base64' };
+  // Канонический вид: с паддингом (длина кратна 4) или совсем без него; `=` не на месте - не base64.
+  if (b64.includes('=') && b64.length % 4 !== 0) return { error: 'spec is not base64' };
   let json;
   try {
     json = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(b64, 'base64'));

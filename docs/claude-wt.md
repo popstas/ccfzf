@@ -917,15 +917,22 @@ line (its path comes from the spec).
    list can't be read there are no live sessions, a warning goes to stderr:
    losing an inbox file is worse than opening a second window). A duplicate is
    moved to `<duplicatesDir>/<key>.<YYYYmmdd-HHMMSS>.md` (`-2`, `-3` appended to
-   the stamp when taken), a `duplicate` log line, exit 0, no session. The
+   the stamp when taken; the move never replaces a file: link, then unlink), a
+   `duplicate` log line, exit 0, no session. The
    `claude-wt session find` of the old script is this same lookup, in-process, no `jq`.
-4. Otherwise the file moves to `<fileDir>/<processedDir>/<name>` (created; a file
-   of the same name there is overwritten with the newer one: the path is a
-   contract of the skills, which write `.reply.md` and `.sent` next to it).
+4. Otherwise the file moves to `<fileDir>/<processedDir>/<name>` (created; the
+   path is a contract of the skills, which write `.reply.md` and `.sent` next to
+   it). With `once: true` the move never replaces: a `processed/<name>` that
+   appeared meanwhile (two runs for one key) makes it a duplicate of step 3, and a
+   file a parallel run took first is a `skip` line, exit 0. With `once: false` a
+   file of the same name in `processed/` is overwritten with the newer one.
+   A file or a destination that is a symlink or a directory, or one that can't
+   be looked at (permissions, I/O), is exit 1: only a missing file is exit 2.
 5. The log line `<YYYY-MM-DD HH:MM:SS> [<inbox>] open: <dest> as <name> (<skill>)`,
    then `claude -n <name> "/<skill> @<dest>"` with the cwd and the terminal of the
-   command; `dest` is relative to the cwd. `claude` is `CLAUDE_BIN`, else `claude`
-   from `PATH`, else `~/.local/bin/claude`. It is a child process, not `exec`
+   command; `dest` is relative to the cwd. `claude` is `CLAUDE_BIN`, else `~/.local/bin/claude` when it exists
+   (where the installer puts it; the old scripts' default, and ssh may not have it in
+   `PATH`), else `claude` from `PATH`; the same binary answers the live-session lookup. It is a child process, not `exec`
    (Node can't replace itself); its exit code is the command's. A `claude` that
    can't start is exit 1 (the file is already in `processed/`).
 

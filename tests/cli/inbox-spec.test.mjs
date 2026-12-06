@@ -32,6 +32,10 @@ test('не base64, не utf-8, не JSON, не объект', () => {
   for (const bad of [undefined, '', '!!!', 'abc$', 'a', 'YWJj\nZGVm', 'eyJ2IjoxfQ==x']) {
     assert.match(parseSpec(bad).error, /not base64/, String(bad));
   }
+  let ok = b64(GOOD);
+  for (let i = 0; !ok.endsWith('='); i++) ok = b64({ ...GOOD, pad: 'x'.repeat(i) }); // с паддингом
+  assert.ok(parseSpec(ok.replace(/=+$/, '')).spec, 'без паддинга вовсе - можно');
+  assert.match(parseSpec(ok.slice(0, -1)).error ?? 'OK', /not base64/, 'паддинг неполный');
   assert.match(parseSpec(Buffer.from([0xff, 0xfe, 0xfd]).toString('base64')).error, /not utf-8/);
   assert.match(parseSpec(b64('{oops')).error, /not JSON/);
   for (const j of ['[]', '1', 'null', '"x"']) assert.match(parseSpec(b64(j)).error, /must be a JSON object/, j);
