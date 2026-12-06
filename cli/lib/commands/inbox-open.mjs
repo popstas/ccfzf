@@ -28,7 +28,7 @@ function probe(p) {
   try {
     return lstatSync(p).isFile() ? 'file' : 'other';
   } catch (e) {
-    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null;
+    if (e.code === 'ENOENT') return null;
     throw e;
   }
 }
@@ -42,10 +42,14 @@ export function moveNoReplace(src, dest) {
     linkSync(src, dest);
   } catch (e) {
     if (e.code === 'EEXIST') return 'exists';
-    if (e.code === 'ENOENT') return 'gone';
+    // ENOENT и когда источника нет, и когда нет каталога назначения: источник на месте - это сбой переноса.
+    if (e.code === 'ENOENT' && probe(src) === null) return 'gone';
     throw e;
   }
-  try { unlinkSync(src); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  // Файл по имени источника успели подменить (syncthing довёз новый): он не наш, его не удаляем.
+  try {
+    if (lstatSync(src).ino === lstatSync(dest).ino) unlinkSync(src);
+  } catch (e) { if (e.code !== 'ENOENT') throw e; }
   return 'moved';
 }
 
@@ -235,7 +239,14 @@ export default async function inboxOpen(argv, env, { usage = '', deps = {} } = {
         const r = moveNoReplace(spec.file, dest);
         if (r === 'exists') return duplicate(`already processed (${dest})`);
         if (r === 'gone') return taken();
-      } else renameSync(spec.file, dest);
+      } else {
+        try {
+          renameSync(spec.file, dest);
+        } catch (e) {
+          // Параллельный запуск успел раньше: файл уже в processed/ - открываем оттуда.
+          if (!(e.code === 'ENOENT' && probe(spec.file) === null && probe(dest) === 'file')) throw e;
+        }
+      }
     } catch (e) {
       return fail(CODE.REFUSED, `cannot move ${spec.file} to ${dest}: ${e.message}`);
     }

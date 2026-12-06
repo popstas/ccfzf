@@ -413,3 +413,14 @@ test('без CLAUDE_BIN claude берётся из ~/.local/bin, и им же и
   assert.equal(go().status, 0);
   assert.deepEqual(called().slice(1, 3), ['-n', 'yesterday-2026-12-05']);
 });
+
+test('moveNoReplace: нет каталога назначения - ошибка, а не gone; родитель файла - не каталог - код 1', () => {
+  put('b/src.md');
+  assert.throws(() => moveNoReplace(join(t.vault, 'b/src.md'), join(t.vault, 'b/nodir/dest.md')), { code: 'ENOENT' });
+  assert.equal(has('b/src.md'), true, 'источник цел');
+  rmSync(join(t.vault, DIR), { recursive: true });
+  writeFileSync(join(t.vault, DIR), 'not a directory');
+  const r = run(SPEC);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /cannot look at/);
+});
