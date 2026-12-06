@@ -416,6 +416,46 @@ child whose transcript or records are missing gets no line (the reason is counte
 the script's summary). The script writes only to `--out`, refuses the live journal,
 and reads `~/.ccfzf/worktrees.json` for worktrees that are gone.
 
+### `stats cost`: cost of a head's tree
+
+```
+claude-wt stats cost [<session>] [--since <time>] [--json]
+```
+
+sums what a head's project cost: the session (by default the caller,
+`CLAUDE_CODE_SESSION_ID`; else a name, a 6+ char id prefix or a full id — a full
+id works for a closed head outside `ccfzf --state`) and every descendant by
+`~/.ccfzf/children` down any depth, closed ones included while their
+`~/.claude/claude-wt/<id>.status.json` lives (a week after the last activity).
+The sum comes from `ccfzf --tree-cost`, the same code as `treeCostUsd` in
+`--state` ([state.md](state.md)); the command adds names (the live name from
+`claude agents`, else the title from `--state`, else the name in the child
+record), roles and open/closed.
+
+A line per session, indented by depth: name, role (the root is `head`, a
+descendant named `co-…` is `coord`, the rest are `executor`), model family, cost
+in dollars with cents, `open` or `closed` (in `claude agents` or not; `?` when
+that failed), then the total. A cost marked `≈` is whole dollars: the session's
+`status.json` predates `costUsdExact`. A session with no cost data makes the
+total a lower bound (`≥$…`) and is listed under `no cost data`. The last line
+lists the head ids walked (sessions with children): a head whose id changed
+(`/clear`, a fork) leaves its older children on the old id, and they are not
+found.
+
+`--since` counts only descendants created at or after it (`createdAt` of the
+child record; a record without one is not counted); the walk goes on through an
+older node, since an old coord can still open new executors. The head's own cost
+is counted whole, marked `head for all time`: it accumulates and can't be split
+by time. `--since` takes `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS]` in local time,
+an ISO time with a zone, or unix seconds. An adopted session (`head adopt`)
+counts whole, cost before the adoption included.
+
+`--json` gives `{root, since, totalUsd, lowerBound, missing, heads, excluded,
+sessions}`; a session is `{id, parentId, depth, name, role, model, usd, exact,
+open, counted, reason?, createdAt}`, `usd` is `null` without data, `reason` is
+`before-since` or `undated`. Counted on pc-virt, where the children records and
+the status files live; there is no remote mode.
+
 ### `say`: speak a text on a machine
 
 ```

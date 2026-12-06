@@ -51,6 +51,13 @@ Commands:
                                          how often heads pick a model for their children: launches of
                                          executors with --model, --no-advisor, --effort (coord and codex
                                          apart), from ~/.ccfzf/stats/spawn-models.jsonl that session spawn writes
+  stats cost [<session>] [--since <time>] [--json]
+                                         cost of a head's whole tree: the session (default: this one) and every
+                                         descendant by ~/.ccfzf/children, closed ones too while their status.json
+                                         lives (7 days); a line per session (name, role head/coord/executor, model,
+                                         $ with cents, open/closed) and the total. --since counts only
+                                         descendants created at or after it, the head's own cost is whole.
+                                         Sessions with no cost data make the total a lower bound (≥) and are listed
 
 Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; state in ~/.ccfzf/deploy/):
   deploy claim --target <t> --branch <b> [--pr N] [--session <id>]
@@ -150,7 +157,9 @@ Options:
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
   --min-idle MIN    session compact: refuse unless idle this many minutes (since cacheAt)
-  --since DATE      stats models: only launches on or after this local date (YYYY-MM-DD)
+  --since DATE      stats models: only launches on or after this local date (YYYY-MM-DD);
+                    stats cost: only descendants created at or after it: YYYY-MM-DD[THH:MM[:SS]] (local
+                    time), ISO with a zone or unix seconds
   --by day|project  stats models: a table by day or by project (main repo of a worktree)
   --file PATH       msg send: read the letter from a regular file (65536 bytes at most);
                     stats models: the journal to read
@@ -276,6 +285,7 @@ const COMMANDS = {
   'msg hook': cmd('msg-hook', 'hook'),
   agent: cmd('agent'),
   'stats models': cmd('stats', 'models'),
+  'stats cost': cmd('stats', 'cost'),
   notify: cmd('notify'),
   bot: cmd('bot'),
   say: cmd('say'),

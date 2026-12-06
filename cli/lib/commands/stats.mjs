@@ -4,6 +4,9 @@
 import { homedir } from 'node:os';
 import { EXIT } from '../out.mjs';
 import { localDate, readStats, statsFile, summarize } from '../stats.mjs';
+import { paths, readAgents, readState, UUID } from '../sources.mjs';
+import { resolveSession, resolveError } from '../resolve.mjs';
+import { buildReport, parseSince, readTreeCost, renderReport } from '../tree-cost.mjs';
 
 const BY = { day: (r) => localDate(r.at), project: (r) => r.project ?? '?' };
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -77,4 +80,39 @@ export async function models(args, opts, env) {
   const head = `${file}: ${total.launches} launches${since ? ` since ${since}` : ''}`;
   const text = by ? `${head}\n${table(groups, total, by)}` : overview(total, head);
   return { code: EXIT.OK, warnings, text, file, since: since ?? null, by: by ?? null, total, groups };
+}
+
+// claude-wt stats cost [<session>] [--since <время>]: стоимость дерева head - он сам и все потомки по
+// ~/.ccfzf/children, закрытые тоже, пока жив их status.json. Сумму считает ccfzf --tree-cost.
+export async function cost(args, opts, env) {
+  if (args.length > 1) return { code: EXIT.REFUSED, error: `stats cost takes one session at most, got: ${args.join(' ')}` };
+  let since = null;
+  if (opts.since !== undefined) {
+    since = parseSince(opts.since);
+    if (since == null) {
+      return { code: EXIT.REFUSED, error: `--since must be YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone or unix seconds, got: ${opts.since}` };
+    }
+  }
+  if (opts.by !== undefined || opts.file !== undefined) return { code: EXIT.REFUSED, error: 'stats cost takes no --by or --file' };
+  const p = paths(env);
+  const warnings = [];
+  const arg = args[0] ?? env.CLAUDE_CODE_SESSION_ID;
+  if (!arg) return { code: EXIT.REFUSED, error: 'no session: name one, or run inside a Claude Code session (CLAUDE_CODE_SESSION_ID)' };
+  // Имена и открытость - необязательны: без них отчёт беднее, но сумма та же.
+  let state = null;
+  try { state = readState({ bin: p.ccfzfBin }); } catch (e) { warnings.push(`no names from ccfzf --state: ${e.message}`); }
+  let agents = null;
+  try { agents = readAgents({ bin: p.claudeBin }); } catch (e) { warnings.push(`open/closed unknown: ${e.message}`); }
+  // Полный id - как есть: закрытый head мог не попасть в 500 строк --state.
+  let id = UUID.test(arg) ? arg.toLowerCase() : null;
+  if (!id) {
+    const r = resolveSession(arg, { state, agents: agents ?? [] });
+    if (r.error) return { code: r.error === 'ambiguous' ? EXIT.REFUSED : EXIT.NOT_FOUND, error: resolveError(arg, r), warnings };
+    id = r.id;
+  }
+  const tree = readTreeCost(p.ccfzfBin, id, since);
+  const titles = new Map((state?.sessions ?? []).filter((s) => s.title).map((s) => [s.id, s.title]));
+  const live = agents ? new Map(agents.filter((a) => a?.sessionId).map((a) => [a.sessionId, a])) : null;
+  const report = buildReport(tree, { titles, live });
+  return { code: EXIT.OK, warnings, text: renderReport(report), ...report };
 }
