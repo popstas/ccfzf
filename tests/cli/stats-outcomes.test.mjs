@@ -3,12 +3,12 @@
 // подставной fetchImpl. Живые ~/.ccfzf, GitHub и Loki не трогаются.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TEST_TMP } from './tmp.mjs';
 import { fakeLoki } from './loki-fake.mjs';
 import { modelKey, escalationOf, findFix, isMainCheckout, roundsByWindow, chosenFamily, apiErrorsIn, outcomesReport, reviewWorstOf } from '../../cli/lib/outcomes.mjs';
-import { ghRunner } from '../../cli/lib/gh-pr.mjs';
+import { ghPr as ghPrFetch, ghRunner } from '../../cli/lib/gh-pr.mjs';
 import { review } from '../../cli/lib/commands/stats.mjs';
 import { EXIT } from '../../cli/lib/out.mjs';
 
@@ -29,14 +29,14 @@ const down = (at) => ({ at, dir: 'down', fromId: 'H', toId: 'E' });
 const win = (o) => ({ startMs: T('2026-12-03T09:00:00Z'), openedMs: T('2026-12-03T10:00:00Z'), endMs: T('2026-12-03T20:00:00Z'), commits: [], ...o });
 
 test('круги, приёмка по выборке: возвращённый PR - отчёт → down → коммит; одобрения без коммита - не круги', () => {
-  // Как #99: «готов», задание, контракт до PR (не в счёт), отчёт после PR → возврат → коммит.
+  // Как #99: готовность, задание, контракт до PR (не в счёт), отчёт после PR → возврат → коммит.
   const returned = [up('2026-12-03T09:01:00Z'), down('2026-12-03T09:02:00Z'), up('2026-12-03T09:30:00Z'), down('2026-12-03T09:31:00Z'),
     up('2026-12-03T10:05:00Z'), down('2026-12-03T10:10:00Z')];
   assert.deepEqual(roundsByWindow(returned, 'E', [win({ commits: [T('2026-12-03T10:30:00Z')] })]), [1]);
   // Как #108: два возврата, каждый с коммитом.
   const twice = [up('2026-12-03T10:05:00Z'), down('2026-12-03T10:10:00Z'), up('2026-12-03T11:00:00Z'), down('2026-12-03T11:05:00Z')];
   assert.deepEqual(roundsByWindow(twice, 'E', [win({ commits: [T('2026-12-03T10:40:00Z'), T('2026-12-03T11:30:00Z')] })]), [2]);
-  // Как #114/#115/#112: «PR принят», «Решение Стаса: мерж - делай», «проверил, MERGED» - коммитов после нет.
+  // Как #114/#115/#112: принял PR, разрешил мерж, подтвердил мерж - коммитов после нет.
   const approvals = [up('2026-12-03T10:05:00Z'), down('2026-12-03T10:10:00Z'), up('2026-12-03T10:20:00Z'), down('2026-12-03T10:25:00Z'),
     up('2026-12-03T11:00:00Z'), down('2026-12-03T11:05:00Z')];
   assert.deepEqual(roundsByWindow(approvals, 'E', [win({ commits: [T('2026-12-03T09:50:00Z')] })]), [0]);
@@ -62,7 +62,7 @@ test('круги: два PR одного исполнителя - окна не 
   const w2 = { startMs: T('2026-12-03T12:00:00Z'), openedMs: T('2026-12-03T14:00:00Z'), endMs: T('2026-12-03T16:00:00Z'), commits: [T('2026-12-03T13:00:00Z')] };
   const msgs = [up('2026-12-03T10:05:00Z'), down('2026-12-03T10:10:00Z'),
     up('2026-12-03T12:05:00Z'), down('2026-12-03T12:10:00Z'), // итог #1 и новое задание: до открытия #2
-    up('2026-12-03T14:05:00Z'), down('2026-12-03T14:10:00Z')]; // «принят», коммитов после нет
+    up('2026-12-03T14:05:00Z'), down('2026-12-03T14:10:00Z')]; // одобрение, коммитов после нет
   assert.deepEqual(roundsByWindow(msgs, 'E', [w1, w2]), [1, 0]);
 });
 
@@ -80,6 +80,14 @@ test('findFix: fix-ветка или fix-заголовок с общим фай
   assert.equal(findFix(s10, [fixA], [p20, fixA]).status, 'none');
   assert.equal(findFix({ ...p20, files: ['a.js', 'z.js'] }, [fixA], [p20, fixA]).url, 'u13');
   assert.equal(findFix(s10, [fixA], [{ ...p20, files: ['z.js'] }, fixA]).url, 'u13', 'другие файлы - не перехват');
+  // fix-PR правит a.js и b.js: a.js менял #10, b.js - позже #21; fix достаётся одному, последнему - #21.
+  const fixAB = { ...fixA, files: ['a.js', 'b.js'] };
+  const p21 = { number: 21, headRefName: 'feat/b', files: ['b.js'], filesComplete: true, mergedAt: '2026-12-04T10:00:00Z' };
+  const a10 = { number: 10, files: ['a.js'], filesComplete: true, mergedAt: '2026-12-03T10:00:00Z' };
+  assert.equal(findFix(a10, [fixAB], [p21, fixAB]).status, 'none');
+  assert.equal(findFix(p21, [fixAB], [p21, fixAB]).url, 'u13');
+  // Между ними PR с неполным списком файлов - владелец не установлен: unknown.
+  assert.equal(findFix(a10, [fixA], [{ ...p21, files: ['z.js'], filesComplete: false }, fixA]).status, 'unknown');
   // Документация и lock-файлы - не общий код: README, AGENTS.md, docs/ трогает почти каждый PR.
   const docs = { number: 10, files: ['a.js', 'README.md', 'docs/x.md', 'docs/img/a.png', 'package-lock.json'], filesComplete: true };
   assert.equal(findFix(docs, [{ number: 13, headRefName: 'fix/a', files: ['README.md', 'docs/x.md', 'docs/img/a.png', 'package-lock.json'], filesComplete: true }]).status, 'none');
@@ -103,7 +111,7 @@ test('эскалация: worktree-перезапуск - да; основной
     const familyOf = (s) => chosenFamily(s.model);
     const at = (h) => `2026-12-06T${h}:00:00Z`;
     const merged = T(at('20'));
-    const s = (o) => ({ headId: 'h1', cwd: main, at: at('10'), ...o });
+    const s = (o) => ({ headId: 'h1', cwd: main, at: at('10'), role: 'executor', ok: true, ...o });
     // Пример coord: разные head, один основной каталог - не эскалация.
     const a = s({ sessionId: 'a', name: '.deploy-target-opendeck', model: 'sonnet' });
     assert.equal(escalationOf(a, merged, [a, s({ sessionId: 'b', name: '.outcomes', model: 'opus', headId: 'h2', at: at('11') })], { familyOf }), null);
@@ -122,6 +130,16 @@ test('эскалация: worktree-перезапуск - да; основной
     const z = s({ sessionId: 'z', name: 'x', model: null, cwd: wt });
     assert.equal(escalationOf(z, merged, [z, s({ sessionId: 'r', name: 'x', model: 'opus', cwd: wt, at: at('12') })], { familyOf }), null);
     assert.equal(escalationOf(w, merged, [w, s({ sessionId: 'v', name: '.task', model: 'opus', cwd: wt, at: at('21') })], { familyOf }), null);
+    // Неподтверждённый запуск и запуск coord - не замена исполнителя.
+    assert.equal(escalationOf(w, merged, [w, s({ sessionId: 'v', name: 'x', model: 'opus', cwd: wt, at: at('12'), ok: 'unknown' })], { familyOf }), null);
+    assert.equal(escalationOf(w, merged, [w, s({ sessionId: 'v', name: 'x', model: 'opus', cwd: wt, at: at('12'), role: 'coord' })], { familyOf }), null);
+    // Подкаталог основного checkout - тоже основной: разные имена - параллельные исполнители.
+    const sub = join(main, 'cli');
+    mkdirSync(sub);
+    assert.equal(isMainCheckout(sub), true);
+    assert.equal(isMainCheckout(join(wt)), false);
+    const u = s({ sessionId: 'u', name: '.one', model: 'sonnet', cwd: sub });
+    assert.equal(escalationOf(u, merged, [u, s({ sessionId: 't', name: '.two', model: 'opus', cwd: sub, at: at('12') })], { familyOf }), null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -278,7 +296,7 @@ test('outcomes: кеш - смерженный PR второй раз из кеш
     await w.run();
     const views = w.gh.calls.filter((c) => c.startsWith('pr view')).length;
     assert.equal(views, 3);
-    assert.ok(readdirSync(join(w.stats, 'cache')).some((f) => f.startsWith('gh-pr-demo-app-10')));
+    assert.ok(readdirSync(join(w.stats, 'cache')).some((f) => f.startsWith('gh-pr-demo_2Fapp-10')));
     w.gh.calls.length = 0;
     w.gh.list.push(shape(ghPr(15, { headRefName: 'fix/c', mergedAt: '2026-12-19T10:00:00Z', files: ['c.js'] })));
     const r = await w.run();
@@ -286,7 +304,7 @@ test('outcomes: кеш - смерженный PR второй раз из кеш
     assert.equal(w.gh.calls.filter((c) => c.startsWith('pr list')).length, 1, 'закрытые окна #10 и #11 - из кеша');
     assert.equal(r.rows[2].fixPr, 'https://github.com/demo/app/pull/15');
     // Повреждённый кеш - промах: PR запрашивается заново.
-    writeFileSync(join(w.stats, 'cache', 'gh-pr-demo-app-10.json'), '{"state":"MER');
+    writeFileSync(join(w.stats, 'cache', 'gh-pr-demo_2Fapp-10.json'), '{"state":"MER');
     w.gh.calls.length = 0;
     const again = await w.run();
     assert.equal(w.gh.calls.filter((c) => c.startsWith('pr view 10')).length, 1);
@@ -368,6 +386,85 @@ test('outcomes: spawn позже открытия PR (строка бэкфил�
     assert.equal(r.afterMerge, 0, 'хвост такого создателя не считается');
     assert.equal(r.rows[0].rounds, 1, 'круги - по письмам, от начала окна не зависят');
     assert.equal(r.total.cost, null, 'строк с деньгами нет - сумма ?');
+  } finally { w.cleanup(); }
+});
+
+test('outcomes: PR открыт за 40 дней до периода и смержен в нём - в отчёте; закрытый без мержа - из кеша', async () => {
+  const w = world();
+  try {
+    const rows = [
+      { at: '2026-11-15T10:00:00.000Z', sessionId: E2, headId: H, project: 'demo', repo: 'demo/app', number: 16, url: 'https://github.com/demo/app/pull/16', source: 'hook' },
+      { at: '2026-12-02T10:00:00.000Z', sessionId: E2, headId: H, project: 'demo', repo: 'demo/app', number: 17, url: 'https://github.com/demo/app/pull/17', source: 'hook' },
+    ];
+    writeFileSync(join(w.stats, 'prs.jsonl'), `${readFileSync(join(w.stats, 'prs.jsonl'), 'utf8')}${rows.map((r) => `${JSON.stringify(r)}\n`).join('')}`);
+    w.gh.view[16] = ghPr(16, { headRefName: 'feat/old', createdAt: '2026-11-15T10:00:00Z', mergedAt: '2026-12-05T10:00:00Z', files: ['o.js'] });
+    w.gh.view[17] = ghPr(17, { state: 'CLOSED', headRefName: 'feat/no', createdAt: '2026-12-02T10:00:00Z', mergedAt: null, files: ['n.js'] });
+    const r = await w.run();
+    assert.ok(r.rows.some((x) => x.number === 16));
+    w.gh.calls.length = 0;
+    await w.run();
+    assert.equal(w.gh.calls.filter((c) => c.startsWith('pr view 17')).length, 0, 'закрытый PR - из кеша');
+  } finally { w.cleanup(); }
+});
+
+test('outcomes: 100 коммитов (предел gh pr view) - круги неизвестны, предупреждение', async () => {
+  const w = world();
+  try {
+    w.gh.view[11] = ghPr(11, { headRefName: 'feat/b', createdAt: '2026-12-03T14:00:00Z', mergedAt: '2026-12-03T16:00:00Z', files: ['b.js'],
+      commits: Array.from({ length: 100 }, (_, i) => new Date(T('2026-12-03T13:00:00Z') + i * 60000).toISOString()) });
+    const r = await w.run();
+    assert.equal(r.rows[1].rounds, null);
+    assert.ok(r.warnings.some((x) => /100 commits/.test(x)), r.warnings.join('\n'));
+  } finally { w.cleanup(); }
+});
+
+test('outcomes: фактическая модель - по деньгам создателя в окне своего PR, а не за все PR', async () => {
+  const w = world();
+  try {
+    const loki = fakeLoki([
+      { at: T('2026-12-03T11:00:00Z'), session: E1, model: 'claude-sonnet-5-5', usd: 1 },
+      { at: T('2026-12-03T15:00:00Z'), session: E1, model: 'claude-opus-5-5', usd: 2 },
+    ]);
+    const r = await w.run({}, { fetchImpl: loki.fetchImpl });
+    assert.equal(r.rows[0].modelActual, 'sonnet');
+    assert.equal(r.rows[1].modelActual, 'opus');
+  } finally { w.cleanup(); }
+});
+
+test('ghPr: кеш различает foo/bar-baz и foo-bar/baz и сверяет номер', async () => {
+  const dir = mkdtempSync(join(TEST_TMP, 'claude-wt-ghc-'));
+  try {
+    const calls = [];
+    const gh = async (args) => {
+      calls.push(args.join(' '));
+      const repo = args[args.indexOf('--repo') + 1];
+      return { ok: true, stdout: JSON.stringify(ghPr(1, { url: `https://github.com/${repo}/pull/1`, headRefName: repo, mergedAt: '2026-12-03T10:00:00Z', files: ['a'] })) };
+    };
+    const a = await ghPrFetch('foo/bar-baz', 1, { cacheDir: dir, gh });
+    const b = await ghPrFetch('foo-bar/baz', 1, { cacheDir: dir, gh });
+    assert.equal(calls.length, 2);
+    assert.equal(a.pr.headRefName, 'foo/bar-baz');
+    assert.equal(b.pr.headRefName, 'foo-bar/baz');
+    const files = readdirSync(dir);
+    for (const f of files) {
+      const p = JSON.parse(readFileSync(join(dir, f), 'utf8'));
+      writeFileSync(join(dir, f), JSON.stringify({ ...p, number: 2 }));
+    }
+    await ghPrFetch('foo/bar-baz', 1, { cacheDir: dir, gh });
+    assert.equal(calls.length, 3, 'чужой номер в кеше - промах');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('stats review --file: строка fix-PR по тому же журналу ревью; нечитаемый журнал писем её не роняет', async () => {
+  const w = world();
+  try {
+    const alt = join(w.dir, 'alt-reviews.jsonl');
+    writeFileSync(alt, `${JSON.stringify({ at: '2026-12-03T15:00:00.000Z', mode: 'branch', code: 0, critical: 0, major: 0, minor: 0, repo: 'demo/app', branch: 'feat/b' })}\n`);
+    const opts = { since: '2026-12-01', until: '2026-12-31', file: alt };
+    const env = { ...w.env, CCFZF_MESSAGES_LOG: w.dir };
+    const r = await review([], opts, env, { gh: w.gh.runner, now: NOW });
+    assert.equal(r.code, 0, r.error);
+    assert.deepEqual(r.fixPr.reviewed, { prs: 1, counted: 1, fix: 0, share: 0 });
   } finally { w.cleanup(); }
 });
 

@@ -233,7 +233,13 @@ export async function review(args, opts, env, deps = {}) {
   const res = await (await import('../review-stats.mjs')).reviewReport(args, opts, env);
   if (res.code !== EXIT.OK) return res;
   const { fixLine, reviewFixSection } = await import('../outcomes.mjs');
-  const fix = await reviewFixSection(env, parsePeriod(opts), deps);
+  // Тот же журнал ревью, что у основной части (--file); сбой дополнительной строки отчёт не роняет.
+  let fix;
+  try {
+    fix = await reviewFixSection(opts.file ? { ...env, CCFZF_REVIEWS_LOG: opts.file } : env, parsePeriod(opts), deps);
+  } catch (e) {
+    return { ...res, warnings: [...(res.warnings ?? []), `fix-PR line skipped: ${e.message}`] };
+  }
   if (!fix) return res;
   return { ...res, fixPr: fix, text: `${res.text}\n${fixLine(fix)}`, warnings: [...(res.warnings ?? []), ...fix.warnings] };
 }

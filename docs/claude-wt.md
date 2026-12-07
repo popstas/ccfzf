@@ -654,7 +654,8 @@ With the PR journal (`prs.jsonl`, [`stats outcomes`](#stats-outcomes-task-outcom
 one more line: the share of merged PRs of the period that got a fix-PR within 7 days, for PRs with a completed
 branch review (`code` 0 or 1, by `repo` + the PR's head branch, before the merge and after an earlier merge of
 the same branch) and without one; PRs whose 7 days are not over yet and PRs where `gh` gave no full answer are
-left out and counted apart. `--json` adds `fixPr: {reviewed, unreviewed, windowOpen, unknown, prs}`, each part
+left out and counted apart. The line reads the same review journal as the rest (`--file`); if it fails, the report
+stays and a warning says why. `--json` adds `fixPr: {reviewed, unreviewed, windowOpen, unknown, prs}`, each part
 `{prs, counted, fix, share}`. No PR journal - no line and no `gh` call; Loki is not read.
 
 ### `stats outcomes`: task outcomes by PR
@@ -666,13 +667,14 @@ claude-wt stats outcomes [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|pro
 A line per PR merged in the period (`[since, until)`, by the day of `mergedAt` in Europe/Belgrade). The PRs and
 their creators come from `~/.ccfzf/stats/prs.jsonl`, the letters between heads and children from
 `~/.ccfzf/stats/messages.jsonl` (both written by the hook, [hooks.md](hooks.md#outcomes-journals), and by the
-backfill below); the state, dates, head branch, files and commits of a PR from `gh pr view` (a merged PR is
-cached in `~/.ccfzf/stats/cache/`, `CCFZF_GH_CACHE_DIR`, written whole through a temp file and a rename; a broken
-cache file is fetched again). Per PR:
+backfill below); the state, dates, head branch, files and commits of a PR from `gh pr view` (a merged or closed
+PR is cached in `~/.ccfzf/stats/cache/`, `CCFZF_GH_CACHE_DIR`, written whole through a temp file and a rename; a
+broken cache file or one of another PR is fetched again; open PRs are asked every time). Per PR:
 
 - executor (the session that ran `gh pr create`), its model, `--no-advisor` and effort from `spawn-models.jsonl`
   (`--spawns-extra <file>` adds lines, for example the output of `spawn-models-backfill.mjs --out`, joined by
-  `sessionId`, the live journal first), and the model it really used — the family with the most money in Loki;
+  `sessionId`, the live journal first), and the model it really used — the family with the most money of the
+  creator in Loki within this PR's window;
 - time: spawn → PR opened → merge (`hoursToMerge` from spawn; a spawn line later than the PR opened — a
   backfilled relaunch — is no start, so the time is `null`);
 - cost: the PR's window — from the spawn (the first PR of the executor) or from its previous merge to this
@@ -686,7 +688,8 @@ cache file is fetched again). Per PR:
   history: approvals and "merge it" orders counted as rounds). "The next down" is the down of the next pair: a
   second letter added to the same answer does not close the window. Two reports before one down are one pair; a down
   that answers numbered questions (`questions: true`) closes the pair without a round; letters before the PR
-  opened ("готов, cwd …", a contract) are not reports on it;
+  opened (the "ready" letter, a contract) are not reports on it. `gh pr view` gives at most 100 commits: a PR with
+  100 has rounds `null` and a warning;
 - review: branch runs of `claude-wt review` for `repo` + the PR's head branch before the merge (`reviewRuns`),
   `reviewed` when one of them completed (`code` 0 or 1; a limit, a timeout or `--plan` is no review), and
   `reviewWorst` — `firstRunWorst` of `reviewsByBranch`: the worst severity of the branch's first completed run
@@ -695,14 +698,17 @@ cache file is fetched again). Per PR:
   `fix-`) or whose title starts with `fix` (`fix:`, `fix(scope):`), sharing a code file with this PR
   (documentation — `*.md`, `*.txt`, `docs/` — and lock files do not count: nearly every PR touches them). A
   fix-PR belongs to one PR only, the nearest before it: when another merged PR changed the shared files in
-  between, the fix is that PR's. A PR whose 7
+  between, the fix is that PR's (the last PR before it with any of its code files; one with an incomplete file
+  list in between makes it `unknown`). A PR whose 7
   days are not over is `windowOpen` and stays out of the share; a `gh` failure or an incomplete answer (the list
   hit its limit, a file list cut short) is `unknown`, also out of the share — "no fix-PR" is only a confirmed one.
   The list of a closed window is cached, an open one is fetched every time;
-- escalation: after the executor's spawn and before its merge the same head started an executor in the same
-  `cwd` with another confirmed model family (a model without `?`, else the Loki one; `opus?` → `opus` is not an
+- escalation: after the executor's spawn and before its merge the same head started an executor (`role:
+  executor`, `ok: true`) in the same `cwd` with another confirmed model family (a model without `?`, else the Loki one; `opus?` → `opus` is not an
   escalation) — in a worktree that is a restart; in the main checkout only with the same name without a tail
-  `-opus|-sonnet|-haiku|-N`, so parallel executors of one head are not escalations;
+  `-opus|-sonnet|-haiku|-N`, so parallel executors of one head are not escalations (the main checkout is a
+  `cwd` with a `.git` folder in it or above, not remembered as a worktree in `worktrees.json`; a missing folder
+  counts as a worktree);
 - API errors: transcript records with `isApiErrorMessage: true` in the PR's window (the words "API Error" in a
   conversation are not one).
 
@@ -710,7 +716,8 @@ The first line counts the executors of the period (`role: executor` in `spawn-mo
 those with no PR line at all and their money, and launches not confirmed (`ok: "unknown"`) apart. A child
 created in the period with no `spawn-models` line is a warning (`spawns skipped`). Then the table (or `--by day|
 project|model` groups: PRs, median time, cost, median cost, rounds, PRs with rounds, fix-PR share with review
-and without, escalations; the model is the real family, or the chosen one with `?` when Loki is down), the
+and without, escalations; the model is the real family, or the chosen one with `?` when Loki is down, `no spawn`
+for a creator with no spawn line), the
 fix-PR line and the totals. Loki down: exit 0, cost `?`, a warning. `gh` down for a PR: the PR is left out
 with a warning. `--json`: `{since, until, by, rounds, loki, executors, noPr: {executors, cost}, unconfirmed,
 afterMerge, total, groups, rows}`, a row being `{url, repo, number, project, branch, executor, name, role, model,

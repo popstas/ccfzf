@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TEST_TMP } from './tmp.mjs';
 import { HEAD, KID, KID2, PEER, transcript } from './transcript-fixtures.mjs';
-import { prFromBash, parseAddress } from '../../cli/lib/outcomes-history.mjs';
+import { prFromBash, parseAddress, resolveSend } from '../../cli/lib/outcomes-history.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'scripts', 'outcomes-backfill.mjs');
 const URL = 'https://github.com/demo/app/pull/7';
@@ -200,4 +200,20 @@ test('prFromBash: структурный gitOperation, ссылка послед
   assert.equal(prFromBash('gh pr create -t t', { stdout: '', stderr: 'already exists', gitOperation: { pr: { url: URL, action: 'created' } } }), null);
   assert.deepEqual(parseAddress('name [3fa9c1]'), { name: 'name' });
   assert.deepEqual(parseAddress(SOCK(5)), { socket: '5.sock' });
+});
+
+test('resolveSend: сокет за двумя детьми (pid переиспользован) - не первое совпадение, а нерешённое письмо', () => {
+  const sock = 'uds:/run/user/1000/cc-socks/200.sock';
+  const r = resolveSend({ to: sock, at: '2026-12-03T12:00:00Z' }, {
+    sender: HEAD,
+    received: [
+      { at: '2026-12-03T10:00:00Z', from: sock, fromName: '.kid', body: 'a' },
+      { at: '2026-12-03T11:00:00Z', from: sock, fromName: '.kid2', body: 'b' },
+    ],
+    byId: new Map([[HEAD, { sessionId: HEAD, headId: null }]]),
+    kidsOf: new Map([[HEAD, [{ sessionId: KID, name: '.kid' }, { sessionId: KID2, name: '.kid2' }]]]),
+    names: new Map([[KID, new Set(['.kid'])], [KID2, new Set(['.kid2'])]]),
+    known: new Map([[HEAD, new Map([[KID, new Set(['200.sock'])], [KID2, new Set(['200.sock'])]])]]),
+  });
+  assert.deepEqual(r, { unresolved: 'ambiguous' });
 });

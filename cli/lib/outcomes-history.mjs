@@ -212,8 +212,11 @@ export function resolveSend(send, { sender, received, byId, kidsOf, names, known
   const mine = known.get(sender) ?? new Map();
   let name = addr.name;
   if (addr.socket) {
-    for (const [id, socks] of mine) {
-      if (!socks.has(addr.socket)) continue;
+    // Сокет за одной сессией - она; за несколькими (pid переиспользован) - решает последнее письмо с него до
+    // отправки, ниже: у known нет времени.
+    const owners = [...mine].filter(([, socks]) => socks.has(addr.socket)).map(([id]) => id);
+    if (owners.length === 1) {
+      const id = owners[0];
       if (id === byId.get(sender)?.headId) return { dir: 'up', toId: id };
       const kid = (kidsOf.get(sender) ?? []).find((c) => c.sessionId === id);
       if (kid) return { dir: 'down', toId: id };
@@ -349,4 +352,3 @@ export function buildHistory({ transcripts, children, heads, recall = {}, sinceM
   counts.messages = messages.length;
   return { prs, messages, counts, warnings: q.warning ? [q.warning] : [] };
 }
-

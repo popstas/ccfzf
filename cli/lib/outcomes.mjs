@@ -6,7 +6,7 @@
 // reviews.jsonl, gh (с кешем смерженных PR), Loki, транскрипты (isApiErrorMessage).
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ghMergedBetween, ghPr, ghRunner } from './gh-pr.mjs';
 import { costBySession, dayStartMs, lokiUrl } from './loki.mjs';
 import { EXIT } from './out.mjs';
@@ -20,6 +20,7 @@ import { inPeriod, localDate, parsePeriod, periodLabel, readStats, statsFile } f
 
 const DAY = 86400000;
 export const FIX_WINDOW_MS = 7 * DAY;
+const GH_COMMITS_MAX = 100;
 export const ROUNDS_RULE = 'rounds: a report of the executor after the PR opened → a down to it → a new commit in the PR before the next down or the merge';
 
 const ms = (at) => (typeof at === 'number' ? at : Date.parse(at));
@@ -45,7 +46,7 @@ export const chosenFamily = (model) => (typeof model === 'string' && model && !m
 // Круги исполнителя по окнам его смерженных PR (вариант C, решение head 07.12): отчёт исполнителя (`up` без
 // вопросов) после открытия PR, за ним `down` ему, и в PR появился новый коммит до следующего `down` или мержа.
 // Два отчёта подряд перед одним down - одна пара; ответ на вопрос (`down` после `up` с questions) пару гасит;
-// одобрение без нового коммита («PR принят», «мерж - делай») - не круг; «следующий down» - down следующей пары. windows - [{ startMs, openedMs, endMs,
+// одобрение без нового коммита (принял PR, разрешил мерж) - не круг; «следующий down» - down следующей пары. windows - [{ startMs, openedMs, endMs,
 // commits: [мс] }] по возрастанию endMs: окно PR - (spawn или прошлый мерж, mergedAt]. Без commits подтверждение
 // коммитом выключено: круг = пара «отчёт после открытия PR → down» (одно место для смены правила).
 export function roundsByWindow(messages, executor, windows) {
@@ -82,8 +83,8 @@ export function roundsByWindow(messages, executor, windows) {
 
 export const isFix = (p) => /^fix(?:[/_.-]|$)/i.test(p.headRefName ?? '') || /^fix(?:\([^)]*\))?!?:|^fix\b/i.test((p.title ?? '').trim());
 
-// Документация и lock-файлы в пересечение не идут: README, AGENTS.md и docs/ трогает почти каждый PR, и на живой
-// истории «общий файл» с ними давал fix-PR у 75 из 135 PR (README.md, docs/claude-wt.md).
+// Документация и lock-файлы в пересечение не идут: README, AGENTS.md и docs/ трогает почти каждый PR, и «общий
+// файл» с ними делал fix-PR едва ли не каждому PR.
 const NOT_CODE = /(?:^|\/)docs\/|\.(?:md|mdx|rst|txt)$|(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|uv\.lock|poetry\.lock|Cargo\.lock)$/i;
 export const isCodeFile = (f) => !NOT_CODE.test(f);
 
@@ -98,13 +99,15 @@ export function findFix(source, candidates, others = []) {
   let partial = !source.filesComplete;
   for (const c of candidates) {
     if (c.number === source.number || !isFix(c)) continue;
-    const shared = (c.files ?? []).filter((f) => files.has(f));
-    if (shared.length) {
+    const code = (c.files ?? []).filter(isCodeFile);
+    if (code.some((f) => files.has(f))) {
+      // Владелец fix-PR - последний смерженный до него PR с любым его файлом кода; PR между ними с неполным
+      // списком файлов мог им оказаться - владелец не установлен.
       const t1 = ms(c.mergedAt);
-      const taken = others.some((p) => p.number !== source.number && p.number !== c.number
-        && ms(p.mergedAt) > t0 && ms(p.mergedAt) < t1 && (p.files ?? []).some((f) => shared.includes(f)));
-      if (!taken) return { status: 'found', url: c.url, number: c.number };
-      continue;
+      const between = others.filter((p) => p.number !== source.number && p.number !== c.number && ms(p.mergedAt) > t0 && ms(p.mergedAt) < t1);
+      if (between.some((p) => (p.files ?? []).some((f) => code.includes(f)))) continue;
+      if (between.some((p) => !p.filesComplete)) { partial = true; continue; }
+      return { status: 'found', url: c.url, number: c.number };
     }
     if (!c.filesComplete) partial = true;
   }
@@ -124,7 +127,11 @@ const stem = (name) => String(name ?? '').replace(/-(?:opus|sonnet|haiku|fable|\
 export function isMainCheckout(cwd, recall = {}) {
   if (!cwd) return false;
   if (Object.keys(recall).some((root) => cwd === root || cwd.startsWith(`${root}/`))) return false;
-  try { return statSync(join(cwd, '.git')).isDirectory(); } catch { return false; }
+  // .git ищется вверх от cwd: сессия в подкаталоге основного checkout - тоже в основном.
+  for (let dir = cwd; dir && dir !== '/'; dir = dirname(dir)) {
+    try { return statSync(join(dir, '.git')).isDirectory(); } catch { /* выше */ }
+  }
+  return false;
 }
 
 // Эскалация (решение coord 07.12): позже spawn исполнителя и до мержа его PR тот же head запустил в том же cwd
@@ -138,6 +145,7 @@ export function escalationOf(spawn, mergedMs, spawns, { familyOf, recall }) {
   const main = isMainCheckout(spawn.cwd, recall);
   for (const s of spawns) {
     if (s.sessionId === spawn.sessionId || s.headId !== spawn.headId || s.cwd !== spawn.cwd) continue;
+    if (s.role !== 'executor' || s.ok !== true) continue; // замена - подтверждённый запуск исполнителя
     const t = ms(s.at);
     if (!(t > t0 && t <= mergedMs)) continue;
     const other = familyOf(s);
@@ -213,7 +221,8 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
   const pf = prsFile(env);
   const mf = messagesFile(env);
   const prsR = readPrs(pf);
-  const msgR = readMessages(mf);
+  // Письма нужны только кругам: секции fix-PR в stats review (withCost: false) журнал писем не читается.
+  const msgR = withCost ? readMessages(mf) : { rows: [], bad: 0, missing: false, off: true };
   note(pf, prsR);
   note(mf, msgR);
   const sf = statsFile(home);
@@ -235,9 +244,9 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
   const periodEndMs = period.until ? dayStartMs(period.until) : now;
   const periodStartMs = period.since ? dayStartMs(period.since) : null;
 
-  // PR-кандидаты: открыты до конца периода и не раньше чем за 30 дней до его начала (мерж - в периоде).
-  const floor = periodStartMs == null ? -Infinity : periodStartMs - 30 * DAY;
-  const cands = prsR.rows.filter((p) => ms(p.at) < periodEndMs && ms(p.at) >= floor && str(p.repo) && Number.isInteger(p.number));
+  // PR-кандидаты: все открытые до конца периода - мерж в периоде мог быть у давно открытого, а прошлый мерж
+  // исполнителя задаёт начало окна. gh зовётся только для открытых: MERGED и CLOSED - из кеша.
+  const cands = prsR.rows.filter((p) => ms(p.at) < periodEndMs && str(p.repo) && Number.isInteger(p.number));
   const ghFails = [];
   const fetched = await pool(cands, 4, async (p) => {
     const r = await ghPr(p.repo, p.number, { cacheDir, gh });
@@ -277,9 +286,12 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
       x.endMs = ms(x.gh.mergedAt);
     });
     const rounds = roundsByWindow(msgR.rows, sid, list.map((x) => ({ startMs: x.startMs, openedMs: x.openedMs, endMs: x.endMs, commits: (x.gh.commits ?? []).map(ms) })));
-    list.forEach((x, i) => { x.rounds = rounds[i]; });
+    // gh pr view отдаёт не больше 100 коммитов: список мог быть обрезан - круги неизвестны.
+    list.forEach((x, i) => { x.rounds = (x.gh.commits ?? []).length >= GH_COMMITS_MAX ? null : rounds[i]; });
   }
   const inP = merged.filter((x) => inPeriod(x.gh.mergedAt, period));
+  const cut = inP.filter((x) => x.rounds === null);
+  if (cut.length) warnings.push(`rounds unknown for ${cut.length} PR${cut.length === 1 ? '' : 's'} with ${GH_COMMITS_MAX} commits (the most gh pr view gives): ${cut.slice(0, 3).map((x) => `${x.log.repo}#${x.log.number}`).join(', ')}`);
 
   // Деньги: окно PR и хвост после последнего мержа - исполнитель и его потомки (children + spawn-models).
   const descendants = (sid) => buildTree({ root: sid, children, spawns }).nodes.map((n) => n.id);
@@ -307,19 +319,26 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
     const m = lokiFamily.get(sid);
     return m ? [...m].sort((a, b) => b[1] - a[1])[0][0] : null;
   };
+  const topFamily = (rows) => {
+    const m = new Map();
+    for (const r of rows) { const f = family(r.model); if (f) m.set(f, (m.get(f) ?? 0) + r.usd); }
+    return m.size ? [...m].sort((a, b) => b[1] - a[1])[0][0] : null;
+  };
   const execSessions = new Map();
   const sessionsOf = (sid) => {
     if (!execSessions.has(sid)) execSessions.set(sid, descendants(sid));
     return execSessions.get(sid);
   };
   // Деньги - только у создателя с известным началом (spawn не позже открытия PR): иначе «неделя до открытия»
-  // захватывает чужое - у head его дерево с исполнителями, у которых свои строки (на живой истории $584 на PR).
+  // захватывает чужое - у head его дерево с исполнителями, у которых свои строки.
   const priced = (sid) => startOf(sid) != null;
   if (withCost) {
     await pool(inP.filter((x) => priced(x.log.sessionId)), 4, async (x) => {
       const c = await cost(sessionsOf(x.log.sessionId), x.startMs, x.endMs);
       x.cost = c ? c.usd : null;
       noteFamily(c?.rows);
+      // Фактическая модель PR - по деньгам создателя в окне этого PR (у сессии на разных PR модели разные).
+      x.family = topFamily((c?.rows ?? []).filter((r) => r.sessionId === x.log.sessionId));
     });
   }
 
@@ -398,7 +417,7 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
     return {
       url: x.gh.url ?? x.log.url, repo: x.log.repo, number: x.log.number, project: x.log.project ?? x.log.repo.split('/')[1],
       branch: x.gh.headRefName, executor: sid, name: s?.name ?? childOf.get(sid)?.name ?? null, role: s?.role ?? null,
-      model: s?.model ?? null, modelActual: lokiOk ? actualFamily(sid) : null, noAdvisor: s?.noAdvisor ?? null, effort: s?.effort ?? null,
+      model: s?.model ?? null, modelActual: lokiOk ? (x.family ?? null) : null, noAdvisor: s?.noAdvisor ?? null, effort: s?.effort ?? null,
       spawnAt: sp == null ? null : new Date(sp).toISOString(), openedAt: x.gh.createdAt ?? x.log.at, mergedAt: x.gh.mergedAt,
       hoursToMerge: sp == null ? null : round2((x.endMs - sp) / 3600000),
       cost: withCost && lokiOk && priced(sid) ? round2(x.cost) : null, rounds: x.rounds,

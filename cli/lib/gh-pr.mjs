@@ -21,7 +21,8 @@ export function ghRunner(env = process.env) {
   });
 }
 
-const safe = (s) => String(s).replace(/[^A-Za-z0-9._-]+/g, '-');
+// Ключ кеша без коллизий: foo/bar-baz и foo-bar/baz - разные файлы.
+const safe = (s) => encodeURIComponent(String(s)).replace(/%/g, '_');
 
 function readCache(file) {
   try {
@@ -56,13 +57,15 @@ const parse = (stdout) => { try { return { ok: true, v: JSON.parse(stdout) }; } 
 export async function ghPr(repo, number, { cacheDir, gh }) {
   const file = cacheDir ? join(cacheDir, `gh-pr-${safe(repo)}-${number}.json`) : null;
   const hit = file ? readCache(file) : null;
-  if (hit && hit.state === 'MERGED' && Array.isArray(hit.files) && Array.isArray(hit.commits)) return { ok: true, pr: hit, cached: true };
+  // Кеш - только окончательные состояния (MERGED, CLOSED) и только свой PR (номер и repo в url сверяются).
+  const mine = hit && hit.number === number && typeof hit.url === 'string' && hit.url.toLowerCase().includes(`/${String(repo).toLowerCase()}/pull/`);
+  if (mine && (hit.state === 'MERGED' || hit.state === 'CLOSED') && Array.isArray(hit.files) && Array.isArray(hit.commits)) return { ok: true, pr: hit, cached: true };
   const res = await gh(['pr', 'view', String(number), '--repo', repo, '--json', VIEW_FIELDS]);
   if (!res.ok) return res;
   const j = parse(res.stdout);
   if (!j.ok) return j;
   const pr = normalizePr(j.v);
-  if (file && pr.state === 'MERGED') writeCache(file, pr);
+  if (file && (pr.state === 'MERGED' || pr.state === 'CLOSED') && pr.number === number) writeCache(file, pr);
   return { ok: true, pr };
 }
 
