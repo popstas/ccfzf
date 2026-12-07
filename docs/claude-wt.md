@@ -373,8 +373,8 @@ else, and `session type` keeps its children-only rule.
 
 ### The period of the reports
 
-`stats models`, `stats decisions`, `stats codex`, `stats review` and `stats outcomes` take `--since YYYY-MM-DD` and
-`--until YYYY-MM-DD`: the period is the half-open `[since, until)`, so two neighbouring weeks never
+`stats models`, `stats decisions`, `stats codex`, `stats review`, `stats outcomes` and `stats advisor` take
+`--since YYYY-MM-DD` and `--until YYYY-MM-DD`: the period is the half-open `[since, until)`, so two neighbouring weeks never
 overlap (a closed last week is `--since 2026-11-30 --until 2026-12-07`, not a difference of two
 totals). A day is a calendar day of **Europe/Belgrade**, whatever the time zone of the process:
 an event at `23:59:59` Belgrade time is that day, at `00:00:00` the next one, also on the days the
@@ -599,6 +599,60 @@ a `total` row follows. `--json`: `{sessionsDir, since, until, by, total, byKind,
 `{runs, tokens: {input, cached, output, reasoning}, quota5h, quotaWeek, quotaUnknown, quotaUnknown5h,
 quotaUnknownWeek, durationMs}`, with
 `byKind` always present. No rollouts is an empty report; `--file` is refused.
+
+### `stats advisor`: advisor calls and their tokens
+
+```
+claude-wt stats advisor [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|model|role|session|project] [--json]
+```
+
+How often sessions call the `advisor` tool and how many tokens it takes, from the Claude Code transcripts in
+`~/.claude/projects`; there is no journal of its own. Without `--since` the period is 7 days ending today (or
+the day before `--until`); the default table is `--by day`. Transcripts last written before the start of the
+period are not opened.
+
+* **A call** is an iteration of type `advisor_message` in `message.usage.iterations` of a reply. Its
+  `input_tokens` (the whole context, never cached) and `output_tokens` are the tokens of the report. An
+  `advisor` tool use with no such iteration is an attempt that was not billed: not counted.
+* **A reply** is one `message.id`. A message takes several transcript lines and the advisor iteration may appear
+  only in a later one, so the longest list of the message wins; the day is that of its first line. A fork or a
+  resume copies history into a new file: a reply counts once, in the session whose file was created first.
+  `<synthetic>` messages are not replies.
+* **Subagents** (`<session>/subagents/**.jsonl`) are included. In `--by role` they are the role `subagent`, its
+  `sessions` being the parent sessions; in `--by session` their calls are in the parent's row (column `sub`);
+  elsewhere they count with their parent session.
+* **A role** is that of `stats spend` (spawn journal, head marks, child records); a session those do not know
+  takes it from its name: `co-…` is a coord, `.…` an executor, anything else `other`.
+* **A round** is a prompt or a message to a session: a `user` record with text content (a typed prompt, a slash
+  command of a skill, a head's letter, bus mail, pasted text), a message that arrived while the session was
+  working (an `attachment` record `queued_command`), or a `user` record that is a prompt with a picture (a list
+  with an image and no `tool_result`; other lists are tool results and skill bodies). Not rounds: compact
+  summaries, tasks given to subagents, and records that start with one of these harness texts (the list is
+  `SERVICE_PREFIXES` in `cli/lib/advisor-usage.mjs`; anything unknown is a round):
+  `[Cross-session idle notice]`, `[Cross-session delivery notice]`, `[Image: original `,
+  `[Usage limit reached;`, `[Earlier usage-limit notes no longer apply.`,
+  `[Your previous response had no visible output`, `<task-notification>`, `<system-reminder`,
+  `<local-command-caveat>`, `<local-command-stdout>`, `<command-name>`, `<bash-input>`, `<bash-stdout>`,
+  `(Re-invocation of `, `Your claude.ai usage limit has reset.`, `## Context Usage`, and the report of the
+  session's own subagent (`<agent-message`, also after `Another Claude session sent a message:`).
+  `isMeta` is not a sign of a service record: messages of other sessions carry it too. History copied by a fork
+  or a resume keeps the record `uuid` and its rounds count once. In `--by model` a round belongs to the model of
+  the reply that follows it.
+
+Columns: `sessions` (with a reply in the period), `w/adv` (of them with a call), `replies`, `calls`, `/1k`
+(calls per 1000 replies), `/round` (calls of the row per round of the row; subagents' calls are in it except in
+the other rows of `--by role`, where they are the `subagent` row; `-` without rounds), `max` (the
+most calls of one session), `adv in`, `adv out`, `in/call`. `--by model` is the family of the model that
+replied, not of the advisor; `--by project` the main repo of the session, as in `stats spend`. `--by session`
+lists the 20 sessions with the most calls (name, id, model, role). A `total` row follows; its `sessions` are
+distinct, not the sum of the rows.
+
+`--json`: `{projectsDir, since, until, by, total, advisorModels, groups}`; a summary is `{sessions,
+sessionsWithAdvisor, replies, calls, per1k, rounds, userRecords, perRound, maxPerSession, inputTokens,
+outputTokens, avgInput}`, `userRecords` counting every text `user` record, service ones too (queued messages and
+pictures are not in it). `groups` of
+`--by session` are all sessions with a call, each with `name`, `model`, `role`, `project`, `subagentCalls`. An
+unreadable line is skipped with a warning; `--file` is refused.
 
 ### `stats review`: how the reviews went
 

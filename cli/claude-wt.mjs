@@ -72,6 +72,13 @@ Commands:
   stats codex [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|kind] [--json]
                                          codex runs by kind (review, child, exec, tui): tokens, ≈ quota of the 5 h
                                          window and the week, time; from the rollout files in $CODEX_HOME/sessions
+  stats advisor [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|model|role|session|project] [--json]
+                                         advisor calls and their tokens from the transcripts in ~/.claude/projects:
+                                         sessions, replies of the model, calls, per 1000 replies and per round,
+                                         the most in one session, tokens in and out. Default: by day, the last 7
+                                         days; --by session - the top 20. Subagent transcripts are included, as
+                                         role subagent. A round is a prompt or a message to a session, without
+                                         harness notices (docs/claude-wt.md, "stats advisor")
   stats review [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
                                          codex review runs from ~/.ccfzf/stats/reviews.jsonl that "review" writes:
                                          clean / with CRITICAL/MAJOR / failed (usage limit apart) / unconfirmed,
@@ -210,14 +217,15 @@ Options:
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
   --min-idle MIN    session compact: refuse unless idle this many minutes (since cacheAt)
-  --since DATE      stats models, decisions, codex, review, spend, outcomes: only events on or after this day (YYYY-MM-DD,
-                    Europe/Belgrade day; spend: default the start of Loki data);
+  --since DATE      stats models, decisions, codex, review, spend, outcomes, advisor: only events on or after this day
+                    (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data; advisor: 7 days);
                     stats cost: the same, or YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone, unix seconds
   --until DATE      same commands: only events before this day (YYYY-MM-DD, exclusive: the period is
                     [since, until)); stats cost: also the longer forms of --since
   --by day|project  stats models: a table by day or by project (main repo of a worktree);
                     stats decisions: also tree (by the root head); stats codex: also kind;
-                    stats spend: also model, role; stats outcomes: day, project, model
+                    stats spend: also model, role; stats outcomes: day, project, model;
+                    stats advisor: also model, role, session (default day)
   --spawns-extra F  stats outcomes: more spawn-models lines (spawn-models-backfill.mjs --out), merged by
                     sessionId, the live journal first
   --file PATH       msg send: read the letter from a regular file (65536 bytes at most);
@@ -349,6 +357,7 @@ const COMMANDS = {
   'stats spend': cmd('stats', 'spend'),
   'stats decisions': cmd('stats', 'decisions'),
   'stats codex': cmd('stats', 'codex'),
+  'stats advisor': cmd('stats', 'advisor'),
   'stats review': cmd('stats', 'review'),
   'stats outcomes': cmd('stats', 'outcomes'),
   'decision count': cmd('decision', 'count'),
