@@ -9,7 +9,7 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer, kept together with `choices` ([below](#divergence-log)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer, kept together with `choices` ([below](#divergence-log)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends each PR the session creates with `gh pr create` to `~/.ccfzf/stats/prs.jsonl` and each `SendMessage` between a head and its child to `~/.ccfzf/stats/messages.jsonl` ([below](#outcomes-journals)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost (`costUsd` in whole dollars; `costUsdExact` with cents, for the tree cost of `ccfzf --tree-cost` and `treeCostUsd`, never copied to `state.json`), context % and the model (`model`, the raw `model.id`, no key without one). Hooks get none of them; the status line gets all, together with the context window size. A fresh file (under 5 s) is not rewritten, except when the model changed: `/model` redraws the line once. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
@@ -205,6 +205,63 @@ they were.
 
 Stas's answers to numbered questions are not copied here: `stats decisions`
 reads `divergence.jsonl` directly, without a double count.
+
+## Outcomes journals
+
+Two journals for `claude-wt stats outcomes` ([claude-wt.md](claude-wt.md#stats-outcomes-task-outcomes-by-pr)):
+the link from a session to the PRs it created, and the letters between a head
+and its child, which nothing else keeps (the worktree goes after the merge, the
+bus is not used for `SendMessage`). No message text, prompt or PR body is
+written: ids, paths, branch, PR number, a direction and a flag. One JSON line
+per event, written by [`outcomes.py`](../hooks/outcomes.py) under a `flock` on
+`<journal>.lock` (the lock file the CLI takes too); a torn last line gets a `\n`
+in front of the new one in the same write. The paths come from
+`CCFZF_PRS_LOG` and `CCFZF_MESSAGES_LOG`; an empty value turns a journal off.
+The history since 2026-12-01 is rebuilt from the transcripts by
+`cli/scripts/outcomes-backfill.mjs` (lines with `backfill: true`); readers fold
+lines by key, a hook line beating a backfill one.
+
+`prs.jsonl` (key `url`), PostToolUse of `Bash`: the command runs `gh pr create`
+exactly once (compound `cd x && gh pr create …` counts; the words inside quotes or a heredoc — a PR body
+that mentions `gh pr create` — do not) and the result confirms
+the created PR — Claude Code's `gitOperation.pr` with `action: created`, else
+the last non-empty line of stdout is the PR URL and the only one; "already
+exists" (gh pointing at an existing PR) and an interrupted command write nothing.
+
+```
+{"at": "2026-12-07T10:00:00.000Z", "sessionId": "<creator>", "headId": "<its head or null>",
+ "project": "ccfzf", "cwd": "<session cwd>", "branch": "feat/x", "branchSource": "github",
+ "repo": "owner/repo", "number": 101, "url": "https://github.com/owner/repo/pull/101",
+ "toolUseId": "toolu_…", "source": "hook"}
+```
+
+`branchSource` — `command` (`--head`/`-H` of the command), `github` (`gh pr view
+<url> --json headRefName`, 1.2-second timeout) or `git` (the current branch of
+`cwd`, often the main checkout — the report takes the branch from GitHub anyway).
+
+`messages.jsonl` (key `sessionId` + `toolUseId`), PostToolUse of `SendMessage`
+outside a subagent with `success: true` and a message text (a bare
+`notify_when_idle` subscription is no letter): `up` — to the sender's own head
+(name, `name [ref]`, its `uds:` socket by `~/.claude/sessions`, the same match
+as the decisions journal's `up`); `down` — to exactly one of the sender's
+children in `~/.ccfzf/children` (by name or socket; two children with that name
+write nothing). Letters to anyone else are not written.
+
+```
+{"at": "2026-12-07T10:00:00.000Z", "sessionId": "<sender>", "toolUseId": "toolu_…",
+ "fromId": "<sender>", "toId": "<head or child>", "dir": "up", "questions": false, "source": "hook"}
+```
+
+`questions` — an `up` with numbered questions, parsed like the decisions
+journal's (`choices.py --questions`); always `false` for `down`.
+
+Python (`OUTCOMES_PY` overrides the path, 2-second timeout) starts only for:
+PostToolUse of `Bash` whose command has `gh pr create` and whose result has
+`/pull/` (both flags come from the one `jq` run that reads the event, so a
+multi-megabyte output costs no extra scan); PostToolUse of a successful
+`SendMessage` outside a subagent from a session with a record in
+`~/.ccfzf/children` or named as the head of one (one `grep` over that folder).
+Errors are silent: the hook's output and the state stay as they were.
 
 ## Board fields
 

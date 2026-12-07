@@ -1310,6 +1310,46 @@ decisions_on_prompt() {
   return 0
 }
 
+# Журналы исходов задач (outcomes.py, docs/hooks.md «Outcomes journals»): созданные
+# PR и письма head ↔ ребёнок для `claude-wt stats outcomes`. Тот же уговор, что у
+# журнала решений: python — только на редких событиях, отсев встроенными `[` и
+# `case`, сбой журнала молчит, stdout хука не трогает.
+
+outcomes_run() {
+  local log="$1"
+  shift
+  timeout 2 python3 -I "${OUTCOMES_PY:-$(hook_dir)/outcomes.py}" "$@" --session "$in_session_id" \
+    --cwd "$in_cwd" --log "$log" --children "$children_dir" --heads "$heads_dir" \
+    --sessions "$sessions_dir" >/dev/null 2>&1 || true
+}
+
+# PostToolUse Bash, в команде есть `gh pr create`, в ответе - `/pull/` (признак in_pr_create считает
+# тот же запуск jq, что разбирает событие: `case` по сырому вводу с выводом
+# команды в мегабайты стоил бы ~70 мс на каждый Bash). Создан ли PR на самом деле
+# (одна команда, ссылка последней строкой или gitOperation.pr), решает outcomes.py.
+outcomes_pr() {
+  local log
+  [ "$in_tool_name" = Bash ] && [ "$in_pr_create" = 1 ] && [ -n "$in_session_id" ] || return 0
+  log="${CCFZF_PRS_LOG-$HOME/.ccfzf/stats/prs.jsonl}"
+  [ -n "$log" ] || return 0
+  printf '%s' "$input" | outcomes_run "$log" pr
+  return 0
+}
+
+# PostToolUse SendMessage вне субагента с успешным ответом, от сессии из дерева:
+# у неё есть запись ребёнка (письмо вверх) или она head чьей-то записи (письмо
+# вниз; у корневого head своей записи нет — отсюда grep по каталогу, один
+# процесс и только на SendMessage). Пару head ↔ ребёнок проверяет outcomes.py.
+outcomes_msg() {
+  local sid="$in_session_id" log
+  [ "$in_tool_name" = SendMessage ] && [ "$in_send_ok" = 1 ] && [ -z "$in_agent_id" ] && [ -n "$sid" ] || return 0
+  [ -e "$children_dir/$sid.json" ] || grep -rqsF --include='*.json' -- "$sid" "$children_dir" || return 0
+  log="${CCFZF_MESSAGES_LOG-$HOME/.ccfzf/stats/messages.jsonl}"
+  [ -n "$log" ] || return 0
+  printf '%s' "$input" | outcomes_run "$log" msg
+  return 0
+}
+
 # Head сессии по записи claude-wt-new (`<id>.json` в children): headId или пусто.
 head_of() {
   [ -n "${1:-}" ] || return 0
@@ -1520,7 +1560,7 @@ command_program='(.prompt | strings) as $p
 # остаётся.
 in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id=""
 in_hook="" in_trigger="" in_message="" in_answer="" in_question="" in_command=""
-in_prompt_norm="" in_question_norm="" in_source=""
+in_prompt_norm="" in_question_norm="" in_source="" in_pr_create="" in_send_ok=""
 JF_SLOW=""
 jq_fields "" \
   in_session_id r '.session_id // empty' '' \
@@ -1536,6 +1576,8 @@ jq_fields "" \
   in_question r '[.tool_input.questions[]?.question // empty] | first // empty' '' \
   in_command r "$command_program" '' \
   in_source r '.source // empty' '' \
+  in_pr_create r 'if .tool_name == "Bash" and ((.tool_input.command | strings) // "" | test("gh\\s+pr\\s+create")) and (.tool_response | tojson | contains("/pull/")) then "1" else "" end' '' \
+  in_send_ok r 'if .tool_name == "SendMessage" and ((.tool_response | objects | .success) // false) == true then "1" else "" end' '' \
   in_prompt_norm n "def norm(\$p): $normalize_prompt_program; _jf_r(.prompt // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
   in_question_norm n "def norm(\$p): $normalize_prompt_program; _jf_r([.tool_input.questions[]?.question // empty] | first // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
   || true
@@ -1637,7 +1679,7 @@ case "$event" in
       decisions_on_prompt || true
       divergence_log || true
     fi
-    [ "$event" = "tool-done" ] && { decisions_up || true; }
+    [ "$event" = "tool-done" ] && { decisions_up || true; outcomes_pr || true; outcomes_msg || true; }
     emit "$BAR_BUSY"
     ;;
 

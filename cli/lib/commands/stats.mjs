@@ -227,7 +227,25 @@ export async function codex(args, opts, env) {
   return (await import('../codex-usage.mjs')).codexReport(args, opts, env);
 }
 
-// claude-wt stats review [--since] [--until] [--by day|project] [--file <path>] [--json]: журнал ревью.
-export async function review(args, opts, env) {
-  return (await import('../review-stats.mjs')).reviewReport(args, opts, env);
+// claude-wt stats review [--since] [--until] [--by day|project] [--file <path>] [--json]: журнал ревью. Есть журнал
+// PR (часть 3) - ещё строка «доля fix-PR после мержа у PR с ревью и без» (cli/lib/outcomes.mjs, без Loki).
+export async function review(args, opts, env, deps = {}) {
+  const res = await (await import('../review-stats.mjs')).reviewReport(args, opts, env);
+  if (res.code !== EXIT.OK) return res;
+  const { fixLine, reviewFixSection } = await import('../outcomes.mjs');
+  // Тот же журнал ревью, что у основной части (--file); сбой дополнительной строки отчёт не роняет.
+  let fix;
+  try {
+    fix = await reviewFixSection(opts.file ? { ...env, CCFZF_REVIEWS_LOG: opts.file } : env, parsePeriod(opts), deps);
+  } catch (e) {
+    return { ...res, warnings: [...(res.warnings ?? []), `fix-PR line skipped: ${e.message}`] };
+  }
+  if (!fix) return res;
+  return { ...res, fixPr: fix, text: `${res.text}\n${fixLine(fix)}`, warnings: [...(res.warnings ?? []), ...fix.warnings] };
+}
+
+// claude-wt stats outcomes [--since] [--until] [--by day|project|model] [--spawns-extra <file>] [--json]: исходы
+// задач по PR (cli/lib/outcomes.mjs).
+export async function outcomes(args, opts, env, deps) {
+  return (await import('../outcomes.mjs')).outcomesReport(args, opts, env, deps);
 }
