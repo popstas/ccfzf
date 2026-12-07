@@ -50,6 +50,9 @@ test('круги: вопрос → ответ гасит пару; два отч
   assert.deepEqual(roundsByWindow([up('2026-12-03T10:05:00Z'), up('2026-12-03T10:06:00Z', { questions: true }), down('2026-12-03T10:10:00Z')], 'E', [win(c)]), [0]);
   assert.deepEqual(roundsByWindow([up('2026-12-03T10:05:00Z'), up('2026-12-03T10:07:00Z'), down('2026-12-03T10:10:00Z')], 'E', [win(c)]), [1]);
   assert.deepEqual(roundsByWindow([up('2026-12-03T19:50:00Z'), down('2026-12-03T21:00:00Z')], 'E', [win({ commits: [T('2026-12-03T21:30:00Z')] })]), [0]);
+  // Как #98: down-дополнение через 17 секунд не закрывает окно - его закрывает down следующей пары или мерж.
+  assert.deepEqual(roundsByWindow([up('2026-12-03T10:05:00Z'), down('2026-12-03T10:10:00Z'), down('2026-12-03T10:10:17Z')], 'E',
+    [win({ commits: [T('2026-12-03T10:12:00Z')] })]), [1]);
   // Без commits подтверждение коммитом выключено: одобрение тоже пара.
   assert.deepEqual(roundsByWindow([up('2026-12-03T10:05:00Z'), down('2026-12-03T10:10:00Z')], 'E', [win({ commits: undefined })]), [1]);
 });

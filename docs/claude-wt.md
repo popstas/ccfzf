@@ -683,7 +683,8 @@ cache file is fetched again). Per PR:
   executors that have rows of their own;
 - rounds: **a report of the executor after the PR opened → a down to it → a new commit in the PR before the
   next down or the merge** (head's decision of 2026-12-07, after the rule without the commit failed on the live
-  history: approvals and "merge it" orders counted as rounds). Two reports before one down are one pair; a down
+  history: approvals and "merge it" orders counted as rounds). "The next down" is the down of the next pair: a
+  second letter added to the same answer does not close the window. Two reports before one down are one pair; a down
   that answers numbered questions (`questions: true`) closes the pair without a round; letters before the PR
   opened ("готов, cwd …", a contract) are not reports on it;
 - review: branch runs of `claude-wt review` for `repo` + the PR's head branch before the merge (`reviewRuns`),

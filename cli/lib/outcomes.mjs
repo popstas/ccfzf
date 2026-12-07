@@ -45,7 +45,7 @@ export const chosenFamily = (model) => (typeof model === 'string' && model && !m
 // Круги исполнителя по окнам его смерженных PR (вариант C, решение head 07.12): отчёт исполнителя (`up` без
 // вопросов) после открытия PR, за ним `down` ему, и в PR появился новый коммит до следующего `down` или мержа.
 // Два отчёта подряд перед одним down - одна пара; ответ на вопрос (`down` после `up` с questions) пару гасит;
-// одобрение без нового коммита («PR принят», «мерж - делай») - не круг. windows - [{ startMs, openedMs, endMs,
+// одобрение без нового коммита («PR принят», «мерж - делай») - не круг; «следующий down» - down следующей пары. windows - [{ startMs, openedMs, endMs,
 // commits: [мс] }] по возрастанию endMs: окно PR - (spawn или прошлый мерж, mergedAt]. Без commits подтверждение
 // коммитом выключено: круг = пара «отчёт после открытия PR → down» (одно место для смены правила).
 export function roundsByWindow(messages, executor, windows) {
@@ -69,9 +69,10 @@ export function roundsByWindow(messages, executor, windows) {
       }
     }
     if (!Array.isArray(commits)) return pairs.length;
-    const downs = inWindow.filter((m) => m.dir === 'down').map((m) => m.t);
+    // «Следующий down» - down следующей пары: дополнение к тому же ответу без нового отчёта окно не закрывает
+    // (так считала приёмка варианта C).
     return pairs.filter((t) => {
-      const next = downs.find((d) => d > t) ?? endMs;
+      const next = pairs.find((d) => d > t) ?? endMs;
       return commits.some((c) => c > t && c <= next);
     }).length;
   });
