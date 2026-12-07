@@ -623,18 +623,21 @@ period are not opened.
   elsewhere they count with their parent session.
 * **A role** is that of `stats spend` (spawn journal, head marks, child records); a session those do not know
   takes it from its name: `co-…` is a coord, `.…` an executor, anything else `other`.
-* **A round** is a `user` record with text content: a typed prompt, a slash command of a skill, a message of
-  another session (a head's letter, bus mail), pasted text. Not rounds: compact summaries, tasks given to
-  subagents, and records that start with one of these harness texts (the list is `SERVICE_PREFIXES` in
-  `cli/lib/advisor-usage.mjs`; anything unknown is a round):
+* **A round** is a prompt or a message to a session: a `user` record with text content (a typed prompt, a slash
+  command of a skill, a head's letter, bus mail, pasted text), a message that arrived while the session was
+  working (an `attachment` record `queued_command`), or a `user` record that is a prompt with a picture (a list
+  with an image and no `tool_result`; other lists are tool results and skill bodies). Not rounds: compact
+  summaries, tasks given to subagents, and records that start with one of these harness texts (the list is
+  `SERVICE_PREFIXES` in `cli/lib/advisor-usage.mjs`; anything unknown is a round):
   `[Cross-session idle notice]`, `[Cross-session delivery notice]`, `[Image: original `,
   `[Usage limit reached;`, `[Earlier usage-limit notes no longer apply.`,
   `[Your previous response had no visible output`, `<task-notification>`, `<system-reminder`,
   `<local-command-caveat>`, `<local-command-stdout>`, `<command-name>`, `<bash-input>`, `<bash-stdout>`,
-  `(Re-invocation of `, `Your claude.ai usage limit has reset.`, `## Context Usage`.
-  `isMeta` is not a sign of a service record: messages of other sessions carry it too. A message that arrives
-  while the session is working is stored as a queued command, not as a `user` record, and is not counted. In
-  `--by model` a round belongs to the model of the reply that follows it.
+  `(Re-invocation of `, `Your claude.ai usage limit has reset.`, `## Context Usage`, and the report of the
+  session's own subagent (`<agent-message`, also after `Another Claude session sent a message:`).
+  `isMeta` is not a sign of a service record: messages of other sessions carry it too. History copied by a fork
+  or a resume keeps the record `uuid` and its rounds count once. In `--by model` a round belongs to the model of
+  the reply that follows it.
 
 Columns: `sessions` (with a reply in the period), `w/adv` (of them with a call), `replies`, `calls`, `/1k`
 (calls per 1000 replies), `/round` (calls of the row per round of the row; subagents' calls are in it except in
@@ -646,7 +649,8 @@ distinct, not the sum of the rows.
 
 `--json`: `{projectsDir, since, until, by, total, advisorModels, groups}`; a summary is `{sessions,
 sessionsWithAdvisor, replies, calls, per1k, rounds, userRecords, perRound, maxPerSession, inputTokens,
-outputTokens, avgInput}`, `userRecords` counting every text `user` record, service ones too. `groups` of
+outputTokens, avgInput}`, `userRecords` counting every text `user` record, service ones too (queued messages and
+pictures are not in it). `groups` of
 `--by session` are all sessions with a call, each with `name`, `model`, `role`, `project`, `subagentCalls`. An
 unreadable line is skipped with a warning; `--file` is refused.
 

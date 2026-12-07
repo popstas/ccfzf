@@ -25,6 +25,9 @@ const reply = (mid, { at = AT, model = SONNET, calls = [], content = [{ type: 't
   message: { id: mid, role: 'assistant', model, content, usage: { input_tokens: 1, output_tokens: 2, iterations: [{ type: 'message', input_tokens: 1, output_tokens: 2 }, ...calls] } },
 });
 const prompt = (text = 'do it', { at = AT, uuid = `u-${seq++}`, extra = {} } = {}) => ({ type: 'user', uuid, timestamp: at, cwd: '/work/demo', message: { role: 'user', content: text }, ...extra });
+// Письмо или промпт посреди хода: attachment queued_command, а не user-запись.
+const queued = (text, { at = AT, uuid = `q-${seq++}`, mode = 'prompt' } = {}) => ({ type: 'attachment', uuid, timestamp: at, attachment: { type: 'queued_command', commandMode: mode, prompt: text } });
+const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } };
 const title = (name) => ({ type: 'custom-title', customTitle: name });
 const toolResult = (at = AT) => ({ type: 'user', uuid: `u-${seq++}`, timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'x' }] } });
 
@@ -152,6 +155,7 @@ test('раунды: служебные записи не считаются, п�
     '[Your previous response had no visible output.]', '<task-notification>\n<task-id>1</task-id>', '<system-reminder>\nnote', '<system-reminder id="1">',
     '<local-command-caveat>x', '<local-command-stdout>x', '<command-name>/compact</command-name>', '<bash-input>ls</bash-input>', '<bash-stdout>x',
     '(Re-invocation of /skill — the skill instructions were previously loaded)', 'Your claude.ai usage limit has reset. Continue the task', '## Context Usage\n',
+    'Another Claude session sent a message:\n<agent-message from="a1">\nreport', '<agent-message from="a1">\nreport',
   ];
   const real = [
     'plain prompt', 'Another Claude session sent a message:\n<cross-session-message from="x">', '[claude-wt mail from co-x] text',
@@ -166,6 +170,53 @@ test('раунды: служебные записи не считаются, п�
   const r = await w.run();
   assert.equal(r.total.rounds, real.length);
   assert.equal(r.total.userRecords, real.length + service.length);
+}));
+
+test('раунды: письмо и набранное из очереди - раунд, task-notification и отчёт субагента из очереди - нет', () => inWorld(async (w) => {
+  assert.equal(isRound(queued('<cross-session-message from="uds:x">\ngo\n</cross-session-message>')), true);
+  assert.equal(isRound(queued('and check the docs')), true);
+  assert.equal(isRound(queued([{ type: 'text', text: 'look' }, image])), true);
+  assert.equal(isRound(queued('<task-notification>\n<task-id>1</task-id>', { mode: 'task-notification' })), false);
+  assert.equal(isRound(queued('<agent-message from="a1">\nreport')), false);
+  assert.equal(isRound({ type: 'attachment', attachment: { type: 'edited_text_file', prompt: 'x' } }), false);
+  w.session(id(1), [
+    prompt('start'), reply('m1'),
+    queued('<cross-session-message from="uds:x">\ngo'), queued('and check the docs'),
+    queued('<task-notification>\n<task-id>1</task-id>', { mode: 'task-notification' }),
+    reply('m2', { calls: [adv(), adv(), adv()] }),
+  ]);
+  const r = await w.run();
+  assert.equal(r.total.rounds, 3);
+  assert.equal(r.total.perRound, 1);
+  assert.equal(r.total.userRecords, 1, 'userRecords - только строковые user-записи, как у adv7');
+}));
+
+test('раунды: промпт с картинкой - раунд; результат инструмента с картинкой и список без картинки - нет', () => inWorld(async (w) => {
+  const list = (content) => ({ type: 'user', uuid: `u-${seq++}`, timestamp: AT, message: { role: 'user', content } });
+  const withImage = list([{ type: 'text', text: 'what is on the screenshot?' }, image]);
+  const toolImage = list([{ type: 'tool_result', tool_use_id: 't1', content: [image] }, image]);
+  const skillBody = list([{ type: 'text', text: 'Base directory for this skill: /x' }]);
+  assert.equal(isRound(withImage), true);
+  assert.equal(isRound(toolImage), false);
+  assert.equal(isRound(skillBody), false);
+  w.session(id(1), [withImage, toolImage, skillBody, reply('m1', { calls: [adv()] })]);
+  const r = await w.run();
+  assert.deepEqual([r.total.rounds, r.total.userRecords], [1, 0]);
+}));
+
+test('копия истории: письма из очереди и промпты с картинкой не считаются дважды', () => inWorld(async (w) => {
+  const history = [
+    queued('<cross-session-message from="uds:x">\ngo', { uuid: 'q-shared' }),
+    { type: 'user', uuid: 'u-img', timestamp: AT, message: { role: 'user', content: [image] } },
+    reply('m1', { calls: [adv()] }),
+  ];
+  w.session(id(1), history);
+  sleep(30);
+  w.session(id(2), [...history, queued('new one in the fork'), reply('m2', { calls: [adv()] })]);
+  const r = await w.run({ by: 'session' });
+  assert.equal(r.total.rounds, 3);
+  const g = byKey(r);
+  assert.deepEqual([g[id(1)].rounds, g[id(2)].rounds], [2, 1]);
 }));
 
 test('день - по Белграду, --until исключительно', () => inWorld(async (w) => {

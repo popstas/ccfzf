@@ -3,7 +3,8 @@
 //   вызов - итерация type "advisor_message" в message.usage.iterations; server_tool_use без неё - неоплаченная попытка;
 //   ответ - message.id. Строк на сообщение несколько и advisor бывает только в поздних - берётся самый длинный список.
 //           Один раз на все файлы: форк копирует историю, ответ принадлежит файлу, созданному раньше;
-//   раунд - isRound(): промпт или письмо в сессию, без служебных записей и без заданий субагентам.
+//   раунд - isRound(): промпт или письмо в сессию (в том числе из очереди посреди хода), без служебных записей и без
+//           заданий субагентам.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -15,17 +16,38 @@ import { projectsOf, rolesOf, SPEND_ROLES } from './spend.mjs';
 import { inPeriod, localDate, parsePeriod, periodLabel, projectOf, readStats, statsFile } from './stats.mjs';
 import { modelShort } from './tree-cost.mjs';
 
-// Служебные строковые user-записи, по началу текста. Список явный: незнакомое - раунд (вставленный пользователем
-// текст и письма шины начинаются с «[» и «<», а письма других сессий помечены isMeta - по ним резать нельзя).
+// Служебные записи, по началу текста. Список явный: незнакомое - раунд (вставленный пользователем текст и письма
+// шины начинаются с «[» и «<», а письма других сессий помечены isMeta - по ним резать нельзя). agent-message -
+// отчёт своего субагента, а не письмо: из очереди он приходит голым, user-записью - в обёртке.
 export const SERVICE_PREFIXES = [
   '[Cross-session idle notice]', '[Cross-session delivery notice]', '[Image: original ', '[Usage limit reached;',
   '[Earlier usage-limit notes no longer apply.', '[Your previous response had no visible output',
   '<task-notification>', '<system-reminder', '<local-command-caveat>', '<local-command-stdout>', '<command-name>',
   '<bash-input>', '<bash-stdout>', '(Re-invocation of ', 'Your claude.ai usage limit has reset.', '## Context Usage',
+  '<agent-message', 'Another Claude session sent a message:\n<agent-message',
 ];
 
 const isUserText = (d) => d?.type === 'user' && typeof d.message?.content === 'string';
-export const isRound = (d) => isUserText(d) && !d.isCompactSummary && !SERVICE_PREFIXES.some((p) => d.message.content.startsWith(p));
+const blocksText = (blocks) => blocks.find((b) => b?.type === 'text')?.text ?? '';
+
+// Текст записи, которая может быть раундом, иначе null: строковая user-запись; user-запись списком - только промпт с
+// картинкой (результат инструмента бывает с картинкой, тело скилла идёт списком без неё); письмо или промпт из очереди.
+function messageText(d) {
+  if (d?.type === 'user') {
+    const content = d.message?.content;
+    if (typeof content === 'string') return content;
+    if (!Array.isArray(content) || content.some((b) => b?.type === 'tool_result') || !content.some((b) => b?.type === 'image')) return null;
+    return blocksText(content);
+  }
+  if (d?.type !== 'attachment' || d.attachment?.type !== 'queued_command') return null;
+  const { prompt } = d.attachment;
+  return typeof prompt === 'string' ? prompt : Array.isArray(prompt) ? blocksText(prompt) : null;
+}
+
+export function isRound(d) {
+  const text = messageText(d);
+  return text != null && !d.isCompactSummary && !SERVICE_PREFIXES.some((p) => text.startsWith(p));
+}
 
 const ROLE_ORDER = [...SPEND_ROLES.filter((r) => r !== 'other'), 'subagent', 'other'];
 const TOP_SESSIONS = 20;
@@ -59,7 +81,7 @@ function transcriptFiles(root, sinceMs, fail) {
   return out.sort((a, b) => a.born - b.born || a.mtime - b.mtime || a.file.localeCompare(b.file));
 }
 
-// Ответы и строковые user-записи периода из всех файлов; sessions - имя и cwd сессии.
+// Ответы и сообщения в сессии (раунды и строковые user-записи) периода из всех файлов; sessions - имя и cwd сессии.
 function readTranscripts(files, period) {
   const replies = new Map();
   const users = [];
@@ -78,7 +100,7 @@ function readTranscripts(files, period) {
     let active = false;
     for (const line of text.split('\n')) {
       // Разбор только нужных строк: транскрипты бывают по сотни мегабайт.
-      if (!line.includes('"assistant"') && !line.includes('"user"') && !line.includes('"custom-title"')) continue;
+      if (!line.includes('"assistant"') && !line.includes('"user"') && !line.includes('"queued_command"') && !line.includes('"custom-title"')) continue;
       let d;
       try { d = JSON.parse(line); } catch { bad++; continue; }
       if (d?.type === 'custom-title') {
@@ -95,12 +117,13 @@ function readTranscripts(files, period) {
         const seen = replies.get(m.id);
         if (!seen) replies.set(m.id, { sid, sub, at: d.timestamp, model: m.model, calls });
         else if (calls.length > seen.calls.length) seen.calls = calls;
-      } else if (!sub && isUserText(d)) {
+      } else if (!sub && messageText(d) != null) {
+        // Копия истории (форк, resume) сохраняет uuid записи.
         if (d.uuid) {
           if (seenUsers.has(d.uuid)) continue;
           seenUsers.add(d.uuid);
         }
-        const u = { sid, at: d.timestamp, model: null, round: isRound(d) };
+        const u = { sid, at: d.timestamp, model: null, round: isRound(d), userRecord: isUserText(d) };
         waiting.push(u);
         mine.push(u);
       }
@@ -134,7 +157,7 @@ function summarize(replies, users) {
     calls,
     per1k: replies.length ? (calls * 1000) / replies.length : null,
     rounds,
-    userRecords: users.length,
+    userRecords: users.filter((u) => u.userRecord).length,
     perRound: rounds ? calls / rounds : null,
     maxPerSession: counts.reduce((a, b) => Math.max(a, b), 0),
     inputTokens,
