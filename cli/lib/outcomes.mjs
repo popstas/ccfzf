@@ -81,15 +81,30 @@ export function roundsByWindow(messages, executor, windows) {
 
 export const isFix = (p) => /^fix(?:[/_.-]|$)/i.test(p.headRefName ?? '') || /^fix(?:\([^)]*\))?!?:|^fix\b/i.test((p.title ?? '').trim());
 
-// fix-PR исходного PR среди смерженных после него за 7 дней: ветка или заголовок с fix и общий файл.
-// { status: 'found', url } | { status: 'none' } | { status: 'unknown', reason }. Неполные списки файлов без
-// найденного пересечения - unknown: «нет» не подтверждено.
-export function findFix(source, candidates) {
-  const files = new Set(source.files ?? []);
+// Документация и lock-файлы в пересечение не идут: README, AGENTS.md и docs/ трогает почти каждый PR, и на живой
+// истории «общий файл» с ними давал fix-PR у 75 из 135 PR (README.md, docs/claude-wt.md).
+const NOT_CODE = /(?:^|\/)docs\/|\.(?:md|mdx|rst|txt)$|(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|uv\.lock|poetry\.lock|Cargo\.lock)$/i;
+export const isCodeFile = (f) => !NOT_CODE.test(f);
+
+// fix-PR исходного PR среди смерженных после него за 7 дней: ветка или заголовок с fix и общий файл кода.
+// Один fix-PR - одному PR: ближайшему до него, кто менял общий файл. Если между исходным PR и fix-PR эти файлы
+// менял другой смерженный PR (others - весь список репо), fix-PR чинит его (на живой истории один fix горячего
+// файла иначе доставался десятку PR). { status: 'found', url } | { status: 'none' } | { status: 'unknown',
+// reason }. Неполные списки файлов без найденного пересечения - unknown: «нет» не подтверждено.
+export function findFix(source, candidates, others = []) {
+  const files = new Set((source.files ?? []).filter(isCodeFile));
+  const t0 = ms(source.mergedAt);
   let partial = !source.filesComplete;
   for (const c of candidates) {
     if (c.number === source.number || !isFix(c)) continue;
-    if ((c.files ?? []).some((f) => files.has(f))) return { status: 'found', url: c.url, number: c.number };
+    const shared = (c.files ?? []).filter((f) => files.has(f));
+    if (shared.length) {
+      const t1 = ms(c.mergedAt);
+      const taken = others.some((p) => p.number !== source.number && p.number !== c.number
+        && ms(p.mergedAt) > t0 && ms(p.mergedAt) < t1 && (p.files ?? []).some((f) => shared.includes(f)));
+      if (!taken) return { status: 'found', url: c.url, number: c.number };
+      continue;
+    }
     if (!c.filesComplete) partial = true;
   }
   return partial ? { status: 'unknown', reason: 'file list incomplete' } : { status: 'none' };
@@ -243,9 +258,16 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
     const c = childOf.get(sid)?.createdAt;
     return typeof c === 'number' ? (c > 1e12 ? c : c * 1000) : null;
   };
+  // Spawn позже открытия первого PR (строка бэкфилла по повторному запуску) - не начало работы: как без spawn.
+  const firstOpened = new Map();
+  for (const [sid, list] of byExec) firstOpened.set(sid, Math.min(...list.map((x) => ms(x.gh.createdAt ?? x.log.at))));
+  const startOf = (sid) => {
+    const sp = spawnMs(sid);
+    return sp != null && !(sp > firstOpened.get(sid)) ? sp : null;
+  };
   for (const [sid, list] of byExec) {
     list.sort((a, b) => ms(a.gh.mergedAt) - ms(b.gh.mergedAt));
-    const sp = spawnMs(sid);
+    const sp = startOf(sid);
     list.forEach((x, i) => {
       const opened = ms(x.gh.createdAt ?? x.log.at);
       // Без spawn (сессия не из spawn-models и children) окно первого PR - неделя до его открытия.
@@ -289,8 +311,11 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
     if (!execSessions.has(sid)) execSessions.set(sid, descendants(sid));
     return execSessions.get(sid);
   };
+  // Деньги - только у создателя с известным началом (spawn не позже открытия PR): иначе «неделя до открытия»
+  // захватывает чужое - у head его дерево с исполнителями, у которых свои строки (на живой истории $584 на PR).
+  const priced = (sid) => startOf(sid) != null;
   if (withCost) {
-    await pool(inP, 4, async (x) => {
+    await pool(inP.filter((x) => priced(x.log.sessionId)), 4, async (x) => {
       const c = await cost(sessionsOf(x.log.sessionId), x.startMs, x.endMs);
       x.cost = c ? c.usd : null;
       noteFamily(c?.rows);
@@ -314,7 +339,7 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
     let tail = 0;
     for (const [sid, list] of byExec) {
       const last = list.at(-1);
-      if (!inP.includes(last)) continue;
+      if (!inP.includes(last) || !priced(sid)) continue;
       const t = await cost(sessionsOf(sid), last.endMs, periodEndMs);
       if (t == null) break;
       tail += t.usd;
@@ -323,16 +348,27 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
     if (!lokiOk) warnings.push(`loki unavailable: ${lokiError}; cost is ?`);
   }
 
-  // fix-PR: смерженные в том же репо за 7 дней после мержа; окно не закрыто - windowOpen, вне доли.
+  // fix-PR: смерженные в том же репо за 7 дней после мержа; окно не закрыто - windowOpen, вне доли. Один
+  // `gh pr list --search` на репо за весь диапазон: у search API лимит 30 запросов в минуту, запрос на PR его
+  // выбирает и gh зависает на повторах. Список кешируется, когда закрыты окна всех PR репо.
   const fixFails = [];
-  await pool(inP, 3, async (x) => {
-    const m = x.endMs;
-    x.windowOpen = m + FIX_WINDOW_MS > now;
-    const list = await ghMergedBetween(x.log.repo, m, m + FIX_WINDOW_MS, {
-      cacheDir, cacheKey: String(x.gh.number), cacheable: !x.windowOpen, gh,
+  const byRepo = new Map();
+  for (const x of inP) {
+    x.windowOpen = x.endMs + FIX_WINDOW_MS > now;
+    const k = x.log.repo.toLowerCase();
+    if (!byRepo.has(k)) byRepo.set(k, []);
+    byRepo.get(k).push(x);
+  }
+  await pool([...byRepo.values()], 2, async (list) => {
+    const from = Math.min(...list.map((x) => x.endMs));
+    const to = Math.max(...list.map((x) => x.endMs)) + FIX_WINDOW_MS;
+    const got = await ghMergedBetween(list[0].log.repo, from, to, {
+      cacheDir, cacheKey: `${from}-${to}`, cacheable: to <= now, gh, limit: 1000,
     });
-    if (!list.ok) { x.fix = { status: 'unknown', reason: list.error }; fixFails.push(list.error); return; }
-    x.fix = findFix(x.gh, list.prs);
+    for (const x of list) {
+      if (!got.ok) { x.fix = { status: 'unknown', reason: got.error }; fixFails.push(got.error); continue; }
+      x.fix = findFix(x.gh, got.prs.filter((c) => { const t = ms(c.mergedAt); return t > x.endMs && t <= x.endMs + FIX_WINDOW_MS; }), got.prs);
+    }
   });
   if (fixFails.length) warnings.push(`fix-PR unknown for ${fixFails.length} PR${fixFails.length === 1 ? '' : 's'} (gh: ${fixFails[0]}): left out of the fix-PR share`);
 
@@ -357,14 +393,14 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
       apiErrors = apiErrorsIn(rawCache.get(sid), x.startMs, x.endMs);
     }
     const esc = escalationOf(s, x.endMs, spawns, { familyOf, recall });
-    const sp = spawnMs(sid);
+    const sp = startOf(sid);
     return {
       url: x.gh.url ?? x.log.url, repo: x.log.repo, number: x.log.number, project: x.log.project ?? x.log.repo.split('/')[1],
       branch: x.gh.headRefName, executor: sid, name: s?.name ?? childOf.get(sid)?.name ?? null, role: s?.role ?? null,
       model: s?.model ?? null, modelActual: lokiOk ? actualFamily(sid) : null, noAdvisor: s?.noAdvisor ?? null, effort: s?.effort ?? null,
       spawnAt: sp == null ? null : new Date(sp).toISOString(), openedAt: x.gh.createdAt ?? x.log.at, mergedAt: x.gh.mergedAt,
       hoursToMerge: sp == null ? null : round2((x.endMs - sp) / 3600000),
-      cost: withCost && lokiOk ? round2(x.cost) : null, rounds: x.rounds,
+      cost: withCost && lokiOk && priced(sid) ? round2(x.cost) : null, rounds: x.rounds,
       reviewRuns: runs.length, reviewed: done.length > 0, reviewWorst: worst,
       fixPr: x.fix.status === 'found' ? x.fix.url : x.fix.status === 'unknown' ? 'unknown' : null,
       windowOpen: x.windowOpen, escalated: Boolean(esc), escalation: esc, apiErrors, backfill: Boolean(x.log.backfill),
@@ -383,8 +419,13 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
   };
 }
 
-// Модель строки для разбивки: фактическая (Loki), если она есть; иначе выбранная с «?».
-export const modelKey = (r, lokiOk) => (lokiOk && r.modelActual ? r.modelActual : `${family(r.model) ?? r.model ?? 'default'}?`);
+// Модель строки для разбивки: фактическая (Loki), если она есть; иначе выбранная с «?»; создатель без строки
+// spawn (head, сессия верхнего уровня) - «no spawn», а не «умолчание».
+export const modelKey = (r, lokiOk) => {
+  if (lokiOk && r.modelActual) return r.modelActual;
+  if (r.role == null && r.model == null) return 'no spawn';
+  return `${family(r.model) ?? r.model ?? 'default'}?`;
+};
 
 // Доля fix-PR: у PR с ревью и без; windowOpen и unknown - вне доли.
 export function fixShare(rows) {

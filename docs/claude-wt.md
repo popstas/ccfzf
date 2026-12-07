@@ -673,10 +673,14 @@ cache file is fetched again). Per PR:
 - executor (the session that ran `gh pr create`), its model, `--no-advisor` and effort from `spawn-models.jsonl`
   (`--spawns-extra <file>` adds lines, for example the output of `spawn-models-backfill.mjs --out`, joined by
   `sessionId`, the live journal first), and the model it really used — the family with the most money in Loki;
-- time: spawn → PR opened → merge (`hoursToMerge` from spawn);
+- time: spawn → PR opened → merge (`hoursToMerge` from spawn; a spawn line later than the PR opened — a
+  backfilled relaunch — is no start, so the time is `null`);
 - cost: the PR's window — from the spawn (the first PR of the executor) or from its previous merge to this
   merge — for the executor and all its descendants (`~/.ccfzf/children` and `spawn-models.jsonl`), from Loki
-  with a `session_id` filter; money after an executor's last merge is the separate `after the last merge`;
+  with a `session_id` filter; money after an executor's last merge is the separate `after the last merge`.
+  A PR whose creator has no known start (no spawn line and no child record, or a spawn later than the PR —
+  a head's own PR, a top-level session) has cost `null`: any window would take in other work, for a head the
+  executors that have rows of their own;
 - rounds: **a report of the executor after the PR opened → a down to it → a new commit in the PR before the
   next down or the merge** (head's decision of 2026-12-07, after the rule without the commit failed on the live
   history: approvals and "merge it" orders counted as rounds). Two reports before one down are one pair; a down
@@ -687,7 +691,10 @@ cache file is fetched again). Per PR:
   `reviewWorst` — `firstRunWorst` of `reviewsByBranch`: the worst severity of the branch's first completed run
   (`CRITICAL`, `MAJOR`, `MINOR`, `NONE`), not the worst of all runs — later runs repeat rejected findings;
 - fix-PR: a PR merged in the same repo within 7 days after the merge whose branch starts with `fix` (`fix/`,
-  `fix-`) or whose title starts with `fix` (`fix:`, `fix(scope):`), sharing a file with this PR. A PR whose 7
+  `fix-`) or whose title starts with `fix` (`fix:`, `fix(scope):`), sharing a code file with this PR
+  (documentation — `*.md`, `*.txt`, `docs/` — and lock files do not count: nearly every PR touches them). A
+  fix-PR belongs to one PR only, the nearest before it: when another merged PR changed the shared files in
+  between, the fix is that PR's. A PR whose 7
   days are not over is `windowOpen` and stays out of the share; a `gh` failure or an incomplete answer (the list
   hit its limit, a file list cut short) is `unknown`, also out of the share — "no fix-PR" is only a confirmed one.
   The list of a closed window is cached, an open one is fetched every time;

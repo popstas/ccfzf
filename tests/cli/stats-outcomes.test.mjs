@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, wri
 import { join } from 'node:path';
 import { TEST_TMP } from './tmp.mjs';
 import { fakeLoki } from './loki-fake.mjs';
-import { escalationOf, findFix, isMainCheckout, roundsByWindow, chosenFamily, apiErrorsIn, outcomesReport, reviewWorstOf } from '../../cli/lib/outcomes.mjs';
+import { modelKey, escalationOf, findFix, isMainCheckout, roundsByWindow, chosenFamily, apiErrorsIn, outcomesReport, reviewWorstOf } from '../../cli/lib/outcomes.mjs';
 import { ghRunner } from '../../cli/lib/gh-pr.mjs';
 import { review } from '../../cli/lib/commands/stats.mjs';
 import { EXIT } from '../../cli/lib/out.mjs';
@@ -70,6 +70,16 @@ test('findFix: fix-ветка или fix-заголовок с общим фай
   assert.equal(findFix(src, [{ number: 13, headRefName: 'fix/a', files: ['a.js'], filesComplete: true, url: 'u13' }]).url, 'u13');
   assert.equal(findFix(src, [{ number: 13, headRefName: 'feat/x', title: 'fix(cli): y', files: ['b.js'], filesComplete: true, url: 'u' }]).status, 'found');
   assert.equal(findFix(src, [{ number: 13, headRefName: 'fix/a', files: ['c.js'], filesComplete: true }]).status, 'none');
+  // Один fix-PR - ближайшему до него PR с общим файлом: #20 менял a.js позже #10, fix/a чинит #20.
+  const s10 = { ...src, mergedAt: '2026-12-03T10:00:00Z' };
+  const fixA = { number: 13, headRefName: 'fix/a', files: ['a.js'], filesComplete: true, url: 'u13', mergedAt: '2026-12-05T10:00:00Z' };
+  const p20 = { number: 20, headRefName: 'feat/z', files: ['a.js', 'z.js'], filesComplete: true, mergedAt: '2026-12-04T10:00:00Z' };
+  assert.equal(findFix(s10, [fixA], [p20, fixA]).status, 'none');
+  assert.equal(findFix({ ...p20, files: ['a.js', 'z.js'] }, [fixA], [p20, fixA]).url, 'u13');
+  assert.equal(findFix(s10, [fixA], [{ ...p20, files: ['z.js'] }, fixA]).url, 'u13', 'другие файлы - не перехват');
+  // Документация и lock-файлы - не общий код: README, AGENTS.md, docs/ трогает почти каждый PR.
+  const docs = { number: 10, files: ['a.js', 'README.md', 'docs/x.md', 'docs/img/a.png', 'package-lock.json'], filesComplete: true };
+  assert.equal(findFix(docs, [{ number: 13, headRefName: 'fix/a', files: ['README.md', 'docs/x.md', 'docs/img/a.png', 'package-lock.json'], filesComplete: true }]).status, 'none');
   assert.equal(findFix(src, [{ number: 13, headRefName: 'feat/a', title: 'feat: a', files: ['a.js'], filesComplete: true }]).status, 'none');
   assert.equal(findFix(src, [{ number: 13, headRefName: 'fix/a', files: ['c.js'], filesComplete: false }]).status, 'unknown');
   assert.equal(findFix({ ...src, filesComplete: false }, []).status, 'unknown');
@@ -122,6 +132,9 @@ test('apiErrorsIn: только записи isApiErrorMessage в окне; «AP
   assert.equal(reviewWorstOf([{ firstRunWorst: 'MAJOR' }, { firstRunWorst: 'MAJOR' }]), 'MAJOR');
   assert.equal(reviewWorstOf([{ firstRunWorst: 'NONE' }]), 'NONE');
   assert.equal(reviewWorstOf([]), null);
+  assert.equal(modelKey({ model: null, role: null }, true), 'no spawn', 'создатель без строки spawn - не «умолчание»');
+  assert.equal(modelKey({ model: null, role: 'executor' }, false), 'default?');
+  assert.equal(modelKey({ model: 'opus?', role: 'executor', modelActual: 'sonnet' }, true), 'sonnet');
 });
 
 // --- отчёт целиком ---
@@ -275,6 +288,14 @@ test('outcomes: кеш - смерженный PR второй раз из кеш
     const again = await w.run();
     assert.equal(w.gh.calls.filter((c) => c.startsWith('pr view 10')).length, 1);
     assert.equal(again.rows[0].fixPr, 'https://github.com/demo/app/pull/13');
+    // Окна всех PR репо закрыты - список из кеша: второй прогон без gh pr list.
+    const later = T('2026-12-30T12:00:00Z');
+    await w.run({}, { now: later });
+    w.gh.calls.length = 0;
+    const closed = await w.run({}, { now: later });
+    assert.equal(w.gh.calls.length, 0, w.gh.calls.join('\n'));
+    assert.equal(closed.rows[2].fixPr, 'https://github.com/demo/app/pull/15');
+    assert.equal(closed.rows[2].windowOpen, false);
   } finally { w.cleanup(); }
 });
 
@@ -288,7 +309,7 @@ test('outcomes: отказ gh на списке - fixPr unknown, вне доли
     assert.equal(r.total.fix.unknown, 2);
     assert.ok(r.warnings.some((x) => /fix-PR unknown for 3 PRs/.test(x)), r.warnings.join('\n'));
     w.gh.failList = false;
-    w.gh.list = Array.from({ length: 300 }, (_, i) => shape(ghPr(100 + i, { headRefName: 'feat/x', mergedAt: '2026-12-04T10:00:00Z', files: ['z.js'] })));
+    w.gh.list = Array.from({ length: 1000 }, (_, i) => shape(ghPr(100 + i, { headRefName: 'feat/x', mergedAt: '2026-12-04T10:00:00Z', files: ['z.js'] })));
     const full = await w.run();
     assert.equal(full.rows[1].fixPr, 'unknown', 'ответ длиной --limit - неполный');
   } finally { w.cleanup(); }
@@ -329,6 +350,21 @@ test('outcomes: --by model|day|project, --spawns-extra, неверные арг�
     assert.equal(r.executors, 4);
     assert.equal(r.noPr.executors, 2);
     assert.equal(r.rows[0].model, 'sonnet', 'живая строка важнее');
+  } finally { w.cleanup(); }
+});
+
+test('outcomes: spawn позже открытия PR (строка бэкфилла) - не начало окна, время до мержа неизвестно', async () => {
+  const w = world();
+  try {
+    writeFileSync(join(w.stats, 'spawn-models.jsonl'), `${JSON.stringify({ at: '2026-12-03T13:00:00.000Z', ok: true, sessionId: E1, role: 'executor', model: 'sonnet?', headId: H, cwd: '/x', backfill: true })}\n`);
+    const r = await w.run();
+    assert.equal(r.rows[0].hoursToMerge, null);
+    // Без начала работы у создателя PR денег окна нет: неделя до открытия захватила бы чужое (у head - всё дерево).
+    assert.equal(r.rows[0].cost, null);
+    assert.equal(r.rows[1].cost, null);
+    assert.equal(r.afterMerge, 0, 'хвост такого создателя не считается');
+    assert.equal(r.rows[0].rounds, 1, 'круги - по письмам, от начала окна не зависят');
+    assert.equal(r.total.cost, null, 'строк с деньгами нет - сумма ?');
   } finally { w.cleanup(); }
 });
 
