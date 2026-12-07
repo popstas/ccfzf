@@ -680,7 +680,8 @@ every time). Per PR:
   backfilled relaunch — is no start, so the time is `null`);
 - cost: the PR's window — from the spawn (the first PR of the executor) or from its previous merge to this
   merge — for the executor and all its descendants (`~/.ccfzf/children` and `spawn-models.jsonl`), from Loki
-  with a `session_id` filter; money after an executor's last merge is the separate `after the last merge`.
+  with a `session_id` filter; money after an executor's last merge is the separate `after the last merge`. A
+  window with no Loki line at all for the tree is cost `null` (`?`: no data), not `$0.00`.
   A PR whose creator has no known start (no spawn line and no child record, or a spawn later than the PR —
   a head's own PR, a top-level session) has cost `null`: any window would take in other work, for a head the
   executors that have rows of their own;

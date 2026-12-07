@@ -306,10 +306,11 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
   const lokiFamily = new Map();
   const cost = async (sessions, fromMs, toMs) => {
     if (!lokiOk) return null;
-    if (!(toMs > fromMs)) return { usd: 0, rows: [] };
+    if (!(toMs > fromMs)) return { usd: null, rows: [] };
     const r = await costBySession({ url, fromMs, toMs, sessions, ...(fetchImpl ? { fetchImpl } : {}) });
     if (!r.ok) { lokiOk = false; lokiError = r.error; return null; }
-    return { usd: r.total, rows: r.rows };
+    // Ни одной строки по сессиям - данных нет (usd null, в отчёте ?), а не «потратил ноль».
+    return { usd: r.rows.length ? r.total : null, rows: r.rows };
   };
   const noteFamily = (rows) => {
     for (const r of rows ?? []) {
@@ -358,7 +359,7 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
   if (withCost) {
     const starts = execs.map((s) => ms(s.at)).filter(Number.isFinite);
     const fromP = periodStartMs ?? (starts.length ? Math.min(...starts) : periodEndMs);
-    const c = await cost([...new Set(noPrList.flatMap((s) => sessionsOf(s.sessionId)))], fromP, periodEndMs);
+    const c = noPrList.length ? await cost([...new Set(noPrList.flatMap((s) => sessionsOf(s.sessionId)))], fromP, periodEndMs) : { usd: 0, rows: [] };
     noPrCost = c ? c.usd : null;
     noteFamily(c?.rows);
     let tail = 0;
@@ -367,7 +368,7 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
       if (!inP.includes(last) || !priced(sid)) continue;
       const t = await cost(sessionsOf(sid), last.endMs, periodEndMs);
       if (t == null) break;
-      tail += t.usd;
+      tail += t.usd ?? 0; // после мержа строк нет - ничего не тратил
     }
     afterMerge = lokiOk ? round2(tail) : null;
     if (!lokiOk) warnings.push(`loki unavailable: ${lokiError}; cost is ?`);

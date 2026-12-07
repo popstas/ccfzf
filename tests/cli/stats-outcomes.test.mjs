@@ -280,7 +280,7 @@ test('outcomes: строки PR - окна, деньги исполнителя 
     // #12: окно fix-PR не закрыто - вне доли.
     assert.equal(c.windowOpen, true);
     assert.equal(c.fixPr, null);
-    assert.equal(c.cost, 0);
+    assert.equal(c.cost, null, 'у дерева E4 в Loki ни строки - данных нет, а не $0');
     assert.equal(r.afterMerge, 4, 'расход после последнего мержа - отдельно');
     assert.deepEqual(r.noPr, { executors: 1, cost: 3 });
     assert.deepEqual(r.unconfirmed, { executors: 1 });
@@ -361,6 +361,10 @@ test('outcomes: --by model|day|project, --spawns-extra, неверные арг�
   try {
     const m = await w.run({ by: 'model' });
     assert.deepEqual(m.groups.map((g) => [g.key, g.prs]), [['sonnet', 1 + 1], ['sonnet?', 1]].sort());
+    // Группа без единой строки Loki - стоимость ?, а не $0.00.
+    assert.equal(m.groups.find((g) => g.key === 'sonnet?').cost, null);
+    assert.match(m.text, /sonnet\?\s+1\s+\S+\s+\?\s+\?/);
+    assert.doesNotMatch(m.text, /\$0\.00/);
     const d = await w.run({ by: 'day' });
     assert.deepEqual(d.groups.map((g) => g.key), ['2026-12-03', '2026-12-18']);
     const p = await w.run({ by: 'project' });
@@ -507,6 +511,18 @@ test('outcomes: эскалация на замену без выбранной �
     w.gh.view[18] = ghPr(18, { state: 'OPEN', headRefName: 'feat/redo', createdAt: '2026-12-03T11:40:00Z', mergedAt: null, files: ['a.js'] });
     const r = await w.run({}, { fetchImpl: loki.fetchImpl });
     assert.deepEqual(r.rows[0].escalation, { sessionId: R, from: 'sonnet', to: 'opus' });
+  } finally { w.cleanup(); }
+});
+
+test('outcomes --by model: выбранная opus?, а Loki знает sonnet - строка в группе фактической модели', async () => {
+  const w = world();
+  try {
+    // Выбранная opus?, а Loki знает sonnet - строка в группе фактической модели.
+    const rows = readFileSync(join(w.stats, 'spawn-models.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    writeFileSync(join(w.stats, 'spawn-models.jsonl'), rows.map((x) => `${JSON.stringify(x.sessionId === E1 ? { ...x, model: 'opus?' } : x)}\n`).join(''));
+    const actual = await w.run({ by: 'model' });
+    assert.deepEqual(actual.groups.map((g) => [g.key, g.prs]), [['sonnet', 2], ['sonnet?', 1]]);
+    assert.equal(actual.rows[0].model, 'opus?');
   } finally { w.cleanup(); }
 });
 
