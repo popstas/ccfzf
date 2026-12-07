@@ -33,13 +33,54 @@ HEAD_FLAG = re.compile(r"(?:^|\s)(?:--head|-H)[\s=]+[\"']?([^\s\"']+)")
 GH_TIMEOUT = 1.2
 
 
+HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n")
+
+
+def shell_code(command):
+    """Текст команды без тел heredoc и строк в кавычках: «gh pr create» в теле PR — не вторая команда. Тот же
+    разбор, что shellCode в cli/lib/outcomes-history.mjs."""
+    cmd = command
+    pos = 0
+    while True:
+        m = HEREDOC.search(cmd, pos)
+        if not m:
+            break
+        start = m.end()
+        end = re.compile(r"^[ \t]*" + re.escape(m.group(2)) + r"[ \t]*$", re.M).search(cmd, start)
+        cmd = cmd[:start] + (cmd[end.start():] if end else "")
+        pos = start
+    out = []
+    q = None
+    esc = False
+    for ch in cmd:
+        if q is None:
+            if ch in "'\"":
+                q = ch
+                out.append(" ")
+            else:
+                out.append(ch)
+        elif q == "'":
+            if ch == "'":
+                q = None
+            out.append(" ")
+        else:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                q = None
+            out.append(" ")
+    return "".join(out)
+
+
 def pr_from_bash(command, result):
     """(url, repo, number, head) из результата `gh pr create` или None — то же правило, что prFromBash в
     cli/lib/outcomes-history.mjs: структурный gitOperation.pr с action created, иначе последняя непустая строка
     stdout — единственная ссылка на PR; одна команда `gh pr create`; «already exists» — не создание."""
     if not isinstance(command, str) or not isinstance(result, dict):
         return None
-    if len(GH_CREATE.findall(command)) != 1 or result.get("interrupted") is True:
+    if len(GH_CREATE.findall(shell_code(command))) != 1 or result.get("interrupted") is True:
         return None
     stdout = result.get("stdout") if isinstance(result.get("stdout"), str) else ""
     stderr = result.get("stderr") if isinstance(result.get("stderr"), str) else ""

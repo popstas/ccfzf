@@ -52,8 +52,8 @@ def gh_calls(w):
     return p.read_text().splitlines() if p.exists() else []
 
 
-def bash(w, env, command, stdout="", stderr="", **response):
-    return w.hook("tool-done", env=env, hook_event_name="PostToolUse", tool_name="Bash", tool_use_id="toolu_b1",
+def bash(w, env, command, stdout="", stderr="", tool_use_id="toolu_b1", **response):
+    return w.hook("tool-done", env=env, hook_event_name="PostToolUse", tool_name="Bash", tool_use_id=tool_use_id,
                   tool_input={"command": command},
                   tool_response={"stdout": stdout, "stderr": stderr, "interrupted": False, **response})
 
@@ -87,6 +87,22 @@ def test_pr_from_gh_pr_create():
         assert r["branch"] == "feat/x" and r["branchSource"] == "github"
         assert r["toolUseId"] == "toolu_b1" and r["source"] == "hook" and r["at"].endswith("Z")
         assert any("pr view " + URL in c for c in gh_calls(w)), gh_calls(w)
+    finally:
+        w.close()
+
+
+def test_gh_pr_create_quoted_in_the_body_is_not_a_second_command():
+    """Тело PR с текстом «gh pr create» (в кавычках или heredoc) - одна команда, PR пишется."""
+    w = World()
+    try:
+        env = setup(w)
+        body = "gh pr create --title t --body \"$(cat <<'EOF'\nхук ловит gh pr create и \"gh pr create\"\nEOF\n)\""
+        bash(w, env, body, stdout=URL + "\n")
+        assert len(rows(w, "prs")) == 1
+        bash(w, env, "gh pr create --title 'about gh pr create' --body x", stdout=URL.replace("101", "102") + "\n", tool_use_id="toolu_b2")
+        assert len(rows(w, "prs")) == 2
+        bash(w, env, "gh pr create -t a && gh pr create -t b", stdout=URL.replace("101", "103") + "\n", tool_use_id="toolu_b3")
+        assert len(rows(w, "prs")) == 2, "две настоящие команды - не пишется"
     finally:
         w.close()
 

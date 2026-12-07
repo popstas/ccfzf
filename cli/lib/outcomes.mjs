@@ -103,10 +103,13 @@ export function findFix(source, candidates, others = []) {
     if (code.some((f) => files.has(f))) {
       // Владелец fix-PR - последний смерженный до него PR с любым его файлом кода; PR между ними с неполным
       // списком файлов мог им оказаться - владелец не установлен.
+      // PR с тем же mergedAt, что у исходного, с общим файлом - порядок не установить; неполный список файлов у
+      // fix-PR или у PR между - пропущенный файл мог сделать владельцем другого.
       const t1 = ms(c.mergedAt);
-      const between = others.filter((p) => p.number !== source.number && p.number !== c.number && ms(p.mergedAt) > t0 && ms(p.mergedAt) < t1);
-      if (between.some((p) => (p.files ?? []).some((f) => code.includes(f)))) continue;
-      if (between.some((p) => !p.filesComplete)) { partial = true; continue; }
+      const between = others.filter((p) => p.number !== source.number && p.number !== c.number && ms(p.mergedAt) >= t0 && ms(p.mergedAt) < t1);
+      const touching = between.filter((p) => (p.files ?? []).some((f) => code.includes(f)));
+      if (touching.some((p) => ms(p.mergedAt) > t0)) continue;
+      if (touching.length || between.some((p) => !p.filesComplete) || (!c.filesComplete && between.length)) { partial = true; continue; }
       return { status: 'found', url: c.url, number: c.number };
     }
     if (!c.filesComplete) partial = true;
@@ -116,7 +119,9 @@ export function findFix(source, candidates, others = []) {
 
 // Худшая severity ПЕРВОГО завершённого прогона ветки - firstRunWorst из reviewsByBranch (решение head 07.12:
 // повторы с отклонёнными находками искажают худшую за все прогоны). CRITICAL | MAJOR | MINOR | NONE | null.
-export const reviewWorstOf = (doneRuns) => doneRuns[0]?.firstRunWorst ?? null;
+// Первый завершённый прогон окна PR не первый у ветки (ветку использовали повторно) - firstRunWorst про прошлый PR:
+// null.
+export const reviewWorstOf = (doneRuns) => (doneRuns[0]?.run === 1 ? doneRuns[0].firstRunWorst ?? null : null);
 
 // --- эскалация ---
 
@@ -397,6 +402,28 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
   const idx = transcriptIndex(join(home, '.claude', 'projects'));
   const rawCache = new Map();
   const familyOf = (s) => chosenFamily(s.model) ?? (lokiOk ? actualFamily(s.sessionId) : null);
+
+  // Замена-кандидат эскалации без выбранной модели, чьи деньги ещё не читались (у неё открытый PR) - семейство
+  // из Loki по её сессии от запуска до мержа исходного PR.
+  if (withCost && lokiOk) {
+    const ask = new Map();
+    for (const x of inP) {
+      const s0 = spawnOf.get(x.log.sessionId);
+      if (!s0) continue;
+      for (const s of spawns) {
+        if (s.sessionId === s0.sessionId || s.headId !== s0.headId || s.cwd !== s0.cwd || s.role !== 'executor' || s.ok !== true) continue;
+        const t = ms(s.at);
+        if (!(t > ms(s0.at) && t <= x.endMs) || chosenFamily(s.model) || lokiFamily.has(s.sessionId)) continue;
+        const was = ask.get(s.sessionId);
+        ask.set(s.sessionId, { fromMs: t, toMs: Math.max(was?.toMs ?? 0, x.endMs) });
+      }
+    }
+    for (const [sid, w] of ask) {
+      const c = await cost([sid], w.fromMs, w.toMs);
+      if (!c) break;
+      noteFamily(c.rows);
+    }
+  }
 
   const rows = inP.map((x) => {
     const sid = x.log.sessionId;

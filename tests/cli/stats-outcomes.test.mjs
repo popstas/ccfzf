@@ -88,6 +88,10 @@ test('findFix: fix-ветка или fix-заголовок с общим фай
   assert.equal(findFix(p21, [fixAB], [p21, fixAB]).url, 'u13');
   // Между ними PR с неполным списком файлов - владелец не установлен: unknown.
   assert.equal(findFix(a10, [fixA], [{ ...p21, files: ['z.js'], filesComplete: false }, fixA]).status, 'unknown');
+  // У fix-PR неполный список файлов, между - PR: пропущенный файл мог быть его - unknown.
+  assert.equal(findFix(a10, [{ ...fixA, filesComplete: false }], [p21, { ...fixA, filesComplete: false }]).status, 'unknown');
+  // Тот же файл у PR с тем же mergedAt - порядок не установить: unknown.
+  assert.equal(findFix(a10, [fixA], [{ ...p21, files: ['a.js'], mergedAt: a10.mergedAt }, fixA]).status, 'unknown');
   // Документация и lock-файлы - не общий код: README, AGENTS.md, docs/ трогает почти каждый PR.
   const docs = { number: 10, files: ['a.js', 'README.md', 'docs/x.md', 'docs/img/a.png', 'package-lock.json'], filesComplete: true };
   assert.equal(findFix(docs, [{ number: 13, headRefName: 'fix/a', files: ['README.md', 'docs/x.md', 'docs/img/a.png', 'package-lock.json'], filesComplete: true }]).status, 'none');
@@ -150,8 +154,9 @@ test('apiErrorsIn: только записи isApiErrorMessage в окне; «AP
     { type: 'assistant', timestamp: '2026-12-03T13:00:00Z', isApiErrorMessage: true },
   ].map((r) => JSON.stringify(r)).join('\n');
   assert.equal(apiErrorsIn(raw, T('2026-12-03T10:00:00Z'), T('2026-12-03T12:00:00Z')), 1);
-  assert.equal(reviewWorstOf([{ firstRunWorst: 'MAJOR' }, { firstRunWorst: 'MAJOR' }]), 'MAJOR');
-  assert.equal(reviewWorstOf([{ firstRunWorst: 'NONE' }]), 'NONE');
+  assert.equal(reviewWorstOf([{ run: 1, firstRunWorst: 'MAJOR' }, { run: 2, firstRunWorst: 'MAJOR' }]), 'MAJOR');
+  assert.equal(reviewWorstOf([{ run: 1, firstRunWorst: 'NONE' }]), 'NONE');
+  assert.equal(reviewWorstOf([{ run: 3, firstRunWorst: 'MAJOR' }]), null, 'не первый прогон ветки');
   assert.equal(reviewWorstOf([]), null);
   assert.equal(modelKey({ model: null, role: null }, true), 'no spawn', 'создатель без строки spawn - не «умолчание»');
   assert.equal(modelKey({ model: null, role: 'executor' }, false), 'default?');
@@ -389,7 +394,7 @@ test('outcomes: spawn позже открытия PR (строка бэкфил�
   } finally { w.cleanup(); }
 });
 
-test('outcomes: PR открыт за 40 дней до периода и смержен в нём - в отчёте; закрытый без мержа - из кеша', async () => {
+test('outcomes: PR открыт за 40 дней до периода и смержен в нём - в отчёте; закрытый без мержа - заново', async () => {
   const w = world();
   try {
     const rows = [
@@ -403,7 +408,7 @@ test('outcomes: PR открыт за 40 дней до периода и смер
     assert.ok(r.rows.some((x) => x.number === 16));
     w.gh.calls.length = 0;
     await w.run();
-    assert.equal(w.gh.calls.filter((c) => c.startsWith('pr view 17')).length, 0, 'закрытый PR - из кеша');
+    assert.equal(w.gh.calls.filter((c) => c.startsWith('pr view 17')).length, 1, 'закрытый PR могут переоткрыть - не кешируется');
   } finally { w.cleanup(); }
 });
 
@@ -465,6 +470,43 @@ test('stats review --file: строка fix-PR по тому же журналу
     const r = await review([], opts, env, { gh: w.gh.runner, now: NOW });
     assert.equal(r.code, 0, r.error);
     assert.deepEqual(r.fixPr.reviewed, { prs: 1, counted: 1, fix: 0, share: 0 });
+  } finally { w.cleanup(); }
+});
+
+test('outcomes: ветка использована повторно - severity не от прошлого PR, а неизвестна', async () => {
+  const w = world();
+  try {
+    // #11 на той же ветке feat/a: прогоны #10 (MAJOR) - до прошлого мержа, у #11 свой прогон 2 - не первый.
+    w.gh.view[11] = ghPr(11, { headRefName: 'feat/a', createdAt: '2026-12-03T14:00:00Z', mergedAt: '2026-12-03T16:00:00Z', files: ['b.js'], commits: [] });
+    const extra = { at: '2026-12-03T15:20:00.000Z', mode: 'branch', code: 0, critical: 0, major: 0, minor: 0, repo: 'demo/app', branch: 'feat/a' };
+    writeFileSync(join(w.stats, 'reviews.jsonl'), `${readFileSync(join(w.stats, 'reviews.jsonl'), 'utf8')}${JSON.stringify(extra)}\n`);
+    const r = await w.run();
+    assert.equal(r.rows[0].reviewWorst, 'MAJOR');
+    assert.equal(r.rows[1].reviewRuns, 1);
+    assert.equal(r.rows[1].reviewed, true);
+    assert.equal(r.rows[1].reviewWorst, null, 'firstRunWorst ветки - про прошлый PR');
+  } finally { w.cleanup(); }
+});
+
+test('outcomes: эскалация на замену без выбранной модели - семейство из Loki по её сессии', async () => {
+  const w = world();
+  try {
+    const R = 'bbbbbbbb-0000-4000-8000-000000000071';
+    const repo = join(w.dir, 'demo');
+    const rows = readFileSync(join(w.stats, 'spawn-models.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((x) => (x.sessionId === E1 ? { ...x, cwd: join(w.dir, 'wt') } : x));
+    rows.push({ at: '2026-12-03T11:00:00.000Z', ok: true, role: 'executor', sessionId: R, name: '.e1-redo', model: null, headId: H, cwd: join(w.dir, 'wt'), project: 'demo' });
+    writeFileSync(join(w.stats, 'spawn-models.jsonl'), rows.map((x) => `${JSON.stringify(x)}\n`).join(''));
+    const loki = fakeLoki([
+      { at: T('2026-12-03T11:00:00Z'), session: E1, model: 'claude-sonnet-5-5', usd: 1 },
+      { at: T('2026-12-03T11:30:00Z'), session: R, model: 'claude-opus-5-5', usd: 2 },
+    ]);
+    assert.ok(repo);
+    // У замены открытый PR: в «без PR» её деньги не читаются.
+    const pr18 = { at: '2026-12-03T11:40:00.000Z', sessionId: R, headId: H, project: 'demo', repo: 'demo/app', number: 18, url: 'https://github.com/demo/app/pull/18', source: 'hook' };
+    writeFileSync(join(w.stats, 'prs.jsonl'), `${readFileSync(join(w.stats, 'prs.jsonl'), 'utf8')}${JSON.stringify(pr18)}\n`);
+    w.gh.view[18] = ghPr(18, { state: 'OPEN', headRefName: 'feat/redo', createdAt: '2026-12-03T11:40:00Z', mergedAt: null, files: ['a.js'] });
+    const r = await w.run({}, { fetchImpl: loki.fetchImpl });
+    assert.deepEqual(r.rows[0].escalation, { sessionId: R, from: 'sonnet', to: 'opus' });
   } finally { w.cleanup(); }
 });
 

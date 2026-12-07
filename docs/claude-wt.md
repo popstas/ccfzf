@@ -667,9 +667,10 @@ claude-wt stats outcomes [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|pro
 A line per PR merged in the period (`[since, until)`, by the day of `mergedAt` in Europe/Belgrade). The PRs and
 their creators come from `~/.ccfzf/stats/prs.jsonl`, the letters between heads and children from
 `~/.ccfzf/stats/messages.jsonl` (both written by the hook, [hooks.md](hooks.md#outcomes-journals), and by the
-backfill below); the state, dates, head branch, files and commits of a PR from `gh pr view` (a merged or closed
-PR is cached in `~/.ccfzf/stats/cache/`, `CCFZF_GH_CACHE_DIR`, written whole through a temp file and a rename; a
-broken cache file or one of another PR is fetched again; open PRs are asked every time). Per PR:
+backfill below); the state, dates, head branch, files and commits of a PR from `gh pr view` (a merged PR is
+cached in `~/.ccfzf/stats/cache/`, `CCFZF_GH_CACHE_DIR`, written whole through a temp file and a rename; a broken
+cache file or one of another PR is fetched again; open and closed PRs — a closed one can be reopened — are asked
+every time). Per PR:
 
 - executor (the session that ran `gh pr create`), its model, `--no-advisor` and effort from `spawn-models.jsonl`
   (`--spawns-extra <file>` adds lines, for example the output of `spawn-models-backfill.mjs --out`, joined by
@@ -693,19 +694,23 @@ broken cache file or one of another PR is fetched again; open PRs are asked ever
 - review: branch runs of `claude-wt review` for `repo` + the PR's head branch before the merge (`reviewRuns`),
   `reviewed` when one of them completed (`code` 0 or 1; a limit, a timeout or `--plan` is no review), and
   `reviewWorst` — `firstRunWorst` of `reviewsByBranch`: the worst severity of the branch's first completed run
-  (`CRITICAL`, `MAJOR`, `MINOR`, `NONE`), not the worst of all runs — later runs repeat rejected findings;
+  (`CRITICAL`, `MAJOR`, `MINOR`, `NONE`), not the worst of all runs — later runs repeat rejected findings; `null`
+  when the PR's first completed run is not the branch's first (a reused branch name: that severity is an older
+  PR's);
 - fix-PR: a PR merged in the same repo within 7 days after the merge whose branch starts with `fix` (`fix/`,
   `fix-`) or whose title starts with `fix` (`fix:`, `fix(scope):`), sharing a code file with this PR
   (documentation — `*.md`, `*.txt`, `docs/` — and lock files do not count: nearly every PR touches them). A
   fix-PR belongs to one PR only, the nearest before it: when another merged PR changed the shared files in
-  between, the fix is that PR's (the last PR before it with any of its code files; one with an incomplete file
-  list in between makes it `unknown`). A PR whose 7
+  between, the fix is that PR's (the last PR before it with any of its code files; a PR in between with an
+  incomplete file list, an incomplete list of the fix-PR itself, or another PR merged at the same moment with a
+  shared file make it `unknown`). A PR whose 7
   days are not over is `windowOpen` and stays out of the share; a `gh` failure or an incomplete answer (the list
   hit its limit, a file list cut short) is `unknown`, also out of the share — "no fix-PR" is only a confirmed one.
   The list of a closed window is cached, an open one is fetched every time;
 - escalation: after the executor's spawn and before its merge the same head started an executor (`role:
   executor`, `ok: true`) in the same `cwd` with another confirmed model family (a model without `?`, else the Loki one; `opus?` → `opus` is not an
-  escalation) — in a worktree that is a restart; in the main checkout only with the same name without a tail
+  escalation; a replacement with no chosen model whose money was not read yet is asked from Loki for its own
+  session) — in a worktree that is a restart; in the main checkout only with the same name without a tail
   `-opus|-sonnet|-haiku|-N`, so parallel executors of one head are not escalations (the main checkout is a
   `cwd` with a `.git` folder in it or above, not remembered as a worktree in `worktrees.json`; a missing folder
   counts as a worktree);
@@ -737,9 +742,11 @@ a `gh pr create` whose result confirms the PR (as the hook does), and a successf
 the tree that names its head (`up`) or exactly one of its children (`down`). Names come from the child records,
 the head marks, the `head` field of the children and the spawn intros; a `uds:` address is the name of the last
 letter that came to the sender from that socket (pids are reused, so only the sender's own transcript counts);
+a socket known for two sessions is left unresolved, and a child created after the letter is never its addressee;
 a renamed head is found by its letter: the text a head sent shows up as a `<cross-session-message>` in the
 child's transcript, with the socket and the name the child knows it by (only when one socket matches). Keys
-already in a journal are not written again, so a repeat adds 0. It prints `prs added N, messages added M,
+already in a journal are not written again, so a repeat adds 0. When `choices.py` fails, `up` letters are not
+written at all (their `questions` would be wrong for good) and a warning asks to run it again. It prints `prs added N, messages added M,
 unresolved K` (letters it could not place: an unknown socket, two children with one name) and a JSON line.
 
 ### `decision count`: decisions with no event

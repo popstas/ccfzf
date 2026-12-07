@@ -222,7 +222,8 @@ The history since 2026-12-01 is rebuilt from the transcripts by
 lines by key, a hook line beating a backfill one.
 
 `prs.jsonl` (key `url`), PostToolUse of `Bash`: the command runs `gh pr create`
-exactly once (compound `cd x && gh pr create …` counts) and the result confirms
+exactly once (compound `cd x && gh pr create …` counts; the words inside quotes or a heredoc — a PR body
+that mentions `gh pr create` — do not) and the result confirms
 the created PR — Claude Code's `gitOperation.pr` with `action: created`, else
 the last non-empty line of stdout is the PR URL and the only one; "already
 exists" (gh pointing at an existing PR) and an interrupted command write nothing.

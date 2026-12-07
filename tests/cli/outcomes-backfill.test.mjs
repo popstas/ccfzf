@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TEST_TMP } from './tmp.mjs';
 import { HEAD, KID, KID2, PEER, transcript } from './transcript-fixtures.mjs';
-import { prFromBash, parseAddress, resolveSend } from '../../cli/lib/outcomes-history.mjs';
+import { buildHistory, listTranscripts, prFromBash, parseAddress, questionsFlags, resolveSend } from '../../cli/lib/outcomes-history.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli', 'scripts', 'outcomes-backfill.mjs');
 const URL = 'https://github.com/demo/app/pull/7';
@@ -216,4 +216,38 @@ test('resolveSend: сокет за двумя детьми (pid переиспо
     known: new Map([[HEAD, new Map([[KID, new Set(['200.sock'])], [KID2, new Set(['200.sock'])]])]]),
   });
   assert.deepEqual(r, { unresolved: 'ambiguous' });
+});
+
+test('prFromBash: «gh pr create» в теле PR (кавычки, heredoc) - не вторая команда; две настоящие - отказ', () => {
+  const url = 'https://github.com/demo/app/pull/5';
+  const body = `gh pr create --title t --body "$(cat <<'EOF'\nхук ловит gh pr create и "gh pr create"\nEOF\n)"`;
+  assert.equal(prFromBash(body, { stdout: `${url}\n` })?.number, 5);
+  assert.equal(prFromBash("gh pr create --title 'about gh pr create' --body x", { stdout: `${url}\n` })?.number, 5);
+  assert.equal(prFromBash('gh pr create -t a && gh pr create -t b', { stdout: `${url}\n` }), null);
+  assert.equal(prFromBash('cd x &&  gh  pr   create -t a', { stdout: `${url}\n` })?.number, 5);
+});
+
+test('бэкфилл: gh  pr  create с несколькими пробелами находится; сбой разбора вопросов - письма up не пишутся', () => {
+  const dir = mkdtempSync(join(TEST_TMP, 'claude-wt-obf-'));
+  try {
+    const projects = join(dir, 'projects');
+    transcript().intro('co-x', HEAD).prCreate('https://github.com/demo/app/pull/7', { command: 'cd w &&  gh  pr   create -t a' }).write(projects, KID);
+    const h = buildHistory({ transcripts: listTranscripts(projects), children: [], heads: [], recall: {}, sinceMs: 0 });
+    assert.equal(h.prs.length, 1);
+    const q = questionsFlags(['**1.** a?\n- a) x\n- b) y'], { python: join(dir, 'no-python') });
+    assert.equal(q.flags, null);
+    assert.match(q.warning, /questions unknown/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('resolveSend: сокет из known, но ребёнок создан после письма - не он', () => {
+  const sock = 'uds:/run/user/1000/cc-socks/300.sock';
+  const r = resolveSend({ to: sock, at: '2026-12-03T10:00:00Z' }, {
+    sender: HEAD, received: [],
+    byId: new Map([[HEAD, { sessionId: HEAD, headId: null }]]),
+    kidsOf: new Map([[HEAD, [{ sessionId: KID, name: '.kid', createdAt: Date.parse('2026-12-03T12:00:00Z') / 1000 }]]]),
+    names: new Map([[KID, new Set(['.kid'])]]),
+    known: new Map([[HEAD, new Map([[KID, new Set(['300.sock'])]])]]),
+  });
+  assert.notDeepEqual(r, { dir: 'down', toId: KID });
 });

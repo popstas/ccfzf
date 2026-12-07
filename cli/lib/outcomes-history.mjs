@@ -19,6 +19,8 @@ const SID_FILE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 export const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)\/?$/;
 const PR_URL_ANY = /https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+/g;
 const GH_CREATE = /(?:^|[\s;&|(])gh\s+pr\s+create(?=\s|$)/g;
+// Грубый фильтр строки транскрипта (JSON): пробелы между словами любые, как у хука.
+const GH_CREATE_LOOSE = /gh(?:\s|\\[tn])+pr(?:\s|\\[tn])+create/;
 
 const str = (v) => (typeof v === 'string' && v ? v : null);
 
@@ -44,9 +46,39 @@ export function parseAddress(to) {
 // `action: created` (Claude Code кладёт его в результат Bash); без него - stdout: последняя непустая строка -
 // ссылка на PR, и других ссылок на PR в выводе нет. Команда - ровно один `gh pr create` (составные `cd x && gh pr
 // create ...` можно). «already exists» - это чужой существующий PR, не созданный: ничего.
+// Текст команды без тел heredoc и строк в кавычках: «gh pr create» в теле PR - не вторая команда. Тот же разбор,
+// что shell_code в hooks/outcomes.py.
+export function shellCode(command) {
+  let cmd = command;
+  const doc = /<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n/g;
+  for (let m = doc.exec(cmd); m; m = doc.exec(cmd)) {
+    const start = m.index + m[0].length;
+    const end = new RegExp(`^[ \\t]*${m[2]}[ \\t]*$`, 'm').exec(cmd.slice(start));
+    cmd = cmd.slice(0, start) + (end ? cmd.slice(start + end.index) : '');
+    doc.lastIndex = start;
+  }
+  let out = '';
+  let q = null;
+  let esc = false;
+  for (const ch of cmd) {
+    if (q === null) {
+      if (ch === "'" || ch === '"') { q = ch; out += ' '; } else out += ch;
+    } else if (q === "'") {
+      if (ch === "'") q = null;
+      out += ' ';
+    } else {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') q = null;
+      out += ' ';
+    }
+  }
+  return out;
+}
+
 export function prFromBash(command, result) {
   if (typeof command !== 'string' || !result || typeof result !== 'object') return null;
-  if ((command.match(GH_CREATE) ?? []).length !== 1) return null;
+  if ((shellCode(command).match(GH_CREATE) ?? []).length !== 1) return null;
   if (result.interrupted === true) return null;
   const stdout = typeof result.stdout === 'string' ? result.stdout : '';
   const stderr = typeof result.stderr === 'string' ? result.stderr : '';
@@ -73,7 +105,7 @@ export function scanTranscript(raw) {
   const recs = [];
   for (const line of raw.split('\n')) {
     if (!line) continue;
-    const want = line.includes('"SendMessage"') || line.includes('gh pr create') || line.includes('cross-session-message')
+    const want = line.includes('"SendMessage"') || GH_CREATE_LOOSE.test(line) || line.includes('cross-session-message')
       || line.includes('"tool_use_id"') || line.includes(INTRO) || line.includes(FORK_INTRO);
     if (!want) continue;
     try { recs.push(JSON.parse(line)); } catch { /* оборванная строка */ }
@@ -94,7 +126,7 @@ export function scanTranscript(raw) {
     if (r.type === 'assistant' && Array.isArray(content)) {
       for (const b of content) {
         if (b?.type !== 'tool_use' || typeof b.id !== 'string') continue;
-        if (b.name === 'SendMessage' || (b.name === 'Bash' && typeof b.input?.command === 'string' && b.input.command.includes('gh pr create'))) {
+        if (b.name === 'SendMessage' || (b.name === 'Bash' && typeof b.input?.command === 'string' && GH_CREATE_LOOSE.test(b.input.command))) {
           uses.set(b.id, { name: b.name, input: b.input ?? {}, cwd: str(r.cwd), gitBranch: str(r.gitBranch) });
         }
       }
@@ -172,10 +204,10 @@ export function questionsFlags(messages, { python = 'python3' } = {}) {
       input: messages.map((m) => `${JSON.stringify(m)}\n`).join(''), encoding: 'utf8', maxBuffer: 1 << 24, stdio: ['pipe', 'pipe', 'pipe'],
     });
     const flags = out.split('\n').filter(Boolean).map((x) => x === '1');
-    if (flags.length !== messages.length) return { flags: messages.map(() => false), warning: 'choices.py gave a short answer: questions unknown' };
+    if (flags.length !== messages.length) return { flags: null, warning: 'choices.py gave a short answer: questions unknown, up letters not written (run again)' };
     return { flags };
   } catch (e) {
-    return { flags: messages.map(() => false), warning: `choices.py failed (${e.code ?? e.message}): questions unknown` };
+    return { flags: null, warning: `choices.py failed (${e.code ?? e.message}): questions unknown, up letters not written (run again)` };
   }
 }
 
@@ -218,7 +250,9 @@ export function resolveSend(send, { sender, received, byId, kidsOf, names, known
     if (owners.length === 1) {
       const id = owners[0];
       if (id === byId.get(sender)?.headId) return { dir: 'up', toId: id };
-      const kid = (kidsOf.get(sender) ?? []).find((c) => c.sessionId === id);
+      // Сокет мог стать известен по письму позже: ребёнок, созданный после отправки, - не адресат.
+      const at = send.at ? Date.parse(send.at) / 1000 : Infinity;
+      const kid = (kidsOf.get(sender) ?? []).find((c) => c.sessionId === id && (sec(c.createdAt) == null || sec(c.createdAt) <= at + 60));
       if (kid) return { dir: 'down', toId: id };
     }
     const hits = received.filter((m) => sock(m) === addr.socket && m.fromName && (!send.at || !m.at || m.at <= send.at));
@@ -344,8 +378,9 @@ export function buildHistory({ transcripts, children, heads, recall = {}, sinceM
   }
   const ups = pending.filter((p) => p.row.dir === 'up');
   const q = questionsFlags(ups.map((p) => p.message), { python });
-  ups.forEach((p, i) => { p.row.questions = q.flags[i]; });
-  const messages = pending.map((p) => p.row);
+  // Вопросы не разобраны - письма up не пишутся: иначе questions: false легло бы навсегда (ключ уже в журнале).
+  if (q.flags) ups.forEach((p, i) => { p.row.questions = q.flags[i]; });
+  const messages = pending.filter((p) => q.flags || p.row.dir !== 'up').map((p) => p.row);
   prs.sort((a, b) => a.at.localeCompare(b.at));
   messages.sort((a, b) => a.at.localeCompare(b.at));
   counts.prs = prs.length;
