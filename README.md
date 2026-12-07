@@ -152,6 +152,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_DOCK_SKILLS_LOG` | `~/.ccfzf/dock-skills.jsonl` | journal of slash commands, appended by `wt-progress.sh` on each human prompt; empty turns logging off |
 | `CCFZF_DIVERGENCE_LOG` | `~/.ccfzf/decisions/divergence.jsonl` | the human's answers to numbered questions against the recommended option, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#divergence-log)); empty turns logging off |
 | `CCFZF_DECISIONS_LOG` | `~/.ccfzf/decisions/decisions.jsonl` | journal of decisions: questions up, heads' answers, vetoes (`wt-progress.sh`), ADRs (`claude-wt notify`), `claude-wt decision count`; read by `claude-wt stats decisions` ([hooks.md](docs/hooks.md#decisions-journal)); empty turns writing off |
+| `CCFZF_REVIEWS_LOG` | `~/.ccfzf/stats/reviews.jsonl` | journal of `claude-wt review` runs: outcome, counters, branch, run number, codex session (no prompts, no findings); read by `claude-wt stats review`; empty turns writing off ([docs/claude-wt.md](docs/claude-wt.md#review-a-code-review-of-the-branch-by-codex)) |
 | `CCFZF_DOCK_SKILLS_SEED` | `~/.ccfzf/dock-skills-seed.jsonl` | the same journal seeded from history by `ccfzf --dock-skills-seed` |
 | `CCFZF_DOCK_SKILLS_CONFIG` | `~/.ccfzf/dock-skills-config.json` | `{"ignore": [...], "inbox": [...]}`, command names that override the defaults per key |
 | `FZF_MARKS_FILE` | `~/.fzf-marks` | where the marks live |
@@ -202,8 +203,11 @@ claude-wt deploy claim --target nb:windows11-manager --branch <b> --wait  # queu
 claude-wt inbox open --spec <base64>    # one inbox file -> processed/ + claude session (run by windows11-manager, ADR 0004)
 claude-wt review --context-file pr.md   # code review of the branch by codex exec --sandbox read-only
 claude-wt review --plan plan.md         # review a plan by codex before handing its tasks out
+claude-wt review --rejected rejected.md   # findings already rejected, with reasons: codex does not repeat them ([REPEAT] if the reason is wrong)
 claude-wt stats cost <head> --since 2026-12-06T00:00  # cost of a head's whole tree, with cents, per session
 claude-wt stats decisions --by tree     # who decided how much: Stas, autopilot, heads, coords
+claude-wt stats codex --since 2026-12-01 --until 2026-12-08  # codex runs by kind: tokens, quota, time (rollout files)
+claude-wt stats review               # codex review runs: clean / issues / failed, findings of a branch's first run, runs 2+
 claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines
 ```
 

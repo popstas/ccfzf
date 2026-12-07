@@ -47,7 +47,7 @@ Commands:
                                          manager - else exit 2 with the list. id (for the manager's log):
                                          --id or this session's id. Exit 3: the text may already be queued,
                                          a retry may speak it twice
-  stats models [--since YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
+  stats models [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
                                          how often heads pick a model for their children: launches of
                                          executors with --model, --no-advisor, --effort (coord and codex
                                          apart), from ~/.ccfzf/stats/spawn-models.jsonl that session spawn writes
@@ -58,12 +58,20 @@ Commands:
                                          $ with cents, open/closed) and the total. --since counts only
                                          descendants created at or after it, the head's own cost is whole.
                                          Sessions with no cost data make the total a lower bound (≥) and are listed
-  stats decisions [--since YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]
+  stats decisions [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]
                                          who decided how much: Stas (answers to numbered questions without
                                          oks, from ~/.ccfzf/decisions/divergence.jsonl), autopilot (ADR), head,
                                          coord and executors (self, answered children, asked up), Stas's share,
                                          vetoes; from ~/.ccfzf/decisions/decisions.jsonl that the hooks,
                                          notify and decision count write
+  stats codex [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|kind] [--json]
+                                         codex runs by kind (review, child, exec, tui): tokens, ≈ quota of the 5 h
+                                         window and the week, time; from the rollout files in $CODEX_HOME/sessions
+  stats review [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
+                                         codex review runs from ~/.ccfzf/stats/reviews.jsonl that "review" writes:
+                                         clean / with CRITICAL/MAJOR / failed (usage limit apart) / unconfirmed,
+                                         average time, quota per run, findings of the FIRST run of a branch (the payback),
+                                         runs 2+ (with --rejected, [REPEAT]), runs per branch, last run clean
   decision count --self N [--up M] [--veto K] [--session <id>] [--json]
                                          decisions with no event, as a delta for a head's or coord's report:
                                          --self decided alone (not ADRs, not answers to children - those are
@@ -102,8 +110,8 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
   an unknown target - exit 2 with the list
 
 Code review of the branch by codex (docs/claude-wt.md, "review"; run from the branch's working copy):
-  review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--timeout <min>] [--json]
-  review --plan <file> [--context-file f] [--model m] [--effort e] [--timeout <min>] [--json]
+  review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--json]
+  review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--json]
                                          codex exec --sandbox read-only on git diff <base>...HEAD (base: the default
                                          branch of origin). Findings on stdout as codex printed them, one per line
                                          "SEVERITY: file:line - description"; --json: one line {verdict, counts,
@@ -114,6 +122,13 @@ Code review of the branch by codex (docs/claude-wt.md, "review"; run from the br
                                          arguments, 127 codex not found. --plan: review a plan before it is handed
                                          out (wrong assumptions about the code, missing steps, data/race risks, no
                                          verification, AGENTS.md/ADR conflicts) - no base, no diff, same codes
+                                         Every run that reached codex (and an empty diff) is a line in
+                                         ~/.ccfzf/stats/reviews.jsonl (CCFZF_REVIEWS_LOG; reason of code 2: limit,
+                                         timeout, empty-diff, failed), with run, rejectedGiven, repeats; --json adds marker,
+                                         reason, repeats. --rejected f: a markdown list of findings the author already
+                                         rejected, with reasons - codex does not repeat them while the reason holds, else
+                                         tags the finding [REPEAT] (no effect on the code); a bad file is exit 2.
+                                         Reports: stats review
 
 Inbox sessions (docs/claude-wt.md, "inbox open"; run by windows11-manager in a terminal window, cwd = the vault):
   inbox open --spec <base64-JSON>        open the session for one inbox file: check the spec (v1: file, inbox, name,
@@ -183,13 +198,16 @@ Options:
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
   --min-idle MIN    session compact: refuse unless idle this many minutes (since cacheAt)
-  --since DATE      stats models, stats decisions: only lines on or after this local date (YYYY-MM-DD);
+  --since DATE      stats models, decisions, codex, review: only events on or after this day (YYYY-MM-DD,
+                    Europe/Belgrade day);
                     stats cost: only descendants created at or after it: YYYY-MM-DD[THH:MM[:SS]] (local
                     time), ISO with a zone or unix seconds
+  --until DATE      stats models, decisions, codex, review: only events before this day (YYYY-MM-DD, exclusive:
+                    the period is [since, until)); stats cost refuses it
   --by day|project  stats models: a table by day or by project (main repo of a worktree);
-                    stats decisions: also tree (by the root head)
+                    stats decisions: also tree (by the root head); stats codex: also kind
   --file PATH       msg send: read the letter from a regular file (65536 bytes at most);
-                    stats models, stats decisions: the journal to read
+                    stats models, decisions, review: the journal to read
   --dry-run         session compact: every check and the probe, nothing typed or logged
   --to MEMBER       msg send: a recipient; repeat for more
   --stdin           msg send: read the letter from stdin; say: read the text from stdin
@@ -230,7 +248,7 @@ const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--ki
 const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
-  stats: { value: ['--since', '--by', '--file'], list: [], bool: [] },
+  stats: { value: ['--since', '--until', '--by', '--file'], list: [], bool: [] },
   decision: { value: ['--self', '--up', '--veto', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin'] },
   bot: { value: [], list: [], bool: ['--once'] },
@@ -315,6 +333,8 @@ const COMMANDS = {
   'stats models': cmd('stats', 'models'),
   'stats cost': cmd('stats', 'cost'),
   'stats decisions': cmd('stats', 'decisions'),
+  'stats codex': cmd('stats', 'codex'),
+  'stats review': cmd('stats', 'review'),
   'decision count': cmd('decision', 'count'),
   notify: cmd('notify'),
   bot: cmd('bot'),

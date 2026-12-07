@@ -7,13 +7,14 @@
 // полным SHA. С `--plan <файл>` - ревью плана до раздачи задач: codex читает план и код рабочей копии, база и
 // diff не нужны, свой промпт, те же severity и коды выхода.
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { appendReview, branchOf, codeOfFindings, isLoggedOutcome, limitInStderr, readReviews, reviewRow, reviewsFile } from '../review-log.mjs';
 
 export const DEFAULTS = { model: 'gpt-6.2-sol', effort: 'high', timeoutMin: 15 };
 const CODE = { CLEAN: 0, ISSUES: 1, ERROR: 2, NOT_FOUND: 127 };
-const VALUE_FLAGS = new Set(['--base', '--model', '--effort', '--prompt-file', '--context-file', '--timeout', '--plan']);
+const VALUE_FLAGS = new Set(['--base', '--model', '--effort', '--prompt-file', '--context-file', '--rejected', '--timeout', '--plan']);
 // Метки, с которыми codex SessionStart-хук ставит codex в шину (cli/lib/bus/adapters/codex*.mjs). Ревьюер не
 // член шины: унаследуй он их от `claude-wt agent codex`, встал бы в шину под именем той сессии.
 const BUS_ENV = ['CLAUDE_WT_AGENT', 'CLAUDE_WT_AGENT_NAME', 'CLAUDE_WT_SPAWN_ID', 'CLAUDE_WT_AGENT_FLAGS'];
@@ -54,6 +55,7 @@ const LOC = /^`?([^`]+?):(\d+)(?:[-–]\d+)?(?::\d+)?`?(?::\s*|\s+(?:[-–—]+\
 // Путь с пробелом - только похожий на путь (есть / или расширение), иначе «the retry at step:3» стал бы файлом.
 const looksLikePath = (f) => !/\s/.test(f) || f.includes('/') || /\.\w+$/.test(f);
 export const MARKER = 'NO ISSUES FOUND';
+const REPEAT = /\[REPEAT\]/;
 // Маркер - только отдельной строкой (разметка вокруг и точка в конце - внутри или снаружи разметки - допустимы):
 // «could not report NO ISSUES FOUND» в прозе - не вердикт.
 const isMarker = (line) => line.replace(/^[\s*_`]+|[\s*_`.]+$/g, '') === MARKER;
@@ -61,6 +63,7 @@ const isMarker = (line) => line.replace(/^[\s*_`]+|[\s*_`.]+$/g, '') === MARKER;
 export function parseFindings(text) {
   const findings = [];
   const counts = { critical: 0, major: 0, minor: 0 };
+  let repeats = 0;
   const lines = String(text ?? '').split('\n');
   for (const raw of lines) {
     const m = TAG.exec(raw.trimEnd());
@@ -70,12 +73,19 @@ export function parseFindings(text) {
     const m2 = LOC.exec(rest);
     const l = m2 && looksLikePath(m2[1]) ? m2 : null;
     // Не разобрался file:line - находка всё равно считается: иначе MAJOR выпал бы из гейта.
-    findings.push(l
+    const f = l
       ? { severity, file: l[1], line: Number(l[2]), description: l[3].trim() }
-      : { severity, file: null, line: null, description: rest });
+      : { severity, file: null, line: null, description: rest };
+    // [REPEAT] - codex повторяет замечание, которое автор отклонил (--rejected), и говорит, что изменилось. На code
+    // не влияет; считаются повторы только CRITICAL/MAJOR.
+    if (REPEAT.test(f.description)) {
+      f.repeat = true;
+      if (severity !== 'MINOR') repeats++;
+    }
+    findings.push(f);
     counts[severity.toLowerCase()]++;
   }
-  return { findings, counts, marker: lines.some(isMarker) };
+  return { findings, counts, marker: lines.some(isMarker), repeats };
 }
 
 // ---- git
@@ -101,13 +111,20 @@ function defaultBase(top) {
 
 // ---- промпт
 
-export function defaultPrompt({ base, head, contextFile, dirty = false }) {
+// Блок --rejected: отклонённые автором замечания и причины - файлом (путь, не текст: argv ограничен 128 KiB).
+export function rejectedBlock(rejectedFile) {
+  return rejectedFile
+    ? `The author has already rejected some earlier findings of this change, each with a reason: read ${rejectedFile}. Do not repeat a finding listed there while its reason still holds. If you think the reason is wrong, or the code has changed since, report the finding again with the tag [REPEAT] at the start of its description (\`SEVERITY: file:line - [REPEAT] description\`) and say what changed. `
+    : '';
+}
+
+export function defaultPrompt({ base, head, contextFile, rejectedFile, dirty = false }) {
   const intent = contextFile
     ? `Read the intent at ${contextFile} (a PR description or a plan) before evaluating findings — this lets you distinguish intentional design decisions from real defects. `
     : '';
   return `First read these project guidance files if present: AGENTS.md, CLAUDE.md, docs/adr/. They hold the project's rules and the decisions already taken.
 
-Review code changes of commit ${head}. Run \`git diff ${base}...${head}\` to see changes. Read source files for context; where the working copy may differ from ${head}, read the file as committed: \`git show ${head}:<file>\`. ${intent}${dirty ? `The working copy has uncommitted changes or untracked files: they are not part of the change under review. Judge the committed code of ${head}, and do not let the uncommitted edits or untracked files hide or excuse a defect of the commit. ` : ''}Check for: bugs, security issues, race conditions, error handling, code quality. Run the project's tests if that is possible in this read-only sandbox; a test that fails only because the sandbox forbids writing files, sockets or network is not a finding. Do not modify any file.
+Review code changes of commit ${head}. Run \`git diff ${base}...${head}\` to see changes. Read source files for context; where the working copy may differ from ${head}, read the file as committed: \`git show ${head}:<file>\`. ${intent}${rejectedBlock(rejectedFile)}${dirty ? `The working copy has uncommitted changes or untracked files: they are not part of the change under review. Judge the committed code of ${head}, and do not let the uncommitted edits or untracked files hide or excuse a defect of the commit. ` : ''}Check for: bugs, security issues, race conditions, error handling, code quality. Run the project's tests if that is possible in this read-only sandbox; a test that fails only because the sandbox forbids writing files, sockets or network is not a finding. Do not modify any file.
 
 Tag each finding with severity:
 - CRITICAL: bugs causing crashes, data loss, security holes, race conditions
@@ -122,13 +139,13 @@ If nothing found: ${MARKER}.
 
 // Промпт ревью плана. План и намерение - абсолютными путями, не текстом: один аргумент argv в Linux - не больше
 // 128 KiB, а планы в docs/superpowers/plans бывают по 110 KB.
-export function planPrompt({ plan, contextFile }) {
+export function planPrompt({ plan, contextFile, rejectedFile }) {
   const intent = contextFile
     ? `Read the intent at ${contextFile} (the task or spec this plan implements) before evaluating findings — a step the intent asks for is not a defect, a requirement of the intent the plan misses is. `
     : '';
   return `First read these project guidance files if present: AGENTS.md, CLAUDE.md, docs/adr/. They hold the project's rules and the decisions already taken.
 
-Review the implementation plan at ${plan} before any of it is implemented. Read the plan in full, then read the source files, tests and docs it touches in this working copy (the code as it is now, before the plan) to check the plan against the real code. ${intent}Check for:
+Review the implementation plan at ${plan} before any of it is implemented. Read the plan in full, then read the source files, tests and docs it touches in this working copy (the code as it is now, before the plan) to check the plan against the real code. ${intent}${rejectedBlock(rejectedFile)}Check for:
 - wrong assumptions about the code: files, functions, flags, fields, formats or behavior the plan relies on that do not exist or work differently;
 - missing steps and dependencies: a wrong order, a caller or reader of a changed thing left out, docs, tests or config that must change together with the code;
 - data and race risks: data loss or corruption, concurrent writers, partial writes, programs that read the output and would break;
@@ -205,23 +222,28 @@ function runCodex({ bin, args, cwd, env, timeoutMs, stderrFile }) {
 
 // ---- вердикт и вывод
 
-const fail = (error) => ({ code: CODE.ERROR, verdict: 'error', error });
+// reason - почему code 2 (журнал ревью, docs/claude-wt.md «review»): limit | timeout | empty-diff | failed; у ошибки
+// аргументов и сбоев до запуска codex его нет, у 0/1 - null. 127 - reason not-found.
+const fail = (error, reason) => ({ code: CODE.ERROR, verdict: 'error', error, ...(reason && { reason }) });
 
 export function judge(run) {
-  if (run.spawnError?.code === 'ENOENT') return { code: CODE.NOT_FOUND, verdict: 'not-found', error: 'codex not found in PATH (or CODEX_BIN)' };
-  if (run.spawnError) return fail(`codex did not start: ${run.spawnError.message}`);
-  if (run.timedOut) return fail(`timeout: codex killed after ${run.timeoutMin} min`);
-  if (run.interrupted) return fail(`interrupted by ${run.interrupted}: codex killed`);
-  if (run.exitCode !== 0) return fail(`codex exited with ${run.exitCode ?? `signal ${run.signal}`}`);
-  if (!run.stdout.trim()) return fail('codex printed nothing: empty stdout');
+  if (run.spawnError?.code === 'ENOENT') return { code: CODE.NOT_FOUND, verdict: 'not-found', reason: 'not-found', error: 'codex not found in PATH (or CODEX_BIN)' };
+  if (run.spawnError) return fail(`codex did not start: ${run.spawnError.message}`, 'failed');
+  if (run.timedOut) return fail(`timeout: codex killed after ${run.timeoutMin} min`, 'timeout');
+  if (run.interrupted) return fail(`interrupted by ${run.interrupted}: codex killed`, 'failed');
+  // Лимит - только на пути сбоя (ненулевой выход или пустой stdout): вердикт 0/1 им не заменить.
+  const limit = limitInStderr(run.stderrTail);
+  if (run.exitCode !== 0) return fail(limit ? `codex stopped: usage limit hit (exit ${run.exitCode ?? `signal ${run.signal}`})` : `codex exited with ${run.exitCode ?? `signal ${run.signal}`}`, limit ? 'limit' : 'failed');
+  if (!run.stdout.trim()) return fail(limit ? 'codex stopped: usage limit hit (empty stdout)' : 'codex printed nothing: empty stdout', limit ? 'limit' : 'failed');
   const p = parseFindings(run.stdout);
-  const out = { counts: p.counts, findings: p.findings };
-  if (p.counts.critical + p.counts.major > 0) return { code: CODE.ISSUES, verdict: 'issues', ...out };
-  if (p.marker || p.findings.length) return { code: CODE.CLEAN, verdict: 'clean', ...out };
-  return { ...fail(`codex output has neither findings nor ${MARKER}`), ...out };
+  const out = { counts: p.counts, findings: p.findings, marker: p.marker, repeats: p.repeats };
+  const code = codeOfFindings(p);
+  if (code === CODE.ISSUES) return { code, verdict: 'issues', reason: null, ...out };
+  if (code === CODE.CLEAN) return { code, verdict: 'clean', reason: null, ...out };
+  return { ...fail(`codex output has neither findings nor ${MARKER}`, 'failed'), ...out };
 }
 
-const EMPTY = { counts: { critical: 0, major: 0, minor: 0 }, findings: [] };
+const EMPTY = { counts: { critical: 0, major: 0, minor: 0 }, findings: [], marker: false, repeats: 0 };
 
 function emit(res, { json, stdout = '' }) {
   const r = { ...EMPTY, stderrFile: null, seconds: 0, ...res };
@@ -241,6 +263,20 @@ function emit(res, { json, stdout = '' }) {
 }
 
 
+// Хвост файла (до max байт) как текст: stderr codex бывает большим из-за эха промпта, а нужны заголовок и конец.
+// Заголовок (session id) - в начале, поэтому берём и начало: первые 8 KiB + последние max.
+function readTail(file, max) {
+  try {
+    const fd = openSync(file, 'r');
+    try {
+      const size = fstatSync(fd).size;
+      const read = (pos, len) => { const b = Buffer.alloc(len); const n = readSync(fd, b, 0, len, pos); return b.toString('utf8', 0, n); };
+      if (size <= max + 8192) return read(0, size);
+      return `${read(0, 8192)}\n${read(size - max, max)}`;
+    } finally { closeSync(fd); }
+  } catch { return ''; }
+}
+
 function headOf(top) {
   try { return git(['rev-parse', '--verify', 'HEAD^{commit}'], top); } catch { return null; }
 }
@@ -254,8 +290,28 @@ function readContextFile(o, cwd) {
   return { path };
 }
 
+// --rejected: список отклонённых находок с причинами. Нет файла, не файл или пусто - ошибка аргументов (как
+// --context-file). count - число пунктов: маркированные и нумерованные строки, иначе абзацы без заголовков.
+export function countRejected(text) {
+  const bullets = String(text).split('\n').filter((l) => /^ {0,3}(?:[-*+]|\d+[.)])\s+\S/.test(l)).length;
+  if (bullets) return bullets;
+  return String(text).split(/\n\s*\n/).filter((b) => b.trim() && !/^\s*#/.test(b)).length || 1;
+}
+
+function readRejectedFile(o, cwd) {
+  if (!o.rejected) return { path: null, count: 0 };
+  const path = resolve(cwd, o.rejected);
+  let text;
+  try {
+    if (!statSync(path).isFile()) return { error: `--rejected is not a file: ${path}` };
+    text = readFileSync(path, 'utf8');
+  } catch (e) { return { error: `--rejected: ${e.message}` }; }
+  if (!text.trim()) return { error: `--rejected is empty: ${path}` };
+  return { path, count: countRejected(text) };
+}
+
 // Ревью ветки: база, diff <база>...HEAD, предупреждение о грязном дереве - и промпт по ним.
-function branchTarget(o, top, cwd) {
+function branchTarget(o, top, cwd, rejected) {
   const base = o.base ?? defaultBase(top);
   if (!base) return { error: 'no default branch of origin (origin/HEAD, origin/main, origin/master); pass --base <ref>' };
   // В промпт - полный SHA, не имя: имя ref может нести `$` и обратные кавычки, а codex выполнит строку шеллом.
@@ -266,10 +322,12 @@ function branchTarget(o, top, cwd) {
   } catch { return { error: `base not found: ${base}` }; }
   // HEAD - тоже SHA, снятый до запуска: коммит или checkout во время ревью не подменят ревизию в промпте.
   const headSha = git(['rev-parse', '--verify', 'HEAD^{commit}'], top);
+  // Ветка - в тот же момент, что и SHA: журнал пишет их парой (checkout во время ревью её не сменит).
+  const branch = branchOf(top);
   // diff --quiet: 1 - есть изменения, 0 - нечего ревьюить, прочее - git не смог (нет merge base в shallow clone):
   // тогда и codex не получит diff.
   const d = spawnSync('git', ['diff', '--quiet', `${baseSha}...${headSha}`], { cwd: top, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
-  if (d.status === 0) return { error: `nothing to review: no changes between ${base} and HEAD` };
+  if (d.status === 0) return { error: `nothing to review: no changes between ${base} and HEAD`, reason: 'empty-diff', headSha, branch, fields: { base, baseSha } };
   if (d.status !== 1) return { error: `git diff ${base}...HEAD failed (${d.status ?? d.signal}): ${(d.stderr || d.error?.message || '').trim()}` };
   const warnings = [];
   // Неотслеживаемые (не игнорируемые) файлы - тоже грязь: неотслеживаемый модуль закроет импорт, которого нет в коммите.
@@ -283,14 +341,14 @@ function branchTarget(o, top, cwd) {
   } else {
     const ctx = readContextFile(o, cwd);
     if (ctx.error) return ctx;
-    prompt = defaultPrompt({ base: baseSha, head: headSha, contextFile: ctx.path, dirty });
+    prompt = defaultPrompt({ base: baseSha, head: headSha, contextFile: ctx.path, rejectedFile: rejected.path, dirty });
   }
-  return { prompt, headSha, warnings, fields: { base, baseSha } };
+  return { prompt, headSha, branch, warnings, fields: { base, baseSha } };
 }
 
 // Ревью плана: ни базы, ни diff (пустой diff - не ошибка), ни предупреждения о грязном дереве - codex читает
 // рабочую копию как есть, а сам план обычно не закоммичен.
-function planTarget(o, top, cwd) {
+function planTarget(o, top, cwd, rejected) {
   if (o['prompt-file']) return { error: '--plan uses its own prompt; with --prompt-file name the plan in your own prompt' };
   if (o.base !== undefined) return { error: '--base has no meaning with --plan: a plan review reads no diff' };
   const plan = resolve(cwd, o.plan);
@@ -302,7 +360,7 @@ function planTarget(o, top, cwd) {
   if (!text.trim()) return { error: `--plan is empty: ${plan}` };
   const ctx = readContextFile(o, cwd);
   if (ctx.error) return ctx;
-  return { prompt: planPrompt({ plan, contextFile: ctx.path }), headSha: headOf(top), warnings: [], fields: { plan } };
+  return { prompt: planPrompt({ plan, contextFile: ctx.path, rejectedFile: rejected.path }), headSha: headOf(top), branch: branchOf(top), warnings: [], fields: { plan } };
 }
 
 async function review(o, env) {
@@ -317,9 +375,20 @@ async function review(o, env) {
   if (o['prompt-file'] && o['context-file']) {
     return fail('--context-file goes into the default prompt; with --prompt-file name the file in your own prompt');
   }
+  if (o['prompt-file'] && o.rejected) {
+    return fail('--rejected goes into the default prompt; with --prompt-file name the file in your own prompt');
+  }
+  const rejected = readRejectedFile(o, cwd);
+  if (rejected.error) return fail(rejected.error);
 
-  const target = o.plan === undefined ? branchTarget(o, top, cwd) : planTarget(o, top, cwd);
-  if (target.error) return fail(target.error);
+  const mode = o.plan === undefined ? 'branch' : 'plan';
+  const target = mode === 'branch' ? branchTarget(o, top, cwd, rejected) : planTarget(o, top, cwd, rejected);
+  if (target.error) {
+    // Пустой diff - исход, который журналируется (codex не запускался); прочие сбои до запуска - нет.
+    if (target.reason !== 'empty-diff') return fail(target.error);
+    const now = Date.now();
+    return { ...fail(target.error, 'empty-diff'), ...target.fields, headSha: target.headSha, journal: { top, mode, branch: target.branch, rejectedGiven: rejected.count, startMs: now, endMs: now, stderrText: '' } };
+  }
   const { prompt, headSha, warnings, fields } = target;
 
   const model = o.model ?? (env.CODEX_MODEL || DEFAULTS.model);
@@ -341,13 +410,15 @@ async function review(o, env) {
   const stderrFile = join(dir, 'codex.stderr');
   const t0 = Date.now();
   const run = await runCodex({ bin: env.CODEX_BIN || 'codex', args, cwd: top, env: childEnv, timeoutMs: timeoutMin * 60000, stderrFile });
-  const seconds = Math.round((Date.now() - t0) / 100) / 10;
+  const t1 = Date.now();
+  const seconds = Math.round((t1 - t0) / 100) / 10;
   if (run.stdout) writeFileSync(join(dir, 'codex.stdout'), run.stdout);
-  const verdict = judge({ ...run, timeoutMin });
+  const stderrText = readTail(stderrFile, 65536);
+  const verdict = judge({ ...run, timeoutMin, stderrTail: stderrText });
   // HEAD пропал - тоже сдвиг.
   const headNow = headOf(top);
   if (headNow !== headSha) warnings.push(`HEAD moved during the review: the verdict is about ${headSha ?? 'no commit'}, HEAD is now ${headNow ?? 'unknown'}`);
-  return { ...verdict, stderrFile, seconds, ...fields, headSha, model, effort, warnings, stdout: run.stdout };
+  return { ...verdict, stderrFile, seconds, ...fields, headSha, model, effort, warnings, stdout: run.stdout, journal: { top, mode, branch: target.branch, rejectedGiven: rejected.count, startMs: t0, endMs: t1, stderrText } };
 }
 
 export default async function run(argv, env, { usage = '' } = {}) {
@@ -362,6 +433,18 @@ export default async function run(argv, env, { usage = '' } = {}) {
   } catch (e) {
     res = fail(e.message);
   }
-  const { stdout, ...rest } = res;
+  const { stdout, journal, ...rest } = res;
+  // Строка журнала: после вердикта, до вывода (предупреждение о журнале - в тот же вывод). Сбой журнала код не меняет.
+  // Пустой CCFZF_REVIEWS_LOG - журнал выключен, без предупреждения.
+  if (journal && isLoggedOutcome(rest) && reviewsFile(env)) {
+    try {
+      let existing = [];
+      try { existing = readReviews(reviewsFile(env)).rows; } catch { /* журнал не читается: прогон считается первым */ }
+      const w = await appendReview(env, reviewRow({ env, ctx: { ...journal, existing }, res: rest }));
+      if (!w.ok) (rest.warnings ??= []).push(`reviews journal: ${w.warning}`);
+    } catch (e) {
+      (rest.warnings ??= []).push(`reviews journal: ${e.message}`);
+    }
+  }
   return emit(rest, { json: o.json, stdout });
 }
