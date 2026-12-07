@@ -632,11 +632,13 @@ period are not opened.
   `[Your previous response had no visible output`, `<task-notification>`, `<system-reminder`,
   `<local-command-caveat>`, `<local-command-stdout>`, `<command-name>`, `<bash-input>`, `<bash-stdout>`,
   `(Re-invocation of `, `Your claude.ai usage limit has reset.`, `## Context Usage`.
-  `isMeta` is not a sign of a service record: messages of other sessions carry it too. In `--by model` a round
-  belongs to the model of the reply that follows it.
+  `isMeta` is not a sign of a service record: messages of other sessions carry it too. A message that arrives
+  while the session is working is stored as a queued command, not as a `user` record, and is not counted. In
+  `--by model` a round belongs to the model of the reply that follows it.
 
 Columns: `sessions` (with a reply in the period), `w/adv` (of them with a call), `replies`, `calls`, `/1k`
-(calls per 1000 replies), `/round` (calls per round, subagents' calls included; `-` without rounds), `max` (the
+(calls per 1000 replies), `/round` (calls of the row per round of the row; subagents' calls are in it except in
+the other rows of `--by role`, where they are the `subagent` row; `-` without rounds), `max` (the
 most calls of one session), `adv in`, `adv out`, `in/call`. `--by model` is the family of the model that
 replied, not of the advisor; `--by project` the main repo of the session, as in `stats spend`. `--by session`
 lists the 20 sessions with the most calls (name, id, model, role). A `total` row follows; its `sessions` are
