@@ -227,6 +227,12 @@ export async function codex(args, opts, env) {
   return (await import('../codex-usage.mjs')).codexReport(args, opts, env);
 }
 
+// claude-wt stats advisor [--since] [--until] [--by day|model|role|session|project] [--json]: вызовы advisor по
+// транскриптам (cli/lib/advisor-usage.mjs).
+export async function advisor(args, opts, env, deps) {
+  return (await import('../advisor-usage.mjs')).advisorReport(args, opts, env, deps);
+}
+
 // claude-wt stats review [--since] [--until] [--by day|project] [--file <path>] [--json]: журнал ревью. Есть журнал
 // PR (часть 3) - ещё строка «доля fix-PR после мержа у PR с ревью и без» (cli/lib/outcomes.mjs, без Loki).
 export async function review(args, opts, env, deps = {}) {
