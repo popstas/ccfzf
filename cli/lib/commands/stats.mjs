@@ -4,9 +4,11 @@
 import { homedir } from 'node:os';
 import { EXIT } from '../out.mjs';
 import { inPeriod, localDate, parsePeriod, periodLabel, readStats, statsFile, summarize } from '../stats.mjs';
-import { paths, readAgents, readState, UUID } from '../sources.mjs';
+import { paths, readAgents, readChildren, readState, UUID } from '../sources.mjs';
 import { resolveSession, resolveError } from '../resolve.mjs';
 import { buildReport, parseSince, readTreeCost, renderReport } from '../tree-cost.mjs';
+import { costBySession, lokiUrl } from '../loki.mjs';
+import { buildTree, periodOf, spendReport } from '../spend.mjs';
 import { decisionsFile, divergenceFile, fromDivergence, readJsonl, readTree, ROLES, summarizeDecisions } from '../decisions.mjs';
 
 const BY = { day: (r) => localDate(r.at), project: (r) => r.project ?? '?' };
@@ -74,19 +76,19 @@ export async function models(args, opts, env) {
   return { code: EXIT.OK, warnings, text, file, since: period.since, until: period.until, by: by ?? null, total, groups };
 }
 
-// claude-wt stats cost [<session>] [--since <время>]: стоимость дерева head - он сам и все потомки по
-// ~/.ccfzf/children, закрытые тоже, пока жив их status.json. Сумму считает ccfzf --tree-cost.
-export async function cost(args, opts, env) {
+// claude-wt stats cost [<session>] [--since <время>] [--until <время>]: стоимость дерева head - он сам и все
+// потомки по ~/.ccfzf/children и spawn-models.jsonl, закрытые тоже. Деньги - из Loki за период [since, until):
+// сессия входит, если расход в периоде был, дата её создания значения не имеет. Loki недоступен: открытый
+// период (только --since) - как раньше по status.json (`ccfzf --tree-cost`, накопленная стоимость, потомки
+// отбираются по дате создания) с предупреждением; закрытый (--until) - деньги `?`, status.json его не даёт.
+// deps.fetchImpl и deps.now - подмена сети и часов в тестах.
+export async function cost(args, opts, env, deps = {}) {
   if (args.length > 1) return { code: EXIT.REFUSED, error: `stats cost takes one session at most, got: ${args.join(' ')}` };
-  let since = null;
-  if (opts.since !== undefined) {
-    since = parseSince(opts.since);
-    if (since == null) {
-      return { code: EXIT.REFUSED, error: `--since must be YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone or unix seconds, got: ${opts.since}` };
-    }
-  }
   if (opts.by !== undefined || opts.file !== undefined) return { code: EXIT.REFUSED, error: 'stats cost takes no --by or --file' };
-  if (opts.until !== undefined) return { code: EXIT.REFUSED, error: 'stats cost does not take --until yet' };
+  const period = periodOf(opts, { rich: true, now: deps.now });
+  if (period.error) return { code: EXIT.REFUSED, error: period.error };
+  const since = period.since == null ? null : period.since / 1000;
+  const until = period.until == null ? null : period.until / 1000;
   const p = paths(env);
   const warnings = [];
   const arg = args[0] ?? env.CLAUDE_CODE_SESSION_ID;
@@ -103,12 +105,28 @@ export async function cost(args, opts, env) {
     if (r.error) return { code: r.error === 'ambiguous' ? EXIT.REFUSED : EXIT.NOT_FOUND, error: resolveError(arg, r), warnings };
     id = r.id;
   }
-  const tree = readTreeCost(p.ccfzfBin, id, since);
   const titles = new Map((state?.sessions ?? []).filter((s) => s.title).map((s) => [s.id, s.title]));
   const live = agents ? new Map(agents.filter((a) => a?.sessionId).map((a) => [a.sessionId, a])) : null;
-  const report = buildReport(tree, { titles, live });
+  const home = env.HOME || homedir();
+  const tree = buildTree({ root: id, children: readChildren(p.childrenDir), spawns: readStats(statsFile(home)).rows });
+  const loki = await costBySession({ url: lokiUrl(env), fromMs: period.fromMs, toMs: period.toMs, fetchImpl: deps.fetchImpl });
+  let report;
+  if (loki.ok) {
+    report = buildReport({ ...tree, since }, { titles, live, costs: loki, source: 'loki', until });
+  } else {
+    warnings.push(`loki unavailable: ${loki.error}`);
+    if (until != null) {
+      warnings.push('--until needs Loki: status.json keeps the cost of a session whole, not of a closed period; costs are unknown');
+      report = buildReport({ ...tree, since }, { titles, live, source: 'none', until });
+    } else {
+      report = buildReport(readTreeCost(p.ccfzfBin, id, since), { titles, live, source: 'status.json' });
+    }
+  }
   return { code: EXIT.OK, warnings, text: renderReport(report), ...report };
 }
+
+// claude-wt stats spend: деньги Claude из Loki по разрезам; логика - cli/lib/spend.mjs.
+export const spend = (args, opts, env, deps) => spendReport(args, opts, env, deps);
 
 // claude-wt stats decisions [--since YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]: кто
 // сколько решил - Стас (ответы без оков, divergence.jsonl), автопилот (ADR), head и coord (сами, ответы

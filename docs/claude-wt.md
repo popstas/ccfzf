@@ -432,43 +432,84 @@ and reads `~/.ccfzf/worktrees.json` for worktrees that are gone.
 ### `stats cost`: cost of a head's tree
 
 ```
-claude-wt stats cost [<session>] [--since <time>] [--json]
+claude-wt stats cost [<session>] [--since <time>] [--until <time>] [--json]
 ```
 
 sums what a head's project cost: the session (by default the caller,
 `CLAUDE_CODE_SESSION_ID`; else a name, a 6+ char id prefix or a full id — a full
-id works for a closed head outside `ccfzf --state`) and every descendant by
-`~/.ccfzf/children` down any depth, closed ones included while their
-`~/.claude/claude-wt/<id>.status.json` lives (a week after the last activity).
-The sum comes from `ccfzf --tree-cost`, the same code as `treeCostUsd` in
-`--state` ([state.md](state.md)); the command adds names (the live name from
-`claude agents`, else the title from `--state`, else the name in the child
-record), roles and open/closed.
+id works for a closed head outside `ccfzf --state`) and every descendant down any
+depth. The tree is read from `~/.ccfzf/children` and from `~/.ccfzf/stats/spawn-models.jsonl`
+(`headId`): a descendant that only the journal knows is in the tree too; when the
+two name different parents, the child record wins. The command adds names (the
+live name from `claude agents`, else the title from `--state`, else the name in
+the child record), roles and open/closed.
+
+**Money comes from Loki** of the claude-otel stack (`CCFZF_LOKI_URL`, default
+`http://127.0.0.1:33100`): the `cost_usd` of `api_request` events by `session_id`.
+That is exact to the cent, outlives the week `status.json` lives, and needs no
+`≈`/`≥` for pruned status files. The period is the half-open `[--since,
+--until)`; with no `--since` it starts at the start of Loki data, with no
+`--until` it ends now. A session counts if it **spent in the period**, whenever
+it was created (an old coord that opened a new executor is in), the head's own
+cost is the period's too. The period is cut into days (Europe/Belgrade), one
+query a day; a day Loki refuses for its series limit (`max-query-series`, 5000)
+is halved. `--since` and `--until` take `YYYY-MM-DD` or
+`YYYY-MM-DDTHH:MM[:SS]` in local time, an ISO time with a zone, or unix seconds;
+`--until` must be later than `--since`.
 
 A line per session, indented by depth: name, role (the root is `head`, a
-descendant named `co-…` is `coord`, the rest are `executor`), model family, cost
-in dollars with cents, `open` or `closed` (in `claude agents` or not; `?` when
-that failed), then the total. A cost marked `≈` is whole dollars: the session's
-`status.json` predates `costUsdExact`. A session with no cost data makes the
-total a lower bound (`≥$…`) and is listed under `no cost data`. The last line
-lists the head ids walked (sessions with children): a head whose id changed
-(`/clear`, a fork) leaves its older children on the old id, and they are not
-found.
+descendant named `co-…` is `coord`, the rest are `executor`), the model family
+Loki saw (the costliest one), cost in dollars with cents, `open` or `closed` (in
+`claude agents` or not; `?` when that failed), then the total, recomputed from
+the same lines. A codex child has no money in Loki: it is listed, not counted
+(`codex: not in Loki`). The last line lists the head ids walked (sessions with
+children): a head whose id changed (`/clear`, a fork) leaves its older children
+on the old id, and they are not found.
 
-`--since` counts only descendants created at or after it (`createdAt` of the
-child record; a record without one is not counted); the walk goes on through an
-older node, since an old coord can still open new executors. The head's own cost
-is counted whole, marked `head for all time`: it accumulates and can't be split
-by time. `--since` takes `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS]` in local time,
-an ISO time with a zone, or unix seconds. An adopted session (`head adopt`)
-counts whole, cost before the adoption included.
+**Loki down** (port closed, timeout, HTTP error): a warning `loki unavailable:
+…`, exit 0, and
+- an open period (`--since` or nothing) goes the old way by `ccfzf --tree-cost`
+  ([state.md](state.md)): the cost is the `status.json` of the session, whole
+  for its life, `--since` keeps descendants created at or after it (a record
+  without `createdAt` is not counted) and the head's own cost is whole, marked
+  `head for all time`; `≈` marks whole dollars (a `status.json` before
+  `costUsdExact`), and a session with no cost data makes the total a lower
+  bound `≥$…`;
+- a closed period (`--until`) gives `?` everywhere: `status.json` holds a
+  session's whole accumulated cost and filters by creation date, it cannot say
+  what a closed period cost.
 
-`--json` gives `{root, since, totalUsd, lowerBound, missing, heads, excluded,
-sessions}`; a session is `{id, parentId, depth, name, role, model, usd, exact,
-open, counted, reason?, agent?, createdAt}`, `usd` is `null` without data, `reason` is
-`before-since` or `undated`, `agent` is `"codex"` on a codex child (its `open` is
-`null`: codex is not in `claude agents`). Counted on pc-virt, where the children records and
-the status files live; there is no remote mode.
+`--json` gives `{root, since, until, source, totalUsd, lowerBound, missing,
+heads, excluded, sessions}` (`since` and `until` are unix seconds or `null`;
+`source` is `loki`, `status.json` or `none` — Loki was needed and was down); a
+session is `{id, parentId, depth, name, role, model, usd, exact, open, counted,
+reason?, agent?, createdAt}`, `usd` is `null` without data, `reason` is
+`before-since`, `undated` (both only with `status.json`) or `codex`, `agent` is
+`"codex"` on a codex child (its `open` is `null`: codex is not in `claude
+agents`). Counted on pc-virt, where the children records and the status files
+live; there is no remote mode.
+
+### `stats spend`: Claude's money by day, project, model, role
+
+```
+claude-wt stats spend [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|model|role] [--json]
+```
+
+totals `cost_usd` of Claude Code (`api_request` events in Loki, see `stats cost`
+for the address, the half-open period `[--since, --until)` and the daily
+queries) and splits it: `--by day` (Europe/Belgrade days), `project`, `model`
+(the family Loki saw: a session that switched models is split by line) or `role`
+(the default). A role is taken from `~/.ccfzf/stats/spawn-models.jsonl`: `coord`,
+`executor`, `codex`; a session not in it is `head` if it has a mark in
+`~/.ccfzf/heads` or child records naming it as `headId`, else by its child
+record (`co-…` is `coord`, the rest `executor`), else `other`. A project is the
+journal's (a worktree glued to its main repo), else the `project` label Loki
+holds, else `?`. The groups add up to the total.
+
+Loki down: a warning `loki unavailable: …`, exit 0, `total` is `null`, the text
+says `?` — there is no journal of money of its own to fall back to. `--json`
+gives `{since, until, by, source, total, sessions, groups}`, a group is `{key,
+usd, sessions, share}`.
 
 ### `stats decisions`: who decided how much
 
@@ -1834,7 +1875,7 @@ live machine: `CCFZF_BIN` (default `ccfzf`), `CLAUDE_BIN` (`claude`),
 and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
 (`~/.claude/claude-wt`), for `deploy` `CCFZF_DEPLOY_DIR` (`~/.ccfzf/deploy`),
 `CCFZF_DEPLOY_POLL_MS` (5000, how often `claim --wait` polls; whole milliseconds above 0) and
-`CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `stats decisions`, `decision count`
+`CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for `stats cost` and `stats spend` `CCFZF_LOKI_URL` (`http://127.0.0.1:33100`), for `stats decisions`, `decision count`
 and `notify` `CCFZF_DECISIONS_LOG` (`~/.ccfzf/decisions/decisions.jsonl`; empty turns
 writing off) and `CCFZF_DIVERGENCE_LOG` (`~/.ccfzf/decisions/divergence.jsonl`, read only), for `review` `CODEX_BIN` (`codex`),
 `CODEX_MODEL` (`gpt-6.2-sol`), `CODEX_EFFORT` (`high`) and `CCFZF_REVIEWS_LOG`

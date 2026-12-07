@@ -51,13 +51,18 @@ Commands:
                                          how often heads pick a model for their children: launches of
                                          executors with --model, --no-advisor, --effort (coord and codex
                                          apart), from ~/.ccfzf/stats/spawn-models.jsonl that session spawn writes
-  stats cost [<session>] [--since <time>] [--json]
+  stats cost [<session>] [--since <time>] [--until <time>] [--json]
                                          cost of a head's whole tree: the session (default: this one) and every
-                                         descendant by ~/.ccfzf/children, closed ones too while their status.json
-                                         lives (7 days); a line per session (name, role head/coord/executor, model,
-                                         $ with cents, open/closed) and the total. --since counts only
-                                         descendants created at or after it, the head's own cost is whole.
-                                         Sessions with no cost data make the total a lower bound (≥) and are listed
+                                         descendant (~/.ccfzf/children and spawn-models.jsonl), closed ones too;
+                                         a line per session (name, role head/coord/executor, model, $ with cents,
+                                         open/closed) and the total. Money is from Loki (claude-otel) for the period
+                                         [--since, --until): a session counts if it spent in it, whenever it was
+                                         created. Loki down: --since only - status.json as before (≥ lower bound,
+                                         descendants by creation date), with --until the cost is ? and a warning
+  stats spend [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|model|role] [--json]
+                                         Claude's money from Loki for [--since, --until) by day, project, model
+                                         family or role (head/coord/executor/codex/other; default role); Loki
+                                         down: exit 0, total null, a warning
   stats decisions [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]
                                          who decided how much: Stas (answers to numbered questions without
                                          oks, from ~/.ccfzf/decisions/divergence.jsonl), autopilot (ADR), head,
@@ -198,14 +203,14 @@ Options:
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
   --min-idle MIN    session compact: refuse unless idle this many minutes (since cacheAt)
-  --since DATE      stats models, decisions, codex, review: only events on or after this day (YYYY-MM-DD,
-                    Europe/Belgrade day);
-                    stats cost: only descendants created at or after it: YYYY-MM-DD[THH:MM[:SS]] (local
-                    time), ISO with a zone or unix seconds
-  --until DATE      stats models, decisions, codex, review: only events before this day (YYYY-MM-DD, exclusive:
-                    the period is [since, until)); stats cost refuses it
+  --since DATE      stats models, decisions, codex, review, spend: only events on or after this day (YYYY-MM-DD,
+                    Europe/Belgrade day; spend: default the start of Loki data);
+                    stats cost: the same, or YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone, unix seconds
+  --until DATE      same commands: only events before this day (YYYY-MM-DD, exclusive: the period is
+                    [since, until)); stats cost: also the longer forms of --since
   --by day|project  stats models: a table by day or by project (main repo of a worktree);
-                    stats decisions: also tree (by the root head); stats codex: also kind
+                    stats decisions: also tree (by the root head); stats codex: also kind;
+                    stats spend: also model, role
   --file PATH       msg send: read the letter from a regular file (65536 bytes at most);
                     stats models, decisions, review: the journal to read
   --dry-run         session compact: every check and the probe, nothing typed or logged
@@ -332,6 +337,7 @@ const COMMANDS = {
   agent: cmd('agent'),
   'stats models': cmd('stats', 'models'),
   'stats cost': cmd('stats', 'cost'),
+  'stats spend': cmd('stats', 'spend'),
   'stats decisions': cmd('stats', 'decisions'),
   'stats codex': cmd('stats', 'codex'),
   'stats review': cmd('stats', 'review'),

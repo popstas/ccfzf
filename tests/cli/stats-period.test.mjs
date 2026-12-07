@@ -64,7 +64,7 @@ test('stats models --since/--until: две соседние недели не п
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test('stats decisions --until: поддержан; stats cost --until: отказ, а не молчаливое игнорирование', () => {
+test('stats decisions --until: поддержан', () => {
   const tmp = mkdtempSync(join(TEST_TMP, 'claude-wt-period-'));
   try {
     const f = join(tmp, 'd.jsonl');
@@ -74,8 +74,5 @@ test('stats decisions --until: поддержан; stats cost --until: отка�
     const r = JSON.parse(runCli(['stats', 'decisions', '--file', f, '--json', '--since', '2026-11-30', '--until', '2026-12-07'], env).stdout);
     assert.equal(r.total.decisions, 1);
     assert.equal(r.until, '2026-12-07');
-    const cost = runCli(['stats', 'cost', '--until', '2026-12-07', 'x'], env);
-    assert.equal(cost.status, 1);
-    assert.match(cost.stderr, /does not take --until/);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
