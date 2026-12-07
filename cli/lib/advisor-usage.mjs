@@ -166,11 +166,19 @@ function summarize(replies, users) {
   };
 }
 
+// Вызовы и ответы по ролям; все роли есть всегда, с нулями: читатель строит из них стопку.
+const byRoles = (replies) => Object.fromEntries(ROLE_ORDER.map((role) => {
+  const own = replies.filter((x) => x.role === role);
+  return [role, { calls: own.reduce((n, x) => n + x.calls.length, 0), replies: own.length }];
+}));
+
 function groupsBy(by, replies, users) {
   const keyOf = (r) => r[by];
   const u = new Map(groupBy(users, keyOf));
   const r = new Map(groupBy(replies, keyOf));
-  const groups = [...new Set([...r.keys(), ...u.keys()])].map((key) => ({ key, ...summarize(r.get(key) ?? [], u.get(key) ?? []) }));
+  const groups = [...new Set([...r.keys(), ...u.keys()])].map((key) => ({
+    key, ...summarize(r.get(key) ?? [], u.get(key) ?? []), ...(by === 'day' && { roles: byRoles(r.get(key) ?? []) }),
+  }));
   if (by === 'day') return groups.sort((a, b) => a.key.localeCompare(b.key));
   if (by === 'role') return groups.sort((a, b) => ROLE_ORDER.indexOf(a.key) - ROLE_ORDER.indexOf(b.key));
   return groups.sort((a, b) => b.calls - a.calls || a.key.localeCompare(b.key));

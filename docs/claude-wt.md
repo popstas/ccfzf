@@ -654,6 +654,10 @@ pictures are not in it). `groups` of
 `--by session` are all sessions with a call, each with `name`, `model`, `role`, `project`, `subagentCalls`. An
 unreadable line is skipped with a warning; `--file` is refused.
 
+Each group of `--by day` also has `roles` (in `--json` only, the table is the same): `{head, coord, executor,
+codex, subagent, other}`, each `{calls, replies}`, by the same roles as `--by role`. All six keys are always
+there, with zeros, and they add up to the `calls` and `replies` of the day. Other `--by` have no `roles`.
+
 ### `stats review`: how the reviews went
 
 ```

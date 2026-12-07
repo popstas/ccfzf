@@ -148,6 +148,33 @@ test('роли: журнал запусков, метка head, имя co- и . 
   assert.equal(r.total.perRound, 8 / 5);
 }));
 
+test('--by day: роли внутри дня, все ключи с нулями, сумма = calls дня', () => inWorld(async (w) => {
+  const d2 = '2026-12-05T10:00:00.000Z';
+  const d3 = '2026-12-06T10:00:00.000Z';
+  w.head(id(1));
+  w.session(id(1), [prompt(), reply('m1', { calls: [adv()] }), reply('m2')]);
+  w.sub(id(1), 'agent-a', [prompt('task'), reply('s1', { calls: [adv()] })]);
+  w.session(id(2), [title('.named'), prompt('a', { at: d2 }), reply('m3', { at: d2, calls: [adv(), adv()] })]);
+  w.session(id(3), [reply('m4', { at: d2 }), prompt('no answer yet', { at: d3 })]); // день из одних промптов
+  const r = await w.run({ by: 'day' });
+  const zero = { calls: 0, replies: 0 };
+  const empty = { head: zero, coord: zero, executor: zero, codex: zero, subagent: zero, other: zero };
+  assert.deepEqual(r.groups.map((g) => [g.key, g.roles]), [
+    ['2026-12-04', { ...empty, head: { calls: 1, replies: 2 }, subagent: { calls: 1, replies: 1 } }],
+    ['2026-12-05', { ...empty, executor: { calls: 2, replies: 1 }, other: { calls: 0, replies: 1 } }],
+    ['2026-12-06', empty],
+  ]);
+  for (const g of r.groups) {
+    assert.deepEqual(Object.keys(g.roles), ['head', 'coord', 'executor', 'codex', 'subagent', 'other'], g.key);
+    for (const field of ['calls', 'replies']) assert.equal(Object.values(g.roles).reduce((n, x) => n + x[field], 0), g[field], `${g.key} ${field}`);
+  }
+  for (const by of ['model', 'role', 'session', 'project']) {
+    for (const g of (await w.run({ by })).groups) assert.equal('roles' in g, false, by);
+  }
+  const json = w.cli('--since', '2026-12-01', '--by', 'day', '--json');
+  assert.deepEqual(json.json.groups[0].roles, r.groups[0].roles);
+}));
+
 test('раунды: служебные записи не считаются, письма и вставленный текст на [ или < - считаются', () => inWorld(async (w) => {
   const service = [
     '[Cross-session idle notice] "co-x" is idle', '[Cross-session delivery notice] held', '[Image: original 100x100, displayed at 50x50.]',
