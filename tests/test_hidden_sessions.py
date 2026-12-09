@@ -82,7 +82,7 @@ def test_config_replaces_defaults_and_can_turn_hiding_off():
         assert seen(config(tmp, '{"names": ["*-head"]}')) == sorted([AUTO, CHECK])
         assert seen(config(tmp, '{"names": []}')) == everyone
         assert seen({"CCFZF_HIDE_CONFIG": ""}) == everyone
-        for broken in ("{", '{"names": "srb"}', "[1]"):
+        for broken in ("{", '{"names": "srb"}', "[1]", "[" * 100000):
             assert seen(config(tmp, broken)) == [HEAD], broken
 
 

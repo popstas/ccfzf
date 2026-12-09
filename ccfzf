@@ -5385,7 +5385,7 @@ def hide_patterns():
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as fh:
             names = json.load(fh)["names"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return HIDE_DEFAULTS
     if isinstance(names, list) and all(isinstance(x, str) for x in names):
         return names

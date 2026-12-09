@@ -243,9 +243,10 @@ too: rename it.
 `CCFZF_SHOW_HIDDEN=1` makes `--state` (not the dump) include hidden sessions,
 marked `"hidden": true`. `claude-wt` reads the state this way, so `tree`,
 `session open`/`type`, window commands and `stats cost` still find them, while
-`waiting` skips them. `ccfzf --hidden <id>...` prints, as a JSON array, which of
-the given sessions are hidden; `claude-wt stats spend` and `stats advisor` ask
-it and do not count them.
+`waiting` skips them (`waiting --tree` may still name one as the head of a
+waiting child). `ccfzf --hidden <id>...` prints, as a JSON array, which of the
+given Claude sessions are hidden, by their transcripts; `claude-wt stats spend`
+and `stats advisor` ask it and do not count them.
 
 ## `--if-changed <fp>`
 
