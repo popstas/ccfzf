@@ -1254,6 +1254,53 @@ dialog_clear() {
   return 0
 }
 
+# `<id>.answer.json` - `{text, at}`: полный текст ответа, которым кончился ход
+# (`last_assistant_message`), для любого хода, не только с вопросами. Источник
+# кадра `review` менеджера (готовая сессия без вопросов). Файл вне state.json:
+# до 16 КБ раздули бы `ccfzf --state`, который опрашивают раз в секунды.
+# `asked.json` («есть файл = есть вопросы», на нём кадр `choices`) не трогаем.
+#
+# `at` - секунды, тем же счётом, что `turnAt`: читатель держит файл свежим,
+# только если `at >= turnAt` хода. Предел текста - 16 КБ UTF-8, как у `message`
+# в asked.json (MESSAGE_MAX в choices.py); обрезанный кончается «…».
+#
+# Пишется до save_state на stop: кто увидел `review` в state.json, файл уже
+# находит. Пустой ответ (ход кончился инструментом) файла не даёт и прежний
+# стирает - иначе остался бы чужой. Сбой молчит: ход важнее файла.
+answer_write() {
+  local sid="$in_session_id" file at
+  [ -n "$sid" ] || return 0
+  file="$state_dir/$sid.answer.json"
+  case "$in_answer" in
+    *[![:space:]]*) ;;
+    *) answer_clear; return 0 ;;
+  esac
+  [ -d "$state_dir" ] || mkdir -p "$state_dir" 2>/dev/null || return 0  # как save_state
+  printf -v at '%(%s)T' -1
+  # Текст - во временный файл и `--rawfile`: jq 1.7 портит многобайтные символы
+  # на границах чтения из пайпа (-Rs, --rawfile /dev/stdin: U+FFFD каждые 4 КБ),
+  # а аргументом он не пролезает дальше 128 КБ.
+  # Обрезка: 16381 + «…» (3 байта) = 16384; срез по символам, потом добор до байт.
+  if printf '%s' "$in_answer" >"$file.txt" 2>/dev/null \
+    && jq -nc --rawfile t "$file.txt" --argjson at "$at" '
+      def cap: if utf8bytelength <= 16384 then . else
+        .[:16381] | until(utf8bytelength <= 16381; .[:-(((utf8bytelength - 16381) / 4) | ceil)]) + "…" end;
+      {text: ($t | cap), at: $at}' >"$file.new" 2>/dev/null; then
+    mv -f "$file.new" "$file" 2>/dev/null || true
+  fi
+  rm -f "$file.txt" "$file.new" 2>/dev/null || true
+  return 0
+}
+
+# Стереть файл: start следующего хода и stop с пустым ответом. Проверка
+# встроенным `[`: на обычном событии без файла ни одного процесса.
+answer_clear() {
+  local file="$state_dir/$in_session_id.answer.json"
+  [ -n "$in_session_id" ] && [ -e "$file" ] || return 0
+  rm -f -- "$file" 2>/dev/null || true
+  return 0
+}
+
 # Журнал расхождений (divergence.py, docs/hooks.md «Divergence log»): ответ
 # человека вида `1a 2c+` против рекомендованного варианта вопросов прошлого
 # ответа. Вопросы — `<id>.asked.json` (его кладёт stop вместе с `choices`, см.
@@ -1714,6 +1761,7 @@ case "$event" in
     if [ "$event" = start ] || { [ "$event" = tool-done ] && [ "$in_tool_name" = AskUserQuestion ]; }; then
       dialog_clear || true
     fi
+    [ "$event" = start ] && { answer_clear || true; }
     save_state active || true
     [ "$event" = "tool-start" ] && { dialog_write || true; }
     if [ "$event" = "start" ]; then
@@ -1791,6 +1839,7 @@ case "$event" in
     # (quiet), решается до записи: менеджер звонит и мигает по первой же
     # версии review, переправлять её поздно.
     dialog_clear || true
+    answer_write || true
     QUIET="$(quiet_verdict review 1)" save_state review || true
     emit "$BAR_OFF"
     ;;
