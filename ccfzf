@@ -6674,6 +6674,15 @@ elif mode == "state":
     # claude-wt берёт отсюда адреса и просит всех (с пометкой `hidden`). Дампа
     # это не касается: его читают чужие списки.
     answered = sessions if os.environ.get("CCFZF_SHOW_HIDDEN") else listed
+    # Участники снимков раскладки — данные трекера, не строки `sessions`:
+    # фильтр к ним сам не доходит. Прячет и по имени (заголовок снят в момент
+    # снимка и мог разойтись с нынешним), и по id скрытой строки. Снимок остаётся,
+    # даже если его участники скрыты все: restore идёт с CCFZF_SHOW_HIDDEN.
+    hidden_ids = {r["id"] for r in sessions if r.get("hidden")}
+    shown_snapshots = window_snapshots if answered is sessions else [
+        {**sn, "sessions": [m for m in sn["sessions"]
+                            if m["id"] not in hidden_ids and not is_hidden(m["title"], patterns)]}
+        for sn in window_snapshots]
 
     # Записи файлов, выпавших из среза, в памятку не попали — чистка выходит
     # сама. Пишем только при отличии: иначе каждый опрос пикера стоил бы
@@ -6751,7 +6760,7 @@ elif mode == "state":
                "windowHosts": window_hosts,
                # Раскладки, которые помнит трекер. Оттуда же, откуда окна:
                # здесь видны процессы, а окна — на другой машине.
-               "snapshots": window_snapshots,
+               "snapshots": shown_snapshots,
                # Открытые зелийные сессии, все до одной. Не только те, внутри
                # которых агента нет: список сессий обрезан (`--limit`), агент
                # может в срез не попасть, и тогда пропала бы и его строка, и

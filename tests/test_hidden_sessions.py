@@ -96,3 +96,28 @@ def test_hidden_mode_answers_for_given_ids():
         assert r.returncode == 0, r.stderr
         assert json.loads(r.stdout) == [AUTO]
         assert not os.path.exists(env["CCFZF_FACTS_FILE"]), "режим ничего не пишет"
+
+
+def test_snapshot_members_follow_the_hiding():
+    """Участники снимков — данные трекера: скрытых в них нет, как и в `sessions`.
+
+    Заголовок в снимке снят в момент снимка: второй участник назван по-старому,
+    но его id принадлежит скрытой строке, и он уходит тоже. Под CCFZF_SHOW_HIDDEN
+    снимок цел (так его читает claude-wt restore).
+    """
+    import time
+    with tempfile.TemporaryDirectory() as tmp:
+        dump = home(tmp)
+        wdir = os.path.join(tmp, "windows")
+        os.makedirs(wdir)
+        members = [{"id": HEAD, "title": "srb-app-head", "cwd": "/x"},
+                   {"id": AUTO, "title": "старое имя", "cwd": "/x"},
+                   {"id": "eeeeeeee-1111-2222-3333-444444444444",
+                    "title": "morning-time-x", "cwd": "/x"}]
+        with open(os.path.join(wdir, "box.json"), "w", encoding="utf-8") as fh:
+            json.dump({"generated": int(time.time()), "host": "box", "pid": 42, "windows": {},
+                       "snapshots": [{"id": "s1", "created": 1, "sessions": members}]}, fh)
+        env = {"CCFZF_WINDOWS_DIR": wdir, "CCFZF_WINDOWS_FILE": ""}
+        got = lambda e: [m["id"] for m in run_state(tmp, dump, env_extra=e)["snapshots"][0]["sessions"]]
+        assert got(env) == [HEAD]
+        assert got({**env, "CCFZF_SHOW_HIDDEN": "1"}) == [m["id"] for m in members]
