@@ -148,7 +148,7 @@ their options (read from `tool_input`, not from the screen) and the text of the
 turn before it. [`dialog.py`](../hooks/dialog.py) (`DIALOG_PY` overrides the
 path) writes it on `tool-start` of `AskUserQuestion` only:
 
-```json
+```text
 {"question": "…", "toolUseId": "toolu_…", "message": "…",
  "questions": [{"header": "…", "question": "…", "multiSelect": false,
                 "options": [{"label": "…", "description": "…"}]}]}
