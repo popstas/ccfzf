@@ -14,7 +14,8 @@
 не нужен.
 
 С `--asked <path>` тем же разбором пишется `<path>`: вопросы целиком — текст
-вопроса, текст вариантов и рекомендованный (см. asked). По нему на следующем
+вопроса, текст вариантов и рекомендованный (см. asked), а в `message` — весь
+ответ без блоков вопросов (см. without_questions): его рисует пикер. На следующем
 промпте человека divergence.py пишет журнал расхождений. Файл пишется только
 при вопросах (`choices` не null) и атомарно; удаляет его хук: он решает, жить
 ли этим вопросам (ход извне без вопросов прежние не меняет). stdout с флагом
@@ -72,10 +73,11 @@ LINK = re.compile(r"\[([^\[\]]*)\]\((?:[^()]|\([^()]*\))*\)")
 NOT_ALNUM = re.compile(r"[\W_]+")
 
 
-def visible_lines(text):
-    """Строки ответа без блоков кода. Номер или буква перед оградой остаются."""
+def numbered_lines(text):
+    """(номер строки, строка) без блоков кода. Номер или буква перед оградой
+    остаются."""
     fence = ""
-    for line in text.splitlines():
+    for i, line in enumerate(text.splitlines()):
         if fence:
             m = FENCE_END.match(line)
             if m and m.group(1).startswith(fence):
@@ -85,9 +87,13 @@ def visible_lines(text):
         if m and not (m.group(2)[0] == "`" and "`" in m.group(3)):
             fence = m.group(2)
             if m.group(1).strip():
-                yield m.group(1)
+                yield i, m.group(1)
         else:
-            yield line
+            yield i, line
+
+
+def visible_lines(text):
+    return (line for _, line in numbered_lines(text))
 
 
 def indent_of(line):
@@ -161,8 +167,13 @@ NUMBERED_LEAD = re.compile(r"^[\s).:]*(?:[-–—]\s*)?")
 
 
 class Question:
-    def __init__(self, n, line, rest=""):
+    def __init__(self, n, line, rest="", row=0):
         self.n = n
+        # Номера строк ответа: самого номера и откуда взяты варианты.
+        self.row = row
+        self.own_rows = []
+        self.inline_row = row
+        self.extra_rows = []
         self.indent = indent_of(line)
         self.title = bool(TITLE.match(line))  # заголовок или жирный, а не пункт списка
         self.asks = bool(ASKS.search(LINK.sub(r"\1", CODE_SPAN.sub(" ", rest))))
@@ -189,13 +200,14 @@ class Question:
         return len(self.children) >= 2 and not any(
             c.asks or c.own or c.inline for c in self.children)
 
-    def add(self, letter, line, text=""):
+    def add(self, letter, line, text="", row=0):
         if not self.own:
             self.own_indent = indent_of(line)
             self.own_line = line
         if letter == following(self.own):
             self.own += letter
             self.own_texts[letter] = clean(text)
+            self.own_rows.append(row)
         elif letter > following(self.own):
             self.valid = False  # буква пропущена
         # Меньшая буква — ссылка на вариант, который уже был.
@@ -206,6 +218,11 @@ class Question:
         if self.own == "a":
             return inline_run(self.own_line)  # «a) …; b) …» одной строкой
         return self.own or self.inline
+
+    def rows(self):
+        """Строки блока вопроса: номер и его варианты."""
+        return {self.row, *(self.own_rows if self.own
+                            else [self.inline_row, *self.extra_rows])}
 
     def option_texts(self):
         """Текст каждого варианта из letters(): там же, откуда взяты буквы."""
@@ -221,7 +238,7 @@ class Question:
         return {letter: texts.get(letter, "") for letter in letters}
 
 
-def add_option(stack, letter, line, text=""):
+def add_option(stack, letter, line, text="", row=0):
     """Отдать вариант на своей строке одному из открытых номеров."""
     indent = indent_of(line)
     if letter == "a":
@@ -237,7 +254,7 @@ def add_option(stack, letter, line, text=""):
             # вопросы не считаются.
             stack.clear()
         else:
-            stack[-1].add(letter, line, text)
+            stack[-1].add(letter, line, text, row)
         return
     owners = [q for q in stack if q.own]
     if owners:
@@ -245,15 +262,16 @@ def add_option(stack, letter, line, text=""):
         fit = [q for q in owners if indent > q.own_indent - 2]
         owner = fit[-1] if fit else owners[0]
         del stack[stack.index(owner) + 1:]
-        owner.add(letter, line, text)
+        owner.add(letter, line, text, row)
     elif stack[-1].inline and letter == following(stack[-1].inline):
         stack[-1].inline += letter
         stack[-1].extra[letter] = clean(text)
+        stack[-1].extra_rows.append(row)
     else:
         stack[-1].valid = False  # варианты начались не с `a`
 
 
-def add_text(stack, line, after_blank):
+def add_text(stack, line, after_blank, row=0):
     """Обычная строка: варианты внутри неё или конец вопроса."""
     indent = indent_of(line)
     bold = BOLD_LINE.match(line)
@@ -272,6 +290,7 @@ def add_text(stack, line, after_blank):
         # «Варианты: a) …; b) …» сразу под номером или в абзаце ниже.
         stack[-1].inline = inline_run(line, lead=not stack[-1].adjacent)
         stack[-1].inline_src = line
+        stack[-1].inline_row = row
 
 
 def parse(text):
@@ -288,7 +307,7 @@ def parse(text):
         stack.append(question)
         seen.append(question)
 
-    for line in visible_lines(text):
+    for row, line in numbered_lines(text):
         if line.lstrip().startswith(">"):
             continue
         if not line.strip():
@@ -303,25 +322,25 @@ def parse(text):
             while stack and not stack[-1].holds(indent_of(line)):
                 stack.pop()
             rest = line[number.end():]
-            open_question(Question(to_number(number.group(1)), line, rest))
+            open_question(Question(to_number(number.group(1)), line, rest, row))
             first = OPTION.match(rest)
             if first and first.group(1) == "a":
                 # «1. a) …», остальные варианты ниже
-                stack[-1].add("a", line, rest[first.end():])
+                stack[-1].add("a", line, rest[first.end():], row)
         elif numbered:
             n, letter = to_number(numbered.group(1)), numbered.group(2)
             while stack and stack[-1].n != n:
                 stack.pop()
             if letter == "a" and (not stack or stack[-1].own):
                 stack.clear()
-                open_question(Question(n, line))
+                open_question(Question(n, line, row=row))
             if stack and (letter == "a" or stack[-1].own):
                 tail = NUMBERED_LEAD.sub("", line[numbered.end(2):].replace("**", ""))
-                stack[-1].add(letter, line, tail)
+                stack[-1].add(letter, line, tail, row)
         elif stack and option:
-            add_option(stack, option.group(1), line, line[option.end():])
+            add_option(stack, option.group(1), line, line[option.end():], row)
         elif stack:
-            add_text(stack, line, after_blank)
+            add_text(stack, line, after_blank, row)
         after_blank = False
 
     found = {}
@@ -409,6 +428,42 @@ RECOMMENDED = re.compile(r"\((?:рекоменд|recommend)", re.I)
 # засчитывает (docs/hooks.md, «Decisions journal»).
 OK_MARK = re.compile(r"\((?:ок|ok)\)\s*$", re.I)
 TEXT_MAX = 300
+MESSAGE_MAX = 16 * 1024
+
+
+def without_questions(text, questions):
+    """Ответ без строк блоков вопросов — их читатель рисует сам.
+
+    Ограду блока кода, открытую в строке вопроса («- a) ```sh»), оставляем:
+    без неё закрывающая открыла бы блок, и дальше всё стало бы кодом.
+    """
+    drop = set().union(*(q.rows() for q in questions))
+    out, cut = [], False
+    for i, line in enumerate(text.splitlines()):
+        if i in drop:
+            fence = FENCE.match(line)
+            if not fence or (fence.group(2)[0] == "`" and "`" in fence.group(3)):
+                cut = True
+                continue
+            line = line[fence.start(2):]
+        if not line.strip():
+            # На месте вырезанного не копим пустые строки.
+            if cut and (not out or not out[-1].strip()):
+                continue
+        else:
+            cut = False
+        out.append(line)
+    rest = "\n".join(out).strip("\n")
+    return rest if rest.strip() else ""
+
+
+def limited(text):
+    """Не больше MESSAGE_MAX байт UTF-8; обрезанное кончается «…»."""
+    data = text.encode("utf-8")
+    if len(data) <= MESSAGE_MAX:
+        return text
+    cut = data[:MESSAGE_MAX - len("…".encode("utf-8"))]
+    return cut.decode("utf-8", "ignore").rstrip() + "…"
 
 
 def recommended(options):
@@ -435,7 +490,15 @@ def analyze(text, id):
         full = full_questions(questions)
     except Exception:  # noqa: BLE001
         return short, None
-    return short, {"id": id, "questions": full}
+    full = {"id": id, "questions": full}
+    # И сбой вырезания не стоит файла: тогда он без `message`.
+    try:
+        message = limited(without_questions(text, questions))
+    except Exception:  # noqa: BLE001
+        message = ""
+    if message:
+        full["message"] = message
+    return short, full
 
 
 def full_questions(questions):
