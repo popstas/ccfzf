@@ -1,6 +1,189 @@
 # Changelog
 
 
+## v0.30.0 - 2026-12-09
+
+### Features
+
+- hooks: Message в asked.json - ответ без блока вопросов
+- Скрытие служебных сессий по шаблонам имени
+- stats: Advisor --by day - вызовы и ответы по ролям внутри дня
+- stats: Advisor - раунды: письма из очереди и промпты с картинкой, без отчётов субагентов
+- stats: Claude-wt stats advisor - вызовы advisor и их токены по транскриптам
+- stats: Claude-wt stats outcomes - исходы задач по PR; доля fix-PR в stats review
+- loki: CostBySession с фильтром sessions - деньги только заданных сессий
+- stats: История prs.jsonl и messages.jsonl с 01.12 по транскриптам (outcomes-backfill)
+- hooks: Журналы prs.jsonl и messages.jsonl - созданные PR и письма head ↔ ребёнок
+- stats: Stats spend - деньги Claude из Loki по дням, проектам, моделям и ролям
+- stats: Stats cost берёт деньги из Loki за период [since, until)
+- stats: Клиент Loki для денег Claude за период по сессиям
+- review: --rejected, [REPEAT] и показатель первого прогона ветки
+- stats: Stats codex и stats review
+- review: История ревью с 25.11 в reviews.jsonl (reviews-backfill)
+- review: Журнал reviews.jsonl и причины сбоя ревью
+- stats: Чтение rollout-файлов codex и общий период --since/--until
+- deploy: Штамп на master/main при --branch X - нота, а не отказ
+- deploy: Цель nb:streamdock-http-button со сверкой по штампам плагинов
+- inbox: Spec.retry - повтор потерянного окна не открывает файл, уже унесённый в processed/
+- inbox: Claude-wt inbox open - одна команда для входящих, spec v1 (ADR 0004)
+- Журнал решений и claude-wt stats decisions - сколько решил Стас, автопилот, head, coord (#100)
+- Сумма стоимости по дереву head - costUsdExact, treeCostUsd, claude-wt stats cost (#99)
+- review: Claude-wt review --plan - ревью плана codex до раздачи задач (#97)
+- deploy: Claim --wait - очередь к занятой цели вместо отказа (#98)
+- review: Claude-wt review - ревью ветки через codex exec --sandbox read-only
+- state: Agent.model/modelFamily и leaf в --state, leaf в дампе
+- hooks: Модель сессии в status.json и state.json
+- bot: Markdown уведомлений → HTML Telegram, без кнопки /rc
+- state: Поле deploy - цели выкатки у живой сессии-держателя
+- deploy: Claude-wt deploy - захват цели выкатки (ADR 0002)
+- bot: Пометка 🎤 у распознанного голосового, head-session в подсказке Whisper
+- say: Один ru-голос aidar, латиница кириллицей, голос в конфиге
+- say: Claude-wt say - озвучка текста на машине менеджера
+- voice: Синтез речи Silero для say
+- voice: Stt-whisper - распознавание голосовых сервисом whisper-asr
+- bot: Новое уведомление сессии снимает кнопки ответа у прошлого
+- bot: Claude-wt notify и claude-wt bot - Telegram-бот claude-wt
+- hooks: Choices.py --questions - полные вопросы без условия меток
+- hooks: Журнал расхождений с рекомендацией
+- hooks: Asked.json - полные вопросы последнего ответа
+- stats: Бэкфилл spawn-models с 2026-12-01
+- stats: Claude-wt stats models
+- spawn: Журнал spawn-models.jsonl
+- stats: ProjectOf и строка журнала spawn-models
+- hooks: CodeBlocksCommand - slash-команда хода, поставившего codeBlocks
+- hooks: CodeBlocks - ход извне не трогает поле, блок до 48 КБ
+- hooks: CodeBlocks в state.json - блоки кода финального ответа для доски
+- hooks: Процент контекста после /compact - оценка по транскрипту
+- dock-skills: Выученные списки скиллов доски по проекту
+- dump: Поле task в дампе сессий - как в --state
+- hooks: Поля доски в state.json - freeQuestion, apiError, fresh
+- bus: Приёмник запускается, только когда есть чего ждать
+- spawn: Session spawn --no-advisor - ребёнок без инструмента advisor
+
+### Bug Fixes
+
+- hooks: Message - отступ поднятой ограды по закрывающей, отступы кода целы
+- hooks: Message - в поднятой ограде снимать только пробелы, табы остаются
+- hooks: Message - ограда варианта без отступа, свои концы строк, не склеивать абзац с чертой
+- claude-wt: Ответ ccfzf --hidden не списком - предупреждение, а не молчаливый счёт
+- Бездонный hide-config не роняет --state; docs --hidden
+- stats: Outcomes - окно PR без строк Loki - cost ?, а не $0.00; тест группировки по фактической модели
+- stats: По второму ревью codex - gh pr create в теле PR, владелец fix-PR, повторная ветка, эскалация по Loki
+- stats: По ревью codex - fix-PR одному владельцу, кеш без коллизий, модель по окну PR, эскалация только исполнителем
+- stats: Круг - окно коммита до down следующей пары, а не до любого down
+- stats: Outcomes по живой истории - fix-PR без документации и ближайшему PR, деньги только с известным началом
+- docs: Примеры журналов исходов без метки json - тест фрагмента берёт первый json-блок
+- review: Поправки по ревью codex (круг 2)
+- review: Поправки по ревью codex (круг 1) - история, квота, запись журнала
+- review: Reviews-backfill не падает на закрытом stdout (| head)
+- deploy: Штамп с вложенным plugin не роняет check; --no-build в доке
+- deploy: Штамп без trim - только один BOM и пробелы JSON
+- deploy: Строгий разбор ответа со штампами и отказ для HEAD
+- state: Метка head держит не-leaf только без записей детей
+- state: Leaf считает только живых детей - закрытый ребёнок голову не держит
+- inbox: Третий разбор ревью - откат ссылки, подменённый источник, потеря файла - код 2
+- inbox: Второй разбор ревью - ENOENT/ENOTDIR, подменённый файл, гонка once:false
+- inbox: Разбор ревью codex - перенос без замены, симлинки, ошибки доступа, Enter, claude из ~/.local/bin
+- spawn: Проверка обёртки понимает хелпер side <ext> из #95 (#96)
+- review: Модель по умолчанию gpt-6.2-sol вместо gpt-6.2-astra
+- deploy: Находки ревью codex и GIT_DIR в локальной пробе
+- deploy: Захват цели выкатки - 7 находок codex к #86
+- review: Итерация 2 codex-ревью PR #91
+- review: Находки codex-ревью PR #91
+- bot: __init__, __name__ - имена Python, не жирный
+- say: # перед числом - «номер»: PR #84 → «пи ар номер восемьдесят четыре»
+- say: Сокращения строчными, множественное на -а, диакритика, честная проверка
+- voice: Тест бота с настоящим stt-whisper, ссылка в доке бота
+- voice: Правила чтения, длинное тело, тесты без num2words
+- bot: Кнопки после пропавшей сети, шапка целым словом, сбой фоновой работы в лог
+- stats: Бэкфилл берёт переданных другому head детей spawn
+- hooks: CodeBlocks - stop хода извне пишет блоки своего ответа
+- dock-skills: Засев - копия истории в форке двигает fresh; поле via
+- bus: Приёмник без наблюдателя проходит раз в секунду; тесты takeover, leave, отказов
+- spawn: Доверие и правило codex - чтение, проверка и запись под блокировкой codex-config
+- bus: LinkSpawn читает и пишет запись ребёнка под блокировкой children
+- hooks: Prompt длиннее 16 КБ — прежним normalize_prompt
+- spawn: Поле childRecordFile вместо childRecord; docs и legacy-compat под новые ответы
+- close: Отказ «не запущен» стирает спутники, кроме стартующего ребёнка; sideRemoved в ответе
+- close: ESRCH при сигнале - процесс уже вышел, закрытие успешно
+- spawn: Codex - ждать по agentId из записи ребёнка; фраза «не умеет `--agent`» и без claude-wt-new в PATH
+
+### Documentation
+
+- plan: Скрытие сессий по шаблонам имени
+- stats: Advisor - что входит в /round и что письма посреди хода не раунды
+- adr: 0005 - источники метрик эффективности claude-wt
+- deploy: Справка check для штампов - исключения master/main и пустой штамп
+- readme: Completion знает только -k/--print/-h, CCFZF_HEADS_DIR описан один раз
+- deploy: Codex-ребёнок в песочнице захват не берёт, выкатку делает head
+- agents: Раздел «Для ревьюера» - профиль проекта для codex-ревью
+- bot: Раздел Telegram bot, юнит systemd claude-wt-bot.service
+- adr: ADR 0001 - бот claude-wt, AGENTS.md
+- stats: Журнал spawn-models и claude-wt stats models
+- hooks: CodeBlocks - ограды словами, замер по 31 ответу /sdd-compact
+- readme: Без неизмеренного «fastest split» про --dist loadfile
+- План чистки тестов, волна 3
+- Дизайн чистки тестов, волна 3
+- Лёгкий приёмник шины и блокировки children, codex-config
+- План лёгкого приёмника шины
+- Дизайн лёгкого приёмника шины
+- План — итог замеров и отступления от дизайна
+- План — замер с status.json, промпт продолжения
+- План склейки jq в wt-progress.sh
+- Дизайн склейки jq в wt-progress.sh
+- Дизайн хвостов session spawn --agent codex
+- readme: Как запускать тесты, pytest-xdist -n auto --dist loadfile
+- claude-wt: Где лежат временные каталоги CLI-тестов
+- spawn: --settings - берётся последний (проверено), тест таймаута для --no-advisor
+- Дизайн и план session spawn --no-advisor
+
+### Refactor
+
+- stats: Spend целиком в spend.mjs, реальный текст лимита серий Loki
+- ccfzf: /simplify python/shell-части - общие хелперы, меньше подпроцессов в хуках (#95)
+- cli: /simplify CLI claude-wt - общие хелперы вместо копий (#94)
+- cli: Печать в любую сессию вынесена из session compact в type-session.mjs
+
+### Performance
+
+- bus: Приёмник ждёт событий вместо опроса и уходит, когда ждать нечего
+- hooks: Wt-progress.sh — поля stdin и state.json одним jq
+- tests: Временные каталоги CLI-тестов на tmpfs
+
+### Testing
+
+- review: Таймаут теста 3 с - запас под нагрузкой полного прогона
+- state: Метка выкатки меняет отпечаток --if-changed; CCFZF_DEPLOY_DIR в README
+- cli: Bus-stop - вид поломки посторонней записи двумя представителями
+- cli: Bus-proc - по одной форме поломки на класс ответа procOf
+- cli: Удалить legacy-compat - сравнение со старыми скриптами скиллов всегда пропускалось
+- Убрать __main__-раннеры, тесты запускает только pytest
+- session-open: Свой SID на тест - соседние воркеры не видят чужую заглушку
+- Предел choices — на компактной записи, не на выводе choices.py
+- Сторожа контрактов wt-progress.sh — stdout, ключи state.json, prompt
+- Удалить 37 pytest-тестов-дублей, каждый доказан мутацией
+- Починить 10 слепых pytest-тестов, каждый проверен мутацией до и после
+- harness: Компилировать python-блок ccfzf один раз на процесс
+- Убирать каталоги реестра из _dir() при выходе
+- hooks: Окно перепроверки quiet в FAST 300/100 → 100/50 мс
+- hooks: LoudAt без sleep(1.1) - состарить отметки в файле состояния
+- hooks: Разбить test_choices_hook и test_quiet_hook для --dist loadfile
+- codex: Свой SID в test_codex_session_open - не трогать заглушку соседнего воркера
+- cli: Удалить bus-arrive «register не изменился» - дубль bus-members:89
+- cli: Удалить 33 теста-дубля, каждый доказан мутацией
+- cli: Починить слепые проверки в session-spawn и msg-hook-claude
+- cli: Починить три слепых теста session-open, session-type, session-find
+- bus: Bus-stop разбит на три файла
+- bus: Bus-proc разбит на три файла
+- bus: Срок withLock из CCFZF_BUS_LOCK_WAIT_MS, тесты таймаута ждут 1 с
+
+### Merge
+
+- Origin/feat/codex-stats в feat/cost-loki (review --rejected, метрика первого прогона)
+- Origin/feat/codex-stats в feat/cost-loki; период stats cost и spend - общий parsePeriod
+- Origin/main в docs/drift-tails (README: CCFZF_HEADS_DIR с обоими фактами и новым leaf)
+- Origin/main в feat/inbox-open (конфликт README: CCFZF_HEADS_DIR из #102 + CCFZF_INBOX_LOG)
+
 ## v0.22.0 - 2026-12-02
 
 ### Features
