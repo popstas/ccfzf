@@ -61,7 +61,9 @@ export function readHidden(env, ids) {
   const wanted = ids.filter((id) => UUID.test(id ?? ''));
   if (!wanted.length) return new Set();
   const out = run(env.CCFZF_BIN || OWN_CCFZF, ['--hidden', ...wanted], 'ccfzf --hidden', { PATH: process.env.PATH, ...env });
-  return new Set(JSON.parse(out));
+  const list = JSON.parse(out);
+  if (!Array.isArray(list)) throw new Error('ccfzf --hidden failed: not a list');
+  return new Set(list);
 }
 
 // Живые сессии, как их видит сам Claude Code: [{sessionId, name, status, ...}].

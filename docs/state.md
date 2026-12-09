@@ -246,7 +246,8 @@ marked `"hidden": true`. `claude-wt` reads the state this way, so `tree`,
 `waiting` skips them (`waiting --tree` may still name one as the head of a
 waiting child). `ccfzf --hidden <id>...` prints, as a JSON array, which of the
 given Claude sessions are hidden, by their transcripts; `claude-wt stats spend`
-and `stats advisor` ask it and do not count them.
+and `stats advisor` ask it and do not count them; a session whose transcript is
+gone has no name and is counted.
 
 ## `--if-changed <fp>`
 

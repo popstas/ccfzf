@@ -1,7 +1,7 @@
 // stats spend: деньги Claude из Loki по разрезам. Loki - подставной (loki-fake.mjs), журналы и записи - во временном HOME.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCli } from './helpers.mjs';
 import { TEST_TMP } from './tmp.mjs';
@@ -224,15 +224,20 @@ for (const by of ['role', 'day']) {
   });
 }
 
-test('ccfzf --hidden не ответил: считаются все, с предупреждением', async () => {
+test('ccfzf --hidden не ответил или ответил не списком: считаются все, с предупреждением', async () => {
   const h = home();
   try {
     named(h.dir, OTHER, 'srb-app-1207-1435');
-    const env = { ...h.env, CCFZF_BIN: join(h.dir, 'no-ccfzf') };
-    const r = await spend([], { since: '2026-12-04' }, env, { fetchImpl: fakeLoki(events).fetchImpl, now: NOW });
-    assert.equal(r.code, 0);
-    assert.equal(r.total, 17.75);
-    assert.match(r.warnings.join('\n'), /hidden sessions are counted/);
+    const odd = join(h.dir, 'odd-ccfzf');
+    writeFileSync(odd, '#!/bin/sh\necho null\n');
+    chmodSync(odd, 0o755);
+    for (const bin of [join(h.dir, 'no-ccfzf'), odd]) {
+      const env = { ...h.env, CCFZF_BIN: bin };
+      const r = await spend([], { since: '2026-12-04' }, env, { fetchImpl: fakeLoki(events).fetchImpl, now: NOW });
+      assert.equal(r.code, 0);
+      assert.equal(r.total, 17.75);
+      assert.match(r.warnings.join('\n'), /hidden sessions are counted/, bin);
+    }
   } finally {
     h.cleanup();
   }
