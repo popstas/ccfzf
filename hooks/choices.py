@@ -435,25 +435,40 @@ def without_questions(text, questions):
     """Ответ без строк блоков вопросов — их читатель рисует сам.
 
     Ограду блока кода, открытую в строке вопроса («- a) ```sh»), оставляем:
-    без неё закрывающая открыла бы блок, и дальше всё стало бы кодом.
+    без неё закрывающая открыла бы блок, и дальше всё стало бы кодом. Весь блок
+    при этом сдвигается к краю: закрывающую с отступом от четырёх пробелов
+    Markdown не узнаёт.
     """
     drop = set().union(*(q.rows() for q in questions))
-    out, cut = [], False
-    for i, line in enumerate(text.splitlines()):
+    out, cut, mark, pad = [], False, "", 0
+    for i, whole in enumerate(text.splitlines(keepends=True)):
+        line = whole.splitlines()[0]
+        end = whole[len(line):]  # свой конец строки: U+2028 и прочие как были
+        if mark:
+            closer = FENCE_END.match(line)
+            if closer and closer.group(1).startswith(mark):
+                line, mark = line.lstrip(), ""
+            else:
+                line = line[:pad].lstrip() + line[pad:]
+            out.append(line + end)
+            continue
         if i in drop:
             fence = FENCE.match(line)
             if not fence or (fence.group(2)[0] == "`" and "`" in fence.group(3)):
                 cut = True
                 continue
-            line = line[fence.start(2):]
+            mark, pad = fence.group(2), fence.start(2)
+            line = line[pad:]
+        blank = not (out and out[-1].strip())
         if not line.strip():
-            # На месте вырезанного не копим пустые строки.
-            if cut and (not out or not out[-1].strip()):
-                continue
+            if cut and blank:
+                continue  # на месте вырезанного не копим пустые строки
         else:
+            if cut and not blank:
+                out.append("\n")  # иначе абзац перед «---» стал бы заголовком
             cut = False
-        out.append(line)
-    rest = "\n".join(out).strip("\n")
+        out.append(line + end)
+    rest = "".join(out).strip("\r\n")
     return rest if rest.strip() else ""
 
 

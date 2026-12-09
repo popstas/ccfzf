@@ -434,7 +434,23 @@ def test_message_repeated_number_cuts_only_the_shown_question():
 
 def test_message_keeps_fence_opened_by_option():
     text = INTRO + "**1.** Чем?\n- a) ```sh\n  make\n  ```\n- b) руками"
-    assert message(text) == INTRO + "```sh\n  make\n  ```"
+    assert message(text) == INTRO + "```sh\nmake\n```"
+
+
+def test_message_dedents_promoted_fence():
+    # Закрывающая с отступом 8 пробелов без пункта списка блок не закрыла бы.
+    text = INTRO + "**1.** Чем?\n   - a) ~~~\n           make -j\n        ~~~\n   - b) руками\n\nХвост."
+    assert message(text) == INTRO + "~~~\n   make -j\n~~~\n\nХвост."
+
+
+def test_message_keeps_odd_line_breaks():
+    kept = "```\nx\u2028y\x0bz\n```"
+    assert message(INTRO + kept + "\n\n" + Q) == INTRO + kept
+    assert message((INTRO + Q + "\n\nХвост.").replace("\n", "\r\n")) == (INTRO + "Хвост.").replace("\n", "\r\n")
+
+
+def test_message_does_not_glue_paragraph_to_divider():
+    assert message(INTRO + "Абзац\n" + Q + "\n---") == INTRO + "Абзац\n\n---"
 
 
 def test_no_message_when_only_questions():
