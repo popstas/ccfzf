@@ -68,7 +68,9 @@ session with an old question that ended an outside turn quietly kept its
 question flag and stayed first among the picker's waiting sessions. The
 exception is a wait whose `--ask` is exactly `-` (a head ending a turn on a
 notice from a closed session without doing anything): that quiet turn keeps
-the questions, since the question to the human may still be open.
+the questions, since the question to the human may still be open, and so
+does a turn quiet only because a descendant is still working (no declared
+wait).
 
 ## Divergence log
 

@@ -871,7 +871,9 @@ save_state() {
   # показывал её первой в ждущих (toggl-autocomplete-head, 09.12). Новые
   # вопросы этого же ответа остаются. Исключение - `--ask "-"`: так head-session
   # кончает ход без действия на notice от закрытой сессии, а вопрос Стасу мог
-  # остаться открытым. `carry` - переносит ли ход прежние вопросы.
+  # остаться открытым. Тихий без объявления (работает потомок) переносит: агент
+  # не говорил, что от Стаса ничего не нужно, а вопрос ему мог остаться открытым.
+  # `carry` - переносит ли ход прежние вопросы.
   #
   # Нет текста или разбор упал (пустой вывод, а не `null`) — неизвестно, были ли
   # новые вопросы: тогда null и в ходе извне.
@@ -890,7 +892,8 @@ save_state() {
   case "$turn_from" in notice | peer | child | wrapper | subagent) external=true ;; esac
   local carry="$external"
   if [ "$event" = stop ] && [ "$external" = true ] && [ "$quiet" = true ] \
-      && [ "$(jq -r '.ask // empty' "$state_dir/$session_id.wait.json" 2>/dev/null || true)" != "-" ]; then
+      && [ "$(jq -r 'if .kind == "external" and .ask != "-" then "drop" else empty end' \
+           "$state_dir/$session_id.wait.json" 2>/dev/null || true)" = drop ]; then
     carry=false
   fi
   if [ "$snap" = 1 ]; then

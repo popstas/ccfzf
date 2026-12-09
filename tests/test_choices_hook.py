@@ -349,3 +349,18 @@ def test_quiet_external_turn_with_new_questions_keeps_them():
         assert_in_step(w, st)
     finally:
         w.close()
+
+
+def test_quiet_by_an_active_child_without_wait_keeps_questions():
+    """Тихо без `wait set` (работает потомок): агент не объявлял «от Стаса ничего не нужно» - перенос."""
+    from test_quiet_hook import CHILD
+    w = World()
+    try:
+        want = asked(w)
+        w.set_state(CHILD, "active")
+        w.start(IDLE_NOTICE)
+        st = stop(w, "Принял.")
+        assert st["quiet"] is True and st["choices"] == want, st
+        assert_in_step(w, st)
+    finally:
+        w.close()
