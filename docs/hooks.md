@@ -178,6 +178,12 @@ an id: the same `question` and `questions`, and the call in the transcript has
 no `tool_result` yet). A file erased meanwhile is not brought back. If the text
 does not arrive in time the file stays without `message`.
 
+`message` is best-effort. It is missing when `AskUserQuestion` is called in the
+same response as another tool: Claude Code writes the entry of such a turn to
+the transcript only after all calls of the response have returned, so the chase
+does not see the text within ~1.5 s. `question` and `questions` are in the file
+all the same, and a reader builds the frame without the turn text.
+
 The file lives as `question` does: `tool-done` of `AskUserQuestion`, `start`,
 `stop` and `fail` remove it; a new `AskUserQuestion` call overwrites it (an
 orphan left by a killed session goes this way). It is kept out of `state.json`
