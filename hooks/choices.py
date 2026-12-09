@@ -431,6 +431,16 @@ TEXT_MAX = 300
 MESSAGE_MAX = 16 * 1024
 
 
+def closer_indent(lines, mark):
+    """Отступ закрывающей ограды — столько и снимать с блока: всё, что глубже,
+    это отступ самого кода. Не закрыт — 0, не трогаем."""
+    for line in lines:
+        end = FENCE_END.match(line)
+        if end and end.group(1).startswith(mark):
+            return len(line) - len(line.lstrip(" "))
+    return 0
+
+
 def without_questions(text, questions):
     """Ответ без строк блоков вопросов — их читатель рисует сам.
 
@@ -441,7 +451,8 @@ def without_questions(text, questions):
     """
     drop = set().union(*(q.rows() for q in questions))
     out, cut, mark, pad = [], False, "", 0
-    for i, whole in enumerate(text.splitlines(keepends=True)):
+    lines = text.splitlines(keepends=True)
+    for i, whole in enumerate(lines):
         line = whole.splitlines()[0]
         end = whole[len(line):]  # свой конец строки: U+2028 и прочие как были
         if mark:
@@ -457,8 +468,9 @@ def without_questions(text, questions):
             if not fence or (fence.group(2)[0] == "`" and "`" in fence.group(3)):
                 cut = True
                 continue
-            mark, pad = fence.group(2), fence.start(2)
-            line = line[pad:]
+            mark = fence.group(2)
+            line = line[fence.start(2):]
+            pad = min(fence.start(2), closer_indent(lines[i + 1:], mark))
         blank = not (out and out[-1].strip())
         if not line.strip():
             if cut and blank:

@@ -448,6 +448,11 @@ def test_message_promoted_fence_keeps_tabs():
     assert message(text) == INTRO + "```py\nif x:\n\t\treturn\n```"
 
 
+def test_message_promoted_fence_keeps_relative_indent():
+    text = INTRO + "**1.** Чем?\n- a) ```py\n  if ready:\n    run()\n  ```\n- b) руками"
+    assert message(text) == INTRO + "```py\nif ready:\n  run()\n```"
+
+
 def test_message_keeps_odd_line_breaks():
     kept = "```\nx\u2028y\x0bz\n```"
     assert message(INTRO + kept + "\n\n" + Q) == INTRO + kept
