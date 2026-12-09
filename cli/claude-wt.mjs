@@ -175,6 +175,10 @@ codes are compatible with the skill scripts: one JSON line on stdout, always):
                                          queue a new name; it applies on the target's next prompt
   session close --session-id <id> [--force] [--kill] [--wait s]
                                          close a child of this head (SIGTERM, wait)
+  session end --session-id <id>          end a session that is not working, at the human's request (picker w):
+                                         no head mark or kinship check; refused if busy; SIGTERM, wait 15 s;
+                                         JSON {ok, error: usage|not-running|unknown-session|busy|pid-mismatch|
+                                         unavailable|timeout}
   session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--agent codex] ...
                                          open a child session; 3 = outcome unknown, never resend
   head mark                              mark this session as a head
@@ -377,6 +381,7 @@ const LEGACY = {
   'session find': cmd('session-find'),
   'session rename': cmd('session-rename'),
   'session close': cmd('session-close'),
+  'session end': cmd('session-end'),
   'head adopt': cmd('head-adopt'),
   'session spawn': cmd('session-spawn'),
 };
