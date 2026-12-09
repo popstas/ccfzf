@@ -59,6 +59,17 @@ reader goes on from the same step; it finds the answer on the screen by
 `marks`, so questions pushed off the screen are not typed. No text or a failed
 parser still gives `null`: whether there were new questions is unknown.
 
+A turn from outside that ends quiet (`quiet: true` on `stop`: the agent
+declared `claude-wt wait set --kind external`) drops the previous questions
+instead (Stas's decision of 2026-12-09, changing the one of 2026-12-02): a
+quiet end means nothing is needed from the human. `choices`, `<id>.asked.json`
+and `freeQuestion` go; new questions of that same answer stay. Before, a
+session with an old question that ended an outside turn quietly kept its
+question flag and stayed first among the picker's waiting sessions. The
+exception is a wait whose `--ask` is exactly `-` (a head ending a turn on a
+notice from a closed session without doing anything): that quiet turn keeps
+the questions, since the question to the human may still be open.
+
 ## Divergence log
 
 Which option the human picked against the one the agent recommended. The
@@ -103,7 +114,8 @@ in `state.json` is not `null`, with the same `id`. The parser writes it as
 `<id>.asked.json.new`, and the hook puts it in place only if the final
 `choices` is the parser's own (the hook nulls a malformed or too long one).
 A `stop`, `fail` or any other event that leaves `choices` `null` removes it;
-a turn from outside without new questions keeps it, like `choices`.
+a turn from outside without new questions keeps it, like `choices` (unless
+it ends quiet, [above](#choices)).
 
 On `start` of a turn from the human or the session's own head the file is
 always taken, as `choices` is reset: by the final `turnFrom`, so a prompt
@@ -373,7 +385,8 @@ questions that got a bare "да"): it catches 233; most misses ask before a
 closing line ("Годится? Если да — пишу спеку"). In a random sample of 300
 other answers it fired on 42, each one a real question. It follows `choices`:
 `stop` of a human or head turn sets it from its own answer, a turn from
-outside keeps it unless its answer has a new one, a human or head `start`
+outside keeps it unless its answer has a new one or the turn ends quiet
+([choices](#choices)), a human or head `start`
 and `fail` clear it, everything else carries it. It is always `false` while
 `choices` is set.
 

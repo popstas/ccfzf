@@ -281,3 +281,71 @@ def test_asked_carries_message_and_external_turn_keeps_it():
         assert json.loads(asked_file(w).read_text(encoding="utf-8")) == got
     finally:
         w.close()
+
+
+# ---- тихий ход извне (решение 09.12, меняет 02.12) ----
+# Ход извне, кончившийся тихо (`wait set --kind external`), значит «от человека
+# ничего не нужно»: вопросы прошлого хода стираются. Громкий ход извне и тихий с
+# `--ask "-"` (notice от закрытой сессии, ход без действия) их переносят.
+
+def quiet_external_stop(w, answer="Принял.", ask="x"):
+    w.wait("external", ask=ask)
+    w.start(IDLE_NOTICE)
+    st = stop(w, answer)
+    assert st["quiet"] is True, st
+    return st
+
+
+def test_quiet_external_turn_drops_questions():
+    w = World()
+    try:
+        asked(w)
+        st = quiet_external_stop(w)
+        assert st["choices"] is None and st["freeQuestion"] is False, st
+        assert not asked_file(w).exists()
+    finally:
+        w.close()
+
+
+def test_quiet_external_turn_drops_free_question():
+    w = World()
+    try:
+        w.start("что дальше?")
+        assert stop(w, "Тесты зелёные, ветка запушена.\n\nМержим PR?")["freeQuestion"] is True
+        assert quiet_external_stop(w)["freeQuestion"] is False
+    finally:
+        w.close()
+
+
+def test_loud_external_turn_keeps_questions():
+    w = World()
+    try:
+        want = asked(w)
+        w.start(IDLE_NOTICE)
+        st = stop(w, "Принял.")
+        assert st["quiet"] is False and st["choices"] == want, st
+        assert_in_step(w, st)
+    finally:
+        w.close()
+
+
+def test_quiet_external_turn_with_dash_ask_keeps_questions():
+    w = World()
+    try:
+        want = asked(w)
+        st = quiet_external_stop(w, ask="-")
+        assert st["choices"] == want, st
+        assert_in_step(w, st)
+    finally:
+        w.close()
+
+
+def test_quiet_external_turn_with_new_questions_keeps_them():
+    w = World()
+    try:
+        asked(w)
+        st = quiet_external_stop(w, ASK2)
+        assert st["choices"]["questions"] == [{"n": 2, "options": ["a", "b", "c"]}], st
+        assert_in_step(w, st)
+    finally:
+        w.close()
