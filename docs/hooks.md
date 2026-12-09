@@ -9,7 +9,7 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer and the rest of its text (`message`), kept together with `choices` ([below](#divergence-log)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends each PR the session creates with `gh pr create` to `~/.ccfzf/stats/prs.jsonl` and each `SendMessage` between a head and its child to `~/.ccfzf/stats/messages.jsonl` ([below](#outcomes-journals)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer and the rest of its text (`message`), kept together with `choices` ([below](#divergence-log)). `<id>.dialog.json` — the questions with options and the text of the turn of an open `AskUserQuestion` ([below](#dialog-file)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends each PR the session creates with `gh pr create` to `~/.ccfzf/stats/prs.jsonl` and each `SendMessage` between a head and its child to `~/.ccfzf/stats/messages.jsonl` ([below](#outcomes-journals)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost (`costUsd` in whole dollars; `costUsdExact` with cents, for the tree cost of `ccfzf --tree-cost` and `treeCostUsd`, never copied to `state.json`), context % and the model (`model`, the raw `model.id`, no key without one). Hooks get none of them; the status line gets all, together with the context window size. A fresh file (under 5 s) is not rewritten, except when the model changed: `/model` redraws the line once. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
@@ -139,6 +139,50 @@ included, so the share of divergences has a denominator:
 A number not among the questions writes nothing; the rest are written. The
 lines go in one `O_APPEND` write. A second answer to the same questions
 (`1a`, then `1b`) writes nothing: the first `start` took the file.
+
+## Dialog file
+
+`<id>.dialog.json` next to `state.json` is the source of the board's and the
+picker's `dialog` frame: the questions of an open `AskUserQuestion` call with
+their options (read from `tool_input`, not from the screen) and the text of the
+turn before it. [`dialog.py`](../hooks/dialog.py) (`DIALOG_PY` overrides the
+path) writes it on `tool-start` of `AskUserQuestion` only:
+
+```json
+{"question": "…", "toolUseId": "toolu_…", "message": "…",
+ "questions": [{"header": "…", "question": "…", "multiSelect": false,
+                "options": [{"label": "…", "description": "…"}]}]}
+```
+
+- `question` is exactly `question` of `state.json` on this event (the first
+  question, normalized), so a reader can check the file belongs to the question
+  it shows. `toolUseId` is `tool_use_id` of the hook input, left out when
+  there is none.
+- `questions` is `tool_input.questions` as it is, in tab order. Fields are cut
+  at 2000 characters, options at 20 per question, questions at 10. A malformed
+  `tool_input` (no list of questions, no question text) writes no file and
+  removes the previous one.
+- `message` is the text blocks of the assistant after the human's last prompt
+  and before this call, joined by a blank line, at most 16 KB (UTF-8 bytes,
+  cut with `…`). It is left out when empty.
+
+**The first read may have no `message`, the next one has it.** The text of
+the turn is not in the transcript when PreToolUse fires (measured 2026-12-09 on
+claude 2.1.340: the text block and the `tool_use` land in the file together
+0.3–0.8 s later). So the hook writes the file at once without `message` and
+starts a detached chase (`dialog.py chase`, `setsid`, the hook does not wait):
+it polls the transcript tail every `DIALOG_POLL_MS` (100) for up to
+`DIALOG_WAIT_MS` (1500) and rewrites the file atomically with `message`. It
+does so only if the file is still there and holds the same `toolUseId` (without
+an id: the same `question` and `questions`, and the call in the transcript has
+no `tool_result` yet). A file erased meanwhile is not brought back. If the text
+does not arrive in time the file stays without `message`.
+
+The file lives as `question` does: `tool-done` of `AskUserQuestion`, `start`,
+`stop` and `fail` remove it; a new `AskUserQuestion` call overwrites it (an
+orphan left by a killed session goes this way). It is kept out of `state.json`
+on purpose: the text is up to 16 KB and `ccfzf --state` is polled every
+second. `<id>.asked.json` is untouched (its "exists iff `choices`" rule holds).
 
 ## Decisions journal
 
