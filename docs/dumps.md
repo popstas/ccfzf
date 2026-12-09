@@ -12,7 +12,8 @@ dump without opening the picker.
 
 The newest sessions across **all** projects (`--limit`, 500 by default), newest
 first, plus every live session and every session with a window open, so the file
-always holds whoever a window on screen might belong to.
+always holds whoever a window on screen might belong to. The exception is
+[sessions hidden by name](state.md#hidden-sessions): they are never in the file.
 
 The reader is a window tracker on another machine, and the fields are the ones
 it needs — nothing else:

@@ -4,7 +4,8 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // Файл трекера старше этого — протух (тот же порог, что у session-spawn).
 export const TRACKER_MAX_AGE_SEC = 15 * 60;
@@ -33,22 +34,34 @@ export function jsonFiles(dir) {
   try { return readdirSync(dir).filter((f) => f.endsWith('.json')); } catch { return []; }
 }
 
-function run(bin, args, what) {
+function run(bin, args, what, env) {
   try {
-    return execFileSync(bin, args, { encoding: 'utf8', timeout: 60000, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    return execFileSync(bin, args, { env, encoding: 'utf8', timeout: 60000, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (e) {
     const why = (e.stderr && String(e.stderr).trim()) || e.message;
     throw new Error(`${what} failed: ${why}`);
   }
 }
 
+// Со скрытыми по имени (у них `hidden: true`): отсюда берутся адреса, а не списки.
 export function readState({ bin }) {
-  const out = run(bin, ['--state'], 'ccfzf --state');
+  const out = run(bin, ['--state'], 'ccfzf --state', { ...process.env, CCFZF_SHOW_HIDDEN: '1' });
   try {
     return JSON.parse(out);
   } catch (e) {
     throw new Error(`ccfzf --state failed: bad JSON (${e.message})`);
   }
+}
+
+// Свой ccfzf, из того же checkout: тот, что в PATH, может не знать `--hidden`.
+const OWN_CCFZF = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'ccfzf');
+
+// Какие из сессий скрыты по имени (`ccfzf --hidden`, шаблоны живут там).
+export function readHidden(env, ids) {
+  const wanted = ids.filter((id) => UUID.test(id ?? ''));
+  if (!wanted.length) return new Set();
+  const out = run(env.CCFZF_BIN || OWN_CCFZF, ['--hidden', ...wanted], 'ccfzf --hidden', { PATH: process.env.PATH, ...env });
+  return new Set(JSON.parse(out));
 }
 
 // Живые сессии, как их видит сам Claude Code: [{sessionId, name, status, ...}].

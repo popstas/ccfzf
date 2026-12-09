@@ -220,6 +220,33 @@ The same three reasons keep such a row, and its sessions are not touched. The
 rule looks only at the path (`/tmp`, or `/private/tmp`, where it points on
 macOS). `$TMPDIR` and the Windows temp folder do not count.
 
+## Hidden sessions
+
+Service sessions are left out of the lists by name. The patterns are shell
+globs matched case-sensitively against the whole `title`:
+
+```json
+{"names": ["srb-app-[0-9]*", "srb-app-*-check", "morning-time*"]}
+```
+
+These are the defaults; the file `~/.ccfzf/hide-config.json`
+(`CCFZF_HIDE_CONFIG`) replaces the whole list, `{"names": []}` or an empty
+variable hides nothing, a broken file gives the defaults. A session without a
+name never matches these patterns.
+
+A hidden session is not in `--state` and not in the sessions dump, but it keeps
+its address: `--session <name|id>` opens it, and `leaf`, `treeCostUsd` and
+`deploy` of other sessions are computed as if it were listed. `projects` counts
+are not filtered. A session you open by hand under a matching name is hidden
+too: rename it.
+
+`CCFZF_SHOW_HIDDEN=1` makes `--state` (not the dump) include hidden sessions,
+marked `"hidden": true`. `claude-wt` reads the state this way, so `tree`,
+`session open`/`type`, window commands and `stats cost` still find them, while
+`waiting` skips them. `ccfzf --hidden <id>...` prints, as a JSON array, which of
+the given sessions are hidden; `claude-wt stats spend` and `stats advisor` ask
+it and do not count them.
+
 ## `--if-changed <fp>`
 
 Every full answer carries a `fingerprint`: 16 hex characters of a hash over the

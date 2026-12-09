@@ -265,7 +265,7 @@ function human(entries, tree, live) {
 
 export default async function waiting(_args, opts, env) {
   const { state, sessions: rows, own } = picture(env);
-  const all = state.sessions ?? [];
+  const all = (state.sessions ?? []).filter((s) => !s.hidden);
   const now = Date.now() / 1000;
   const rel = { own, parent: new Map(rows.filter((r) => r.parent).map((r) => [r.id, r.parent])) };
   const titles = new Map(rows.map((r) => [r.id, r.title]));

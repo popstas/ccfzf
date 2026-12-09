@@ -340,3 +340,16 @@ test('отказ на неверные флаги и аргументы', () => 
     assert.equal(r.status, 1, args.join(' '));
   }
 }));
+
+test('скрытая по имени сессия не входит ни в ответы, ни в вызовы, в отчёте названа', () => inWorld(async (w) => {
+  w.session(id(1), [title('real'), prompt(), reply('m1', { calls: [adv()] })]);
+  w.session(id(2), [title('morning-time'), prompt(), reply('m2', { calls: [adv(), adv()] })]);
+  w.sub(id(2), 'agent-1', [reply('m3', { calls: [adv()] })]);
+  const r = await w.run();
+  assert.deepEqual(r.warnings, []);
+  assert.equal(r.total.calls, 1);
+  assert.equal(r.total.replies, 1);
+  assert.equal(r.total.sessions, 1);
+  assert.equal(r.hidden, 1);
+  assert.match(r.text, /1 session hidden by name is not counted/);
+}));

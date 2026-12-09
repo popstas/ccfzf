@@ -27,6 +27,8 @@
 #   ccfzf --auto-compact <id> on|off [host]
 #                               turn the picker's auto-compact of a session on or
 #                               off; --state then shows "autoCompact": false
+#   ccfzf --hidden <id>...      which of these sessions are hidden by name
+#                               (CCFZF_HIDE_CONFIG), as a json array
 #   ccfzf --tree-cost <id> [--since <unix seconds>]
 #                               cost of a session's tree (itself and every
 #                               descendant by the children records) with a
@@ -52,6 +54,9 @@
 #                                    its window was last looked at, and both
 #                                    --state and --dump count such a session live
 #                                    (default ~/.ccfzf.sessions.claude-wt.json)
+#   CCFZF_HIDE_CONFIG                {"names": [globs]} of session names left out
+#                                    of --state and the dump (default
+#                                    ~/.ccfzf/hide-config.json, empty: hide none)
 #   CCFZF_CHILDREN_DIR               records written by claude-wt-new; --state
 #                                    puts head/headId on those sessions' rows,
 #                                    the sessions dump gets headId
@@ -164,6 +169,10 @@ codex_new=""
 # `claude-wt stats cost`.
 tree_cost_id=""
 tree_since=""
+# --hidden <id>...: какие из названных сессий скрыты по имени (hide_patterns) —
+# для `claude-wt stats`.
+hidden_only=0
+hidden_ids=()
 # Сколько новейших сессий ccfzf вообще рассматривает. 10.08 урезали 200 → 100
 # ради CPU на pc-virt (двести хвостов на каждый опрос); памятка фактов сняла эту
 # цену — тёплый вызов почти не зависит от лимита. 16.11 сто сессий покрывали
@@ -185,6 +194,7 @@ while (($#)); do
     --dock-skills) dock_skills=run; shift ;;
     --dock-skills-seed) dock_skills=seed; shift ;;
     --state) state_only=1; shift ;;
+    --hidden) hidden_only=1; shift; hidden_ids=("$@"); break ;;
     --if-changed) if_changed="${2-}"
       [[ -n $if_changed && $if_changed != -* ]] || { echo "ccfzf: --if-changed requires a fingerprint" >&2; exit 2; }
       shift 2 ;;
@@ -246,7 +256,7 @@ claude_tail=${claude_tail% }
 # читал это как отсутствие самого ccfzf. Временный каталог заводит та же
 # интерактивная ветка, и это верно: комментарий выходит из скрипта раньше,
 # чем `$tmp` кому-то понадобится.
-if ((dump_only || state_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
+if ((dump_only || state_only || hidden_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
   command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
 else
   for dep in fzf python3; do
@@ -263,7 +273,7 @@ Nothing here reads a history in full: cwd sits in the first jsonl line, the
 title (custom-title/ai-title) and the latest activity sit in the tail, and the
 first prompt is looked up from the start of the file under a size cap.
 """
-import datetime, glob, hashlib, json, os, re, stat, subprocess, sys, time, unicodedata
+import datetime, fnmatch, glob, hashlib, json, os, re, stat, subprocess, sys, time, unicodedata
 
 # Ответ — UTF-8, какой бы ни была кодовая страница у того, кто нас позвал.
 # На Windows у python при перенаправленном stdout кодировка берётся от системы
@@ -5361,6 +5371,31 @@ def state_record(s):
     return out
 
 
+# Служебные сессии, которых не показывают ни `--state`, ни дамп, ни статистика:
+# glob-шаблоны имени. Свой список — `{"names": [...]}` в CCFZF_HIDE_CONFIG,
+# пустая переменная выключает. Прячется только из списков: адрес (`--session`,
+# claude-wt) у скрытой сессии остаётся.
+HIDE_DEFAULTS = ["srb-app-[0-9]*", "srb-app-*-check", "morning-time*"]
+
+
+def hide_patterns():
+    path = env_unset_only("CCFZF_HIDE_CONFIG", "~/.ccfzf/hide-config.json")
+    if not path:
+        return []
+    try:
+        with open(os.path.expanduser(path), encoding="utf-8") as fh:
+            names = json.load(fh)["names"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return HIDE_DEFAULTS
+    if isinstance(names, list) and all(isinstance(x, str) for x in names):
+        return names
+    return HIDE_DEFAULTS
+
+
+def is_hidden(title, patterns):
+    return any(fnmatch.fnmatchcase(title or "", p) for p in patterns)
+
+
 def load_facts(path):
     """Памятка с диска, или пустая — по любой причине.
 
@@ -6362,7 +6397,10 @@ elif mode == "dump":
                              live_heads=live_heads_of(codex_rows))
         for r in rows + codex_rows:
             r["leaf"] = r["id"] not in parents
-        sessions = [dump_record(r) for r in put_deploy(rows + codex_rows, deploys)]
+        # Скрытые уходят последними: `leaf` посчитан по всем.
+        patterns = hide_patterns()
+        sessions = [dump_record(r) for r in put_deploy(rows + codex_rows, deploys)
+                    if not is_hidden(r["title"], patterns)]
         total += len(codex_rows)
         if facts != cache:
             save_facts(FACTS_FILE, facts)
@@ -6626,6 +6664,16 @@ elif mode == "state":
     # рисует её рядом со своей, `$6 · Σ$28`. Только в ответе `--state`, в
     # дамп не едет (DUMP_KEEP).
     put_tree_cost(sessions, edges)
+    # Скрытые по имени — после всего: `leaf`, стоимость дерева и захваты
+    # посчитаны по всем сессиям.
+    patterns = hide_patterns()
+    for r in sessions:
+        if is_hidden(r["title"], patterns):
+            r["hidden"] = True
+    listed = [r for r in sessions if not r.get("hidden")]
+    # claude-wt берёт отсюда адреса и просит всех (с пометкой `hidden`). Дампа
+    # это не касается: его читают чужие списки.
+    answered = sessions if os.environ.get("CCFZF_SHOW_HIDDEN") else listed
 
     # Записи файлов, выпавших из среза, в памятку не попали — чистка выходит
     # сама. Пишем только при отличии: иначе каждый опрос пикера стоил бы
@@ -6643,8 +6691,8 @@ elif mode == "state":
     # обоснование — у DUMP_KEEP.
     if stale_dump(sessions_path, now, env_int("CCFZF_STATE_DUMP_MAX_AGE", STATE_DUMP_MAX_AGE)):
         write_json(sessions_path, {
-            "generated": now, "total": len(files) + len(extra) + len(codex_rows), "shown": len(sessions),
-            "sessions": [dump_record(s) for s in sessions],
+            "generated": now, "total": len(files) + len(extra) + len(codex_rows), "shown": len(listed),
+            "sessions": [dump_record(s) for s in listed],
         })
 
     # Чья это машина и какому процессу принадлежат окна. Первое отвечает
@@ -6670,7 +6718,7 @@ elif mode == "state":
     # Сессии — проекцией state_record: без полей, которых пикер не читает, и
     # без пустых. Разделители без пробелов по той же причине: ответ едет по
     # ssh раз в секунду, а пробел после каждой запятой и двоеточия — ещё 4%.
-    answer = {"generated": now, "sessions": [state_record(s) for s in sessions],
+    answer = {"generated": now, "sessions": [state_record(s) for s in answered],
                # `todo` уезжает только пустым-непустым: у двадцати проектов из
                # сорока пяти docs/TODO.md нет вовсе, и ключ с пустым списком
                # стоил бы места в ответе ради «считать нечего» — того же, что
@@ -6726,6 +6774,24 @@ elif mode == "state":
     # dumps, а не dump: тот же текст, но dump идёт медленным кодером на
     # python (C-кодер у json только для разового dumps), ~8 мс на полном ответе.
     sys.stdout.write(json.dumps(answer, ensure_ascii=False, separators=(",", ":")))
+
+elif mode == "hidden":
+    # Имя — то же, что видит `--state`. Памятка фактов только читается.
+    patterns = hide_patterns()
+    wanted = set(sys.argv[2:])
+    cache = load_facts(FACTS_FILE)
+    found = set()
+    for path in glob.glob(os.path.join(PROJECTS_DIR, "*", "*.jsonl")) if patterns else ():
+        sid = sid_of(path)
+        if sid not in wanted:
+            continue
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        if is_hidden(facts_for(path, mtime, cache, want_gist=False)["title"], patterns):
+            found.add(sid)
+    print(json.dumps(sorted(found)))
 
 elif mode == "tree-cost":
     # Стоимость дерева head с разбивкой — для `claude-wt stats cost`: id корня,
@@ -6904,6 +6970,11 @@ fi
 # записи детей и status.json.
 if [[ -n $tree_cost_id ]]; then
   py tree-cost "$tree_cost_id" "$tree_since" "$CHILDREN_DIR"
+  exit $?
+fi
+
+if ((hidden_only)); then
+  py hidden "${hidden_ids[@]}"
   exit $?
 fi
 
