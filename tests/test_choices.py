@@ -443,6 +443,11 @@ def test_message_dedents_promoted_fence():
     assert message(text) == INTRO + "~~~\n   make -j\n~~~\n\nХвост."
 
 
+def test_message_promoted_fence_keeps_tabs():
+    text = INTRO + "**1.** Чем?\n- a) ```py\nif x:\n\t\treturn\n```\n- b) руками"
+    assert message(text) == INTRO + "```py\nif x:\n\t\treturn\n```"
+
+
 def test_message_keeps_odd_line_breaks():
     kept = "```\nx\u2028y\x0bz\n```"
     assert message(INTRO + kept + "\n\n" + Q) == INTRO + kept

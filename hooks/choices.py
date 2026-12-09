@@ -449,7 +449,7 @@ def without_questions(text, questions):
             if closer and closer.group(1).startswith(mark):
                 line, mark = line.lstrip(), ""
             else:
-                line = line[:pad].lstrip() + line[pad:]
+                line = line[:pad].lstrip(" ") + line[pad:]  # табы — отступ кода
             out.append(line + end)
             continue
         if i in drop:
