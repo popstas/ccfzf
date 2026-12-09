@@ -203,3 +203,22 @@ test('turnFrom и quiet записи агента едут в запись waiti
   assert.equal(w['quiet-head'].loudAt, T - 600);
   assert.equal('loudAt' in w['loud-head'], false);
 });
+
+test('скрытая по имени сессия: --state просят вместе с ней, в waiting её нет', () => {
+  const rows = [SESSIONS[0], { ...SESSIONS[1], hidden: true }];
+  const w = world({ state: { sessions: rows, snapshots: [] } });
+  try {
+    const bin = join(w.dir, 'bin', 'ccfzf');
+    // Как настоящий ccfzf: без CCFZF_SHOW_HIDDEN скрытых в ответе нет.
+    writeFileSync(join(w.dir, 'asked.log'), '');
+    writeFileSync(bin, `#!/bin/sh\necho "$CCFZF_SHOW_HIDDEN" >> '${join(w.dir, 'asked.log')}'\ncat '${join(w.dir, 'state.json')}'\n`);
+    const r = runCli(['waiting', '--json'], { ...w.env, GH_BIN: join(w.dir, 'no-gh'), CLAUDE_WT_CACHE_DIR: join(w.dir, 'cache') });
+    assert.equal(r.status, 0, r.stderr);
+    const o = JSON.parse(r.stdout);
+    assert.deepEqual(o.waiting.map((e) => e.name), ['perm']);
+    assert.equal(o.live, 1);
+    assert.equal(readFileSync(join(w.dir, 'asked.log'), 'utf8'), '1\n');
+  } finally {
+    w.cleanup();
+  }
+});

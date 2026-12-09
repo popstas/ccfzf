@@ -1,7 +1,7 @@
 // stats spend: деньги Claude из Loki по разрезам. Loki - подставной (loki-fake.mjs), журналы и записи - во временном HOME.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCli } from './helpers.mjs';
 import { TEST_TMP } from './tmp.mjs';
@@ -197,4 +197,48 @@ test('buildTree: цикл в записях обходится один раз; 
   assert.deepEqual(t.nodes.map((n) => n.id), [A, B]);
   const u = buildTree({ root: A, children: [{ sessionId: B, name: 'b' }], spawns: [{ sessionId: B, headId: A, name: 'b', at: '2026-12-01T00:00:00Z', role: 'codex' }] });
   assert.deepEqual(u.nodes.map((n) => [n.id, n.agent]), [[A, undefined], [B, 'codex']]);
+});
+
+// Транскрипт с именем: по нему `ccfzf --hidden` решает, служебная ли сессия.
+function named(dir, sid, name) {
+  const d = join(dir, '.claude', 'projects', '-w');
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, `${sid}.jsonl`), `${JSON.stringify({ type: 'custom-title', customTitle: name })}\n`);
+}
+
+for (const by of ['role', 'day']) {
+  test(`скрытая по имени сессия не считается и названа в отчёте (--by ${by})`, async () => {
+    const h = home();
+    try {
+      named(h.dir, OTHER, 'srb-app-1207-1435');
+      named(h.dir, HEAD, 'srb-app-head');
+      const r = await spend([], { since: '2026-12-04', by }, h.env, { fetchImpl: fakeLoki(events).fetchImpl, now: NOW });
+      assert.deepEqual(r.warnings, []);
+      assert.equal(r.total, 17.25);
+      assert.equal(r.sessions, 4);
+      assert.deepEqual(r.hidden, { sessions: 1, usd: 0.5 });
+      assert.match(r.text, /hidden by name, not counted: 1 session, \$0\.50/);
+    } finally {
+      h.cleanup();
+    }
+  });
+}
+
+test('ccfzf --hidden не ответил или ответил не списком: считаются все, с предупреждением', async () => {
+  const h = home();
+  try {
+    named(h.dir, OTHER, 'srb-app-1207-1435');
+    const odd = join(h.dir, 'odd-ccfzf');
+    writeFileSync(odd, '#!/bin/sh\necho null\n');
+    chmodSync(odd, 0o755);
+    for (const bin of [join(h.dir, 'no-ccfzf'), odd]) {
+      const env = { ...h.env, CCFZF_BIN: bin };
+      const r = await spend([], { since: '2026-12-04' }, env, { fetchImpl: fakeLoki(events).fetchImpl, now: NOW });
+      assert.equal(r.code, 0);
+      assert.equal(r.total, 17.75);
+      assert.match(r.warnings.join('\n'), /hidden sessions are counted/, bin);
+    }
+  } finally {
+    h.cleanup();
+  }
 });

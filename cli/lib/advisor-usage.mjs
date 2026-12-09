@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { dayStartMs } from './loki.mjs';
 import { EXIT } from './out.mjs';
 import { alignTable, groupBy, human } from './report-table.mjs';
-import { paths, readChildren, readHeads, readJson } from './sources.mjs';
+import { paths, readChildren, readHeads, readHidden, readJson } from './sources.mjs';
 import { projectsOf, rolesOf, SPEND_ROLES } from './spend.mjs';
 import { inPeriod, localDate, parsePeriod, periodLabel, projectOf, readStats, statsFile } from './stats.mjs';
 import { modelShort } from './tree-cost.mjs';
@@ -275,9 +275,15 @@ export async function advisorReport(args, opts, env, deps = {}) {
     return journalProject(id) ?? (cwd ? projectOf(cwd, { recall }) : '?');
   });
 
+  // Скрытые по имени сессии (и их субагенты) не считаются.
+  let skip = new Set();
+  try { skip = readHidden(env, [...read.sessions.keys()]); } catch (e) { warnings.push(`hidden sessions are counted: ${e.message}`); }
+  const shown = (r) => !skip.has(r.sid);
+  const hidden = new Set([...read.replies, ...read.users].filter((r) => !shown(r)).map((r) => r.sid)).size;
+
   const enrich = (r) => ({ ...r, day: localDate(r.at), model: modelShort(r.model) || '?', role: r.sub ? 'subagent' : roleOf(r.sid), project: projectFor(r.sid) });
-  const replies = read.replies.map(enrich);
-  const users = read.users.map(enrich);
+  const replies = read.replies.filter(shown).map(enrich);
+  const users = read.users.filter(shown).map(enrich);
   const total = summarize(replies, users);
   const advisorModels = {};
   for (const r of replies) for (const c of r.calls) advisorModels[c.model ?? '?'] = (advisorModels[c.model ?? '?'] ?? 0) + 1;
@@ -286,10 +292,11 @@ export async function advisorReport(args, opts, env, deps = {}) {
   const models = Object.entries(advisorModels).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(', ');
   const head = `${total.calls} advisor call${total.calls === 1 ? '' : 's'} in ${total.sessionsWithAdvisor} of ${total.sessions} sessions${periodLabel(period)}`
     + `; ${human(total.inputTokens)} tokens in, ${human(total.outputTokens)} out${models ? ` (${models})` : ''}`
-    + '\nsubagent transcripts are included (role subagent); /round - calls per prompt or message to a session';
+    + '\nsubagent transcripts are included (role subagent); /round - calls per prompt or message to a session'
+    + (hidden ? `\n${hidden} session${hidden === 1 ? ' hidden by name is' : 's hidden by name are'} not counted` : '');
   const table = by === 'session' ? renderSessions(groups, total) : renderGroups(by, groups, total);
   return {
     code: EXIT.OK, warnings, text: replies.length ? `${head}\n${table}` : head,
-    projectsDir, since, until: period.until, by, total, advisorModels, groups,
+    projectsDir, since, until: period.until, by, total, advisorModels, groups, hidden,
   };
 }

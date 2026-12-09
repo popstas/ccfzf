@@ -3,7 +3,7 @@
 import { homedir } from 'node:os';
 import { costBySession, dayStartMs, lokiUrl } from './loki.mjs';
 import { EXIT } from './out.mjs';
-import { paths, readChildren, readHeads, UUID } from './sources.mjs';
+import { paths, readChildren, readHeads, readHidden, UUID } from './sources.mjs';
 import { parsePeriod, readStats, statsFile } from './stats.mjs';
 import { modelShort, parseSince, usd } from './tree-cost.mjs';
 
@@ -205,10 +205,19 @@ export async function spendReport(args, opts, env, deps = {}) {
     return { code: EXIT.OK, warnings, text: `spend${span}: ? (Loki unavailable)`, ...head, source: null, total: null, sessions: null, groups: [] };
   }
   const ctx = { roleOf: rolesOf({ spawns, children, heads: readHeads(p.headsDir) }), projectOf: projectsOf(spawns) };
-  const sum = summarizeSpend(loki, ctx, by);
+  // Скрытые по имени сессии в деньги не входят; сколько их и на сколько - сказано в отчёте.
+  const all = by === 'day' ? [...loki.byDay.values()].flat() : loki.rows;
+  let skip = new Set();
+  try { skip = readHidden(env, [...new Set(all.map((r) => r.sessionId))]); } catch (e) { warnings.push(`hidden sessions are counted: ${e.message}`); }
+  const shown = (r) => !skip.has(r.sessionId);
+  const out = all.filter((r) => !shown(r));
+  const hidden = { sessions: new Set(out.map((r) => r.sessionId)).size, usd: out.reduce((n, r) => n + micro(r.usd), 0) / 1e6 };
+  const kept = { rows: loki.rows.filter(shown), byDay: new Map([...loki.byDay].map(([day, rows]) => [day, rows.filter(shown)])) };
+  const sum = summarizeSpend(kept, ctx, by);
   const table = [[by, 'cost', 'sessions', '%'], ...sum.groups.map((g) => [g.key, usd(g.usd), String(g.sessions), pct(g.share)]),
     ['total', usd(sum.total), String(sum.sessions), sum.total ? '100%' : '']];
   const width = table[0].map((_, i) => Math.max(...table.map((r) => r[i].length)));
   const lines = table.map((r) => r.map((c, i) => (i === 0 ? c.padEnd(width[i]) : c.padStart(width[i]))).join('  ').trimEnd());
-  return { code: EXIT.OK, warnings, text: `spend${span}: ${usd(sum.total)}\n${lines.join('\n')}`, ...head, total: sum.total, sessions: sum.sessions, groups: sum.groups };
+  if (hidden.sessions) lines.push(`hidden by name, not counted: ${hidden.sessions} session${hidden.sessions === 1 ? '' : 's'}, ${usd(hidden.usd)}`);
+  return { code: EXIT.OK, warnings, text: `spend${span}: ${usd(sum.total)}\n${lines.join('\n')}`, ...head, total: sum.total, sessions: sum.sessions, groups: sum.groups, hidden };
 }

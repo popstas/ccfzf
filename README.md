@@ -159,6 +159,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_GH_CACHE_DIR` | `~/.ccfzf/stats/cache` | `gh` answers for merged PRs (and fix-PR lists of closed 7-day windows) cached by `claude-wt stats outcomes` |
 | `CCFZF_DOCK_SKILLS_SEED` | `~/.ccfzf/dock-skills-seed.jsonl` | the same journal seeded from history by `ccfzf --dock-skills-seed` |
 | `CCFZF_DOCK_SKILLS_CONFIG` | `~/.ccfzf/dock-skills-config.json` | `{"ignore": [...], "inbox": [...]}`, command names that override the defaults per key |
+| `CCFZF_HIDE_CONFIG` | `~/.ccfzf/hide-config.json` | `{"names": [...]}`, glob patterns of session names left out of `--state`, the sessions dump and the stats ([hidden sessions](docs/state.md#hidden-sessions)); empty hides nothing |
 | `FZF_MARKS_FILE` | `~/.fzf-marks` | where the marks live |
 
 An empty command drops both its list entry and its hotkey. A command may carry arguments (`CCFZF_PROJECT_COMMAND2="codex --yolo"`). Every command value is a shell fragment, so quoting works as usual (`CCFZF_CLAUDE_COMMAND='"/opt/my tools/claude"'`).

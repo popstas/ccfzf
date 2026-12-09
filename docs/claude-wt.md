@@ -84,7 +84,8 @@ Outside Claude Code (no `CLAUDE_CODE_SESSION_ID`) every action, `wait` included,
   `id`, `created`, `host`, `sessions` (ids), `own` — true only when all its
   sessions are yours. Without `--json` it prints a short tree of live, own and
   windowed sessions.
-- **`waiting`** lists live sessions that wait for something, read-only, for
+- **`waiting`** skips sessions [hidden by name](state.md#hidden-sessions) and
+  lists live sessions that wait for something, read-only, for
   any session (not only your own). It reads only what the hooks and `ccfzf
   --state` already know, plus the PR state from `gh`. Kinds, in the order they
   are listed (oldest first within a kind):
@@ -495,6 +496,9 @@ live; there is no remote mode.
 claude-wt stats spend [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|model|role] [--json]
 ```
 
+Sessions [hidden by name](state.md#hidden-sessions) are not counted; the report
+says how many and how much (`hidden: {sessions, usd}` in `--json`).
+
 totals `cost_usd` of Claude Code (`api_request` events in Loki, see `stats cost`
 for the address, the half-open period `[--since, --until)` and the daily
 queries) and splits it: `--by day` (Europe/Belgrade days), `project`, `model`
@@ -609,7 +613,8 @@ claude-wt stats advisor [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|mode
 How often sessions call the `advisor` tool and how many tokens it takes, from the Claude Code transcripts in
 `~/.claude/projects`; there is no journal of its own. Without `--since` the period is 7 days ending today (or
 the day before `--until`); the default table is `--by day`. Transcripts last written before the start of the
-period are not opened.
+period are not opened. Sessions [hidden by name](state.md#hidden-sessions) and their subagents are not
+counted; `hidden` in `--json` says how many.
 
 * **A call** is an iteration of type `advisor_message` in `message.usage.iterations` of a reply. Its
   `input_tokens` (the whole context, never cached) and `output_tokens` are the tokens of the report. An
