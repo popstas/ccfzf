@@ -236,12 +236,18 @@ name never matches these patterns.
 
 A hidden session is not in `--state` and not in the sessions dump, but it keeps
 its address: `--session <name|id>` opens it, and `leaf`, `treeCostUsd` and
-`deploy` of other sessions are computed as if it were listed. `projects` counts
-are not filtered. A session you open by hand under a matching name is hidden
+`deploy` of other sessions are computed as if it were listed. The members of
+`snapshots[].sessions` are left out too, by the same name patterns and by the id
+of a hidden row; the title in a snapshot was taken when the snapshot was saved
+and may differ from the session's current name, which is why the id counts as
+well. A snapshot whose members are all hidden stays, with an empty list.
+`projects` counts are not filtered on purpose: `sessions` counts transcript
+files and `live` includes live hidden sessions, because a name can only be read
+from a transcript and the project list must not read every `.jsonl`. A session you open by hand under a matching name is hidden
 too: rename it.
 
 `CCFZF_SHOW_HIDDEN=1` makes `--state` (not the dump) include hidden sessions,
-marked `"hidden": true`. `claude-wt` reads the state this way, so `tree`,
+marked `"hidden": true`, and the hidden members of snapshots. `claude-wt` reads the state this way, so `tree`,
 `session open`/`type`, window commands and `stats cost` still find them, while
 `waiting` skips them (`waiting --tree` may still name one as the head of a
 waiting child). `ccfzf --hidden <id>...` prints, as a JSON array, which of the
