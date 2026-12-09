@@ -1218,6 +1218,42 @@ dock_skills_log() {
   return 0
 }
 
+# `<id>.dialog.json` - вопросы AskUserQuestion с вариантами и текст хода, на
+# котором сессия встала (dialog.py, docs/hooks.md «Dialog file»). Источник для
+# кадра `dialog` менеджера и пикера: ни экран, ни `state.json` для этого не
+# годятся. Файл вне state.json: тексты хода до 16 КБ раздули бы `ccfzf --state`,
+# который опрашивают раз в секунды.
+#
+# На tool-start AskUserQuestion файл ложится сразу, из stdin, без `message`:
+# текста хода в транскрипте на PreToolUse ещё нет (замерено 2026-12-09, claude
+# 2.1.340 - он появляется через 0.3-0.8 с). Его дописывает догон (dialog.py
+# chase), отвязанный от хука; хук его не ждёт. Живёт файл ровно как `question`:
+# стирается на tool-done того же вызова, на start, stop и fail; новый вызов
+# перезаписывает. Кривой tool_input файла не даёт и прежний стирает.
+#
+# Сбой молчит: вопрос на экране важнее файла.
+dialog_write() {
+  local sid="$in_session_id" file script
+  [ "$event" = tool-start ] && [ "$in_tool_name" = AskUserQuestion ] && [ -n "$sid" ] || return 0
+  [ -d "$state_dir" ] || return 0
+  file="$state_dir/$sid.dialog.json"
+  script="${DIALOG_PY:-$(hook_dir)/dialog.py}"
+  printf '%s' "$input" | timeout 2 python3 -I "$script" write "$file" "$in_question_norm" 2>/dev/null || return 0
+  [ -e "$file" ] && [ -n "$in_transcript" ] || return 0
+  (printf '%s' "$input" | setsid python3 -I "$script" chase "$file" "$in_transcript" "$in_question_norm" \
+     >/dev/null 2>&1 &) 2>/dev/null || true
+  return 0
+}
+
+# Снять файл: start, stop, fail и tool-done самого AskUserQuestion. Проверка
+# встроенным `[`: на обычном событии без файла ни одного процесса.
+dialog_clear() {
+  local file="$state_dir/$in_session_id.dialog.json"
+  [ -n "$in_session_id" ] && [ -e "$file" ] || return 0
+  rm -f -- "$file" 2>/dev/null || true
+  return 0
+}
+
 # Журнал расхождений (divergence.py, docs/hooks.md «Divergence log»): ответ
 # человека вида `1a 2c+` против рекомендованного варианта вопросов прошлого
 # ответа. Вопросы — `<id>.asked.json` (его кладёт stop вместе с `choices`, см.
@@ -1673,7 +1709,13 @@ case "$event" in
       sid="$in_session_id"
       [ -n "$sid" ] && rm -f -- "$state_dir/$sid.autocompact" 2>/dev/null || true
     fi
+    # Файл диалога снимается до записи состояния: догон, увидевший, что файла
+    # нет, не воскресит его.
+    if [ "$event" = start ] || { [ "$event" = tool-done ] && [ "$in_tool_name" = AskUserQuestion ]; }; then
+      dialog_clear || true
+    fi
     save_state active || true
+    [ "$event" = "tool-start" ] && { dialog_write || true; }
     if [ "$event" = "start" ]; then
       prune_state || true; wait_clear_on_prompt || true; dock_skills_log || true
       decisions_on_prompt || true
@@ -1748,6 +1790,7 @@ case "$event" in
     # Работа закончена, результат ещё никто не смотрел. Тихий ли это конец
     # (quiet), решается до записи: менеджер звонит и мигает по первой же
     # версии review, переправлять её поздно.
+    dialog_clear || true
     QUIET="$(quiet_verdict review 1)" save_state review || true
     emit "$BAR_OFF"
     ;;
@@ -1757,6 +1800,7 @@ case "$event" in
     # чтобы статус не «висел» после прерывания/ошибки.
     # Для списка сессий это тот же «ждёт проверки»: агент встал, к нему надо
     # вернуться — тем более после ошибки.
+    dialog_clear || true
     QUIET=false save_state review || true
     emit "$BAR_FAIL"
     ;;
