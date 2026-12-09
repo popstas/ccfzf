@@ -90,14 +90,20 @@ def limited(text):
 def is_human(row):
     """Запись `user` - реплика человека, а не результат инструмента или вставка.
 
-    Те же признаки, что у is_human_message в ccfzf (там и обоснование)."""
+    Те же признаки, что у is_human_message в ccfzf (там и обоснование), плюс
+    сообщение другой сессии как начало хода."""
     if not isinstance(row, dict) or row.get("type") != "user":
         return False
+    # Сообщение другой сессии (`origin.kind: "peer"`) - isMeta и promptSource
+    # system, но ход начинает оно: так работают исполнители и head. ccfzf их
+    # человеком не считает, а границе текста хода они нужны.
+    origin = row.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") == "peer" and not row.get("isSidechain"):
+        return True
     if row.get("toolUseResult") is not None or row.get("isMeta") or row.get("isSidechain"):
         return False
     if row.get("promptSource") == "system" or row.get("isCompactSummary") or row.get("repeatsCompactSummary"):
         return False
-    origin = row.get("origin")
     if isinstance(origin, dict) and origin.get("kind") == "task-notification":
         return False
     message = row.get("message")

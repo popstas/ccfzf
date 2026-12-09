@@ -86,6 +86,29 @@ def test_turn_text_stops_at_human_prompt_not_at_tool_result():
     assert text_of(rows) == "до\n\nпосле"
 
 
+def peer(text="задание от head"):
+    """Сообщение другой сессии: isMeta и promptSource system, но ход начинает оно."""
+    return {"type": "user", "isMeta": True, "promptSource": "system",
+            "origin": {"kind": "peer", "from": "uds:/run/user/1000/cc-socks/1.sock", "name": "head", "body": text},
+            "message": {"role": "user", "content": "Another Claude session sent a message:\n<cross-session-message>" + text}}
+
+
+def test_turn_text_peer_message_is_the_turn_boundary():
+    rows = [human(), say("прошлый ход"), use("t0"), result("t0"), peer(), say("настоящий текст"), ask()]
+    assert text_of(rows) == "настоящий текст"
+    # Тот же ход без peer-границы дотянулся бы до промпта человека.
+    assert text_of([human(), say("прошлый ход"), use("t0"), result("t0"), say("настоящий текст"), ask()]) \
+        == "прошлый ход\n\nнастоящий текст"
+
+
+def test_turn_text_peer_boundary_keeps_the_other_rules():
+    side = {**peer(), "isSidechain": True}
+    assert text_of([human(), say("до"), side, say("после"), ask()]) == "до\n\nпосле", "субагент ход не начинает"
+    notice = {**peer(), "origin": {"kind": "task-notification"}}
+    assert text_of([human(), say("до"), notice, say("после"), ask()]) == "до\n\nпосле"
+    assert text_of([peer(), say("а"), use("t0"), result("t0"), say("б"), ask()]) == "а\n\nб", "tool_result не граница"
+
+
 def test_turn_text_ignores_text_after_the_call_and_other_calls():
     rows = [human(), say("до"), ask(), say("позже"), ask("toolu_02")]
     assert text_of(rows) == "до"
