@@ -73,9 +73,9 @@ class World(Home):
         tmp.write_text(json.dumps({"sessionId": sid, "state": state}))
         tmp.replace(p)
 
-    def wait(self, kind):
+    def wait(self, kind, ask="x"):
         (self.state_dir / (SID + ".wait.json")).write_text(
-            json.dumps({"sessionId": SID, "kind": kind, "ask": "x", "setAt": 1}))
+            json.dumps({"sessionId": SID, "kind": kind, "ask": ask, "setAt": 1}))
 
     def hook(self, event, env=None, **stdin):
         res = self.run("wt-progress.sh", event, stdin=self.stdin(**stdin), env={**FAST, **(env or {})})

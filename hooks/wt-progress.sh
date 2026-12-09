@@ -864,6 +864,17 @@ save_state() {
   # ответ он по `marks` на экране, так что ушедшие за экран вопросы печатать
   # не станет. Длина ответа извне не важна.
   #
+  # Тихий ход извне (`quiet` на stop: агент объявил `wait set --kind external`)
+  # вопросы не переносит, а стирает (решение Стаса 09.12, меняет 02.12): тихий
+  # ход значит «от человека ничего не нужно». Иначе сессия с висящим вопросом,
+  # кончившая ход тихо, оставалась с флагом вопроса, и пикер с `includeSeen`
+  # показывал её первой в ждущих (toggl-autocomplete-head, 09.12). Новые
+  # вопросы этого же ответа остаются. Исключение - `--ask "-"`: так head-session
+  # кончает ход без действия на notice от закрытой сессии, а вопрос Стасу мог
+  # остаться открытым. Тихий без объявления (работает потомок) переносит: агент
+  # не говорил, что от Стаса ничего не нужно, а вопрос ему мог остаться открытым.
+  # `carry` - переносит ли ход прежние вопросы.
+  #
   # Нет текста или разбор упал (пустой вывод, а не `null`) — неизвестно, были ли
   # новые вопросы: тогда null и в ходе извне.
   #
@@ -879,6 +890,12 @@ save_state() {
   local parsed="" new_free=false from_parse=false
   local asked_file="$state_dir/$session_id.asked.json"
   case "$turn_from" in notice | peer | child | wrapper | subagent) external=true ;; esac
+  local carry="$external"
+  if [ "$event" = stop ] && [ "$external" = true ] && [ "$quiet" = true ] \
+      && [ "$(jq -r 'if .kind == "external" and .ask != "-" then "drop" else empty end' \
+           "$state_dir/$session_id.wait.json" 2>/dev/null || true)" = drop ]; then
+    carry=false
+  fi
   if [ "$snap" = 1 ]; then
     prev_choices="$s_choices"
     prev_checked="$s_choices_fast"
@@ -894,7 +911,7 @@ save_state() {
         *) choices="$parsed" ;;
       esac
       from_parse=true
-      if [ "$choices" = "null" ] && [ "$external" = true ]; then
+      if [ "$choices" = "null" ] && [ "$carry" = true ]; then
         choices="$prev_choices"; checked="$prev_checked"; from_parse=false
       fi
       ;;
@@ -941,14 +958,15 @@ save_state() {
   # choices.py, правило и цифры по истории — там). Живёт по правилам
   # `choices`: stop человека или head ставит его по своему ответу, ход извне
   # вопрос не снимает (ответ «принял» на уведомление вопроса на экране не
-  # отменяет), start человека и head и fail снимают, прочее переносит. При
-  # `choices` всегда false: вопросы с вариантами — их кнопки.
+  # отменяет), кроме тихого (`carry`, см. выше), start человека и head и fail
+  # снимают, прочее переносит. При `choices` всегда false: вопросы с
+  # вариантами — их кнопки.
   local free_question=false prev_free=false
   [ "$snap" = 1 ] && prev_free="$s_free_question"
   case "$event" in
     stop)
       if [ "$new_free" = true ]; then free_question=true
-      elif [ "$external" = true ]; then free_question="$prev_free"; fi
+      elif [ "$carry" = true ]; then free_question="$prev_free"; fi
       ;;
     start) [ "$external" = true ] && free_question="$prev_free" ;;
     fail) ;;

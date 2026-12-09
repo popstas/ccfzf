@@ -42,6 +42,7 @@ claude-wt inbox open --spec <base64-JSON>
 claude-wt session find --session-id <id> [--timeout s] [--interval s] | --name <n> | --list [--cwd c]
 claude-wt session rename --session-id <id> --to <name> | --cancel [--settings f]
 claude-wt session close --session-id <id> [--force] [--kill] [--wait s]
+claude-wt session end --session-id <id>
 claude-wt session spawn --task <slug> --prompt-file <f> [...]
 claude-wt session spawn --agent codex --task <slug> --cwd <repo> [--name <n>] [--prompt-file <f>]
 claude-wt head mark
@@ -371,6 +372,40 @@ else, and `session type` keeps its children-only rule.
   `step`, `typed`, and `atSec` (unix seconds). The `sending` line written
   before Enter (`step: "enter"`) is what the hook reads to tell the picker's
   `/compact` from one typed by hand ([hooks.md](hooks.md#auto-compact)).
+
+### `session end`: the picker's close key
+
+`session end --session-id <uuid>` ends a session at the human's request: the
+`w` key of the picker's answer frame calls it over ssh, like `session compact`
+(Stas's decision of 2026-12-09). The human asks, not an agent, so there is no
+caller, no head mark and no "own child" check; `session close` keeps those
+for agents.
+
+- **Not while it works.** A session `busy` in `claude agents` is refused and
+  left alone; idle and `waiting` (an open question) ones are ended.
+- **The same guard as `session close`.** The pid must still be the session's
+  in `~/.claude/sessions` (pid and process start time), or nothing is
+  signalled. SIGTERM, then up to 15 s for the exit; no SIGKILL. A process gone
+  between the check and the signal counts as ended.
+- **After the exit, as `session close`:** side files `~/.ccfzf/prompts/<id>.*`
+  go, `~/.claude/claude-wt/<id>.closed.json` is written (`by: "human"`) so
+  `ccfzf --state` drops the session at once, and it leaves the bus. The
+  `children` record stays.
+- A window started by `exec` (claude-wt windows) closes with claude; one
+  started from a shell stays at its prompt. Claude Code sessions only: a codex
+  window is not in `claude agents`.
+- **One JSON line, always.** `{ok: true, sessionId, pid, ended: true,
+  waitedMs}` with code 0, or `{ok: false, error, why, ...}`:
+
+  | `error` | code | meaning |
+  |---|---|---|
+  | `usage` | 1 | no `--session-id`, or not a UUID |
+  | `unavailable` | 1 | `claude agents` failed |
+  | `not-running` | 1 | no process, but a transcript exists: already closed (the picker takes it as ended) |
+  | `unknown-session` | 1 | no process and no transcript |
+  | `busy` | 1 | the session is working; nothing touched (`pid` given) |
+  | `pid-mismatch` | 1 | the pid is not the session's any more; nothing signalled |
+  | `timeout` | 3 | still running 15 s after SIGTERM (`pid`, `waitedMs`) |
 
 ### The period of the reports
 
@@ -1412,7 +1447,7 @@ A snapshot that lists no sessions by id is refused: an empty list means
 | 0 | done, or accepted when `pending: true` |
 | 1 | refused; the reason is on stderr and in `error` with `--json` |
 | 2 | not found: session, window, snapshot or machine |
-| 3 | outcome unknown (timeout, or the connection dropped after the request was sent). `focus`, `layout`, `place`, `session unread`, `session seen`, `window icon`, `window badge` and `window taskbar` are safe to retry; `snapshot restore`, `session open` and `session spawn` are not — they could open a second window; `session type` only after `--check` (see above); `session compact` never (`reason: unknown`) |
+| 3 | outcome unknown (timeout, or the connection dropped after the request was sent). `focus`, `layout`, `place`, `session unread`, `session seen`, `window icon`, `window badge` and `window taskbar` are safe to retry; `snapshot restore`, `session open` and `session spawn` are not — they could open a second window; `session type` only after `--check` (see above); `session compact` never (`reason: unknown`); `session end` (`timeout`) is safe to retry |
 | 4 | `deploy claim --wait` gave up after `--timeout`: `timedOut: true`, out of the queue, nothing claimed; safe to run again |
 
 `inbox open` also has its own codes (claude's own, `1` refused, `2` the file is gone), see [above](#inbox-open-the-session-for-one-inbox-file).
