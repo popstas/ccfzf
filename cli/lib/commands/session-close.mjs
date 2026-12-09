@@ -10,48 +10,18 @@
 // codex-ребёнок (session spawn --agent codex, в записи agent: codex): Claude Code о нём не знает, процесс - по
 // agentId из записи ребёнка через запись участника шины. Вывод {ok, sessionId, name, agent, agentId, closed, busy:
 // 'unknown', pid, signal, why}: признака «занят» у codex нет, --force ему не нужен.
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, UUID } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { createdAtMs, ISSUED_NAME_TTL_MS } from './session-spawn.mjs';
+import { dropSide, leaveBus, markClosed, pidMatches, registry as readRegistry, stop } from '../session-signal.mjs';
 
 const NOT_HEAD = 'session-close только из head-сессии: вызови /head-session';
 const out = (ok, o) => exit(ok ? 0 : 1, { ok, ...o });
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const SIDE = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'no-advisor', 'agent'];
 const NOT_RUNNING = 'session is not running: nothing to close';
 
-const alive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-async function waitExit(pid, ms) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { if (!alive(pid)) return true; await sleep(300); }
-  return !alive(pid);
-}
-// SIGTERM, ждать --wait; SIGKILL только по --kill. {closed, signal, why}.
-// ESRCH - процесс вышел между проверкой pid и сигналом: это закрытие, а не сбой (без try/catch ошибка
-// пробрасывалась мимо ответа). Прочие ошибки сигнала - как раньше.
-const exited = (e) => { if (e?.code !== 'ESRCH') throw e; };
-async function stop(pid, args) {
-  try { process.kill(pid, 'SIGTERM'); } catch (e) {
-    exited(e);
-    return { closed: true, signal: 'SIGTERM', why: 'already exited: no process to signal' };
-  }
-  let closed = await waitExit(pid, Number(args.wait ?? 15) * 1000);
-  let signal = 'SIGTERM';
-  if (!closed && args.kill) {
-    try { process.kill(pid, 'SIGKILL'); } catch (e) {
-      exited(e); // вышел сам после SIGTERM, до SIGKILL
-      return { closed: true, signal, why: 'exited on SIGTERM' };
-    }
-    // окно остаётся открытым с кодом 137
-    signal = 'SIGKILL';
-    closed = await waitExit(pid, 5000);
-  }
-  return { closed, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM' };
-}
-const dropSide = (p, sessionId) => { for (const ext of SIDE) rmSync(join(p.promptsDir, `${sessionId}.${ext}`), { force: true }); };
 // Claude-ребёнок не запущен: его нет в claude agents и пока он стартует. claude-wt-new читает <sid>.md и прочие
 // спутники до записи children/<sid>.json, но <sid>.mcp.json claude читает уже после неё. Поэтому стираем, только
 // если запись есть, она этого head (отказ «не запущен» - до проверки «свой ли») и ей больше ISSUED_NAME_TTL_MS:
@@ -78,7 +48,7 @@ export default async function sessionClose(argv, env) {
 
   // --- только head с живой меткой, то же правило, что у session spawn; head может быть и ребёнком ---
   const me = env.CLAUDE_CODE_SESSION_ID;
-  const registry = () => readdirSync(p.sessionsDir).filter((f) => f.endsWith('.json')).map((f) => readJson(join(p.sessionsDir, f))).filter(Boolean);
+  const registry = () => readRegistry(p);
   if (!me) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'CLAUDE_CODE_SESSION_ID missing' });
   if (readJson(join(p.headsDir, `${me}.json`))?.sessionId !== me) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'no head mark' });
   if (!registry().some((r) => r.sessionId === me)) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'head mark of a session that is not alive' });
@@ -108,11 +78,8 @@ export default async function sessionClose(argv, env) {
     outC(false, { sessionId, name, closed: false, why: 'child is busy (working): ask the user, then --force' });
   }
 
-  // pid должен быть всё тем же claude: иначе сигнал получил бы чужой процесс с тем же pid.
   const pid = Number(target.pid);
-  const reg = registry().find((r) => r.sessionId === sessionId && Number(r.pid) === pid);
-  const startOf = (x) => { try { return readFileSync(`/proc/${x}/stat`, 'utf8').split(') ')[1].split(' ')[19]; } catch { return null; } };
-  if (!reg || (reg.procStart && startOf(pid) !== String(reg.procStart))) {
+  if (!pidMatches(p, sessionId, pid)) {
     outC(false, { sessionId, name, closed: false, why: `pid ${pid} does not match the session registry: not signalling` });
   }
 
@@ -121,16 +88,7 @@ export default async function sessionClose(argv, env) {
     outC(false, { sessionId, name, pid, closed: false, why: `did not exit after ${signal}; SIGKILL only on an explicit request of the user (--kill)` });
   }
   dropSide(p, sessionId);
-  // Отметка закрытия рядом с состоянием хуков: ccfzf (closed_marks) перестаёт
-  // считать последнюю отметку хука доводом о жизни. Без неё закрытый ребёнок ещё
-  // до HOOK_LIVE_TTL (2 мин) стоял `live` без процесса, и `waiting` его показывал.
-  // Сбой записи закрытие не отменяет: процесс уже вышел.
-  try {
-    const stateDir = env.CLAUDE_WT_STATE_DIR || join(p.home, '.claude', 'claude-wt');
-    mkdirSync(stateDir, { recursive: true });
-    writeFileSync(join(stateDir, `${sessionId}.closed.json`),
-      `${JSON.stringify({ sessionId, closedAt: Math.floor(Date.now() / 1000), by: me })}\n`);
-  } catch {}
+  markClosed(env, p, sessionId, me);
   await leaveBus(env, sessionId);
   outC(true, { sessionId, name, pid, closed: true, signal, why });
 }
@@ -180,14 +138,3 @@ async function closeCodex(p, env, args, me, sessionId, record) {
   });
 }
 
-// Закрытая сессия уходит из шины, как по msg leave: запись участника, ящик, запись приёмника, свои сроки ответа
-// и записи handed, где она получатель или отправитель. Чужие ожидания ответа от неё остаются: их владелец сам
-// увидит срок. Каталога шины нет - ничего не создаём. Сбой шины закрытие не отменяет и вывод не меняет: процесс
-// уже вышел. О сбое - строка close-failed в журнале шины (forgetSession в bus/forget.mjs).
-// Шина подгружается здесь, а не импортом сверху: её ошибка загрузки тоже не должна мешать закрытию.
-async function leaveBus(env, sessionId) {
-  try {
-    const { forgetSession } = await import('../bus/forget.mjs');
-    await forgetSession(env, sessionId);
-  } catch {}
-}
