@@ -7,6 +7,7 @@
 вопросы. Человек и свой head сами отвечают на вопросы — после их хода старые
 не держим. Ход извне по каждому происхождению — в test_choices_hook_external.py.
 """
+import json
 import os
 import sys
 
@@ -264,5 +265,19 @@ def test_idle_and_tool_events_keep_asked():
         want = asked_file(w).read_bytes()
         st = w.hook("attention", hook_event_name="Notification", message=IDLE)
         assert st["choices"] is not None and asked_file(w).read_bytes() == want
+    finally:
+        w.close()
+
+
+def test_asked_carries_message_and_external_turn_keeps_it():
+    w = World()
+    try:
+        w.start("что дальше?")
+        stop(w, "Сделал первое.\n\n" + ASK)
+        got = json.loads(asked_file(w).read_text(encoding="utf-8"))
+        assert got["message"] == "Сделал первое.", got
+        w.start(IDLE_NOTICE)
+        stop(w, "Принял, жду ответы выше.")
+        assert json.loads(asked_file(w).read_text(encoding="utf-8")) == got
     finally:
         w.close()

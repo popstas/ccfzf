@@ -392,3 +392,94 @@ def test_ok_mark_goes_to_full_questions_only():
     assert [q.get("ok") for q in asked(text, "x")["questions"]] == [True, True, None]
     assert choices(text, "x")["questions"] == [
         {"n": 1, "options": ["a", "b"]}, {"n": 2, "options": ["a", "b"]}, {"n": 3, "options": ["a", "b"]}]
+
+
+# `message` — ответ без блока вопросов (пикер рисует его под вопросами).
+def message(text):
+    return asked(text, "i").get("message")
+
+
+Q = "**1.** Берём?\n- a) да\n- b) нет"
+
+
+def test_message_is_answer_without_question_block():
+    text = INTRO + Q + "\n\nПояснение после.\n\n**2.** Когда?\n- a) сейчас\n- b) потом\n"
+    assert message(text) == "Вступление ответа, по нему видно экран.\n\nПояснение после."
+
+
+def test_message_cuts_every_question_form():
+    for block in ("- **1a** — все три\n- **1b** — один",
+                  "1. Можно? a) нет, отказ; b) да.",
+                  "**1.** Как быть\nВарианты: a) так; b) иначе.",
+                  "**1.** Как?\n- a) так; b) иначе",
+                  "**1.** Как? a) так; b) иначе\n- c) никак",
+                  "1. a) так\nb) иначе"):
+        assert message(INTRO + block + "\n\nХвост.") == INTRO + "Хвост.", block
+
+
+def test_message_keeps_code_quotes_lists_and_notes():
+    kept = ("Вступление ответа, по нему видно экран.\n\n"
+            "1. Сделал.\n2. Проверил.\n\n"
+            "```\n**1.** Не вопрос?\n- a) x\n- b) y\n\n\n```\n\n"
+            "> **1.** Тоже не вопрос?\n> - a) x\n> - b) y\n\n"
+            "    отступ кода")
+    note = "Пояснение под вопросом.\n- a) лучше, потому что короче"
+    assert message(kept + "\n\n" + Q + "\n\n" + note) == kept + "\n\n" + note
+
+
+def test_message_repeated_number_cuts_only_the_shown_question():
+    old = "1. Раз?\na) x\nb) y"
+    assert message(INTRO + old + "\n\n1. Два?\na) z\nb) w") == INTRO + old
+
+
+def test_message_keeps_fence_opened_by_option():
+    text = INTRO + "**1.** Чем?\n- a) ```sh\n  make\n  ```\n- b) руками"
+    assert message(text) == INTRO + "```sh\nmake\n```"
+
+
+def test_message_dedents_promoted_fence():
+    # Закрывающая с отступом 8 пробелов без пункта списка блок не закрыла бы.
+    text = INTRO + "**1.** Чем?\n   - a) ~~~\n           make -j\n        ~~~\n   - b) руками\n\nХвост."
+    assert message(text) == INTRO + "~~~\n   make -j\n~~~\n\nХвост."
+
+
+def test_message_promoted_fence_keeps_tabs():
+    text = INTRO + "**1.** Чем?\n- a) ```py\nif x:\n\t\treturn\n```\n- b) руками"
+    assert message(text) == INTRO + "```py\nif x:\n\t\treturn\n```"
+
+
+def test_message_promoted_fence_keeps_relative_indent():
+    text = INTRO + "**1.** Чем?\n- a) ```py\n  if ready:\n    run()\n  ```\n- b) руками"
+    assert message(text) == INTRO + "```py\nif ready:\n  run()\n```"
+
+
+def test_message_keeps_odd_line_breaks():
+    kept = "```\nx\u2028y\x0bz\n```"
+    assert message(INTRO + kept + "\n\n" + Q) == INTRO + kept
+    assert message((INTRO + Q + "\n\nХвост.").replace("\n", "\r\n")) == (INTRO + "Хвост.").replace("\n", "\r\n")
+
+
+def test_message_does_not_glue_paragraph_to_divider():
+    assert message(INTRO + "Абзац\n" + Q + "\n---") == INTRO + "Абзац\n\n---"
+
+
+def test_no_message_when_only_questions():
+    got = asked("**1.** Выкатываем сегодня или ждём до завтра?\n- a) да\n- b) нет\n\n", "i")
+    assert sorted(got) == ["id", "questions"]
+
+
+def test_message_is_cut_by_utf8_bytes():
+    # Нечётный сдвиг: граница попадает в середину кириллической буквы.
+    for head in ("", "x"):
+        got = message(head + "ж" * 20000 + "\n\n" + Q)
+        assert 16 * 1024 - 2 <= len(got.encode("utf-8")) <= 16 * 1024, head
+        assert got.endswith("ж…") and "�" not in got
+    exact = "x" * (16 * 1024)
+    assert message(exact + "\n\n" + Q) == exact
+
+
+def test_failed_cut_keeps_questions(monkeypatch):
+    import choices as mod
+    monkeypatch.setattr(mod, "without_questions", lambda *a: 1 / 0)
+    got = mod.asked(INTRO + Q, "i")
+    assert got["questions"] and "message" not in got
