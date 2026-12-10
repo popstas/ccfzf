@@ -124,6 +124,13 @@ have to know about them. The files are looked up in the directory of
   not, since the variable is unset with the rest of the parent's environment
   (below). It holds for this launch only: a child closed and opened again with
   `claude --resume` has the advisor again.
+- `<sessionId>.env` gives the child environment variables, one `KEY=VAL` per
+  line (`claude-wt session spawn --env KEY=VAL` writes it), exported in the
+  launch string after the rc file, like the one above. Only
+  `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` is accepted, with a value of 1 to 64
+  characters of `[A-Za-z0-9._-]`. It is a condition of the launch: any other
+  line, an empty file or an unreadable one is exit 2. A grandchild does not
+  inherit the variable, and it holds for this launch only.
 - `<sessionId>.agent` makes the child another agent instead of Claude Code
   (`claude-wt session spawn --agent codex` writes it): exactly `codex`,
   trailing newlines dropped. The wrapper then runs
@@ -143,7 +150,7 @@ have to know about them. The files are looked up in the directory of
   codex runs would fail, `msg send` included), codex starts with
   `--sandbox danger-full-access -a never` instead and the window says so on
   stderr. Any of Claude's side files next to it (`.mcp.json`, `.channels`,
-  `.fork`, `.model`, `.effort`, `.no-advisor`) is a wrong argument by its mere presence, even a
+  `.fork`, `.model`, `.effort`, `.no-advisor`, `.env`) is a wrong argument by its mere presence, even a
   model Claude would skip: codex would start without what was asked for. A
   file with anything else, or one that cannot be read, is exit 2 too.
 

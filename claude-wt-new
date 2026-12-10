@@ -80,6 +80,13 @@
 #                         a grandchild opened through this wrapper does not. It
 #                         holds for this launch only: a session resumed later
 #                         has the advisor again.
+#   <sessionId>.env       variables for the child, one `KEY=VAL` per line,
+#                         exported in the launch string after the rc file, like
+#                         the one above. KEY is one of: CLAUDE_CODE_EXPERIMENTAL_CODE_MODE;
+#                         VAL is 1 to 64 of [A-Za-z0-9._-]. A condition of the
+#                         launch: any other line, an empty file or a file that
+#                         cannot be read is a wrong argument. For this launch
+#                         only; a grandchild does not inherit it.
 #   <sessionId>.agent     the child is another agent instead of Claude Code:
 #                         exactly `codex` (trailing newlines dropped). The
 #                         wrapper then runs `claude-wt agent codex --name <name>
@@ -101,19 +108,19 @@
 #                         bus directory; full
 #                         access is never given to a child). Claude's side files
 #                         (.mcp.json, .channels, .fork, .model, .effort,
-#                         .no-advisor) next to
+#                         .no-advisor, .env) next to
 #                         it are a wrong argument, even a model that Claude would
 #                         skip: codex would start without what was asked for.
 #                         Anything else in the file, or a file that cannot be
 #                         read, is a wrong argument too. The record gets
 #                         `"agent": "codex"`.
 # This is how a child gets a channel server, a fork, a model, an effort, no
-# advisor or another agent: the caller writes the files, the window manager that sends the
+# advisor, a variable or another agent: the caller writes the files, the window manager that sends the
 # launch over ssh does not have to know about them.
 #
 # Variables of a parent Claude Code session (CLAUDE_CODE_* and a few more) are
-# unset first. claude runs as `[export CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 &&]
-# claude -n <name> --session-id <id>
+# unset first. claude runs as `[export <KEY=VAL>... &&]
+# [export CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 &&] claude -n <name> --session-id <id>
 # [--resume <headId> --fork-session] [--permission-mode <m>] [--model <name>]
 # [--effort <level>] [--mcp-config <file>]
 # [--dangerously-load-development-channels <s>...] [-- <prompt>]` in an interactive $SHELL, so the rc file is read and `cd` fires
@@ -193,6 +200,7 @@ fork=""
 model=""
 effort=""
 no_advisor=""
+env_vars=()
 agent=""
 # Physical, because claude starts after `cd` into the child's cwd, where a
 # relative path would point elsewhere. No directory means no files.
@@ -213,7 +221,7 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
       codex) agent=$line ;;
       *) die "bad agent in $f: '$line'" ;;
     esac
-    for ext in mcp.json channels fork model effort no-advisor; do
+    for ext in mcp.json channels fork model effort no-advisor env; do
       g=$side_dir/$sid.$ext
       [[ ! -e $g && ! -L $g ]] || die "agent $agent does not take Claude's side file: $g"
     done
@@ -259,6 +267,17 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
   if side no-advisor; then
     side_readable "no-advisor file"
     no_advisor=1
+  fi
+  if side env; then
+    side_readable "env file"
+    # Every line goes into the shell string below as it is: only the listed
+    # names, and a value with nothing a shell would read.
+    env_re="^CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=[${lc}ABCDEFGHIJKLMNOPQRSTUVWXYZ._-]{1,64}\$"
+    mapfile -t env_vars <"$f" || die "cannot read env file: $f"
+    ((${#env_vars[@]} > 0)) || die "empty env file: $f"
+    for line in "${env_vars[@]}"; do
+      [[ $line =~ $env_re ]] || die "bad line in env file $f: '$line'"
+    done
   fi
 fi
 
@@ -400,6 +419,7 @@ cmd="${CCFZF_CLAUDE_COMMAND:-claude} $(printf '%q ' "${args[@]}")"
 # Exported after the rc file, which could otherwise unset it, and not as a
 # prefix assignment, which would stop an alias from expanding.
 [[ -z $no_advisor ]] || cmd="export CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 && $cmd"
+((${#env_vars[@]} == 0)) || cmd="export ${env_vars[*]} && $cmd"
 # An agent child: claude-wt starts codex in the bus. The spawn id is exported
 # after the rc file has run (it could not unset it) and not as a prefix
 # assignment, which would stop an alias from expanding.

@@ -89,9 +89,9 @@ test('roleOf: codex важнее coord, иначе executor', () => {
 
 test('statLine: порядок ключей и умолчания', () => {
   const l = statLine({ at: 'A', ok: true, sessionId: 's', name: '.t', headId: 'h', cwd: '/nowhere/demo', project: 'demo' });
-  assert.deepEqual(Object.keys(l), ['at', 'ok', 'sessionId', 'name', 'headId', 'project', 'cwd', 'role', 'model', 'noAdvisor', 'effort', 'fork']);
+  assert.deepEqual(Object.keys(l), ['at', 'ok', 'sessionId', 'name', 'headId', 'project', 'cwd', 'role', 'model', 'noAdvisor', 'effort', 'fork', 'env']);
   assert.deepEqual(l, { at: 'A', ok: true, sessionId: 's', name: '.t', headId: 'h', project: 'demo', cwd: '/nowhere/demo',
-    role: 'executor', model: null, noAdvisor: false, effort: null, fork: false });
+    role: 'executor', model: null, noAdvisor: false, effort: null, fork: false, env: null });
 });
 
 test('appendStat: дописывает, сбой - текст, а не бросок', () => withTmp((tmp) => {

@@ -20,10 +20,14 @@
 //                                                 claude-wt-new запускает claude с CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1;
 //                                                 неверный файл останавливает запуск. Только на этот запуск: после
 //                                                 claude --resume advisor вернётся
+//                 [--env KEY=VAL]                 переменная окружения ребёнка, повторяемый; имя из белого списка
+//                                                 (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE), значение [A-Za-z0-9._-]{1,64}:
+//                                                 ~/.ccfzf/prompts/<sid>.env по строке, claude-wt-new экспортирует их
+//                                                 перед claude; неверный файл останавливает запуск. Только на этот запуск
 //                 [--agent codex]                 ребёнок - codex, а не Claude: ~/.ccfzf/prompts/<sid>.agent, claude-wt-new
 //                                                 запускает claude-wt agent codex (--sandbox workspace-write -a never),
 //                                                 codex сам вступает в шину. Имя по умолчанию <slug>-codex, без точки.
-//                                                 Флаги Claude (--fork, --model, --effort, --no-advisor, --mcp-config,
+//                                                 Флаги Claude (--fork, --model, --effort, --no-advisor, --env, --mcp-config,
 //                                                 --dev-channels, --permission-mode) с ним - отказ. --prompt-file необязателен: задачу
 //                                                 head шлёт письмом (claude-wt msg send), вступления Claude у codex нет.
 //                                                 Каталог (git-корень cwd) делается доверенным для codex: блок
@@ -65,6 +69,9 @@ const CHANNEL = /^server:[a-z0-9][a-z0-9-]{0,40}$/;
 const MODEL = /^[a-z0-9][a-z0-9.[\]-]{0,60}$/;
 // Тот же список у claude-wt-new: другое слово он остановит (код 2).
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+// Что head может дать ребёнку через --env. Те же имя и значение проверяет claude-wt-new.
+const ENV_NAMES = ['CLAUDE_CODE_EXPERIMENTAL_CODE_MODE'];
+const ENV_VALUE = /^[A-Za-z0-9._-]{1,64}$/;
 // Префикс имени ребёнка (Стас 13.11, точка с 21.11: ведущее тире читается как опция в
 // claude --resume, ccfzf --session и менеджере). --name берётся как есть.
 const CHILD_MARK = '.';
@@ -72,7 +79,7 @@ const NOT_HEAD = 'session-spawn только из head-сессии: вызов�
 // Агенты, которых claude-wt-new умеет запускать вместо claude (тот же список у него).
 const AGENTS = ['codex'];
 // Флаги Claude: codex их не поймёт, молча проглотить - открыть не того ребёнка, что просили.
-const CLAUDE_ONLY = ['fork', 'model', 'effort', 'no-advisor', 'mcp-config', 'dev-channels', 'permission-mode'];
+const CLAUDE_ONLY = ['fork', 'model', 'effort', 'no-advisor', 'env', 'mcp-config', 'dev-channels', 'permission-mode'];
 
 const fail = (msg, extra = {}) => exit(1, { ok: false, error: msg, ...extra });
 
@@ -221,8 +228,8 @@ function intro(me, cwd, fork) {
   ].join('\n');
 }
 
-// --agent / --session-id / --mcp-config / --dev-channels / --fork / --model / --effort / --no-advisor: проверка до всякой
-// записи и запроса.
+// --agent / --session-id / --mcp-config / --dev-channels / --fork / --model / --effort / --no-advisor / --env: проверка
+// до всякой записи и запроса.
 function sideArgs(args, positional) {
   let agent;
   if (args.agent !== undefined) {
@@ -281,7 +288,20 @@ function sideArgs(args, positional) {
   if (args['no-advisor'] !== undefined && args['no-advisor'] !== true) fail(`--no-advisor takes no value, got: ${args['no-advisor']}`);
   const glued = strayWord('no-advisor');
   if (glued !== undefined) fail(`--no-advisor must be a word of its own, got: "${glued}"`);
-  return { agent, sessionId, mcpText, channels, fork: args.fork === true, model, effort, noAdvisor: args['no-advisor'] === true };
+  const gluedEnv = strayWord('env');
+  if (gluedEnv !== undefined) fail(`--env and KEY=VAL must be two separate words, got: "${gluedEnv}"`);
+  let childEnv;
+  for (const pair of args.env ?? []) {
+    const eq = typeof pair === 'string' ? pair.indexOf('=') : -1;
+    const key = eq < 0 ? '' : pair.slice(0, eq);
+    if (!ENV_NAMES.includes(key)) fail(`--env takes KEY=VAL with KEY one of ${ENV_NAMES.join(', ')}, got: ${pair === true ? '(no value)' : pair}`);
+    const value = pair.slice(eq + 1);
+    if (!ENV_VALUE.test(value)) fail(`--env: the value of ${key} does not match ${ENV_VALUE}`);
+    childEnv ??= {};
+    if (key in childEnv) fail(`--env: ${key} is given twice`);
+    childEnv[key] = value;
+  }
+  return { agent, sessionId, mcpText, channels, fork: args.fork === true, model, effort, noAdvisor: args['no-advisor'] === true, env: childEnv };
 }
 
 // claude-wt-new работает на этой машине: менеджер запускает его сюда по ssh, и он читает файлы промпта,
@@ -297,7 +317,7 @@ function wrapperText(env, flag) {
 
 // Флаги, которые claude-wt-new должен уметь передать ребёнку через <sid>.<ext>, в порядке проверки.
 // Без файла ребёнок молча стартовал бы без флага: fork - пустым под вступлением форка, model и effort - на
-// умолчании, no-advisor - с advisor, agent - обычным Claude под именем *-codex. Фразу «не умеет `--agent`»
+// умолчании, no-advisor - с advisor, env - без переменной, agent - обычным Claude под именем *-codex. Фразу «не умеет `--agent`»
 // ждёт скилл head-session: по ней он говорит пользователю запустить codex самому.
 const updateWhy = (ext) => (path) => `${path} does not read <sid>.${ext}: update claude-wt-new from popstas/ccfzf`;
 const WRAPPER_FLAGS = [
@@ -324,6 +344,12 @@ const WRAPPER_FLAGS = [
     missing: '--no-advisor: claude-wt-new is not in PATH, cannot check that it turns the advisor off',
     old: '--no-advisor: this claude-wt-new does not turn the advisor off, the child would start with it',
     why: updateWhy('no-advisor'),
+  },
+  {
+    on: 'env', ext: 'env',
+    missing: '--env: claude-wt-new is not in PATH, cannot check that it passes the variables on',
+    old: '--env: this claude-wt-new does not pass variables on, the child would start without them',
+    why: updateWhy('env'),
   },
   {
     on: 'agent', ext: 'agent',
@@ -506,7 +532,7 @@ function codexIntro(me) {
 }
 
 async function spawnChild(argv, env) {
-  const { flags: args, positional } = parseLegacyArgs(argv);
+  const { flags: args, positional } = parseLegacyArgs(argv, { list: ['env'] });
   const p = legacyPaths(env);
   const zone = zoneArg(args);
   const side = sideArgs(args, positional);
@@ -544,12 +570,14 @@ async function spawnChild(argv, env) {
   const modelFile = side.model ? join(p.promptsDir, `${sessionId}.model`) : undefined;
   const effortFile = side.effort ? join(p.promptsDir, `${sessionId}.effort`) : undefined;
   const noAdvisorFile = side.noAdvisor ? join(p.promptsDir, `${sessionId}.no-advisor`) : undefined;
+  const envFile = side.env ? join(p.promptsDir, `${sessionId}.env`) : undefined;
   const agentFile = side.agent ? join(p.promptsDir, `${sessionId}.agent`) : undefined;
   const sideOut = {
     ...(agentFile && { agent: side.agent, agentFile }),
     ...(mcpConfig && { mcpConfig }), ...(side.channels && { devChannels: side.channels }), ...(forkFile && { fork: true, forkFile }),
     ...(modelFile && { model: side.model, modelFile }), ...(effortFile && { effort: side.effort, effortFile }),
     ...(noAdvisorFile && { noAdvisor: true, noAdvisorFile }),
+    ...(envFile && { env: side.env, envFile }),
   };
   const introText = side.agent ? codexIntro(me) : intro(me, cwd, side.fork);
   // SPAWN_TEST_HEAD_MODE: только для тестов, подменяет режим head из его транскрипта.
@@ -599,7 +627,7 @@ async function spawnChild(argv, env) {
   // Строка журнала spawn-models (~/.ccfzf/stats): на успех и на исход «неизвестен», не на отказ и dry-run.
   const stat = (ok, sid = sessionId, nm = name) => statLine({
     at: new Date().toISOString(), ok, sessionId: sid, name: nm, headId: me.headId, cwd,
-    agent: side.agent, model: side.model, noAdvisor: side.noAdvisor, effort: side.effort, fork: side.fork,
+    agent: side.agent, model: side.model, noAdvisor: side.noAdvisor, effort: side.effort, fork: side.fork, env: side.env,
   });
   // Окно уже открыто (или могло открыться): сбой журнала не меняет ни код, ни ответ - только предупреждение.
   const record = (ok, sid, nm) => {
@@ -636,6 +664,7 @@ async function spawnChild(argv, env) {
     [effortFile, () => `${side.effort}\n`],
     // claude-wt-new смотрит только на наличие; строка внутри — для человека, читающего каталог.
     [noAdvisorFile, () => 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1\n'],
+    [envFile, () => Object.entries(side.env).map(([k, v]) => `${k}=${v}\n`).join('')],
     [agentFile, () => `${side.agent}\n`],
   ].filter(([f]) => f);
   for (const [f, text] of copies) writeFileSync(f, text(), { mode: 0o600 });
