@@ -99,7 +99,7 @@ test('claude agents не ответил: unavailable', () => {
 });
 
 test('не вышла за срок: timeout, код 3', async () => {
-  const c = spawn('sh', ['-c', "trap '' TERM; while :; do sleep 1; done"], { stdio: 'ignore' });
+  const c = spawn('sh', ['-c', "trap '' INT; while :; do sleep 1; done"], { stdio: 'ignore' });
   const procStart = readFileSync(`/proc/${c.pid}/stat`, 'utf8').split(') ')[1].split(' ')[19];
   const sid = session('idle', { pid: c.pid, procStart, kill: () => { try { c.kill('SIGKILL'); } catch {} } });
   await new Promise((r) => setTimeout(r, 100)); // sh успевает поставить trap
@@ -111,10 +111,22 @@ test('не вышла за срок: timeout, код 3', async () => {
   assert.equal(e.exists(`.claude/claude-wt/${sid}.closed.json`), false);
 });
 
+// SIGINT, а не SIGTERM: claude на SIGINT выходит с кодом 0, и окно без обёртки claude-wt-new закрывается.
+test('шлёт SIGINT: процесс, глухой к SIGTERM, закрыт', async () => {
+  const c = spawn('sh', ['-c', "trap '' TERM; exec sleep 600"], { stdio: 'ignore' });
+  await new Promise((r) => setTimeout(r, 100)); // exec успевает
+  const procStart = readFileSync(`/proc/${c.pid}/stat`, 'utf8').split(') ')[1].split(' ')[19];
+  const sid = session('idle', { pid: c.pid, procStart, kill: () => { try { c.kill('SIGKILL'); } catch {} } });
+  const r = await runAsync(END, ['--session-id', sid], { ...human(), SESSION_END_WAIT_MS: '3000' });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.ended, true);
+  assert.ok(gone(c.pid));
+});
+
 const ESRCH_PRELOAD = fileURLToPath(new URL('./fixtures/kill-esrch.mjs', import.meta.url));
-test('ESRCH на SIGTERM: уже вышла - ok', async () => {
+test('ESRCH на SIGINT: уже вышла - ok', async () => {
   const sid = session();
-  const r = await runAsync(END, ['--session-id', sid], { ...human(), KILL_ESRCH_SIGNAL: 'SIGTERM', NODE_OPTIONS: `--import=${ESRCH_PRELOAD}` });
+  const r = await runAsync(END, ['--session-id', sid], { ...human(), KILL_ESRCH_SIGNAL: 'SIGINT', NODE_OPTIONS: `--import=${ESRCH_PRELOAD}` });
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(r.json.ended, true);
 });

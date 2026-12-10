@@ -22,27 +22,27 @@ async function waitExit(pid, ms) {
   while (Date.now() < end) { if (!alive(pid)) return true; await sleep(300); }
   return !alive(pid);
 }
-// SIGTERM, ждать wait секунд; SIGKILL только по kill. {closed, signal, why}.
+// signal (умолчание SIGTERM), ждать wait секунд; SIGKILL только по kill. {closed, signal, why}.
 // ESRCH - процесс вышел между проверкой pid и сигналом: это закрытие, а не сбой (без try/catch ошибка
 // пробрасывалась мимо ответа). Прочие ошибки сигнала - как раньше.
 const exited = (e) => { if (e?.code !== 'ESRCH') throw e; };
-export async function stop(pid, { wait = 15, kill = false } = {}) {
-  try { process.kill(pid, 'SIGTERM'); } catch (e) {
+export async function stop(pid, { wait = 15, kill = false, signal: first = 'SIGTERM' } = {}) {
+  try { process.kill(pid, first); } catch (e) {
     exited(e);
-    return { closed: true, signal: 'SIGTERM', why: 'already exited: no process to signal' };
+    return { closed: true, signal: first, why: 'already exited: no process to signal' };
   }
   let closed = await waitExit(pid, Number(wait) * 1000);
-  let signal = 'SIGTERM';
+  let signal = first;
   if (!closed && kill) {
     try { process.kill(pid, 'SIGKILL'); } catch (e) {
-      exited(e); // вышел сам после SIGTERM, до SIGKILL
-      return { closed: true, signal, why: 'exited on SIGTERM' };
+      exited(e); // вышел сам после первого сигнала, до SIGKILL
+      return { closed: true, signal, why: `exited on ${first}` };
     }
     // окно остаётся открытым с кодом 137
     signal = 'SIGKILL';
     closed = await waitExit(pid, 5000);
   }
-  return { closed, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : 'exited on SIGTERM' };
+  return { closed, signal, why: signal === 'SIGKILL' ? 'killed: the window stays open with code 137' : `exited on ${first}` };
 }
 
 export const dropSide = (p, sessionId) => { for (const ext of SIDE) rmSync(join(p.promptsDir, `${sessionId}.${ext}`), { force: true }); };
