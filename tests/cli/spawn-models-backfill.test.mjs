@@ -51,7 +51,7 @@ test('backfill: sonnet с advisor и effort по умолчанию - high?', ()
   assert.equal(r.status, 0, r.stderr);
   const [l] = lines();
   assert.deepEqual(l, { at: new Date(DEC2 * 1000).toISOString(), ok: true, sessionId: 'a1', name: '.a1', headId: 'h',
-    project: l.project, cwd: home, role: 'executor', model: 'sonnet', noAdvisor: false, effort: 'high?', fork: false, backfill: true });
+    project: l.project, cwd: home, role: 'executor', model: 'sonnet', noAdvisor: false, effort: 'high?', fork: false, env: null, backfill: true });
   assert.equal(r.json.written, 1);
 });
 

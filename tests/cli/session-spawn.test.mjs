@@ -278,17 +278,17 @@ test('no new flags: no side files, body unchanged', async () => {
 
 // claude-wt-new в подставном PATH раньше настоящего: с поддержкой форка, модели, effort, агента и
 // запуска без advisor или без.
-const wtNew = (fork = true, model = true, effort = true, agent = true, noAdvisor = true) => {
+const wtNew = (fork = true, model = true, effort = true, agent = true, noAdvisor = true, envFile = true) => {
   const lines = [fork && 'f=$side_dir/$sid.fork', model && 'f=$side_dir/$sid.model',
     effort && 'f=$side_dir/$sid.effort', agent && 'f=$side_dir/$sid.agent',
-    noAdvisor && 'f=$side_dir/$sid.no-advisor'].filter(Boolean).map((l) => `${l}\n`).join('');
+    noAdvisor && 'f=$side_dir/$sid.no-advisor', envFile && 'f=$side_dir/$sid.env'].filter(Boolean).map((l) => `${l}\n`).join('');
   e.write('bin/claude-wt-new', `#!/bin/sh\n${lines}exit 0\n`);
   chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
 };
 
 // Настоящая обёртка из корня репо: рефакторинг claude-wt-new не должен тихо сломать проверку (#95 сломал).
 test('wrapper check: the real claude-wt-new passes every flag, one without markers is refused', () => {
-  const flags = [['--fork'], ['--model', 'sonnet'], ['--effort', 'medium'], ['--no-advisor'], ['--agent', 'codex']];
+  const flags = [['--fork'], ['--model', 'sonnet'], ['--effort', 'medium'], ['--no-advisor'], ['--env', 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1'], ['--agent', 'codex']];
   e.write('bin/claude-wt-new', readFileSync(join(import.meta.dirname, '../../claude-wt-new'), 'utf8'));
   for (const body of [null, '#!/bin/sh\nside_readable fork\nf=$side_dir/$sid\nexit 0\n']) {
     if (body) e.write('bin/claude-wt-new', body);
@@ -583,6 +583,81 @@ test('effort with model and fork: all three files', async () => {
     assert.equal(r.code, 0, r.stdout);
     assert.deepEqual(prompts(), [`${SID}.effort`, `${SID}.fork`, `${SID}.md`, `${SID}.model`, `${SID}.task.md`]);
   } finally { m.close(); }
+});
+
+// --- --env KEY=VAL: переменная окружения ребёнка, только из белого списка ---
+
+const CM = 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE';
+const ENV_FILE = () => join(e.home, `.ccfzf/prompts/${SID}.env`);
+
+test('env: same body, file 600, in the output and in the journal', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    const plain = await runAsync(SPAWN, spawnArgs(m.url), e.env);
+    assert.equal(plain.code, 0, plain.stdout);
+    assert.ok(!('env' in plain.json) && !('envFile' in plain.json));
+    rmSync(join(e.home, '.ccfzf/prompts'), { recursive: true, force: true });
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--env', `${CM}=1`), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual(m.bodies[1], m.bodies[0], 'тело session-new от --env не меняется');
+    assert.deepEqual(prompts(), [`${SID}.env`, `${SID}.md`, `${SID}.task.md`]);
+    assert.equal(mode(`.ccfzf/prompts/${SID}.env`), 0o600);
+    assert.equal(readFileSync(ENV_FILE(), 'utf8'), `${CM}=1\n`);
+    assert.deepEqual(r.json.env, { [CM]: '1' });
+    assert.equal(r.json.envFile, ENV_FILE());
+    assert.deepEqual(statLines().map((l) => l.env), [null, { [CM]: '1' }]);
+  } finally { m.close(); }
+});
+
+test('env: dry-run shows it and writes nothing', () => {
+  wtNew();
+  const r = dry('--session-id', SID, '--env', `${CM}=1`);
+  assert.equal(r.code, 0, r.stdout);
+  assert.deepEqual(r.json.env, { [CM]: '1' });
+  assert.equal(r.json.envFile, ENV_FILE());
+  assert.deepEqual(r.json.statLine.env, { [CM]: '1' });
+  assert.ok(!('env' in r.json.body));
+  assert.deepEqual(prompts(), []);
+});
+
+test('env: a bad name, value, repeat or spelling fails before any write or request', async () => {
+  wtNew();
+  const m = await mockManager();
+  try {
+    const ok = `${CM}=1`;
+    for (const extra of [['--env'], ['--env', CM], ['--env', `${CM}=`], ['--env', 'PATH=/tmp'], ['--env', `${CM}=a b`],
+      ['--env', `${CM}=1;id`], ['--env', `${CM}=1\nLD_PRELOAD=x`], ['--env', `${CM}=${'x'.repeat(65)}`], ['--env', `${CM}_X=1`],
+      ['--env', 'constructor=1'], [`--env=${ok}`], ['-env', ok], [`--env ${ok}`],
+      // повтор не затирает первое значение вторым: кривое первое видно, одно имя дважды - отказ
+      ['--env', 'FOO=1', '--env', ok], ['--env', ok, '--env', 'FOO=1'], ['--env', ok, '--env', `${CM}=0`], ['--env', ok, '--env']]) {
+      const r = await runAsync(SPAWN, spawnArgs(m.url, ...extra), e.env);
+      assert.equal(r.code, 1, `${JSON.stringify(extra)}: ${r.stdout}`);
+      assert.match(r.json.error, /--env/, JSON.stringify(extra));
+    }
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); }
+});
+
+test('env: an old claude-wt-new is refused before any write, dry-run too', async () => {
+  wtNew(true, true, true, true, true, false);
+  const m = await mockManager();
+  try {
+    for (const r of [await runAsync(SPAWN, spawnArgs(m.url, '--env', `${CM}=1`), e.env), dry('--env', `${CM}=1`)]) {
+      assert.equal(r.code, 1, r.stdout);
+      assert.match(r.json.error, /--env: this claude-wt-new does not pass/);
+    }
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); }
+});
+
+test('env: not with --agent codex', () => {
+  wtNew();
+  const r = dry('--agent', 'codex', '--env', `${CM}=1`);
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.error, /--env is a Claude Code flag/);
 });
 
 // --- --no-advisor: ребёнок без инструмента advisor; условие запуска, как effort ---
@@ -1338,7 +1413,7 @@ test('stats: успех с --model sonnet --no-advisor - строка журна
     assert.match(l.at, ISO);
     const { at, project, ...fields } = l;
     assert.deepEqual(fields, { ok: true, sessionId: SID, name: '.t', headId: e.me.sessionId, cwd: e.home,
-      role: 'executor', model: 'sonnet', noAdvisor: true, effort: null, fork: false });
+      role: 'executor', model: 'sonnet', noAdvisor: true, effort: null, fork: false, env: null });
     assert.equal(typeof project, 'string');
     assert.equal(mode('.ccfzf/stats'), 0o700);
   } finally { m.close(); }
@@ -1434,7 +1509,7 @@ test('stats: dry-run не пишет, но отдаёт statLine', () => {
   const { at, project, cwd, ...fields } = r.json.statLine;
   assert.match(at, ISO);
   assert.deepEqual(fields, { ok: true, sessionId: SID, name: '.t', headId: e.me.sessionId,
-    role: 'executor', model: 'sonnet', noAdvisor: false, effort: 'high', fork: false });
+    role: 'executor', model: 'sonnet', noAdvisor: false, effort: 'high', fork: false, env: null });
   const codex = run(SPAWN, ['--task', 'review-x', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env);
   assert.equal(codex.code, 0, codex.stdout);
   assert.equal(codex.json.statLine.role, 'codex');

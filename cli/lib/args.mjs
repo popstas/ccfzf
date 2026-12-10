@@ -4,7 +4,8 @@
 // иначе `--k` — флаг true. `--k=v` не разбирается (ключ "k=v"), как и раньше.
 // Слова, не съеденные флагом, — позиционные (их читает только head adopt).
 // bool — флаги, которые значения не берут никогда (`--release x` → x позиционный).
-export function parseLegacyArgs(argv, { bool = [] } = {}) {
+// list — повторяемые флаги: значения копятся массивом, а не затирают друг друга.
+export function parseLegacyArgs(argv, { bool = [], list = [] } = {}) {
   const flags = {};
   const positional = [];
   const noValue = new Set(bool);
@@ -13,7 +14,8 @@ export function parseLegacyArgs(argv, { bool = [] } = {}) {
     if (!a.startsWith('--')) { positional.push(a); continue; }
     const k = a.slice(2);
     const n = argv[i + 1];
-    flags[k] = !noValue.has(k) && n && !n.startsWith('--') ? argv[++i] : true;
+    const v = !noValue.has(k) && n && !n.startsWith('--') ? argv[++i] : true;
+    flags[k] = list.includes(k) ? [...(flags[k] ?? []), v] : v;
   }
   return { flags, positional };
 }

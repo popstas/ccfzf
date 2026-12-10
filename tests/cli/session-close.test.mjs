@@ -487,7 +487,7 @@ test('ESRCH на SIGKILL (codex, --kill): вышел после SIGTERM - зак
 
 // --- спутники при отказе «не запущен» ---
 
-const SIDE_ALL = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'no-advisor', 'agent'];
+const SIDE_ALL = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'no-advisor', 'env', 'agent'];
 const sideOf = (sid) => readdirSync(join(e.home, '.ccfzf/prompts')).filter((f) => f.startsWith(`${sid}.`)).sort();
 const putSide = (sid, exts = SIDE_ALL) => { for (const ext of exts) e.write(`.ccfzf/prompts/${sid}.${ext}`, 'x'); };
 const OLD = Math.floor(Date.now() / 1000) - 11 * 60; // claude-wt-new пишет createdAt в unix-секундах

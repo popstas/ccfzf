@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { readJson } from './sources.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export const SIDE = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'no-advisor', 'agent'];
+export const SIDE = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'no-advisor', 'env', 'agent'];
 
 export const registry = (p) => readdirSync(p.sessionsDir).filter((f) => f.endsWith('.json')).map((f) => readJson(join(p.sessionsDir, f))).filter(Boolean);
 

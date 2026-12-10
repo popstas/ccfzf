@@ -179,7 +179,7 @@ codes are compatible with the skill scripts: one JSON line on stdout, always):
                                          no head mark or kinship check; refused if busy; SIGTERM, wait 15 s;
                                          JSON {ok, error: usage|not-running|unknown-session|busy|pid-mismatch|
                                          unavailable|timeout}
-  session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--agent codex] ...
+  session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex] ...
                                          open a child session; 3 = outcome unknown, never resend
   head mark                              mark this session as a head
   head adopt [--release] <name|id>...    take live sessions in as children (or let them go)

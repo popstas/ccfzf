@@ -37,6 +37,7 @@ record = bool(sid) and os.path.isfile(
 with open(os.environ["FAKE_OUT"], "w", encoding="utf-8") as fh:
     json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "record": record,
                "noAdvisor": os.environ.get("CLAUDE_CODE_DISABLE_ADVISOR_TOOL"),
+               "codeMode": os.environ.get("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"),
                "env": sorted(k for k in os.environ
                              if "CLAUDE" in k or k == "CCFZF_CHILD_CWD_ROOT")}, fh)
 if os.environ.get("FAKE_SLEEP"):
@@ -460,11 +461,17 @@ def test_a_refusal_stays_on_screen_in_a_terminal():
 CHANNELS = "--dangerously-load-development-channels"
 
 
+CODE_MODE = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\n"
+
+
 def side(e, sid=SID, mcp=None, channels=None, fork=None, model=None, effort=None,
-         no_advisor=None, where=None):
+         no_advisor=None, where=None, env=None):
     d = pathlib.Path(where or e.prompt.parent)
     d.mkdir(parents=True, exist_ok=True)
     paths = {}
+    if env is not None:
+        paths["env"] = d / (sid + ".env")
+        paths["env"].write_text(env, encoding="utf-8")
     if no_advisor is not None:
         paths["no_advisor"] = d / (sid + ".no-advisor")
         paths["no_advisor"].write_text(no_advisor, encoding="utf-8")
@@ -578,7 +585,7 @@ def test_bad_channel_line_starts_nothing():
 
 
 def test_a_side_file_that_is_not_a_file_starts_nothing():
-    for which in ("mcp.json", "channels", "fork", "effort", "no-advisor"):
+    for which in ("mcp.json", "channels", "fork", "effort", "no-advisor", "env"):
         e = Env()
         (e.prompt.parent / (SID + "." + which)).mkdir()
         r = e.run(*e.good())
@@ -592,9 +599,9 @@ def test_no_side_files_no_flags():
     e = Env()
     head_transcript(e)
     side(e, sid=OTHER, mcp="{}", channels="server:telegram-delegate\n", fork="",
-         model="sonnet\n", effort="medium\n", no_advisor="")
+         model="sonnet\n", effort="medium\n", no_advisor="", env=CODE_MODE)
     side(e, sid=OTHER, mcp="{}", channels="server:telegram-delegate\n", fork="",
-         model="sonnet\n", effort="medium\n", no_advisor="",
+         model="sonnet\n", effort="medium\n", no_advisor="", env=CODE_MODE,
          where=e.root / ".ccfzf" / "prompts")
     for prompt, tail in ((e.prompt, ["--", "скажи ок"]), ("-", [])):
         r = e.run(*e.good(prompt=prompt, mode="plan"))
@@ -815,6 +822,69 @@ def test_an_effort_file_that_cannot_be_read_starts_nothing():
         e.nothing_happened("no permission")
 
 
+# --- переменные окружения ребёнка: <sid>.env ----------------------------------------
+
+
+def test_an_env_file_reaches_claude_after_the_rc_file():
+    """Переменная ставится после rc-файла и рядом с no-advisor; argv не меняется."""
+    e = Env()
+    (e.root / ".bashrc").write_text(
+        "unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n", encoding="utf-8")
+    side(e, env=CODE_MODE, no_advisor="")
+    r = e.run(*e.good())
+    assert r.returncode == 0, r.stderr
+    c = e.called()
+    assert c["codeMode"] == "1", c
+    assert c["noAdvisor"] == "1", c
+    assert c["argv"] == ["-n", "t", "--session-id", SID, "--", "скажи ок"], c
+
+
+def test_the_longest_env_value_without_a_final_newline():
+    value = "aZ0._-" + "x" * 58
+    e = Env()
+    side(e, env="CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=" + value)
+    r = e.run(*e.good())
+    assert r.returncode == 0, r.stderr
+    assert e.called()["codeMode"] == value, e.called()
+
+
+def test_a_parent_in_code_mode_does_not_pass_it_on():
+    e = Env()
+    r = e.run(*e.good(), extra_env={"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"})
+    assert r.returncode == 0, r.stderr
+    assert e.called()["codeMode"] is None, e.called()
+
+
+def test_a_bad_env_file_starts_nothing():
+    """Условие запуска, как effort: ребёнок не стартует в другом рукаве A/B молча."""
+    name = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
+    cases = ["", "\n", "PATH=/tmp\n", name + "\n", name + "=\n", name + "=a b\n",
+             name + "=$(touch x)\n", name + "=1;id\n", name + "=" + "x" * 65 + "\n",
+             "export " + name + "=1\n", name + "_X=1\n", name + "=1\r\n",
+             name + "=ы\n", CODE_MODE + "LD_PRELOAD=x\n", "LD_PRELOAD=x\n" + CODE_MODE]
+    for text in cases:
+        e = Env()
+        side(e, env=text)
+        r = e.run(*e.good())
+        assert r.returncode == 2, (text, r.returncode, r.stderr)
+        assert "env file" in r.stderr, (text, r.stderr)
+        e.nothing_happened(repr(text))
+
+
+def test_an_env_file_that_cannot_be_read_starts_nothing():
+    e = Env()
+    (e.prompt.parent / (SID + ".env")).symlink_to(e.root / "missing")
+    r = e.run(*e.good())
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    e.nothing_happened("broken symlink")
+    if os.geteuid() != 0:  # root читает и файл без прав
+        e = Env()
+        side(e, env=CODE_MODE)["env"].chmod(0)
+        r = e.run(*e.good())
+        assert r.returncode == 2, (r.returncode, r.stderr)
+        e.nothing_happened("no permission")
+
+
 # --- ребёнок без advisor: <sid>.no-advisor ------------------------------------------
 
 
@@ -1017,7 +1087,7 @@ def test_agent_with_claude_sidecars():
     """Флаги Claude codex не поймёт: и плохой .model (его Claude-ветка пропускает) - тоже отказ."""
     cases = {"model": dict(model="sonnet\n"), "bad model": dict(model="Bad Model\n"),
              "effort": dict(effort="medium\n"), "fork": dict(fork=""),
-             "no-advisor": dict(no_advisor=""),
+             "no-advisor": dict(no_advisor=""), "env": dict(env=CODE_MODE),
              "mcp": dict(mcp="{}"), "channels": dict(channels="server:x\n")}
     for label, kw in cases.items():
         e = Env()
