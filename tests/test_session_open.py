@@ -254,7 +254,7 @@ STUBS = {
     "reptyr": 'echo "reptyr $*" >>"$STUB_LOG"\n'
               'case "$1" in -T) exit "${REPTYR_T_RC:-0}" ;; *) exit "${REPTYR_FLAT_RC:-0}" ;; esac\n',
     "pgrep": 'echo "pgrep $*" >>"$STUB_LOG"\n[ -n "$PGREP_OUT" ] && echo "$PGREP_OUT"\nexit 0\n',
-    "claude": 'echo "claude $*" >>"$STUB_LOG"\n',
+    "claude": 'echo "claude $*" >>"$STUB_LOG"\nexit "${CLAUDE_RC:-0}"\n',
 }
 
 
@@ -440,6 +440,22 @@ def test_dead_session_resumes_as_before():
         r = e.run()
         assert r.returncode == 0, r.stderr
         assert e.calls() == ["claude --resume " + e.sid], e.calls()
+    with_env(check)
+
+
+# --kiosk по id: сессия кончилась - ccfzf выходит, а не ложится на список проекта (решение Стаса 10.12).
+def test_kiosk_exits_with_the_session_not_into_the_list():
+    def check(e):
+        r = e.run("--kiosk", CLAUDE_RC=143)  # session close: SIGTERM
+        assert r.returncode == 0, (r.returncode, r.stderr)
+        assert e.calls() == ["claude --resume " + e.sid], e.calls()
+    with_env(check)
+
+
+def test_kiosk_passes_a_real_failure_on():
+    def check(e):
+        r = e.run("--kiosk", CLAUDE_RC=1)
+        assert r.returncode == 1, (r.returncode, r.stderr)
     with_env(check)
 
 
