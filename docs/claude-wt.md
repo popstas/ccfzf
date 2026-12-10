@@ -385,7 +385,10 @@ for agents.
   left alone; idle and `waiting` (an open question) ones are ended.
 - **The same guard as `session close`.** The pid must still be the session's
   in `~/.claude/sessions` (pid and process start time), or nothing is
-  signalled. SIGTERM, then up to 15 s for the exit; no SIGKILL. A process gone
+  signalled. SIGINT, then up to 15 s for the exit; no SIGKILL. SIGINT and not
+  SIGTERM: claude exits with 0 on it and with 143 on SIGTERM, and a window
+  started without the `claude-wt-new` wrapper (a project hotkey, a resume)
+  stayed open with "didn't exit cleanly". A process gone
   between the check and the signal counts as ended.
 - **After the exit, as `session close`:** side files `~/.ccfzf/prompts/<id>.*`
   go, `~/.claude/claude-wt/<id>.closed.json` is written (`by: "human"`) so
@@ -405,7 +408,7 @@ for agents.
   | `unknown-session` | 1 | no process and no transcript |
   | `busy` | 1 | the session is working; nothing touched (`pid` given) |
   | `pid-mismatch` | 1 | the pid is not the session's any more; nothing signalled |
-  | `timeout` | 3 | still running 15 s after SIGTERM (`pid`, `waitedMs`) |
+  | `timeout` | 3 | still running 15 s after SIGINT (`pid`, `waitedMs`) |
 
 ### The period of the reports
 

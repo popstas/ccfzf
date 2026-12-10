@@ -1,6 +1,6 @@
 // claude-wt session end --session-id <uuid>: закрыть сессию по просьбе человека - клавиша w/ц пикера в кадре
 // ответов, по ssh, как session compact (решение Стаса 09.12, «1a»). Без метки head и проверки родства: просит
-// сам Стас, не агент. От session close - сверка pid с реестром, отказ на работающую, SIGTERM с ожиданием и
+// сам Стас, не агент. От session close - сверка pid с реестром, отказ на работающую, SIGINT с ожиданием и
 // уборка после выхода; SIGKILL нет.
 // Ответ - одна строка JSON. {ok:true, sessionId, pid, ended:true, waitedMs} - 0; {ok:false, error, why, ...} - 1,
 // error: usage, not-running, unknown-session, busy, pid-mismatch, unavailable; timeout - 3. Контракт согласован
@@ -41,9 +41,12 @@ export default async function sessionEnd(argv, env) {
 
   const waitMs = Number(env.SESSION_END_WAIT_MS) || WAIT_MS; // shortcut: подмена только для тестов
   const t0 = Date.now();
-  const { closed } = await stop(pid, { wait: waitMs / 1000 });
+  // SIGINT, а не SIGTERM: на него claude выходит с кодом 0, на SIGTERM - со 143, и окно, запущенное
+  // без обёртки claude-wt-new (хоткей проекта, resume), висело с «didn't exit cleanly». Работающую
+  // SIGINT только прервал бы, но busy отказан выше.
+  const { closed } = await stop(pid, { wait: waitMs / 1000, signal: 'SIGINT' });
   const waitedMs = Date.now() - t0;
-  if (!closed) no(3, 'timeout', `did not exit ${waitMs / 1000} s after SIGTERM`, { sessionId, pid, waitedMs });
+  if (!closed) no(3, 'timeout', `did not exit ${waitMs / 1000} s after SIGINT`, { sessionId, pid, waitedMs });
   dropSide(p, sessionId);
   markClosed(env, p, sessionId, 'human');
   await leaveBus(env, sessionId);
