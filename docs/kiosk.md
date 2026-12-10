@@ -11,7 +11,14 @@ session list of the same project with the cursor on the row you came out of.
 So a session you resume, quit, and want back is two keystrokes away, and `ctrl-d`
 into a shell followed by `exit` returns to the list rather than to your prompt.
 
-`esc` goes back to the project list, `esc` again quits. Not compatible with
+`esc` goes back to the project list, `esc` again quits.
+
+A window opened for one session (`--session <id> --kiosk`, `--codex-new <dir>
+--kiosk`) is the exception: it runs that session and exits with it instead of
+landing on the list, so a session closed from outside (`claude-wt session end`
+or `session close`) takes its window along. HUP, INT and TERM exits become
+code 0 there — WezTerm with `CloseOnCleanExit` would otherwise keep the window
+with "didn't exit cleanly". Not compatible with
 `--print`, which exists precisely to hand a command back to the shell.
 
 ## New sessions

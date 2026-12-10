@@ -90,7 +90,7 @@ ccfzf --tree-cost <id> [--since <unix>]
                             cost of a session's tree (itself and every descendant), json
 ```
 
-`--session` is for scripts, not people: a missing or unknown id is a hard error (message on stderr, exit 1) rather than a fall back to the picker, which would hang with nobody at the keyboard. It composes with `--kiosk` (runs the session, then lands on that project's session list) and with `--print` (prints the command instead of running it).
+`--session` is for scripts, not people: a missing or unknown id is a hard error (message on stderr, exit 1) rather than a fall back to the picker, which would hang with nobody at the keyboard. It composes with `--kiosk` (runs the session as a child and exits with it — a window opened for one session closes with it, and an exit by HUP, INT or TERM is code 0, so a terminal that keeps windows open on failure lets it go) and with `--print` (prints the command instead of running it).
 
 Instead of an id, `--session` takes a session's name — its title, the one `/rename` sets (or the generated one), matched exactly. That is how notes link to sessions (`- Сессия nginx-cve-1811`), so the name is looked up in every transcript, not only the newest `--limit`: first the facts cache, then the tails of the rest (about half a second for 2700 transcripts). When several sessions share the name, a running one wins, then the most recently active.
 

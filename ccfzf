@@ -7091,25 +7091,22 @@ elif [[ -n $session_id ]]; then
     resume) codex_dir=$codex_cwd; codex_cmd="$CLAUDE_WT_CMD $codex_line" ;;
   esac
 fi
+# Выход kiosk-окна одной сессии. Сигнал (HUP, INT, TERM: session close, закрытое окно) - код 0, как у
+# claude-wt-new: WezTerm с CloseOnCleanExit иначе оставит окно с «didn't exit cleanly». Прочий код - как есть.
+kiosk_exit() { case $1 in 129|130|143) exit 0 ;; *) exit "$1" ;; esac; }
+
 if [[ -n $codex_cmd ]]; then
   if ((print_mode)); then
     printf 'cd %q && %s\n' "$codex_dir" "$codex_cmd"
     exit 0
   fi
+  # Как и --session: окно одной сессии на список не ложится (решение Стаса 10.12).
   if ((kiosk)); then
-    (cd "$codex_dir" && exec "$SHELL" -ic "$(in_dir "$codex_dir" "$codex_cmd")") || true
-  else
-    cd "$codex_dir"
-    exec "$SHELL" -ic "$(in_dir "$codex_dir" "$codex_cmd")"
+    (cd "$codex_dir" && exec "$SHELL" -ic "$(in_dir "$codex_dir" "$codex_cmd")") && kiosk_rc=0 || kiosk_rc=$?
+    kiosk_exit "$kiosk_rc"
   fi
-  rows=$(list_projects)
-  all_rows=$rows
-  dump_state
-  picked=$(awk -F'\t' -v p="$codex_dir" '$1 == p { print; exit }' <<<"$rows")
-  [[ -n $picked ]] || picked=$(printf '%s\t%s\t%s' "$codex_dir" "$(basename "$codex_dir")" "$codex_dir")
-  query=""
-  posbind=""
-  session_id=""
+  cd "$codex_dir"
+  exec "$SHELL" -ic "$(in_dir "$codex_dir" "$codex_cmd")"
 fi
 
 # --- direct entry into a session by id --------------------------------------
@@ -7266,24 +7263,16 @@ sys.exit(os.waitstatus_to_exitcode(status))'
     exit 0
   fi
 
-  if open_live; then
-    ((kiosk)) || exit 0
-  else
-    [[ -n $sess_file ]] || { echo "ccfzf: session $session_id has no transcript yet, nothing to resume" >&2; exit 1; }
-    if ((kiosk)); then
-      (cd "$dir" && exec "$SHELL" -ic "$(in_dir "$dir" "$cmd")") || true
-    else
-      cd "$dir"
-      exec "$SHELL" -ic "$(in_dir "$dir" "$cmd")"
-    fi
+  # Окно, открытое по id, закрывается вместе с сессией и с --kiosk: на список оно не ложится, иначе
+  # закрытая снаружи сессия (session end/close) оставляла окно с fzf (решение Стаса 10.12).
+  open_live && exit 0
+  [[ -n $sess_file ]] || { echo "ccfzf: session $session_id has no transcript yet, nothing to resume" >&2; exit 1; }
+  if ((kiosk)); then
+    (cd "$dir" && exec "$SHELL" -ic "$(in_dir "$dir" "$cmd")") && kiosk_rc=0 || kiosk_rc=$?
+    kiosk_exit "$kiosk_rc"
   fi
-  rows=$(list_projects)
-  all_rows=$rows
-  dump_state
-  picked=$(awk -F'\t' -v p="$dir" '$1 == p { print; exit }' <<<"$rows")
-  [[ -n $picked ]] || picked=$(printf '%s\t%s\t%s' "$dir" "$(basename "$dir")" "$dir")
-  query=""
-  posbind=""
+  cd "$dir"
+  exec "$SHELL" -ic "$(in_dir "$dir" "$cmd")"
 fi
 
 # --- resolve the project argument ------------------------------------------
