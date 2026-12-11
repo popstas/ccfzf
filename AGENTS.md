@@ -48,3 +48,7 @@
 - Команды и флаги `claude-wt` - `USAGE` в `cli/claude-wt.mjs`, README и `docs/claude-wt.md`.
 - Что пишет каждый хук - таблица в `docs/hooks.md`; переменные `CCFZF_*` - таблица Configuration в README.
 - Решения из `docs/adr/` - с кодом области, которую они описывают.
+
+## GitHub
+
+- `gh pr edit` в ccfzf падает на GraphQL Projects (classic): base и title менять через `gh api -X PATCH repos/popstas/ccfzf/pulls/<N> -f base=main`.
