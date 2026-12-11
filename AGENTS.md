@@ -1,5 +1,30 @@
 Перед правкой области прочитай решения в `docs/adr/`. Видишь новое крупное решение - предложи ADR head или пользователю, сам не пиши
 
+## Каждая задача
+
+- Основной checkout `~/projects/shell/ccfzf` живой: `~/bin/ccfzf` и `~/bin/claude-wt` смотрят на него. Правь в git worktree, не в основной папке.
+- Решай задачу минимальным полным изменением: сначала переиспользуй существующий код, потом стандартную библиотеку, потом пиши новое. Когда исправление готово и проверено, остановись.
+- Тесты (README, раздел Tests):
+  - `.venv/bin/python -m pytest -n auto --dist loadfile tests` - Python, ~70 с; один файл - та же команда с его путём;
+  - `node --test 'tests/cli/**/*.test.mjs'` - CLI, ~95 с.
+- Линтера нет. Известных падений на `main` нет (2026-12-11: pytest 1143, node 2023).
+
+## Где что описано
+
+| Задача касается | Прочитай |
+|---|---|
+| пикера, проектов, переменных `CCFZF_*` | `README.md` |
+| `--state` и `--if-changed` | `docs/state.md` |
+| дампов для windows11-manager и HA | `docs/dumps.md` |
+| хуков `hooks/`, `~/.claude/claude-wt/` | `docs/hooks.md` |
+| маркера `●`, поля `live` | `docs/live-detection.md` |
+| режима киоска | `docs/kiosk.md` |
+| команд и флагов `claude-wt`, шины писем, Telegram-бота | `docs/claude-wt.md`, ADR 0001, 0004 |
+| дочерних сессий, `claude-wt-new` | `docs/children.md` |
+| `deploy claim` | `docs/claude-wt.md` (`deploy`), ADR 0002, 0003 |
+| `stats` | `docs/claude-wt.md` (`stats *`), ADR 0005 |
+| ревью между агентами, `claude-wt review` | `docs/agent-review.md`, `docs/claude-wt.md` (`review`) |
+
 ## Для ревьюера
 
 ### Что это за проект
