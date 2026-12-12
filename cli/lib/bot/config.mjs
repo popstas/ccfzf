@@ -6,7 +6,9 @@
 // TELEGRAM_ALLOWED_USER_ID  — user id Стаса: апдейты от других молча
 //                             отбрасываются, уведомления идут в его личный чат;
 // STT                       — none (по умолчанию) | whisper;
-// STT_URL                   — адрес сервиса распознавания, его читает провайдер.
+// STT_URL                   — адрес сервиса распознавания, его читает провайдер;
+// AWAY_AFTER_SEC            — сколько секунд без ввода на компах считается «отошёл»
+//                             (`notify --when-away`), целое > 0, по умолчанию 120.
 //
 // CLAUDE_WT_BOT_CONFIG — другой путь (тесты).
 import { readFileSync, statSync } from 'node:fs';
@@ -52,7 +54,9 @@ export function loadConfig(env) {
   if (!USER_ID.test(userId)) return { error: `bot config ${path}: TELEGRAM_ALLOWED_USER_ID must be a numeric Telegram user id` };
   const stt = (kv.STT || 'none').toLowerCase();
   if (!STT.has(stt)) return { error: `bot config ${path}: STT must be none or whisper, not "${stt.slice(0, 20)}"` };
-  return { config: { ...kv, token, userId, stt, path } };
+  const away = kv.AWAY_AFTER_SEC || '120';
+  if (!/^[1-9]\d{0,8}$/.test(away)) return { error: `bot config ${path}: AWAY_AFTER_SEC must be a whole number of seconds above 0, not "${away.slice(0, 20)}"` };
+  return { config: { ...kv, token, userId, stt, awayAfterSec: Number(away), path } };
 }
 
 // Конфиг без токена — для провайдера STT и всего, что может попасть в лог.

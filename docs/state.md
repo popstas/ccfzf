@@ -306,6 +306,7 @@ drops it next to the dumps:
  "host": "the-machine-with-the-screen",
  "pid": 4312,
  "generated": 1785460168,
+ "lastInputAt": 1785460150,
  "windows": {
   "c5bf2507-7381-4aa9-979d-b66242f39d7f": {"title": "webapp", "desktop": 2, "lastSeen": 1785460166, "minimized": false}
  },
@@ -326,6 +327,14 @@ Sessions listed there gain a `window` field; `host` and `pid` come out as
 in front of. `pid` is there because Windows hands the foreground only to the
 process that already owns it or caught the last input event, so a reader raising
 a window must first grant that right to the tracker by pid.
+
+`lastInputAt` is the time of the last keyboard or mouse input on that machine
+(whole seconds since the epoch, by the machine's clock, like `generated`);
+the key is absent when the tracker cannot tell. `--state` ignores it. The
+Telegram bot reads it from every `~/.ccfzf/windows/*.json` to decide whether Stas
+is at a computer ([`notify --when-away`](claude-wt.md#notify-a-message-to-stas)):
+the latest value of all files counts, a missing or malformed one counts as no
+data, and a value more than 5 minutes in the future (a fast clock) is ignored.
 
 `snapshots` is saved window layouts the tracker remembers, echoed into the
 answer's own `snapshots` field so a reader can offer "restore this layout"
