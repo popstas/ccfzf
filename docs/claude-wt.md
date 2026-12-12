@@ -1403,6 +1403,43 @@ closing under it.
 
 ## Session and head commands
 
+For a Codex caller, `head mark` and `session spawn` require a live Codex bus
+member matching CODEX_THREAD_ID. Mixed Claude and Codex identities fail.
+Run `head mark` first. Codex defaults to and only supports Codex children.
+Claude still defaults to Claude and accepts `--agent codex`. For Codex
+children use the spawn sessionId for tracking and agentId for bus mail.
+
+From Codex, `session find` lists live Codex bus members and accepts either
+ID or the bus name. Standalone threads use the thread ID for both fields.
+`alive` describes process identity only. It cannot tell whether a turn is
+running. The caller needs visibility of the member processes.
+`session rename` changes the bus name immediately for the caller or a direct
+child. It also saves the name in the launch journal for the picker and resume.
+If the launch record is unavailable, the command restores the bus name
+and reports an error. The command also sends OSC 0 to the running Codex terminal.
+`titleUpdated` reports whether the write succeeded. A missing terminal
+does not undo the saved name.
+`session close` requires a marked head and its direct Codex child's launch ID.
+A coordinator uses its own thread ID as head and looks up its parent through
+the launch record's agentId.
+
+A sandboxed coordinator needs host visibility for process checks and access
+to the manager. With explicit user approval, these local Codex prefix rules
+in `~/.codex/rules/default.rules` allow the following commands outside the
+sandbox for all new sessions. They also allow trailing arguments. Use the
+commands separately via PATH. The spawn command already installs the mail
+rule. It does not install the coordinator rules.
+
+```python
+prefix_rule(pattern=["claude-wt", "head", "mark"], decision="allow")
+prefix_rule(pattern=["claude-wt", "session", "find"], decision="allow")
+prefix_rule(pattern=["claude-wt", "session", "spawn", "--agent", "codex", "--task"], decision="allow")
+```
+
+A new coordinator can join the bus before the window manager sees its
+thread ID. Wait for its `windowHost` before launching a worker outside
+the project list. Never retry a launch with an unknown outcome.
+
 `session find`, `session rename`, `session close`, `session spawn`, `head mark`
 and `head adopt` moved here from the scripts of the `session-*` and
 `head-session` skills. **They are compatible with those scripts**: the same
@@ -1876,7 +1913,7 @@ his answers into the session. Why it is built this way:
 ### `notify`: a message to Stas
 
 ```
-claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
+claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [--when-away]
 ```
 
 - **Idempotent by OP_ID**, like `morning-time.sh --send`. A repeat with the
@@ -1933,6 +1970,25 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
   the `/rc [name]` command to the bot. The record of a message from a head
   session (a mark in `~/.ccfzf/heads/`) still says `head`, so the **📱 /rc**
   button on older messages keeps working.
+- **`--when-away`: only when Stas is away from the computer.** Without the
+  flag nothing below applies. With it, `notify` looks at the latest
+  [`lastInputAt`](state.md#ccfzf_windows_file) of all
+  `~/.ccfzf/windows/*.json`. Input less than `AWAY_AFTER_SEC` (120 s, see
+  [Config](#config)) ago means he is at a computer: nothing is sent, the text
+  goes to `~/.ccfzf/bot/held/<OP_ID>.json` and the result is `held` (exit 0,
+  not an error: the question will arrive when he steps away). Otherwise, or
+  when no tracker reports input, it sends at once, like without the flag. If
+  the bot has not polled Telegram for 3 minutes (`offset.json`), nobody would
+  send the queue, so `notify` sends at once and warns `bot is not running`.
+  The record holds `{op, sessionId, text, questions, turnAt, heldAt}`:
+  `questions` is the number of numbered questions, `turnAt` the start of the
+  session's current turn from `<id>.state.json` (or `null`). The same OP_ID
+  again answers `held` and queues nothing twice; after the bot took the
+  question off the queue it answers `dropped` (exit 0, nothing sent). A new
+  OP_ID of the same session with `--when-away` takes the session's older
+  question off the queue first (`ops/<OP_ID>.json` becomes `dropped`, reason
+  `superseded`), whether the new one waits or goes at once. The bot sends or
+  drops the queue: [Held questions](#held-questions).
 - `--session` must be a session id (UUID) with a live record in
   `~/.claude/sessions`, otherwise the result is exit 2. Who calls `notify` is not
   checked, so scripts without a session of their own can use it too. The header
@@ -1991,6 +2047,51 @@ started (tests, a manual check).
 - **Logs** are JSON lines on stderr (the journal), with no message text and
   no token.
 
+### Held questions
+
+`notify --when-away` leaves a question in `~/.ccfzf/bot/held/<OP_ID>.json`
+while Stas is at a computer. The bot goes through that queue every 10 seconds,
+apart from the `getUpdates` long poll; two passes never overlap, and a pass
+never starts while the bot is stopping. `bot --once` makes one pass after its
+poll. For each record, in this order (`cli/lib/bot/held.mjs`):
+
+1. the op is not `held` any more (the bot died in the middle of sending, or
+   `notify` took the question off) → the record is removed, nothing is sent;
+2. the session has no live record in `~/.claude/sessions` → drop, `closed`;
+3. a turn of Stas or of the session's head started after the question (the
+   `turnAt` in `<id>.state.json` differs from the record's, `turnFrom` is
+   `human` or `head`) → drop, `answered`. This holds even while the head is
+   still working on the answer: when Stas leaves meanwhile, the old question
+   does not go out;
+4. the record has numbered questions and there is no `<id>.asked.json`: the
+   turn is still `active` → wait (`notify` is called before the end of the
+   turn, `asked.json` appears after it); otherwise → drop, `answered`. The
+   hook puts `asked.json` in place before it writes `state.json`, so a reader
+   that sees `review` finds the file;
+5. the record has no numbered questions and its turn is still `active` →
+   wait;
+6. Stas is away (no input on any computer for `AWAY_AFTER_SEC`) → send, else
+   wait.
+
+A turn from outside (an idle notice, a letter from a child) after the question
+changes none of this: the question stays queued and goes out when Stas is away.
+A session without a state file is judged by rules 1, 2 and 6 only.
+
+Sending goes through the same code as `notify` (`cli/lib/bot/send.mjs`): the
+op goes `held` → `sending`, the message goes out, the op becomes `sent` and the
+record is removed. A crash anywhere in between leaves an op that is not `held`,
+so the next pass removes the record and sends nothing: a question may be lost
+in that window, but never sent twice. A Telegram refusal before the first part
+puts the op back to `held` and the record stays; the retry is not sooner than
+60 seconds. A reply that never came (network) leaves the op `unknown` and the
+record is removed.
+
+The log (stderr, JSON lines, never the question text): `held-sent` and
+`held-dropped` with `op` and `reason` (`closed`, `answered`, `sent`,
+`interrupted`, `unknown`, `dropped`, `op-missing`), plus `held-retry` and
+`held-failed` with `op`. A dropped record turns its op into `dropped` with the
+same `reason`, so the same OP_ID in `notify` answers `dropped`.
+
 ### Bot texts
 
 | When | Text |
@@ -2019,7 +2120,12 @@ TELEGRAM_ALLOWED_USER_ID=<Stas's numeric Telegram user id>
 STT=none
 # STT=whisper
 # STT_URL=http://home.popstas.ru:5773   (the default)
+# AWAY_AFTER_SEC=120   (the default)
 ```
+
+`AWAY_AFTER_SEC` is how many seconds without input on all computers count as
+"away" for `notify --when-away`: a whole number above 0, 120 by default;
+anything else is an error like a bad `STT`.
 
 Without the file, or with a missing or malformed key, both commands stop with
 an error that names the file and the key, never the value. The token is read
@@ -2062,10 +2168,10 @@ poller backs off.
 ### Bot storage
 
 `~/.ccfzf/bot/`: `msg/<message_id>.json` (message → session, questions,
-choice, answer), `ops/<OP_ID>.json` (notify idempotency), `last.json` (the
+choice, answer), `ops/<OP_ID>.json` (notify idempotency; state `sending`, `sent`, `unknown`, `held`, `dropped`), `last.json` (the
 last notification), `sessions/<sessionId>.json` (the last notification of each
 session), `offset.json` (getUpdates offset and last poll time),
-`voice/` (a voice message while it is being recognized).
+`held/<OP_ID>.json` (questions waiting for Stas to step away), `voice/` (a voice message while it is being recognized).
 
 ## Environment
 

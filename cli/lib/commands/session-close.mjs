@@ -1,3 +1,5 @@
+import { currentHead } from '../current-head.mjs';
+import { inCodex } from '../codex-sessions.mjs';
 // claude-wt session close: закрыть дочернюю сессию этого head — SIGTERM её claude, дождаться выхода.
 //   session close --session-id <uuid> [--wait 15] [--force] [--kill]
 //     --force  закрыть и занятого ребёнка
@@ -47,16 +49,20 @@ export default async function sessionClose(argv, env) {
   }
 
   // --- только head с живой меткой, то же правило, что у session spawn; head может быть и ребёнком ---
-  const me = env.CLAUDE_CODE_SESSION_ID;
+  const codex = inCodex(env);
+  const me = codex ? (await currentHead(env)).headId : env.CLAUDE_CODE_SESSION_ID;
   const registry = () => readRegistry(p);
   if (!me) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'CLAUDE_CODE_SESSION_ID missing' });
-  if (readJson(join(p.headsDir, `${me}.json`))?.sessionId !== me) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'no head mark' });
-  if (!registry().some((r) => r.sessionId === me)) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'head mark of a session that is not alive' });
+  const mark = readJson(join(p.headsDir, `${me}.json`));
+  if (mark?.sessionId !== me || (codex && mark.tool !== 'codex')) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'no head mark' });
+  if (!codex && !registry().some((r) => r.sessionId === me)) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'head mark of a session that is not alive' });
   if (sessionId === me) out(false, { sessionId, closed: false, why: 'a head does not close itself' });
 
   // codex-ребёнок - до liveAgents: среди сессий Claude Code его нет.
   const record = readJson(join(p.childrenDir, `${sessionId}.json`));
   if (record?.agent === 'codex') await closeCodex(p, env, args, me, sessionId, record);
+
+  if (codex) out(false, { sessionId, closed: false, why: 'expected a Codex child launch ID' });
 
   // --- цель: живая, своя, свободная ---
   const live = liveAgents(p, env);
@@ -113,10 +119,12 @@ async function closeCodex(p, env, args, me, sessionId, record) {
     const { processState } = await import('../bus/proc.mjs');
     bus = openBus(env);
     member = currentMember(bus, record.agentId);
+
     state = member?.tool === 'codex' ? processState(member, bus.procOf) : 'gone';
   } catch (e) {
     no(`cannot read the bus member ${record.agentId}: ${e.code ?? e.message}; not signalling`);
   }
+  if (member?.id === me) no('a head does not close itself');
   // Запись есть, но процесс её отдал (resume другого треда, startup в том же окне): agentId в записи ребёнка не
   // переписывается (переменная могла протечь), и окна по нему уже не найти.
   if (state === 'gone' && member?.tool === 'codex' && member.pid === null && member.movedTo == null) {

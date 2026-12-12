@@ -1,6 +1,7 @@
 // claude-wt agent codex: запустить codex в этом терминале участником шины. Метка шины и имя - в окружении
 // (их увидит SessionStart-хук codex), --no-daemon (окно без общего сервера), первый промпт без задачи:
 // SessionStart приходит только после первого промпта. Код выхода - код codex.
+import { terminalTitle } from '../codex-title.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { constants } from 'node:os';
@@ -86,7 +87,7 @@ export default async function agent(rest, opts, env, ctx = {}) {
   // иначе codex остался бы читать терминал без неё. Сигнал получает и сам codex. Обработчик JS ловит сигнал и
   // во время spawnSync: снимаем его после.
   // Заголовок окна (OSC 0) - итоговое имя в шине; cleanName уже убрал управляющие символы.
-  try { process.stdout.write(`\x1b]0;${name}\x07`); } catch { /* stdout закрыт: окну заголовок не нужен */ }
+  try { process.stdout.write(terminalTitle(name)); } catch { /* stdout закрыт: окну заголовок не нужен */ }
   const ignore = () => {};
   process.on('SIGINT', ignore);
   process.on('SIGQUIT', ignore);

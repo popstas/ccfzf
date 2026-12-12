@@ -959,6 +959,9 @@ def test_a_no_advisor_file_that_cannot_be_read_starts_nothing():
 
 FAKE_WT = """#!/usr/bin/env python3
 import json, os, sys
+if sys.argv[1:] == ["msg", "members", "--json"]:
+    print(os.environ["FAKE_MEMBERS"])
+    sys.exit(0)
 with open(os.environ["FAKE_WT_OUT"], "w", encoding="utf-8") as fh:
     json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(),
                "spawnId": os.environ.get("CLAUDE_WT_SPAWN_ID"),
@@ -1013,6 +1016,35 @@ def agent_file(e, text="codex\n", where=None):
 
 def wt_called(out):
     return json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
+
+
+def test_codex_head_self_parent():
+    e = Env()
+    e.mark(SID, tool="codex")
+    e.alive()
+    out, extra = codex_env(e)
+    agent_file(e)
+    extra["FAKE_MEMBERS"] = json.dumps(dict(members=[dict(id=SID, state="alive", tool="codex")]))
+    r = e.run(*e.good(head_id=SID), extra_env=extra)
+    assert r.returncode != 0 and not out.exists()
+
+
+def test_codex_head_requires_live_bus_member_and_codex_child():
+    e = Env()
+    e.mark(HEAD_ID, tool="codex")
+    e.alive()
+    out, extra = codex_env(e)
+    def launch(state):
+        member = dict(id=HEAD_ID, state=state, tool="codex")
+        return e.run(*e.good(), extra_env=dict(extra, FAKE_MEMBERS=json.dumps(dict(members=[member]))))
+    assert launch("alive").returncode != 0
+    agent_file(e)
+    assert launch("gone").returncode != 0
+    assert not out.exists()
+    e.fake.unlink()
+    r = launch("alive")
+    assert r.returncode == 0, r.stderr
+    assert e.record()["headId"] == HEAD_ID
 
 
 def test_agent_codex_runs_claude_wt_agent():

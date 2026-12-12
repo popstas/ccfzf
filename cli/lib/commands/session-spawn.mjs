@@ -1,3 +1,4 @@
+import { codexSessions } from '../codex-sessions.mjs';
 // claude-wt session spawn: открыть дочернюю сессию Claude Code в окне claude-wt (POST /claude-wt/session-new).
 //   session spawn --task <slug> --prompt-file <path> [--cwd <dir>] [--dry-run]
 //                 [--name <full name>] [--machine <host>] [--url http://host:port]
@@ -84,34 +85,38 @@ const CLAUDE_ONLY = ['fork', 'model', 'effort', 'no-advisor', 'env', 'mcp-config
 const fail = (msg, extra = {}) => exit(1, { ok: false, error: msg, ...extra });
 
 // --- открывать может только head: живая метка head mark. Ребёнок тоже может быть head (Стас 2026-11-12) ---
-function requireHead(p, env) {
-  const sid = env.CLAUDE_CODE_SESSION_ID;
-  if (!sid) fail(NOT_HEAD, { why: 'CLAUDE_CODE_SESSION_ID missing' });
+import { currentHead } from '../current-head.mjs';
+
+function requireHead(p, me) {
+  const sid = me.headId;
   const mark = readJson(join(p.headsDir, `${sid}.json`));
   if (mark?.sessionId !== sid) fail(NOT_HEAD, { why: 'no head mark', sessionId: sid });
-  // Метка действует, только пока её сессия жива.
-  const alive = readdirSync(p.sessionsDir).some((f) => f.endsWith('.json') && readJson(join(p.sessionsDir, f))?.sessionId === sid);
-  if (!alive) fail(NOT_HEAD, { why: 'head mark belongs to a session that is not alive', sessionId: sid });
-}
-
-// --- сам head: читается в момент вызова, имена под нами меняются ---
-function head(p, env) {
-  const pid = env.CLAUDE_PID;
-  const headId = env.CLAUDE_CODE_SESSION_ID;
-  if (!pid || !headId) fail('not inside a Claude Code session: CLAUDE_PID / CLAUDE_CODE_SESSION_ID missing');
-  const reg = readJson(join(p.sessionsDir, `${pid}.json`));
-  if (!reg?.name) fail(`no registry name in ~/.claude/sessions/${pid}.json`);
-  const cwd = reg.cwd ?? readJson(join(p.headsDir, `${headId}.json`))?.cwd;
-  return { name: reg.name, headId, cwd };
+  if (me.tool === 'claude') {
+    const alive = readdirSync(p.sessionsDir).some(f => f.endsWith('.json') && readJson(join(p.sessionsDir, f))?.sessionId === sid);
+    if (!alive) fail(NOT_HEAD, { why: 'head mark belongs to a session that is not alive', sessionId: sid });
+    me.cwd ??= mark.cwd;
+  }
 }
 
 // Откуда профиль терминала для ребёнка вне claudeWt.projects: ближайший из head, его родителя, …,
 // чей cwd — проект машины окна.
-function profileCwd(p, me, projects) {
+function profileCwd(p, me, projects, env) {
   const fit = (c) => Boolean(c) && projects.includes(c);
   if (fit(me.cwd)) return me.cwd;
   // cwd предков - лениво, до первого подходящего: у каждого промаха полный проход по реестру.
   const dirs = { headsDir: p.headsDir, childrenDir: p.childrenDir, sessionsDir: p.sessionsDir };
+  if (me.tool === 'codex') {
+    const sessions = new Map(codexSessions(p, env).map(s => [s.agentId, s]));
+    const seen = new Set([me.headId]);
+    let id = sessions.get(me.headId)?.child?.headId;
+    while (id && !seen.has(id)) {
+      seen.add(id);
+      const parent = sessions.get(id);
+      if (fit(parent?.cwd)) return parent.cwd;
+      id = parent?.child?.headId;
+    }
+    return undefined;
+  }
   for (const id of ancestors(me.headId, p.childrenDir)) {
     const c = sessionCwd(id, dirs);
     if (fit(c)) return c;
@@ -274,6 +279,7 @@ function sideArgs(args, positional) {
     const re = new RegExp(`(^|\\s)--?${key}\\b`);
     return [...Object.keys(args).filter((k) => k !== key).map((k) => `--${k}`), ...positional].find((w) => re.test(w));
   };
+  if (strayWord('agent') !== undefined) fail('--agent and its value must be two separate words');
   const stray = strayWord('effort');
   if (stray !== undefined) fail(`--effort and its level must be two separate words, got: "${stray}"`);
   let effort;
@@ -535,9 +541,11 @@ async function spawnChild(argv, env) {
   const { flags: args, positional } = parseLegacyArgs(argv, { list: ['env'] });
   const p = legacyPaths(env);
   const zone = zoneArg(args);
+  const me = await currentHead(env);
+  if (me.tool === 'codex' && args.agent === undefined) args.agent = 'codex';
   const side = sideArgs(args, positional);
   requireWrapperSupport(env, side);
-  requireHead(p, env);
+  requireHead(p, me);
   const cwd = resolve(typeof args.cwd === 'string' ? args.cwd : process.cwd());
   const promptSrc = args['prompt-file'];
   // codex задачу получает письмом: файл задачи ему необязателен (решение coord 02.12).
@@ -547,7 +555,6 @@ async function spawnChild(argv, env) {
     if (!promptText.trim()) fail(`prompt file is empty: ${promptSrc}`);
   } else if (promptSrc !== undefined || !side.agent) fail('--prompt-file <path> is required');
 
-  const me = head(p, env);
   let base;
   if (typeof args.name === 'string') base = args.name;
   // Короткое имя со знаком ветки, без имени head впереди (Стас 13.11): пикер и так показывает ребёнка под head.
@@ -596,7 +603,7 @@ async function spawnChild(argv, env) {
     });
   }
   const target = managerUrl(p, args);
-  const profile = profileCwd(p, me, target.projects);
+  const profile = profileCwd(p, me, target.projects, env);
 
   const body = {
     cwd,

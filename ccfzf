@@ -12,6 +12,7 @@
 #                               spawn id of a codex child) resumes in codex with
 #                               its saved launch flags
 #   ccfzf --codex-new <dir>     open a new codex (claude-wt agent codex) in <dir>
+#   ccfzf --agy-new <dir>       open a new Antigravity CLI (agy) in <dir>
 #   ccfzf --dump                rewrite the sessions/projects json dumps and exit
 #   ccfzf --dock-skills         recount the board's learned skill lists
 #                               (dock-skills.json) from the hook's journal
@@ -91,6 +92,8 @@ MARKS="${FZF_MARKS_FILE:-$HOME/.fzf-marks}"
 CLAUDE_CMD="${CCFZF_CLAUDE_COMMAND:-claude}"
 # claude-wt — для codex: `agent codex` открывает его участником шины.
 CLAUDE_WT_CMD="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt}"
+# agy — Antigravity CLI для `--agy-new` (пока напрямую; позже переключится на `claude-wt agent agy`).
+AGY_CMD="${CCFZF_AGY_COMMAND:-agy}"
 
 # What ccfzf sees is also dumped as json for the window tracker on the other
 # machine: every project, and the newest --limit sessions across all of them.
@@ -165,6 +168,7 @@ autocompact_host=""
 project=""
 session_id=""
 codex_new=""
+agy_new=""
 # --tree-cost <id> [--since <unix>]: стоимость дерева head с разбивкой для
 # `claude-wt stats cost`.
 tree_cost_id=""
@@ -220,6 +224,7 @@ while (($#)); do
     --session) session_id="${2-}"; [[ -n $session_id && $session_id != -* ]] || { echo "ccfzf: --session requires a session id" >&2; exit 2; }; shift 2 ;;
     --session=*) session_id="${1#*=}"; [[ -n $session_id ]] || { echo "ccfzf: --session requires a session id" >&2; exit 2; }; shift ;;
     --codex-new) codex_new="${2-}"; [[ -n $codex_new && $codex_new != -* ]] || { echo "ccfzf: --codex-new requires a directory" >&2; exit 2; }; shift 2 ;;
+    --agy-new) agy_new="${2-}"; [[ -n $agy_new && $agy_new != -* ]] || { echo "ccfzf: --agy-new requires a directory" >&2; exit 2; }; shift 2 ;;
     --limit) limit="${2-}"; [[ -n $limit ]] || { echo "ccfzf: --limit requires a positive integer" >&2; exit 2; }; shift 2 ;;
     --limit=*) limit="${1#*=}"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -231,18 +236,60 @@ done
 [[ $limit =~ ^[1-9][0-9]*$ ]] || { echo "ccfzf: --limit requires a positive integer" >&2; exit 2; }
 
 ((kiosk && print_mode)) && { echo "ccfzf: --kiosk and --print are mutually exclusive" >&2; exit 2; }
-((dump_only && (kiosk || print_mode || ${#session_id} || ${#project} || ${#codex_new}))) && {
+((dump_only && (kiosk || print_mode || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
   echo "ccfzf: --dump takes no other mode flags" >&2; exit 2;
 }
-((state_only && (kiosk || print_mode || dump_only || ${#session_id} || ${#project} || ${#codex_new}))) && {
+((state_only && (kiosk || print_mode || dump_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
   echo "ccfzf: --state takes no other mode flags" >&2; exit 2;
 }
 ((${#if_changed} && !state_only)) && { echo "ccfzf: --if-changed goes only with --state" >&2; exit 2; }
 ((${#tree_since} && !${#tree_cost_id})) && { echo "ccfzf: --since goes only with --tree-cost" >&2; exit 2; }
-((${#tree_cost_id} && (kiosk || print_mode || dump_only || state_only || ${#session_id} || ${#project} || ${#codex_new}))) && {
+((${#tree_cost_id} && (kiosk || print_mode || dump_only || state_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
   echo "ccfzf: --tree-cost takes no other mode flags" >&2; exit 2;
 }
-((${#codex_new} && (${#session_id} || ${#project}))) && { echo "ccfzf: --codex-new takes no session or project" >&2; exit 2; }
+((${#codex_new} && (${#session_id} || ${#project} || ${#agy_new}))) && { echo "ccfzf: --codex-new takes no session or project" >&2; exit 2; }
+((${#agy_new} && (${#session_id} || ${#project} || ${#codex_new}))) && { echo "ccfzf: --agy-new takes no session or project" >&2; exit 2; }
+
+# A command is started through an *interactive* shell, and the cd into the
+# project happens inside it. `$SHELL -c` reads no rc file (zsh takes only
+# .zshenv), so hooks and exports set up in .zshrc never ran for the command:
+# claude inherited whatever the shell that launched ccfzf had — the previous
+# project's OTEL_RESOURCE_ATTRIBUTES, for instance. Doing the cd after the rc
+# file is read fires chpwd hooks for the picked directory, and an rc that cd's
+# on its own (SSH_STARTDIR and the like) can no longer steal the directory back.
+in_dir() { printf 'cd -- %q && %s' "$1" "$2"; }
+
+# Выход kiosk-окна одной сессии. Сигнал (HUP, INT, TERM: session close, закрытое окно) - код 0, как у
+# claude-wt-new: WezTerm с CloseOnCleanExit иначе оставит окно с «didn't exit cleanly». Прочий код - как есть.
+kiosk_exit() { case $1 in 129|130|143) exit 0 ;; *) exit "$1" ;; esac; }
+
+# --- agy: открыть новый Antigravity CLI в каталоге ---------------------------
+# «Open in Antigravity» пикера: через менеджер (`claude-agy-new`) или напрямую
+# по ssh. Вынесено до сканирования сессий и проверки fzf/python3: открывается
+# мгновенно и работает даже на машине без сессий Claude и без fzf-marks.
+# Пока запускает `agy` напрямую (конфиг и права из settings.json); когда
+# появится адаптер шины `claude-wt agent agy`, переключение делается только здесь.
+if [[ -n $agy_new ]]; then
+  [[ -d $agy_new ]] || { echo "ccfzf: --agy-new: no such directory: $agy_new" >&2; exit 1; }
+  agy_dir=$(cd "$agy_new" && pwd -P)
+  agy_cmd="$AGY_CMD"
+  if ((print_mode)); then
+    printf 'cd %q && %s\n' "$agy_dir" "$agy_cmd"
+    exit 0
+  fi
+  # Ставим заголовок окна `<dir>-agy` (без управляющих символов), если доступен tty.
+  if [[ -w /dev/tty ]]; then
+    agy_title=$(basename -- "$agy_dir" | tr -d '\000-\037\177')
+    [[ -n $agy_title ]] || agy_title="agy"
+    printf '\033]0;%s-agy\007' "$agy_title" >/dev/tty 2>/dev/null || true
+  fi
+  if ((kiosk)); then
+    (cd "$agy_dir" && exec "$SHELL" -ic "$(in_dir "$agy_dir" "$agy_cmd")") && kiosk_rc=0 || kiosk_rc=$?
+    kiosk_exit "$kiosk_rc"
+  fi
+  cd "$agy_dir"
+  exec "$SHELL" -ic "$(in_dir "$agy_dir" "$agy_cmd")"
+fi
 
 # trailing arguments belong to claude, not to the project commands
 claude_tail=""
@@ -2562,6 +2609,17 @@ def first_line(text):
     return ""
 
 
+def codex_context_pct(used, window):
+    # Codex CLI 0.177.3: TokenUsage::percent_of_context_window_remaining.
+    baseline = 12000
+    if window <= baseline:
+        return 100
+    effective = window - baseline
+    remaining = max(0, effective - max(0, used - baseline))
+    # Rust rounds positive halves up. Round remaining before subtracting.
+    return 100 - int(remaining / effective * 100 + 0.5)
+
+
 def codex_tail_facts(path):
     """Факты из rollout-файла codex: state, summary, turnAt, contextPct, cwd.
 
@@ -2592,6 +2650,7 @@ def codex_tail_facts(path):
     if start > len(meta):
         lines = lines[1:]  # первая строка хвоста обрезана
     summary = None
+    have_context = False
     for raw in reversed(lines):
         if not raw.strip():
             continue
@@ -2610,13 +2669,14 @@ def codex_tail_facts(path):
         if not isinstance(p, dict):
             continue
         kind = p.get("type")
-        if kind == "token_count" and not out["contextPct"]:
+        if kind == "token_count" and not have_context:
             info = p.get("info") if isinstance(p.get("info"), dict) else {}
-            used = num((info.get("last_token_usage") or {}).get("total_tokens")
-                       if isinstance(info.get("last_token_usage"), dict) else 0)
+            usage = info.get("last_token_usage")
+            used = usage.get("total_tokens") if isinstance(usage, dict) else None
             window = num(info.get("model_context_window"))
-            if used and window:
-                out["contextPct"] = min(100, int(round(used * 100.0 / window)))
+            if type(used) is int and used >= 0 and type(window) is int and window:
+                out["contextPct"] = codex_context_pct(used, window)
+                have_context = True
         elif kind in ("task_started", "task_complete", "turn_aborted") and not out["state"]:
             out["state"] = {"task_started": "active", "task_complete": "review"}.get(kind, "idle")
             out["turnAt"] = num(p.get("started_at"))
@@ -2629,7 +2689,7 @@ def codex_tail_facts(path):
                 summary = first_line(codex_text(item)) or None
         elif kind == "agent_message" and summary is None:
             summary = first_line(p.get("message")) or None
-        if out["state"] and out["contextPct"] and summary is not None:
+        if out["state"] and have_context and summary is not None:
             break
     out["summary"] = summary or ""
     out["cwd"] = "" if CODEX_CONTROL.search(out["cwd"]) else out["cwd"]
@@ -7042,15 +7102,6 @@ dump_state() {
 
 row_index() { awk -F'\t' -v p="$1" '$1 == p { print NR; exit }' <<<"$all_rows"; }
 
-# A command is started through an *interactive* shell, and the cd into the
-# project happens inside it. `$SHELL -c` reads no rc file (zsh takes only
-# .zshenv), so hooks and exports set up in .zshrc never ran for the command:
-# claude inherited whatever the shell that launched ccfzf had — the previous
-# project's OTEL_RESOURCE_ATTRIBUTES, for instance. Doing the cd after the rc
-# file is read fires chpwd hooks for the picked directory, and an rc that cd's
-# on its own (SSH_STARTDIR and the like) can no longer steal the directory back.
-in_dir() { printf 'cd -- %q && %s' "$1" "$2"; }
-
 # The picker labels the terminal itself. Whatever ran before it — claude above
 # all — leaves its own title behind, so in kiosk mode a window sitting in the
 # session list looked exactly like the session it had just left. Everything
@@ -7091,9 +7142,6 @@ elif [[ -n $session_id ]]; then
     resume) codex_dir=$codex_cwd; codex_cmd="$CLAUDE_WT_CMD $codex_line" ;;
   esac
 fi
-# Выход kiosk-окна одной сессии. Сигнал (HUP, INT, TERM: session close, закрытое окно) - код 0, как у
-# claude-wt-new: WezTerm с CloseOnCleanExit иначе оставит окно с «didn't exit cleanly». Прочий код - как есть.
-kiosk_exit() { case $1 in 129|130|143) exit 0 ;; *) exit "$1" ;; esac; }
 
 if [[ -n $codex_cmd ]]; then
   if ((print_mode)); then

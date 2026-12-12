@@ -3,9 +3,10 @@
 //   ops/<OP_ID>.json      — идемпотентность `claude-wt notify --op`;
 //   last.json             — последнее уведомление: туда идёт текст без reply;
 //   sessions/<id>.json    — последнее уведомление сессии: новое снимает его кнопки;
-//   offset.json           — offset getUpdates и время последнего опроса.
+//   offset.json           — offset getUpdates и время последнего опроса;
+//   held/<OP_ID>.json     — вопрос, придержанный `notify --when-away` до ухода Стаса от компа.
 // notify и bot — разные процессы: каждый файл пишется атомарно (tmp + rename).
-import { mkdirSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync, openSync, closeSync, rmSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readJson as read, UUID } from '../sources.mjs';
@@ -31,6 +32,10 @@ export function createStore(dir) {
     if (!OP_ID.test(op)) throw new Error(`bad op id: ${op}`);
     return join(sub('ops'), `${op}.json`);
   };
+  const heldPath = (op) => {
+    if (!OP_ID.test(op)) throw new Error(`bad op id: ${op}`);
+    return join(sub('held'), `${op}.json`);
+  };
   return {
     dir,
     getMessage: (id) => { try { return read(msgPath(id)); } catch { return null; } },
@@ -46,6 +51,14 @@ export function createStore(dir) {
     },
     putOp: (op, o) => write(opPath(op), o),
     dropOp: (op) => rmSync(opPath(op), { force: true }),
+    putHeld: (rec) => write(heldPath(rec.op), rec),
+    // Битые файлы пропускаются: очередь не должна вставать из-за одного.
+    listHeld: () => {
+      let names;
+      try { names = readdirSync(join(dir, 'held')); } catch { return []; }
+      return names.filter((n) => n.endsWith('.json')).map((n) => read(join(dir, 'held', n))).filter((r) => r && OP_ID.test(r.op ?? ''));
+    },
+    dropHeld: (op) => rmSync(heldPath(op), { force: true }),
     getSessionLast: (id) => (SESSION_ID.test(id) ? read(join(sub('sessions'), `${id.toLowerCase()}.json`)) : null),
     putSessionLast: (id, o) => { if (!SESSION_ID.test(id)) throw new Error(`bad session id ${id}`); write(join(sub('sessions'), `${id.toLowerCase()}.json`), o); },
     getLast: () => read(join(dir, 'last.json')),

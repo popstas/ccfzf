@@ -6,7 +6,7 @@ import {
   chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { legacyWorld, run, runAsync } from './legacy-world.mjs';
+import { codexHead, legacyWorld, run, runAsync } from './legacy-world.mjs';
 import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { withLock } from '../../cli/lib/bus/store.mjs';
 import { gate, soon, until, lockWaiters } from './bus-fake.mjs';
@@ -933,6 +933,35 @@ test('вступление ребёнку зовёт CLI: claude-wt session find
 const codexArgs = (url, ...extra) => ['--task', 'review-x', '--agent', 'codex', '--url', url, '--session-id', SID, ...extra];
 // Имя в шине не гарантировано (freeName даёт -2, -3): ждать по agentId из записи ребёнка, писать по нему же.
 const NEXT_CODEX = /agentId.*claude-wt msg members --json.*id.*tool codex.*state alive.*claude-wt msg send --to <agentId>/;
+for (const flags of [[], ['--agent', 'codex']]) test('Codex head spawn ' + flags.join(' '), async t => {
+  wtNew();
+  const env = codexHead(e);
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+  const m = await mockManager();
+  t.after(() => m.close());
+  const r = await runAsync(SPAWN, ['--url', m.url, '--task', 'check', '--cwd', e.home, ...flags], env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.headId, env.CODEX_THREAD_ID);
+  assert.equal(m.bodies[0].headId, env.CODEX_THREAD_ID);
+  assert.equal(readFileSync(r.json.agentFile, 'utf8'), 'codex\n');
+  assert.equal(r.json.childRecordFile, join(e.home, '.ccfzf/children', r.json.sessionId + '.json'));
+});
+
+test('Codex head refuses invalid launches before HTTP', async t => {
+  wtNew();
+  const env = codexHead(e);
+  const m = await mockManager();
+  t.after(() => m.close());
+  const launch = (...extra) => runAsync(SPAWN, ['--url', m.url, '--task', 'check', '--cwd', e.home, ...extra], env);
+  assert.equal((await launch()).code, 1);
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+  for (const args of [['--agent=claude'], ['--agent='], ['--agent', 'claude'], ['--agent'], ['--model', 'sonnet']])
+    assert.equal((await launch(...args)).code, 1);
+  codexHead(e, { pidStarted: -1 });
+  assert.equal((await launch()).code, 1);
+  assert.deepEqual(m.bodies, []);
+});
+
 function assertCodexNext(json) {
   assert.equal(json.childRecordFile, join(e.home, `.ccfzf/children/${SID}.json`));
   assert.match(json.next, NEXT_CODEX);
@@ -1513,4 +1542,18 @@ test('stats: dry-run не пишет, но отдаёт statLine', () => {
   const codex = run(SPAWN, ['--task', 'review-x', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env);
   assert.equal(codex.code, 0, codex.stdout);
   assert.equal(codex.json.statLine.role, 'codex');
+});
+
+test('Codex coord finds its parent by thread and launches under its own ID', async t => {
+  wtNew();
+  const env = codexHead(e);
+  const parent = { head: 'boss', headId: '11111111-1111-4111-8111-111111111111' };
+  const sessionId = '22222222-2222-4222-8222-222222222222';
+  e.write(`.ccfzf/children/${sessionId}.json`, { ...parent, sessionId, agent: 'codex', agentId: env.CODEX_THREAD_ID });
+  assert.deepEqual(run(['head', 'mark'], [], env).json.parent, parent);
+  const m = await mockManager();
+  t.after(() => m.close());
+  const r = await runAsync(SPAWN, ['--url', m.url, '--task', 'worker', '--cwd', e.home], env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(m.bodies[0].headId, env.CODEX_THREAD_ID);
 });

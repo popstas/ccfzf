@@ -1,5 +1,9 @@
 # Child sessions: `claude-wt-new`
 
+A Codex head can open Codex children only. The spawn sessionId identifies
+the window. Wait for agentId in childRecordFile and check that the matching
+Codex bus member is alive before sending work to that agentId.
+
 One Claude Code session (the *head*) sometimes opens others for a task and
 then writes to them through `SendMessage`. To do that it needs to know, at the
 moment it asks for the window, both the id and the name of the session it gets.
@@ -33,8 +37,9 @@ started:
 1. `$CCFZF_HEADS_DIR/<headId>.json` (default `~/.ccfzf/heads`) exists and
    names `headId` as its `sessionId`. The head session writes this mark —
    `{sessionId, name, cwd, createdAt}` — when it takes the lead.
-2. That session is running: `claude agents --json` lists it. A mark outlives
-   its session, so the mark alone proves nothing.
+2. Claude heads must appear in `claude agents --json`. Marks with
+   `tool: "codex"` require a Codex child and a matching live Codex thread
+   in `claude-wt msg members --json`. A mark can outlive its session.
 3. `sessionId` is not a running session: the new record would otherwise
    overwrite the record of a live session, such as the head itself.
 4. `sessionId` is not an ancestor of the head, dead or alive: walking up

@@ -8,6 +8,12 @@
 //
 // Лог — строки JSON в stderr (journald): без текстов сообщений и без токена.
 // --once — один опрос без ожидания и вся порождённая им работа (тесты, проверка).
+//
+// Очередь `notify --when-away` (held/, bot/held.mjs) обходится раз в SWEEP_EVERY_MS
+// отдельно от long-poll (тот держит запрос до 50 с); обходы не накладываются. С --once
+// - один обход после опроса. SIGTERM не рвёт отправку на середине: бот доходит до
+// конца текущего обхода и выходит.
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { paths, readAgents, readJson } from '../sources.mjs';
@@ -19,10 +25,15 @@ import { loadConfig } from '../bot/config.mjs';
 import { apiBase, createApi } from '../bot/api.mjs';
 import { botDir, createStore } from '../bot/store.mjs';
 import { createBot, STALE_MS } from '../bot/core.mjs';
+import { isAway } from '../bot/away.mjs';
+import { sweepHeld } from '../bot/held.mjs';
+import { sendNotification } from '../bot/send.mjs';
+import { alive } from './notify.mjs';
 import { sttLoader } from '../bot/stt.mjs';
 import { realSleep } from '../bus/adapters/common.mjs';
 
 const ALLOWED_UPDATES = ['message', 'callback_query'];
+const SWEEP_EVERY_MS = 10 * 1000;
 
 export function liveDeps(env, config) {
   const p = paths(env);
@@ -53,6 +64,30 @@ export function liveDeps(env, config) {
   };
 }
 
+// Зависимости обхода очереди: состояние сессии - файлы хука, живость - реестр Claude Code.
+export function heldDeps(env, { api, store, config }) {
+  const p = paths(env);
+  const registry = (id) => { const r = registryRecord(p.sessionsDir, id); return r && alive(Number(r.pid)) ? r : null; };
+  return {
+    read: {
+      state: (id) => readJson(join(p.stateDir, `${id}.state.json`)),
+      asked: (id) => existsSync(join(p.stateDir, `${id}.asked.json`)),
+      live: (id) => registry(id) !== null,
+    },
+    away: () => isAway(p.windowsDir, config.awayAfterSec, Math.floor(Date.now() / 1000)),
+    // Отказ Telegram: op возвращает в `held` обход (sweepHeld), release не нужен.
+    send: (rec) => {
+      const r = registry(rec.sessionId);
+      return sendNotification({
+        api, store, config, env, op: rec.op, session: rec.sessionId, text: rec.text, cwd: r?.cwd,
+        name: r?.name || rec.sessionId.slice(0, 8),
+        head: readJson(join(p.headsDir, `${rec.sessionId}.json`))?.sessionId === rec.sessionId,
+        release: () => {},
+      });
+    },
+  };
+}
+
 export default async function bot(args, opts, env) {
   if (args.length) return { code: EXIT.REFUSED, error: `unexpected argument ${args[0]}; usage: bot [--once]` };
   const { config, error } = loadConfig(env);
@@ -66,8 +101,31 @@ export default async function bot(args, opts, env) {
   const pollSec = Math.max(0, Math.min(50, Number(env.CLAUDE_WT_BOT_POLL_SEC ?? 50) || 0));
   let stopping = false;
   let polling = false;
-  const stop = () => { stopping = true; if (polling) process.exit(0); };
+  let sweeping = false;
+  let wake = () => {};
+  // Ждём getUpdates или обход очереди: рвать можно только пустое ожидание.
+  const stop = () => { stopping = true; wake(); if (polling && !sweeping) process.exit(0); };
   if (!once) { process.on('SIGTERM', stop); process.on('SIGINT', stop); }
+
+  const held = heldDeps(env, { api, store, config });
+  const retryAt = new Map();
+  const sweep = async () => {
+    sweeping = true;
+    try {
+      await sweepHeld({ store, ...held, log, retryAt, stopping: () => stopping });
+    } catch (e) {
+      log({ event: 'sweep-failed', error: api.redact(e?.message ?? String(e)) });
+    } finally {
+      sweeping = false;
+      if (stopping && polling) process.exit(0);
+    }
+  };
+  const sweeper = once ? null : (async () => {
+    while (!stopping) {
+      await sweep();
+      await new Promise((res) => { wake = res; setTimeout(res, SWEEP_EVERY_MS).unref(); });
+    }
+  })();
 
   log({ event: 'start', stt: config.stt });
   let first = true;
@@ -110,8 +168,10 @@ export default async function bot(args, opts, env) {
     first = false;
     if (once) {
       await b.idle();
+      await sweep();
       return { code: EXIT.OK, result: 'once', updates: handled, text: `handled ${handled} update(s)` };
     }
   }
+  await sweeper;
   return { code: EXIT.OK, result: 'stopped' };
 }

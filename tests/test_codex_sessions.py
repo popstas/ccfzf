@@ -187,6 +187,18 @@ def test_live_member_with_a_turn_running(w):
 
 
 @with_world
+def test_codex_context_matches_cli(w):
+    for used, window, expected in [
+        (104554, 258400, 38),
+        (0, 200000, 0), (11999, 200000, 0), (12000, 200000, 0),
+        (13500, 112000, 1),  # 98.5% remaining rounds up to 99%
+        (12001, 12000, 100), (210000, 200000, 100),
+    ]:
+        path = w.rollout(X, [tokens_ev(), tokens_ev(used, window)])
+        assert CC["codex_tail_facts"](path)["contextPct"] == expected, (used, window)
+
+
+@with_world
 def test_a_finished_turn_gives_summary_and_context(w):
     w.journal(X, flags=[])
     w.member(X)
@@ -194,7 +206,7 @@ def test_a_finished_turn_gives_summary_and_context(w):
     a = w.state()[X]["agent"]
     assert a["state"] == "review", a
     assert a["summary"] == "Готово: тесты зелёные", a
-    assert a["contextPct"] == 25, a
+    assert a["contextPct"] == 20, a
     assert a["turnAt"] == 1000, a
 
 
@@ -341,7 +353,7 @@ def test_dump_codex_row_has_the_dump_fields_and_compact_agent(w):
         assert s["vendor"] == "codex" and s["title"] == "bus-smoke-codex" and s["live"] is True, s
         assert s["shell"] is False and s["kind"] == "interactive", s
         assert s["agent"] == {"state": "review", "summary": "Готово: тесты зелёные", "turnAt": 1000,
-                              "contextPct": 25}, s["agent"]
+                              "contextPct": 20}, s["agent"]
         assert set(s) <= set(CC["DUMP_KEEP"]) | set(CC["DUMP_OPTIONAL"]) | {"vendor", "agent", "leaf"}, s
         assert s["leaf"] is True, s
         # У строк Claude ни vendor, ни agent, набор полей прежний.
