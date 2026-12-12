@@ -20,6 +20,7 @@ export default async function headMark(_argv, env) {
   const file = join(p.headsDir, `${sessionId}.json`);
   const prev = readJson(file);
   const mark = {
+    ...(reg.tool === 'codex' && { tool: 'codex' }),
     sessionId,
     name: reg.name,
     cwd: reg.cwd ?? process.cwd(),

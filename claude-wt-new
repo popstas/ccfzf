@@ -21,7 +21,7 @@
 # Who may open a child. Before anything is written or started:
 #   - $CCFZF_HEADS_DIR/<headId>.json (default ~/.ccfzf/heads) exists and its
 #     sessionId is headId — the head session writes that mark when it starts;
-#   - headId is a running session according to `claude agents --json`;
+#   - headId is live in Claude agents or, for Codex marks, on the bus;
 #   - sessionId is not a running session: a record must never overwrite a live
 #     session's own;
 #   - sessionId is not an ancestor of the head in the children records, dead or
@@ -316,13 +316,11 @@ fi
 [[ $head_id != - ]] || refuse "a head session id is required: only a running head session opens children"
 children=${CCFZF_CHILDREN_DIR:-$HOME/.ccfzf/children}
 heads=${CCFZF_HEADS_DIR:-$HOME/.ccfzf/heads}
-agents=$(eval "${CCFZF_CLAUDE_COMMAND:-claude} agents --json" 2>/dev/null </dev/null) ||
-  refuse "cannot ask claude which sessions are running"
 
 # On success prints the name from the mark, on refusal the reason.
 read -r -d '' head_check <<'PY' || true
 import json, os, sys
-mark, children, head_id, sid = sys.argv[1:]
+mark, children, head_id, sid, agent = sys.argv[1:]
 def no(msg):
     print(msg)
     sys.exit(1)
@@ -335,14 +333,40 @@ except (OSError, ValueError) as e:
     no("cannot read head mark %s: %s" % (mark, e))
 if not isinstance(rec, dict) or rec.get("sessionId") != head_id:
     no("head mark %s belongs to another session" % mark)
-try:
-    agents = json.load(sys.stdin)
-except ValueError:
-    agents = None
-if not isinstance(agents, list):
-    no("cannot read the answer of claude agents --json")
-if not any(isinstance(a, dict) and a.get("sessionId") == head_id for a in agents):
-    no("head session %s is not running" % head_id)
+import subprocess
+if sid.lower() == head_id.lower():
+    no("session %s is already running" % sid)
+if rec.get("tool") == "codex":
+    if agent != "codex":
+        no("a Codex head can only open Codex children")
+    try:
+        wt = os.environ.get("CCFZF_CLAUDE_WT_COMMAND") or "claude-wt"
+        data = subprocess.check_output([wt, "msg", "members", "--json"],
+                                       stdin=subprocess.DEVNULL, timeout=10)
+        members = json.loads(data)["members"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        no("cannot verify Codex head via claude-wt msg members")
+    if not isinstance(members, list) or not any(
+            isinstance(m, dict) and m.get("id") == head_id and
+            m.get("tool") == "codex" and m.get("state") == "alive" for m in members):
+        no("Codex head session %s is not running" % head_id)
+    agents = [{"sessionId": m.get("id")} for m in members
+              if isinstance(m, dict) and m.get("state") == "alive"]
+else:
+    try:
+        command = os.environ.get("CCFZF_CLAUDE_COMMAND") or "claude"
+        data = subprocess.check_output(["bash", "-c", command + " agents --json"],
+                                       stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        no("cannot ask claude which sessions are running")
+    try:
+        agents = json.loads(data)
+    except ValueError:
+        agents = None
+    if not isinstance(agents, list):
+        no("cannot read the answer of claude agents --json")
+    if not any(isinstance(a, dict) and a.get("sessionId") == head_id for a in agents):
+        no("head session %s is not running" % head_id)
 # The head itself or a live ancestor: their own records would be
 # overwritten, and the chain of heads would loop.
 if any(isinstance(a, dict) and str(a.get("sessionId", "")).lower() == sid.lower()
@@ -368,8 +392,8 @@ while cur not in seen:
 name = rec.get("name")
 print(name if isinstance(name, str) and "\n" not in name else "")
 PY
-verdict=$(python3 -c "$head_check" "$heads/$head_id.json" "$children" "$head_id" "$sid" \
-  <<<"$agents") || refuse "${verdict:-head check failed for $head_id}"
+verdict=$(python3 -c "$head_check" "$heads/$head_id.json" "$children" "$head_id" "$sid" "$agent") ||
+  refuse "${verdict:-head check failed for $head_id}"
 [[ $head != - || -z $verdict ]] || head=$verdict
 
 # A fork needs the head's transcript; claude looks it up by id in every project

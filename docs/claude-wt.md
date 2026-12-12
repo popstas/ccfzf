@@ -1403,6 +1403,12 @@ closing under it.
 
 ## Session and head commands
 
+For a Codex caller, `head mark` and `session spawn` require a live Codex bus
+member matching CODEX_THREAD_ID. Mixed Claude and Codex identities fail.
+Run `head mark` first. Codex defaults to and only supports Codex children.
+Claude still defaults to Claude and accepts `--agent codex`. For Codex
+children use the spawn sessionId for tracking and agentId for bus mail.
+
 `session find`, `session rename`, `session close`, `session spawn`, `head mark`
 and `head adopt` moved here from the scripts of the `session-*` and
 `head-session` skills. **They are compatible with those scripts**: the same

@@ -16,6 +16,7 @@ test('Codex mark', () => {
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(r.json.sessionId, env.CODEX_THREAD_ID);
   assert.equal(r.json.name, 'home-codex');
+  assert.equal(r.json.tool, 'codex');
   assert.equal(r.json.cwd, '/p/demo');
   assert.equal(run(MARK, [], env).json.createdAt, r.json.createdAt);
 });
