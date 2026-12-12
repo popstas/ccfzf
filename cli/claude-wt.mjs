@@ -159,11 +159,14 @@ Inbox sessions (docs/claude-wt.md, "inbox open"; run by windows11-manager in a t
                                          folder nor processed/; on 1 and 2 a terminal waits for Enter
 
 Telegram bot @popstas_claude_wt_bot (docs/claude-wt.md, "Telegram bot"; config ~/.config/claude-wt-bot.env):
-  notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
+  notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [--when-away]
                                          send a message to Stas through the bot; numbered questions get answer
                                          buttons, "ADR NNNN" on the first line a veto button, a head a /rc button.
                                          Idempotent by OP_ID: a repeat prints "replayed" and sends nothing;
-                                         3 = outcome unknown: look in Telegram before sending again with a new OP_ID
+                                         3 = outcome unknown: look in Telegram before sending again with a new OP_ID.
+                                         --when-away: while Stas is at a computer (input in the last AWAY_AFTER_SEC,
+                                         120 s) the message waits in the bot's queue: result "held", nothing is sent
+                                         yet; the bot sends it once he steps away, or drops it (answered, closed)
   bot [--once]                           the bot process (a systemd user service): types Stas's answers into the
                                          session of the message (any session, only from his Telegram user id)
 
@@ -276,7 +279,7 @@ const GROUP_FLAGS = {
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
   stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra'], list: [], bool: [] },
   decision: { value: ['--self', '--up', '--veto', '--session'], list: [], bool: [] },
-  notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin'] },
+  notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },
   bot: { value: [], list: [], bool: ['--once'] },
   say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
   deploy: { value: ['--target', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },

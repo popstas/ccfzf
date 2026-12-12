@@ -3,7 +3,7 @@
 // путём type-session.mjs до `wezterm cli` и пишет typed.jsonl.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, readdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCliAsync, world, now } from './helpers.mjs';
 import { loadState, trackers, CHILDREN, HEADS, HEAD, CHILD1 } from './fixtures.mjs';
@@ -31,10 +31,13 @@ process.stdout.write(r.stdout || ''); process.stderr.write(r.stderr || '');
 process.exit(r.status ?? 0);
 `;
 
-async function setup({ config = true, mode = 0o600, responses = {}, registry = {} } = {}) {
+// input - сколько секунд назад Стас трогал комп (в файле трекера lastInputAt), null - поля нет;
+// polled - бот опрашивал Telegram только что (offset.json).
+async function setup({ config = true, mode = 0o600, responses = {}, registry = {}, input = null, polled = false } = {}) {
   const tg = await fakeTelegram();
   const t = trackers(now());
   t['box-a'].windows[CHILD1] = { title: '└child-one', app: 'wezterm-gui.exe', pid: 4242 };
+  if (input !== null) t['box-a'].lastInputAt = now() - input;
   const state = loadState();
   const w = world({ state, trackers: t, children: CHILDREN, heads: HEADS });
   const sessions = join(w.dir, '.claude', 'sessions');
@@ -52,6 +55,10 @@ async function setup({ config = true, mode = 0o600, responses = {}, registry = {
     chmodSync(cfg, mode);
   }
   const botDir = join(w.dir, '.ccfzf', 'bot');
+  if (polled) {
+    mkdirSync(botDir, { recursive: true });
+    writeFileSync(join(botDir, 'offset.json'), JSON.stringify({ offset: 0, polledAt: Date.now() }));
+  }
   const env = {
     ...w.env, CLAUDE_WT_SSH: fake, FAKE_SSH_DIR: w.dir,
     CLAUDE_WT_BOT_CONFIG: cfg, CLAUDE_WT_BOT_API: tg.url, CLAUDE_WT_BOT_DIR: botDir,
@@ -65,7 +72,8 @@ async function setup({ config = true, mode = 0o600, responses = {}, registry = {
   const lines = (f) => (existsSync(join(w.dir, f)) ? readFileSync(join(w.dir, f), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   return {
     tg, dir: w.dir, env, botDir, outputs, run,
-    notify: (text, op = 'op-1', session = CHILD1) => run(['notify', '--session', session, '--op', op, '--stdin', '--json'], text),
+    notify: (text, op = 'op-1', session = CHILD1, flags = []) => run(['notify', '--session', session, '--op', op, '--stdin', '--json', ...flags], text),
+    stateDir: join(w.dir, '.claude', 'claude-wt'),
     journal: () => lines('.ccfzf/typed.jsonl'),
     calls: () => lines('calls.jsonl'),
     cleanup: async () => { await tg.close(); w.cleanup(); },
@@ -335,4 +343,125 @@ test('notify: новое уведомление сессии снимает кн
   // Повтор notify (replayed) прошлое ещё раз не трогает.
   await s.notify('x', 'op-b', HEAD);
   assert.equal(s.tg.of('editMessageReplyMarkup').length, 1);
+}));
+
+// --- notify --when-away: за компом - вопрос в очередь, отошёл - сразу ---
+
+const AWAY = ['--when-away'];
+const Q = '**1.** Мержим?\n- a) Да\n- b) Нет';
+const heldFiles = (s) => (existsSync(join(s.botDir, 'held')) ? readdirSync(join(s.botDir, 'held')).filter((f) => f.endsWith('.json')) : []);
+const readOp = (s, op) => JSON.parse(readFileSync(join(s.botDir, 'ops', `${op}.json`), 'utf8'));
+const writeTurn = (s, o) => writeFileSync(join(s.stateDir, `${CHILD1}.state.json`), JSON.stringify(o));
+
+test('notify --when-away: ввод 10 с назад, бот опрашивал - held, в Telegram пусто, запись в held/', () => withSetup({ input: 10, polled: true }, async (s) => {
+  writeTurn(s, { state: 'active', turnAt: 1796911277, turnFrom: 'human' });
+  const r = await s.notify(Q, 'op-h', CHILD1, AWAY);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.o.result, 'held');
+  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.deepEqual(heldFiles(s), ['op-h.json']);
+  const rec = JSON.parse(readFileSync(join(s.botDir, 'held', 'op-h.json'), 'utf8'));
+  assert.equal(rec.op, 'op-h');
+  assert.equal(rec.sessionId, CHILD1);
+  assert.equal(rec.text, Q);
+  assert.equal(rec.questions, 1);
+  assert.equal(rec.turnAt, 1796911277);
+  assert.ok(Number.isFinite(rec.heldAt));
+  assert.equal(statSync(join(s.botDir, 'held', 'op-h.json')).mode & 0o777, 0o600);
+  assert.equal(readOp(s, 'op-h').state, 'held');
+  noToken(s);
+}));
+
+test('notify --when-away: нет файла состояния сессии - turnAt null; вопросов в тексте нет - questions 0', () => withSetup({ input: 10, polled: true }, async (s) => {
+  const r = await s.notify('Готово, ждите.', 'op-h', CHILD1, AWAY);
+  assert.equal(r.o.result, 'held');
+  const rec = JSON.parse(readFileSync(join(s.botDir, 'held', 'op-h.json'), 'utf8'));
+  assert.equal(rec.turnAt, null);
+  assert.equal(rec.questions, 0);
+}));
+
+test('notify --when-away: ввод 130 с назад - ушло сразу, held/ пуст', () => withSetup({ input: 130, polled: true }, async (s) => {
+  const r = await s.notify(Q, 'op-h', CHILD1, AWAY);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.o.result, 'sent');
+  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.deepEqual(heldFiles(s), []);
+}));
+
+test('notify --when-away: нет поля lastInputAt ни у кого - ушло сразу, как до флага', () => withSetup({ polled: true }, async (s) => {
+  const r = await s.notify(Q, 'op-h', CHILD1, AWAY);
+  assert.equal(r.o.result, 'sent');
+}));
+
+test('notify без флага: ввод 10 с назад - ушло сразу, held/ нет', () => withSetup({ input: 10, polled: true }, async (s) => {
+  const r = await s.notify(Q);
+  assert.equal(r.o.result, 'sent');
+  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.equal(existsSync(join(s.botDir, 'held')), false);
+}));
+
+test('notify --when-away: повтор того же OP_ID - held, запись одна, в Telegram пусто', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await s.notify(Q, 'op-h', CHILD1, AWAY);
+  const again = await s.notify('другой текст', 'op-h', CHILD1, AWAY);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(again.o.result, 'held');
+  assert.deepEqual(heldFiles(s), ['op-h.json']);
+  assert.equal(JSON.parse(readFileSync(join(s.botDir, 'held', 'op-h.json'), 'utf8')).text, Q, 'запись не перезаписана');
+  assert.equal(s.tg.of('sendMessage').length, 0);
+}));
+
+test('notify --when-away: повтор OP_ID, снятого ботом (dropped) - код 0, dropped, ничего не шлёт', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await s.notify(Q, 'op-h', CHILD1, AWAY);
+  writeFileSync(join(s.botDir, 'ops', 'op-h.json'), JSON.stringify({ state: 'dropped', reason: 'answered', sessionId: CHILD1, at: Date.now() }));
+  const again = await s.notify(Q, 'op-h', CHILD1, AWAY);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(again.o.result, 'dropped');
+  assert.equal(s.tg.of('sendMessage').length, 0);
+}));
+
+test('notify --when-away: новый OP_ID той же сессии снимает прежнюю запись (superseded) - и когда новый встал в очередь, и когда ушёл сразу', async () => {
+  await withSetup({ input: 10, polled: true }, async (s) => {
+    await s.notify(Q, 'op-1', CHILD1, AWAY);
+    await s.notify('**1.** Другой?\n- a) Да\n- b) Нет', 'op-2', CHILD1, AWAY);
+    assert.deepEqual(heldFiles(s), ['op-2.json']);
+    assert.deepEqual({ state: readOp(s, 'op-1').state, reason: readOp(s, 'op-1').reason }, { state: 'dropped', reason: 'superseded' });
+    assert.equal(readOp(s, 'op-2').state, 'held');
+  });
+  // Новый ушёл сразу (Стас отошёл): прежний вопрос в очереди всё равно снят.
+  await withSetup({ input: 10, polled: true }, async (s) => {
+    await s.notify(Q, 'op-1', CHILD1, AWAY);
+    writeFileSync(join(s.dir, 'windows', 'box-a.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(s.dir, 'windows', 'box-a.json'), 'utf8')), lastInputAt: now() - 500 }));
+    const r = await s.notify('**1.** Другой?\n- a) Да\n- b) Нет', 'op-2', CHILD1, AWAY);
+    assert.equal(r.o.result, 'sent');
+    assert.deepEqual(heldFiles(s), []);
+    assert.equal(readOp(s, 'op-1').reason, 'superseded');
+  });
+});
+
+test('notify --when-away: запись другой сессии новый вопрос не снимает', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await s.notify(Q, 'op-1', HEAD, AWAY);
+  await s.notify(Q, 'op-2', CHILD1, AWAY);
+  assert.deepEqual(heldFiles(s).sort(), ['op-1.json', 'op-2.json']);
+}));
+
+test('notify --when-away: бот не опрашивал (нет offset.json) или давно - ушло сразу и сказано, что бот не работает', async () => {
+  await withSetup({ input: 10 }, async (s) => {
+    const r = await s.notify(Q, 'op-h', CHILD1, AWAY);
+    assert.equal(r.o.result, 'sent');
+    assert.match(r.o.warnings.join('\n'), /bot is not running/);
+    assert.deepEqual(heldFiles(s), []);
+  });
+  await withSetup({ input: 10 }, async (s) => {
+    mkdirSync(s.botDir, { recursive: true });
+    writeFileSync(join(s.botDir, 'offset.json'), JSON.stringify({ offset: 0, polledAt: Date.now() - 4 * 60 * 1000 }));
+    const r = await s.notify(Q, 'op-h', CHILD1, AWAY);
+    assert.equal(r.o.result, 'sent');
+    assert.match(r.o.warnings.join('\n'), /bot is not running/);
+  });
+});
+
+test('notify --when-away: отошёл и бот лежит - предупреждения нет (шлёт и так)', () => withSetup({ input: 500 }, async (s) => {
+  const r = await s.notify(Q, 'op-h', CHILD1, AWAY);
+  assert.equal(r.o.result, 'sent');
+  assert.deepEqual(r.o.warnings, []);
 }));

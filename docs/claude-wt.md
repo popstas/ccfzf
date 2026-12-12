@@ -1913,7 +1913,7 @@ his answers into the session. Why it is built this way:
 ### `notify`: a message to Stas
 
 ```
-claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
+claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [--when-away]
 ```
 
 - **Idempotent by OP_ID**, like `morning-time.sh --send`. A repeat with the
@@ -1970,6 +1970,25 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)
   the `/rc [name]` command to the bot. The record of a message from a head
   session (a mark in `~/.ccfzf/heads/`) still says `head`, so the **📱 /rc**
   button on older messages keeps working.
+- **`--when-away`: only when Stas is away from the computer.** Without the
+  flag nothing below applies. With it, `notify` looks at the latest
+  [`lastInputAt`](state.md#ccfzf_windows_file) of all
+  `~/.ccfzf/windows/*.json`. Input less than `AWAY_AFTER_SEC` (120 s, see
+  [Config](#config)) ago means he is at a computer: nothing is sent, the text
+  goes to `~/.ccfzf/bot/held/<OP_ID>.json` and the result is `held` (exit 0,
+  not an error: the question will arrive when he steps away). Otherwise, or
+  when no tracker reports input, it sends at once, like without the flag. If
+  the bot has not polled Telegram for 3 minutes (`offset.json`), nobody would
+  send the queue, so `notify` sends at once and warns `bot is not running`.
+  The record holds `{op, sessionId, text, questions, turnAt, heldAt}`:
+  `questions` is the number of numbered questions, `turnAt` the start of the
+  session's current turn from `<id>.state.json` (or `null`). The same OP_ID
+  again answers `held` and queues nothing twice; after the bot took the
+  question off the queue it answers `dropped` (exit 0, nothing sent). A new
+  OP_ID of the same session with `--when-away` takes the session's older
+  question off the queue first (`ops/<OP_ID>.json` becomes `dropped`, reason
+  `superseded`), whether the new one waits or goes at once. The bot sends or
+  drops the queue: [Held questions](#held-questions).
 - `--session` must be a session id (UUID) with a live record in
   `~/.claude/sessions`, otherwise the result is exit 2. Who calls `notify` is not
   checked, so scripts without a session of their own can use it too. The header
@@ -2056,7 +2075,12 @@ TELEGRAM_ALLOWED_USER_ID=<Stas's numeric Telegram user id>
 STT=none
 # STT=whisper
 # STT_URL=http://home.popstas.ru:5773   (the default)
+# AWAY_AFTER_SEC=120   (the default)
 ```
+
+`AWAY_AFTER_SEC` is how many seconds without input on all computers count as
+"away" for `notify --when-away`: a whole number above 0, 120 by default;
+anything else is an error like a bad `STT`.
 
 Without the file, or with a missing or malformed key, both commands stop with
 an error that names the file and the key, never the value. The token is read
@@ -2099,10 +2123,10 @@ poller backs off.
 ### Bot storage
 
 `~/.ccfzf/bot/`: `msg/<message_id>.json` (message → session, questions,
-choice, answer), `ops/<OP_ID>.json` (notify idempotency), `last.json` (the
+choice, answer), `ops/<OP_ID>.json` (notify idempotency; state `sending`, `sent`, `unknown`, `held`, `dropped`), `last.json` (the
 last notification), `sessions/<sessionId>.json` (the last notification of each
 session), `offset.json` (getUpdates offset and last poll time),
-`voice/` (a voice message while it is being recognized).
+`held/<OP_ID>.json` (questions waiting for Stas to step away), `voice/` (a voice message while it is being recognized).
 
 ## Environment
 

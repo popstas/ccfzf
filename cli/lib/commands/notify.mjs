@@ -15,38 +15,41 @@
 //
 // Текст — markdown агента, уходит HTML (parse_mode HTML, bot/format.mjs).
 // Telegram не разобрал HTML (400 can't parse entities) — та же часть уходит
-// исходным текстом без parse_mode.
-import { spawnSync } from 'node:child_process';
+// исходным текстом без parse_mode. Саму отправку делает bot/send.mjs.
+//
+// --when-away: Стас за компом (bot/away.mjs) - вопрос не уходит, а кладётся в
+// очередь held/ (результат `held`); службу `claude-wt-bot` досылает или снимает
+// (bot/held.mjs). Отошёл или бот не работает - шлёт сразу, как без флага.
+// Новый OP_ID той же сессии снимает её прежний вопрос из очереди (`superseded`).
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { paths, readJson } from '../sources.mjs';
 import { registryRecord } from '../type.mjs';
 import { loadConfig } from '../bot/config.mjs';
 import { apiBase, createApi } from '../bot/api.mjs';
 import { botDir, createStore, OP_ID, SESSION_ID } from '../bot/store.mjs';
-import { headerOf, keyboard, storeQuestions, vetoOf } from '../bot/message.mjs';
-import { isParseError, renderParts } from '../bot/format.mjs';
-import { adrOfOp, appendDecisions, decisionRow, decisionsFile, readTree } from '../decisions.mjs';
+import { isAway } from '../bot/away.mjs';
+import { questionsOf, sendNotification } from '../bot/send.mjs';
 
-const USAGE = 'usage: notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>)';
-const CHOICES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'hooks', 'choices.py');
+const USAGE = 'usage: notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [--when-away]';
 const MAX_INPUT = 64 * 1024;
+const BOT_ALIVE_MS = 3 * 60 * 1000;
 
-const alive = (pid) => {
+// Прежние вопросы сессии в очереди теряют силу: op - dropped, запись снята. Метка
+// ставится до снятия записи: упали между ними - бот увидит запись с чужим op и снимет её сам.
+function supersede(store, session, except) {
+  for (const h of store.listHeld()) {
+    if (h.sessionId !== session || h.op === except || store.getOp(h.op)?.state !== 'held') continue;
+    store.putOp(h.op, { state: 'dropped', reason: 'superseded', sessionId: session, at: Date.now() });
+    store.dropHeld(h.op);
+  }
+}
+
+export const alive = (pid) => {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 };
-
-// Вопросы текста — тем же разбором, что кнопки доски (второго парсера нет).
-export function questionsOf(text, env = process.env) {
-  const r = spawnSync(env.CLAUDE_WT_PYTHON || 'python3', ['-I', CHOICES, '--questions'], {
-    input: text, encoding: 'utf8', timeout: 10000, env: { PATH: env.PATH ?? '/usr/bin:/bin', LANG: 'C.UTF-8' },
-  });
-  if (r.status !== 0) return { error: `choices.py: ${r.error?.code || (r.stderr || '').trim().split('\n').pop() || `exit ${r.status}`}` };
-  try { return { questions: storeQuestions(JSON.parse(r.stdout)) }; } catch { return { error: 'choices.py: bad JSON' }; }
-}
 
 export default async function notify(args, opts, env) {
   const session = opts.session;
@@ -62,6 +65,8 @@ export default async function notify(args, opts, env) {
   const prev = store.getOp(op);
   if (prev) {
     if (prev.state === 'sent') return { code: EXIT.OK, result: 'replayed', op, messageId: prev.messageId, text: `replayed: message_id ${prev.messageId}` };
+    if (prev.state === 'held') return { code: EXIT.OK, result: 'held', op, text: `held: queued until Stas steps away (op ${op})` };
+    if (prev.state === 'dropped') return { code: EXIT.OK, result: 'dropped', op, reason: prev.reason ?? null, text: `dropped: ${prev.reason ?? 'taken off the queue'}, nothing sent` };
     return refuse(`op ${op} was sent before with an unknown outcome (${prev.state}): look in Telegram; use a new --op to send again`, EXIT.UNKNOWN);
   }
 
@@ -85,84 +90,35 @@ export default async function notify(args, opts, env) {
   if (error) return refuse(error);
 
   const warnings = [];
-  const q = questionsOf(text, env);
-  if (q.error) warnings.push(`${q.error}; sent without answer buttons`);
-  const record = {
-    sessionId: session, sessionName: name, op, head,
-    questions: q.questions ?? [], selected: {}, answer: null,
-    veto: vetoOf(text), vetoSent: false,
-  };
-  const parts = renderParts(text, { header: headerOf(name, text) });
+  const nowMs = Date.now();
+  const hold = opts['when-away'] === true && !isAway(p.windowsDir, config.awayAfterSec, Math.floor(nowMs / 1000));
+  // Бот не опрашивал Telegram дольше BOT_ALIVE_MS (или никогда) - очередь некому досылать.
+  const polledAt = store.getOffset().polledAt;
+  const botUp = Number.isFinite(polledAt) && nowMs - polledAt <= BOT_ALIVE_MS;
+  if (hold && !botUp) warnings.push('bot is not running (no poll for 3 minutes): sent now instead of waiting for Stas to step away');
 
-  if (!store.claimOp(op, { state: 'sending', sessionId: session, at: Date.now() })) {
+  if (opts['when-away'] === true) supersede(store, session, op);
+
+  if (hold && botUp) {
+    if (!store.claimOp(op, { state: 'held', sessionId: session, at: nowMs })) {
+      return refuse(`op ${op} is being sent by another call`, EXIT.UNKNOWN);
+    }
+    const q = questionsOf(text, env);
+    if (q.error) warnings.push(`${q.error}; the answer buttons will be missing`);
+    const turnAt = readJson(join(p.stateDir, `${session}.state.json`))?.turnAt;
+    try {
+      store.putHeld({ op, sessionId: session, text, questions: q.questions?.length ?? 0, turnAt: Number.isInteger(turnAt) ? turnAt : null, heldAt: nowMs });
+    } catch (e) {
+      store.dropOp(op);
+      return refuse(`cannot queue the message: ${e.code || e.message}`);
+    }
+    return { code: EXIT.OK, result: 'held', op, sessionId: session, name, questions: q.questions?.length ?? 0, warnings, text: `held: queued until Stas steps away (op ${op})` };
+  }
+
+  if (!store.claimOp(op, { state: 'sending', sessionId: session, at: nowMs })) {
     return refuse(`op ${op} is being sent by another call`, EXIT.UNKNOWN);
   }
   const api = createApi({ token: config.token, base: apiBase(env) });
-  const ids = [];
-  try {
-    for (let i = 0; i < parts.length; i++) {
-      const last = i === parts.length - 1;
-      const kb = last ? keyboard(record) : null;
-      const base = { chat_id: config.userId, ...(kb ? { reply_markup: kb } : {}) };
-      const { html, plain } = parts[i];
-      let m;
-      try {
-        m = await api.call('sendMessage', html === null ? { ...base, text: plain } : { ...base, text: html, parse_mode: 'HTML' });
-      } catch (e) {
-        if (html === null || !isParseError(e)) throw e;
-        warnings.push(`part ${i + 1}: ${e.message}; sent as plain text`);
-        m = await api.call('sendMessage', { ...base, text: plain });
-      }
-      ids.push(m.message_id);
-    }
-  } catch (e) {
-    if (e.delivered === false && ids.length === 0) {
-      store.dropOp(op);
-      return refuse(e.message);
-    }
-    store.putOp(op, { state: 'unknown', sessionId: session, messageIds: ids, at: Date.now() });
-    return refuse(`${e.message}; the message may have been sent: look in Telegram, use a new --op to send again`, EXIT.UNKNOWN);
-  }
-  const main = ids[ids.length - 1];
-  const at = Date.now();
-  for (const id of ids) {
-    store.putMessage(id === main ? { ...record, messageId: id, at } : { messageId: id, sessionId: session, alias: true, at });
-  }
-  store.putLast({ sessionId: session, messageId: main, at });
-  store.putOp(op, { state: 'sent', sessionId: session, messageId: main, messageIds: ids, at });
-
-  // ADR автопилота (OP_ID autopilot-<sid8>-<repo>-<NNNN>) - строка журнала решений, только на свежую
-  // отправку: replayed выше уже вернулся. Сбой журнала - предупреждение, сообщение ушло.
-  const adr = adrOfOp(op);
-  if (adr) {
-    const row = decisionRow(readTree(env), {
-      sessionId: session, cwd: rec.cwd ?? null, project: adr.repo, kind: 'adr', n: 1, by: 'autopilot',
-      source: 'ops', at: new Date(at).toISOString(), op, adr: adr.adr,
-    });
-    const w = appendDecisions(decisionsFile(env), [row]);
-    if (w) warnings.push(w);
-  }
-
-  // Прошлое уведомление этой сессии — старый контекст: его кнопки ответа на
-  // вопросы снимаются, поздний `1a` не уйдёт в новый вопрос. «Вето» остаётся
-  // (keyboard).
-  const prevId = store.getSessionLast(session)?.messageId;
-  store.putSessionLast(session, { messageId: main, at });
-  const old = prevId && prevId !== main ? store.getMessage(prevId) : null;
-  if (old && !old.alias && old.sessionId === session && !old.retired) {
-    const retired = { ...old, retired: true, retiredBy: main };
-    store.putMessage(retired);
-    if (JSON.stringify(keyboard(old)) !== JSON.stringify(keyboard(retired))) {
-      try {
-        await api.call('editMessageReplyMarkup', { chat_id: config.userId, message_id: prevId, reply_markup: keyboard(retired) ?? { inline_keyboard: [] } });
-      } catch (e) {
-        warnings.push(`buttons of the previous message ${prevId} not removed: ${e.message}`);
-      }
-    }
-  }
-  return {
-    code: EXIT.OK, result: 'sent', op, messageId: main, messageIds: ids, sessionId: session, name,
-    questions: record.questions.length, veto: record.veto, head, warnings, ...(old ? { retired: prevId } : {}),
-    text: `sent: message_id ${main}`,
-  };
+  const r = await sendNotification({ api, store, config, env, op, session, name, head, text, cwd: rec.cwd });
+  return r.result === 'sent' ? { ...r, warnings: [...warnings, ...r.warnings] } : r;
 }
