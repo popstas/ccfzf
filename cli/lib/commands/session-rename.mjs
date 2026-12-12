@@ -1,3 +1,7 @@
+import { codexSessions, inCodex } from '../codex-sessions.mjs';
+import { currentHead } from '../current-head.mjs';
+import { openBus } from '../bus/adapters/index.mjs';
+import { renameMember } from '../bus/members.mjs';
 // claude-wt session rename: поставить в очередь новое имя живой сессии Claude Code;
 // pending-title-hook.sh применит его на следующем промпте цели (хватит SendMessage).
 //   session rename --session-id <uuid> --to <new name> [--settings <file>]
@@ -26,12 +30,23 @@ export default async function sessionRename(argv, env) {
 
   const id = args['session-id'];
   if (typeof id !== 'string') fail('usage: claude-wt session rename --session-id <uuid> --to <new name> | --cancel');
+  if (inCodex(env) && args.cancel) fail('Codex bus renames are immediate');
   const file = join(dir, id);
 
   if (args.cancel) { rmSync(file, { force: true }); return { code: 0, out: { ok: true, cancelled: true, sessionId: id } }; }
 
   const to = typeof args.to === 'string' ? args.to.trim() : '';
   if (!to || /[\x00-\x1f]/.test(to)) fail('--to <new name> is required, one line');
+
+  if (inCodex(env)) {
+    const me = await currentHead(env);
+    const target = codexSessions(p, env).find(s => s.sessionId === id || s.agentId === id);
+    if (!target || (target.agentId !== me.headId && target.child?.headId !== me.headId))
+      fail('expected yourself or a live Codex child');
+    const error = await renameMember(openBus(env), 'codex', target.agentId, to);
+    if (error) fail(error);
+    return { code: 0, out: { ok: true, sessionId: target.sessionId, agentId: target.agentId, name: to, scope: 'bus' } };
+  }
 
   const live = liveAgents(p, env);
   const target = live.find((s) => s.sessionId === id);

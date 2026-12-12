@@ -3,7 +3,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { legacyWorld, run, runAsync } from './legacy-world.mjs';
+import { codexHead, legacyWorld, run, runAsync } from './legacy-world.mjs';
 
 const FIND = ['session', 'find'];
 const X = '11111111-1111-4111-8111-111111111111';
@@ -12,6 +12,29 @@ const agent = (sessionId, name, { cwd = '/p/x', pid = 4242, status = 'idle' } = 
 let e;
 beforeEach(() => { e = legacyWorld(); });
 afterEach(() => e.cleanup());
+
+test('Codex: find by spawn ID, thread ID or bus name without Claude', () => {
+  const env = codexHead(e);
+  const agentId = env.CODEX_THREAD_ID;
+  e.write(`.ccfzf/children/${X}.json`, { sessionId: X, agent: 'codex', agentId });
+  for (const flags of [['--name','home-codex'], ['--session-id', X], ['--session-id', agentId]]) {
+    const r = run(FIND, [...flags, '--timeout', '0'], env);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.json.agentId, agentId);
+    assert.equal(r.json.sessionId, X);
+    assert.equal(r.json.status, 'alive');
+  }
+  assert.equal(run(FIND, ['--list'], env).json[0].agentId, agentId);
+  codexHead(e, { pidStarted: -1 });
+  assert.deepEqual(run(FIND, ['--list'], env).json, []);
+});
+
+test('Codex: rename bus member immediately and find by new name', () => {
+  const env = codexHead(e);
+  const r = run(['session','rename'], ['--session-id', env.CODEX_THREAD_ID, '--to', 'new-name'], env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(run(FIND, ['--name','new-name'], env).json.agentId, env.CODEX_THREAD_ID);
+});
 
 test('--session-id найден: имя, реестр, место окна', () => {
   e.agents([e.meAgent, agent(X, 'kid')]);

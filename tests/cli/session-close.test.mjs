@@ -11,7 +11,7 @@ import { writeJson } from '../../cli/lib/bus/store.mjs';
 import { procOf } from '../../cli/lib/bus/proc.mjs';
 import { spawn } from 'node:child_process';
 import { BAD_RECORDS, fakeBus, journalLines, treeOf } from './bus-fake.mjs';
-import { run } from './legacy-world.mjs';
+import { codexHead, run } from './legacy-world.mjs';
 import { legacyWorld as makeEnv, runAsync, liveProcess } from './legacy-world.mjs';
 
 // claude-wt session close: закрыть своего ребёнка (SIGTERM, ждать выхода). Вывод и коды — как у close.mjs: 0/1.
@@ -294,6 +294,18 @@ test('close ребёнка вне шины не создаёт файлов в �
   assert.equal(r.code, 0, r.stdout);
   assert.equal(existsSync(at(bus, 'members', `${joined}.json`)), false, 'вступивший удалён');
   assert.equal(existsSync(at(bus, 'mail', joined)), false);
+});
+
+test('Codex head closes only its own Codex child', async () => {
+  const env = codexHead(e);
+  const c = codexChild({ headId: env.CODEX_THREAD_ID });
+  const args = ['--session-id', c.sid, '--wait', '5'];
+  assert.equal((await runAsync(CLOSE, args, env)).code, 1);
+  assert.ok(isAlive(proc.pid));
+  assert.equal(run(['head','mark'], [], env).code, 0);
+  const result = await runAsync(CLOSE, args, env);
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.equal(result.json.closed, true);
 });
 
 // --- codex-ребёнок (session spawn --agent codex): процесс - по agentId из записи участника шины ---

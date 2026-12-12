@@ -1409,6 +1409,16 @@ Run `head mark` first. Codex defaults to and only supports Codex children.
 Claude still defaults to Claude and accepts `--agent codex`. For Codex
 children use the spawn sessionId for tracking and agentId for bus mail.
 
+From Codex, `session find` lists live Codex bus members and accepts either
+ID or the bus name. Standalone threads use the thread ID for both fields.
+`alive` describes process identity only. It cannot tell whether a turn is
+running. The caller needs visibility of the member processes.
+`session rename` changes the bus name immediately for the caller or a direct
+child. It leaves the Codex title alone and has no pending change to cancel.
+`session close` requires a marked head and its direct Codex child's launch ID.
+A coordinator uses its own thread ID as head and looks up its parent through
+the launch record's agentId.
+
 `session find`, `session rename`, `session close`, `session spawn`, `head mark`
 and `head adopt` moved here from the scripts of the `session-*` and
 `head-session` skills. **They are compatible with those scripts**: the same

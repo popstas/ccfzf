@@ -1,3 +1,4 @@
+import { codexSessions } from '../codex-sessions.mjs';
 // claude-wt session spawn: открыть дочернюю сессию Claude Code в окне claude-wt (POST /claude-wt/session-new).
 //   session spawn --task <slug> --prompt-file <path> [--cwd <dir>] [--dry-run]
 //                 [--name <full name>] [--machine <host>] [--url http://host:port]
@@ -99,11 +100,23 @@ function requireHead(p, me) {
 
 // Откуда профиль терминала для ребёнка вне claudeWt.projects: ближайший из head, его родителя, …,
 // чей cwd — проект машины окна.
-function profileCwd(p, me, projects) {
+function profileCwd(p, me, projects, env) {
   const fit = (c) => Boolean(c) && projects.includes(c);
   if (fit(me.cwd)) return me.cwd;
   // cwd предков - лениво, до первого подходящего: у каждого промаха полный проход по реестру.
   const dirs = { headsDir: p.headsDir, childrenDir: p.childrenDir, sessionsDir: p.sessionsDir };
+  if (me.tool === 'codex') {
+    const sessions = new Map(codexSessions(p, env).map(s => [s.agentId, s]));
+    const seen = new Set([me.headId]);
+    let id = sessions.get(me.headId)?.child?.headId;
+    while (id && !seen.has(id)) {
+      seen.add(id);
+      const parent = sessions.get(id);
+      if (fit(parent?.cwd)) return parent.cwd;
+      id = parent?.child?.headId;
+    }
+    return undefined;
+  }
   for (const id of ancestors(me.headId, p.childrenDir)) {
     const c = sessionCwd(id, dirs);
     if (fit(c)) return c;
@@ -590,7 +603,7 @@ async function spawnChild(argv, env) {
     });
   }
   const target = managerUrl(p, args);
-  const profile = profileCwd(p, me, target.projects);
+  const profile = profileCwd(p, me, target.projects, env);
 
   const body = {
     cwd,

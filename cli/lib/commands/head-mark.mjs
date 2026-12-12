@@ -1,3 +1,4 @@
+import { codexSessions } from '../codex-sessions.mjs';
 // claude-wt head mark: пометить эту сессию как head — ~/.ccfzf/heads/<sessionId>.json.
 // Сессия, записанная чьим-то ребёнком, тоже может быть head (Стас 2026-11-12):
 // вывод называет этого родителя. Метка действует, пока сессия жива; её никто не снимает.
@@ -14,7 +15,9 @@ export default async function headMark(_argv, env) {
   const reg = await currentHead(env);
   const sessionId = reg.headId;
 
-  const child = readJson(join(p.childrenDir, `${sessionId}.json`));
+  const child = reg.tool === 'codex'
+    ? codexSessions(p, env).find(s => s.agentId === sessionId)?.child
+    : readJson(join(p.childrenDir, `${sessionId}.json`));
   const parent = child?.headId ? { head: child.head ?? null, headId: child.headId } : null;
 
   const file = join(p.headsDir, `${sessionId}.json`);

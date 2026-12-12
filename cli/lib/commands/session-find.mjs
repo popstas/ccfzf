@@ -1,3 +1,4 @@
+import { codexSessions, inCodex } from '../codex-sessions.mjs';
 // claude-wt session find: живая сессия по sessionId (или имени) и её текущее имя.
 //   session find --session-id <uuid> [--timeout 45] [--interval 2]
 //   session find --name <name>
@@ -44,7 +45,7 @@ function describe(p, s, all) {
     kind: s.kind,
     cwd: s.cwd,
     pid: s.pid,
-    ...registry(p, s.pid),
+    ...(s.agentId ? { agentId: s.agentId } : registry(p, s.pid)),
     ...placement(p, s.sessionId),
     duplicateName: dupes > 0,
   };
@@ -55,12 +56,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function find(argv, env) {
   const args = parseLegacyArgs(argv).flags;
   const p = legacyPaths(env);
-  const agents = () => liveAgents(p, env);
+  const agents = () => inCodex(env) ? codexSessions(p, env) : liveAgents(p, env);
 
   if (args.list) {
     let list = agents();
     if (typeof args.cwd === 'string') list = list.filter((s) => s.cwd === args.cwd);
-    return { code: 0, out: list.map((s) => ({ name: s.name, sessionId: s.sessionId, status: s.status, kind: s.kind, cwd: s.cwd })) };
+    return { code: 0, out: list.map((s) => ({ agentId: s.agentId, name: s.name, sessionId: s.sessionId, status: s.status, kind: s.kind, cwd: s.cwd })) };
   }
 
   if (typeof args.name === 'string') {
@@ -77,7 +78,7 @@ async function find(argv, env) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const all = agents();
-    const s = all.find((x) => x.sessionId === id);
+    const s = all.find((x) => x.sessionId === id || x.agentId === id);
     if (s) return { code: 0, out: describe(p, s, all) };
     if (Date.now() >= deadline) break;
     await sleep(intervalMs);
@@ -92,7 +93,7 @@ async function find(argv, env) {
       waitedSec: timeoutMs / 1000,
       childRecord: c,
       hint: c
-        ? 'claude-wt-new recorded the launch, but the session is not live: window closed, claude crashed, or still starting (trust dialog?)'
+        ? 'claude-wt-new recorded the launch, but the session is not live: window closed, agent crashed, or still starting (trust dialog?)'
         : 'no launch record in ~/.ccfzf/children: the request probably never reached the machine where claude-wt-new runs',
     },
   };

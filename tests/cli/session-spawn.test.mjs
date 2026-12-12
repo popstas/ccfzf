@@ -1543,3 +1543,17 @@ test('stats: dry-run не пишет, но отдаёт statLine', () => {
   assert.equal(codex.code, 0, codex.stdout);
   assert.equal(codex.json.statLine.role, 'codex');
 });
+
+test('Codex coord finds its parent by thread and launches under its own ID', async t => {
+  wtNew();
+  const env = codexHead(e);
+  const parent = { head: 'boss', headId: '11111111-1111-4111-8111-111111111111' };
+  const sessionId = '22222222-2222-4222-8222-222222222222';
+  e.write(`.ccfzf/children/${sessionId}.json`, { ...parent, sessionId, agent: 'codex', agentId: env.CODEX_THREAD_ID });
+  assert.deepEqual(run(['head', 'mark'], [], env).json.parent, parent);
+  const m = await mockManager();
+  t.after(() => m.close());
+  const r = await runAsync(SPAWN, ['--url', m.url, '--task', 'worker', '--cwd', e.home], env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(m.bodies[0].headId, env.CODEX_THREAD_ID);
+});
