@@ -2562,6 +2562,17 @@ def first_line(text):
     return ""
 
 
+def codex_context_pct(used, window):
+    # Codex CLI 0.177.3: TokenUsage::percent_of_context_window_remaining.
+    baseline = 12000
+    if window <= baseline:
+        return 100
+    effective = window - baseline
+    remaining = max(0, effective - max(0, used - baseline))
+    # Rust rounds positive halves up. Round remaining before subtracting.
+    return 100 - int(remaining / effective * 100 + 0.5)
+
+
 def codex_tail_facts(path):
     """Факты из rollout-файла codex: state, summary, turnAt, contextPct, cwd.
 
@@ -2592,6 +2603,7 @@ def codex_tail_facts(path):
     if start > len(meta):
         lines = lines[1:]  # первая строка хвоста обрезана
     summary = None
+    have_context = False
     for raw in reversed(lines):
         if not raw.strip():
             continue
@@ -2610,13 +2622,14 @@ def codex_tail_facts(path):
         if not isinstance(p, dict):
             continue
         kind = p.get("type")
-        if kind == "token_count" and not out["contextPct"]:
+        if kind == "token_count" and not have_context:
             info = p.get("info") if isinstance(p.get("info"), dict) else {}
-            used = num((info.get("last_token_usage") or {}).get("total_tokens")
-                       if isinstance(info.get("last_token_usage"), dict) else 0)
+            usage = info.get("last_token_usage")
+            used = usage.get("total_tokens") if isinstance(usage, dict) else None
             window = num(info.get("model_context_window"))
-            if used and window:
-                out["contextPct"] = min(100, int(round(used * 100.0 / window)))
+            if type(used) is int and used >= 0 and type(window) is int and window:
+                out["contextPct"] = codex_context_pct(used, window)
+                have_context = True
         elif kind in ("task_started", "task_complete", "turn_aborted") and not out["state"]:
             out["state"] = {"task_started": "active", "task_complete": "review"}.get(kind, "idle")
             out["turnAt"] = num(p.get("started_at"))
@@ -2629,7 +2642,7 @@ def codex_tail_facts(path):
                 summary = first_line(codex_text(item)) or None
         elif kind == "agent_message" and summary is None:
             summary = first_line(p.get("message")) or None
-        if out["state"] and out["contextPct"] and summary is not None:
+        if out["state"] and have_context and summary is not None:
             break
     out["summary"] = summary or ""
     out["cwd"] = "" if CODEX_CONTROL.search(out["cwd"]) else out["cwd"]
