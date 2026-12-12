@@ -3,12 +3,32 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { legacyWorld, run } from './legacy-world.mjs';
+import { codexHead, legacyWorld, run } from './legacy-world.mjs';
 
 const MARK = ['head', 'mark'];
 let e;
 beforeEach(() => { e = legacyWorld(); });
 afterEach(() => e.cleanup());
+
+test('Codex mark', () => {
+  const env = codexHead(e);
+  const r = run(MARK, [], env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.sessionId, env.CODEX_THREAD_ID);
+  assert.equal(r.json.name, 'home-codex');
+  assert.equal(r.json.cwd, '/p/demo');
+  assert.equal(run(MARK, [], env).json.createdAt, r.json.createdAt);
+});
+
+test('Codex rejects ambiguous, missing, foreign and gone callers', () => {
+  const env = codexHead(e);
+  for (const make of [() => ({ ...env, ...e.env }), () => ({ ...env, CODEX_THREAD_ID: 'other' }),
+    () => codexHead(e, { tool: 'claude' }), () => codexHead(e, { pidStarted: -1 })]) {
+    const candidate = make();
+    assert.equal(run(MARK, [], candidate).code, 1);
+    assert.ok(!e.exists(`.ccfzf/heads/${candidate.CODEX_THREAD_ID}.json`));
+  }
+});
 
 test('ребёнок становится head, parent в выводе', () => {
   e.write(`.ccfzf/children/${e.me.sessionId}.json`, { sessionId: e.me.sessionId, head: 'top', headId: 'T' });

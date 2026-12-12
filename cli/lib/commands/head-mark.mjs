@@ -5,17 +5,14 @@
 import { writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson } from '../sources.mjs';
-import { exit, legacyPaths } from '../legacy.mjs';
+import { legacyPaths } from '../legacy.mjs';
 
-const fail = (error, extra = {}) => exit(1, { ok: false, error, ...extra });
+import { currentHead } from '../current-head.mjs';
 
 export default async function headMark(_argv, env) {
   const p = legacyPaths(env);
-  const sessionId = env.CLAUDE_CODE_SESSION_ID;
-  const pid = env.CLAUDE_PID;
-  if (!sessionId || !pid) fail('not inside a Claude Code session: CLAUDE_CODE_SESSION_ID / CLAUDE_PID missing');
-  const reg = readJson(join(p.sessionsDir, `${pid}.json`));
-  if (!reg?.name) fail(`no registry name in ~/.claude/sessions/${pid}.json`);
+  const reg = await currentHead(env);
+  const sessionId = reg.headId;
 
   const child = readJson(join(p.childrenDir, `${sessionId}.json`));
   const parent = child?.headId ? { head: child.head ?? null, headId: child.headId } : null;

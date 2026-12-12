@@ -9,6 +9,19 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { TEST_TMP } from './tmp.mjs';
 import { dirname, join } from 'node:path';
 import { CLI } from './helpers.mjs';
+import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
+
+export function codexHead(e, overrides = {}) {
+  const { CLAUDE_CODE_SESSION_ID, CLAUDE_PID, ...env } = e.env;
+  const id = '019abb00-1000-7000-8000-123456789abc';
+  env.CODEX_THREAD_ID = id;
+  const proc = openBus(env).procOf(process.pid);
+  e.write(`.ccfzf/bus/members/${id}.json`, {
+    id, name: 'home-codex', tool: 'codex', cwd: '/p/demo',
+    pid: process.pid, boot: proc.boot, pidStarted: proc.started, ...overrides,
+  });
+  return env;
+}
 
 let nextPid = 900001;
 
@@ -36,6 +49,7 @@ export function legacyWorld({ name = 'boss', cwd = '/p/demo', sessionId = random
   agents([meAgent]);
 
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE_|CCFZF_|SPAWN_TEST_|SESSION_RENAME_|WT_|XDG_|FAKE_)/.test(k)));
+  delete env.CODEX_THREAD_ID;
   Object.assign(env, {
     HOME: home,
     PATH: `${join(home, 'bin')}:${process.env.PATH}`,
