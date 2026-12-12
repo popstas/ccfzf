@@ -2,6 +2,7 @@
 // Вывод и коды — как у find.mjs скилла session-find: 0 найдено, 2 нет, 1 ошибка.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codexHead, legacyWorld, run, runAsync } from './legacy-world.mjs';
 
@@ -33,8 +34,13 @@ test('Codex: find by spawn ID, thread ID or bus name without Claude', () => {
 
 test('Codex: rename bus member immediately and find by new name', () => {
   const env = codexHead(e);
+  const record = { id: env.CODEX_THREAD_ID, name: 'home-codex', cwd: '/p/demo', flags: ['-a','never'], spawnId: X, at: Date.now(), movedFrom: [Y] };
+  const file = '.ccfzf/codex-sessions.jsonl';
+  e.write(file, JSON.stringify(record) + '\n{"broken":');
   const r = run(['session','rename'], ['--session-id', env.CODEX_THREAD_ID, '--to', 'new-name'], env);
   assert.equal(r.code, 0, r.stdout + r.stderr);
+  const last = readFileSync(join(e.home, file), 'utf8').trim().split('\n').at(-1);
+  assert.deepEqual(JSON.parse(last), { ...record, name: 'new-name' });
   assert.equal(run(FIND, ['--name','new-name'], env).json.agentId, env.CODEX_THREAD_ID);
 });
 
@@ -133,4 +139,11 @@ test('claude agents упал: сообщение в stderr, код 1', () => {
   // Своё сообщение команды, а не только stderr заглушки и не стек из main.
   assert.match(r.stderr, /^Command failed: \S+ agents --json$/m);
   assert.doesNotMatch(r.stderr, /^claude-wt: /m);
+});
+
+test('Codex rename without a launch record keeps the old bus name', () => {
+  const env = codexHead(e);
+  const r = run(['session','rename'], ['--session-id', env.CODEX_THREAD_ID, '--to', 'lost'], env);
+  assert.equal(r.code, 1);
+  assert.equal(run(FIND, ['--name','home-codex'], env).json.agentId, env.CODEX_THREAD_ID);
 });

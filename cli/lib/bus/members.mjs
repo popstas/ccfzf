@@ -589,13 +589,19 @@ export async function prune(bus) {
   return withLock(bus, 'members', () => pruneLocked(bus));
 }
 
-export async function renameMember(bus, tool, id, name) {
-  return withLock(bus, 'members', () => {
+export async function renameMember(bus, tool, id, name, persist) {
+  return withLock(bus, 'members', async () => {
     const m = readMember(bus, id);
     if (m?.tool !== tool || m.movedTo || processState(m, bus.procOf) !== 'alive') return 'session is not live';
     if (cleanName(name) !== name) return 'invalid bus name';
     if (freeName(bus, name, id, new Set()) !== name) return 'name is taken';
     writeMember(bus, { ...m, name, updatedAt: bus.now() });
+    try {
+      await persist();
+    } catch (error) {
+      writeMember(bus, m);
+      return error.message;
+    }
     return null;
   });
 }

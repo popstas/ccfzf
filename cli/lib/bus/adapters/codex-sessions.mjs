@@ -57,10 +57,10 @@ function readLines(bus) {
 
 // id -> последняя запись, movedFrom - объединение по всем строкам id (продолжение конца цепочки /clear пишет строку
 // без него). Нет файла или его не прочитать - пустая карта; битые строки пропускаются.
-export function readCodexSessions(bus) {
+export function readCodexSessions(bus, lines = readLines(bus)) {
   const out = new Map();
   const moved = new Map();
-  for (const line of readLines(bus)) {
+  for (const line of lines) {
     if (line === '') continue;
     const rec = parseRecord(line);
     if (rec === null) continue;
@@ -117,4 +117,16 @@ export async function recordCodexSession(bus, {
     append(bus, line);
     compact(bus, bus.now());
   }, { waitMs });
+}
+
+// Меняем только имя в последней записи. Права запуска из каталога шины брать нельзя.
+export async function renameCodexSession(bus, id, name) {
+  await withLock({ ...bus, dir: dirname(sessionsFile(bus)) }, LOCK, () => {
+    const lines = readLines(bus);
+    const record = readCodexSessions(bus, lines).get(id);
+    if (!record) throw new Error('Codex launch record missing or unreadable');
+    if (record.name === name) return;
+    const separator = lines.at(-1) ? '\n' : '';
+    append(bus, separator + JSON.stringify({ ...record, name }) + '\n');
+  });
 }
