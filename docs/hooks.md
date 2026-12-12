@@ -14,6 +14,7 @@ context fill. Most of that is written by Claude Code hooks into
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
 | `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes only under `~/.ccfzf/bus/`, never the files above ([below](#bus-mail-hooks)) |
+| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)) |
 
 `wt-progress.sh` folds the numbers from `status.json` into `state.json` on its
 next event, so a reader that only gets one file per session still has them.
@@ -854,7 +855,7 @@ state, the question and the turn start: no summary, prompt, branch or PR, and
 no cost or context % — those keys are absent rather than zero, since only the
 status line knows them.
 
-## Codex questions on StreamDock
+## Codex answers and questions
 
 For sessions started by `claude-wt agent codex`, add a command hook to
 both `UserPromptSubmit` and `Stop` in `~/.codex/hooks.json`. Use the same
@@ -867,11 +868,37 @@ command for each event, substituting the absolute path to this checkout:
 Review and trust both commands in Codex via `/hooks`. The hook ignores
 sessions without `CLAUDE_WT_AGENT=codex`. On Stop it passes the final
 `last_assistant_message` to the same `choices.py` parser used by Claude.
-Only numbered questions with contiguous letter options and a usable
-screen mark produce an `<id>.asked.json` and an `<id>.state.json` in
-`CLAUDE_WT_STATE_DIR` (default `~/.claude/claude-wt`). On the next prompt
-or a Stop without choices, it removes its own files and the manager
-resumes reading Codex progress from the session dump.
+Files live in `CLAUDE_WT_STATE_DIR` (default `~/.claude/claude-wt`). Every
+nonempty final answer produces a `review` state with a one-line `summary`,
+`updated`, `turnAt`, `turnId` and `freeQuestion`. Numbered questions with
+contiguous letter options and a usable screen mark also produce `choices`
+and an `<id>.asked.json`, including the answer outside the question blocks
+as `message`. Other answers produce an `<id>.answer.json` with `text` and
+`at`; Markdown is preserved. Both `message` and `text` are limited to 16 KiB
+of UTF-8, cut on a character boundary with a trailing `…`. A free question
+without options uses the same `free_question` rule as Claude.
+
+Codex state and data files carry `source: "codex-choices"` and the same
+unique `turnId` (UUID hex). For choices, `choices.id` and `asked.id` also
+equal `turnId`. For review text, `answer.at`, `state.turnAt` and
+`state.updated` are the same Unix timestamp **with fractional seconds**.
+Consumers must match the Codex data file's `turnId` to the state's, as
+well as checking its time: even two completions within one second have
+different identities. The full text stays out of the session dump.
+
+On every handled event the hook first removes its own state, then its own
+answer and asked files. It publishes new data atomically, confirms the
+write, and publishes state last. A new prompt, empty Stop (including
+whitespace), or interrupted turn therefore cannot restore old buttons or
+pair a new answer with an old question. Files left by an interrupted
+publication are removed on the next event. Without a hook state the
+manager resumes reading progress from the Codex session dump.
+
+The hook preserves a state whose `source` belongs to another writer.
+Data files are its own only when they carry `source: "codex-choices"`;
+for upgrades, an old asked file without `source` is also its own when its
+`id` matches the choices in the state just removed. Other data files are
+preserved, and an occupied data path prevents publishing a new state.
 
 The labels in the dock frame and the terminal input checks are separate.
 Sending a key still requires the manager to recognize the terminal prompt.
