@@ -853,3 +853,25 @@ from the transcript tail instead (`tail_facts` → `from_tail`), and marks it wi
 state, the question and the turn start: no summary, prompt, branch or PR, and
 no cost or context % — those keys are absent rather than zero, since only the
 status line knows them.
+
+## Codex questions on StreamDock
+
+For sessions started by `claude-wt agent codex`, add a command hook to
+both `UserPromptSubmit` and `Stop` in `~/.codex/hooks.json`. Use the same
+command for each event, substituting the absolute path to this checkout:
+
+```json
+{"type":"command","command":"/usr/bin/python3 -I -B /path/to/ccfzf/hooks/codex-choices.py","timeout":5}
+```
+
+Review and trust both commands in Codex via `/hooks`. The hook ignores
+sessions without `CLAUDE_WT_AGENT=codex`. On Stop it passes the final
+`last_assistant_message` to the same `choices.py` parser used by Claude.
+Only numbered questions with contiguous letter options and a usable
+screen mark produce an `<id>.asked.json` and an `<id>.state.json` in
+`CLAUDE_WT_STATE_DIR` (default `~/.claude/claude-wt`). On the next prompt
+or a Stop without choices, it removes its own files and the manager
+resumes reading Codex progress from the session dump.
+
+The labels in the dock frame and the terminal input checks are separate.
+Sending a key still requires the manager to recognize the terminal prompt.
