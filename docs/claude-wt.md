@@ -1419,6 +1419,23 @@ child. It leaves the Codex title alone and has no pending change to cancel.
 A coordinator uses its own thread ID as head and looks up its parent through
 the launch record's agentId.
 
+A sandboxed coordinator needs host visibility for process checks and access
+to the manager. With explicit user approval, these local Codex prefix rules
+in `~/.codex/rules/default.rules` allow the following commands outside the
+sandbox for all new sessions. They also allow trailing arguments. Use the
+commands separately via PATH. The spawn command already installs the mail
+rule. It does not install the coordinator rules.
+
+```python
+prefix_rule(pattern=["claude-wt", "head", "mark"], decision="allow")
+prefix_rule(pattern=["claude-wt", "session", "find"], decision="allow")
+prefix_rule(pattern=["claude-wt", "session", "spawn", "--agent", "codex", "--task"], decision="allow")
+```
+
+A new coordinator can join the bus before the window manager sees its
+thread ID. Wait for its `windowHost` before launching a worker outside
+the project list. Never retry a launch with an unknown outcome.
+
 `session find`, `session rename`, `session close`, `session spawn`, `head mark`
 and `head adopt` moved here from the scripts of the `session-*` and
 `head-session` skills. **They are compatible with those scripts**: the same

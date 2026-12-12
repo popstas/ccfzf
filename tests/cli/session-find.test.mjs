@@ -17,12 +17,14 @@ test('Codex: find by spawn ID, thread ID or bus name without Claude', () => {
   const env = codexHead(e);
   const agentId = env.CODEX_THREAD_ID;
   e.write(`.ccfzf/children/${X}.json`, { sessionId: X, agent: 'codex', agentId });
+  e.write('.ccfzf/windows/nb.json', { windows: { [agentId]: { monitor: 2 } } });
   for (const flags of [['--name','home-codex'], ['--session-id', X], ['--session-id', agentId]]) {
     const r = run(FIND, [...flags, '--timeout', '0'], env);
     assert.equal(r.code, 0, r.stdout + r.stderr);
     assert.equal(r.json.agentId, agentId);
     assert.equal(r.json.sessionId, X);
     assert.equal(r.json.status, 'alive');
+    assert.equal(r.json.monitor, 2);
   }
   assert.equal(run(FIND, ['--list'], env).json[0].agentId, agentId);
   codexHead(e, { pidStarted: -1 });

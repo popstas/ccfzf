@@ -21,12 +21,12 @@ function registry(p, pid) {
 
 // Где стоит окно: демон окон пишет ~/.ccfzf/windows/<host>.json, окна — по sessionId.
 // monitor/zone/slot появились с зонами head; в старых файлах их нет — null.
-function placement(p, sessionId) {
+function placement(p, sessionId, agentId) {
   const files = jsonFiles(p.windowsDir);
   let best = null;
   for (const f of files) {
     const o = readJson(join(p.windowsDir, f));
-    const w = o?.windows?.[sessionId];
+    const w = (agentId && o?.windows?.[agentId]) || o?.windows?.[sessionId];
     if (!w || typeof w !== 'object') continue;
     if (best && (best.generated ?? 0) >= (o.generated ?? 0)) continue;
     best = { generated: o.generated, host: o.host ?? f.replace(/\.json$/, ''), w };
@@ -46,7 +46,7 @@ function describe(p, s, all) {
     cwd: s.cwd,
     pid: s.pid,
     ...(s.agentId ? { agentId: s.agentId } : registry(p, s.pid)),
-    ...placement(p, s.sessionId),
+    ...placement(p, s.sessionId, s.agentId),
     duplicateName: dupes > 0,
   };
 }
