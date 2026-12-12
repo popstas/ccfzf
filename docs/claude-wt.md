@@ -2047,6 +2047,51 @@ started (tests, a manual check).
 - **Logs** are JSON lines on stderr (the journal), with no message text and
   no token.
 
+### Held questions
+
+`notify --when-away` leaves a question in `~/.ccfzf/bot/held/<OP_ID>.json`
+while Stas is at a computer. The bot goes through that queue every 10 seconds,
+apart from the `getUpdates` long poll; two passes never overlap, and a pass
+never starts while the bot is stopping. `bot --once` makes one pass after its
+poll. For each record, in this order (`cli/lib/bot/held.mjs`):
+
+1. the op is not `held` any more (the bot died in the middle of sending, or
+   `notify` took the question off) → the record is removed, nothing is sent;
+2. the session has no live record in `~/.claude/sessions` → drop, `closed`;
+3. a turn of Stas or of the session's head started after the question (the
+   `turnAt` in `<id>.state.json` differs from the record's, `turnFrom` is
+   `human` or `head`) → drop, `answered`. This holds even while the head is
+   still working on the answer: when Stas leaves meanwhile, the old question
+   does not go out;
+4. the record has numbered questions and there is no `<id>.asked.json`: the
+   turn is still `active` → wait (`notify` is called before the end of the
+   turn, `asked.json` appears after it); otherwise → drop, `answered`. The
+   hook puts `asked.json` in place before it writes `state.json`, so a reader
+   that sees `review` finds the file;
+5. the record has no numbered questions and its turn is still `active` →
+   wait;
+6. Stas is away (no input on any computer for `AWAY_AFTER_SEC`) → send, else
+   wait.
+
+A turn from outside (an idle notice, a letter from a child) after the question
+changes none of this: the question stays queued and goes out when Stas is away.
+A session without a state file is judged by rules 1, 2 and 6 only.
+
+Sending goes through the same code as `notify` (`cli/lib/bot/send.mjs`): the
+op goes `held` → `sending`, the message goes out, the op becomes `sent` and the
+record is removed. A crash anywhere in between leaves an op that is not `held`,
+so the next pass removes the record and sends nothing: a question may be lost
+in that window, but never sent twice. A Telegram refusal before the first part
+puts the op back to `held` and the record stays; the retry is not sooner than
+60 seconds. A reply that never came (network) leaves the op `unknown` and the
+record is removed.
+
+The log (stderr, JSON lines, never the question text): `held-sent` and
+`held-dropped` with `op` and `reason` (`closed`, `answered`, `sent`,
+`interrupted`, `unknown`, `dropped`, `op-missing`), plus `held-retry` and
+`held-failed` with `op`. A dropped record turns its op into `dropped` with the
+same `reason`, so the same OP_ID in `notify` answers `dropped`.
+
 ### Bot texts
 
 | When | Text |

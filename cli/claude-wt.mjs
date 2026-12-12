@@ -169,6 +169,7 @@ Telegram bot @popstas_claude_wt_bot (docs/claude-wt.md, "Telegram bot"; config ~
                                          yet; the bot sends it once he steps away, or drops it (answered, closed)
   bot [--once]                           the bot process (a systemd user service): types Stas's answers into the
                                          session of the message (any session, only from his Telegram user id)
+                                         also sends the questions held by notify --when-away once Stas is away
 
 Session and head commands (moved from the skill scripts; arguments, JSON and exit
 codes are compatible with the skill scripts: one JSON line on stdout, always):

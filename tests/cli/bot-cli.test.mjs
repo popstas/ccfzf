@@ -465,3 +465,123 @@ test('notify --when-away: отошёл и бот лежит - предупреж
   assert.equal(r.o.result, 'sent');
   assert.deepEqual(r.o.warnings, []);
 }));
+
+// --- bot: очередь held/ ---
+
+const setInput = (s, secAgo) => {
+  const f = join(s.dir, 'windows', 'box-a.json');
+  writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), lastInputAt: now() - secAgo }));
+};
+const writeAsked = (s) => writeFileSync(join(s.stateDir, `${CHILD1}.asked.json`), JSON.stringify({ id: 'x', questions: [] }));
+const STATE = { state: 'review', turnAt: 100, turnFrom: 'human' };
+// Вопрос в очереди: ход 100 закончился вопросом, Стас за компом, потом ушёл (или нет).
+async function queued(s, { away = true, turn = STATE, asked = true, text = Q } = {}) {
+  writeTurn(s, { ...turn, turnAt: 100 });
+  const r = await s.notify(text, 'op-h', CHILD1, AWAY);
+  assert.equal(r.o.result, 'held', r.stderr);
+  if (asked) writeAsked(s);
+  writeTurn(s, turn);
+  if (away) setInput(s, 500);
+}
+const logOf = (r) => r.stderr.trim().split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+
+test('bot --once: Стас отошёл - вопрос дослан с кнопками 1a, 1b, op sent, запись снята, лог без текста', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s);
+  const r = await s.run(['bot', '--once']);
+  assert.equal(r.status, 0, r.stderr);
+  const [call] = s.tg.of('sendMessage');
+  assert.ok(call.body.text.startsWith('[.child-one]'));
+  assert.deepEqual(call.body.reply_markup.inline_keyboard[0].map((b) => b.callback_data), ['p:1a', 'p:1b']);
+  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.deepEqual(heldFiles(s), []);
+  assert.equal(readOp(s, 'op-h').state, 'sent');
+  const sentLog = logOf(r).find((l) => l.event === 'held-sent');
+  assert.equal(sentLog.op, 'op-h');
+  assert.ok(!r.stderr.includes('Мержим'), 'текста вопроса в логе нет');
+  // Кнопка дослан­ного вопроса работает как обычно.
+  const rec = JSON.parse(readFileSync(join(s.botDir, 'msg', `${JSON.parse(readFileSync(join(s.botDir, 'last.json'), 'utf8')).messageId}.json`), 'utf8'));
+  assert.equal(rec.sessionId, CHILD1);
+  noToken(s);
+}));
+
+test('bot --once: Стас за компом - 0 вызовов sendMessage, запись и op на месте', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s, { away: false });
+  const r = await s.run(['bot', '--once']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.deepEqual(heldFiles(s), ['op-h.json']);
+  assert.equal(readOp(s, 'op-h').state, 'held');
+}));
+
+test('bot --once: Стас ответил в окне (новый ход human) - не слать, op dropped answered', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s, { turn: { state: 'active', turnAt: 200, turnFrom: 'human' } });
+  const r = await s.run(['bot', '--once']);
+  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.deepEqual(heldFiles(s), []);
+  assert.deepEqual({ state: readOp(s, 'op-h').state, reason: readOp(s, 'op-h').reason }, { state: 'dropped', reason: 'answered' });
+  assert.deepEqual(logOf(r).filter((l) => l.event === 'held-dropped').map((l) => [l.op, l.reason]), [['op-h', 'answered']]);
+  const again = await s.notify(Q, 'op-h', CHILD1, AWAY);
+  assert.equal(again.o.result, 'dropped');
+}));
+
+test('bot --once: ход извне (notice) после вопроса - вопрос остаётся и уходит', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s, { turn: { state: 'review', turnAt: 200, turnFrom: 'notice' } });
+  await s.run(['bot', '--once']);
+  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.equal(readOp(s, 'op-h').state, 'sent');
+}));
+
+test('bot --once: вопрос задан посреди хода - ждёт конца хода и asked.json, потом уходит', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s, { turn: { state: 'active', turnAt: 100, turnFrom: 'human' }, asked: false });
+  await s.run(['bot', '--once']);
+  assert.equal(s.tg.of('sendMessage').length, 0, 'ход идёт, asked.json ещё нет');
+  assert.deepEqual(heldFiles(s), ['op-h.json']);
+  writeAsked(s);
+  writeTurn(s, STATE);
+  await s.run(['bot', '--once']);
+  assert.equal(s.tg.of('sendMessage').length, 1);
+}));
+
+test('bot --once: ход закончился без asked.json (ответили в окне) - снят answered', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s, { asked: false });
+  await s.run(['bot', '--once']);
+  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(readOp(s, 'op-h').reason, 'answered');
+}));
+
+test('bot --once: упали посреди отправки (op sending) - второго сообщения нет, запись снята', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s);
+  writeFileSync(join(s.botDir, 'ops', 'op-h.json'), JSON.stringify({ state: 'sending', sessionId: CHILD1, at: Date.now() }));
+  const r = await s.run(['bot', '--once']);
+  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.deepEqual(heldFiles(s), []);
+  assert.equal(logOf(r).find((l) => l.event === 'held-dropped').reason, 'interrupted');
+}));
+
+test('bot --once: отказ Telegram - запись на месте, op снова held, следующий опрос шлёт', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s);
+  s.tg.fail('sendMessage', { status: 400, body: { ok: false, error_code: 400, description: 'Bad Request: chat not found' } });
+  const r = await s.run(['bot', '--once']);
+  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.deepEqual(heldFiles(s), ['op-h.json']);
+  assert.equal(readOp(s, 'op-h').state, 'held');
+  assert.ok(logOf(r).some((l) => l.event === 'held-retry' && l.op === 'op-h'));
+  await s.run(['bot', '--once']);
+  assert.equal(s.tg.of('sendMessage').length, 2);
+  assert.deepEqual(heldFiles(s), []);
+}));
+
+test('bot --once: вопрос без номеров (questions 0) - шлётся без кнопок ответа, когда ход кончился', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s, { asked: false, text: 'Готово, ждите.' });
+  await s.run(['bot', '--once']);
+  const [call] = s.tg.of('sendMessage');
+  assert.equal(call.body.reply_markup, undefined);
+}));
+
+test('bot --once: сессия закрыта - вопрос снят closed', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s);
+  writeFileSync(join(s.dir, '.claude', 'sessions', '2.json'), JSON.stringify({ pid: 2 ** 22 + 12345, sessionId: CHILD1, name: '.child-one', status: 'idle' }));
+  await s.run(['bot', '--once']);
+  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(readOp(s, 'op-h').reason, 'closed');
+}));
