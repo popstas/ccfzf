@@ -597,7 +597,7 @@ export async function renameMember(bus, tool, id, name, persist) {
     if (freeName(bus, name, id, new Set()) !== name) return 'name is taken';
     writeMember(bus, { ...m, name, updatedAt: bus.now() });
     try {
-      await persist();
+      await persist(m);
     } catch (error) {
       writeMember(bus, m);
       return error.message;

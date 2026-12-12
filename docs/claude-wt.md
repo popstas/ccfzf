@@ -1416,7 +1416,9 @@ running. The caller needs visibility of the member processes.
 `session rename` changes the bus name immediately for the caller or a direct
 child. It also saves the name in the launch journal for the picker and resume.
 If the launch record is unavailable, the command restores the bus name
-and reports an error. The native Codex title stays unchanged.
+and reports an error. The command also sends OSC 0 to the running Codex terminal.
+`titleUpdated` reports whether the write succeeded. A missing terminal
+does not undo the saved name.
 `session close` requires a marked head and its direct Codex child's launch ID.
 A coordinator uses its own thread ID as head and looks up its parent through
 the launch record's agentId.

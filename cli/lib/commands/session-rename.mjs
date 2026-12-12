@@ -1,3 +1,4 @@
+import { updateCodexTitle } from '../codex-title.mjs';
 import { renameCodexSession } from '../bus/adapters/codex-sessions.mjs';
 import { codexSessions, inCodex } from '../codex-sessions.mjs';
 import { currentHead } from '../current-head.mjs';
@@ -45,10 +46,13 @@ export default async function sessionRename(argv, env) {
     if (!target || (target.agentId !== me.headId && target.child?.headId !== me.headId))
       fail('expected yourself or a live Codex child');
     const bus = openBus(env);
-    const error = await renameMember(bus, 'codex', target.agentId, to,
-      () => renameCodexSession(bus, target.agentId, to));
+    let titleUpdated = false;
+    const error = await renameMember(bus, 'codex', target.agentId, to, async member => {
+      await renameCodexSession(bus, target.agentId, to);
+      titleUpdated = updateCodexTitle(member, to);
+    });
     if (error) fail(error);
-    return { code: 0, out: { ok: true, sessionId: target.sessionId, agentId: target.agentId, name: to, scope: 'bus', persisted: true } };
+    return { code: 0, out: { ok: true, sessionId: target.sessionId, agentId: target.agentId, name: to, scope: 'bus', persisted: true, titleUpdated } };
   }
 
   const live = liveAgents(p, env);

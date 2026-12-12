@@ -39,6 +39,7 @@ test('Codex: rename bus member immediately and find by new name', () => {
   e.write(file, JSON.stringify(record) + '\n{"broken":');
   const r = run(['session','rename'], ['--session-id', env.CODEX_THREAD_ID, '--to', 'new-name'], env);
   assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.titleUpdated, false); // тестовый участник — node без окна Codex
   const last = readFileSync(join(e.home, file), 'utf8').trim().split('\n').at(-1);
   assert.deepEqual(JSON.parse(last), { ...record, name: 'new-name' });
   assert.equal(run(FIND, ['--name','new-name'], env).json.agentId, env.CODEX_THREAD_ID);
