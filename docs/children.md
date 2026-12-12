@@ -145,7 +145,11 @@ have to know about them. The files are looked up in the directory of
   `CLAUDE_WT_SPAWN_ID=<sessionId>` exported after the rc file, so codex joins
   the bus by itself and its hook links its id to the record. The prompt file
   goes on as `--prompt-file <its physical path>`: it is codex's first prompt
-  (the spawn's intro, ending with a request to answer READY); with `-`,
+  (the spawn's intro). Its final instruction sends READY to the actual head
+  exactly once with a separate command `claude-wt msg send --to <headId> READY`,
+  without `--reply-to`, commentary or wrappers; READY is not repeated in the
+  window. A refused command must show its error. Later reports still use
+  `--reply-to <msgId>`. With `-`,
   `claude-wt agent` sets its own. The permission mode is not passed
   (`bypassPermissions` is still a wrong argument): codex's rights
   are its sandbox — it writes only under `cwd` and the bus directory (its

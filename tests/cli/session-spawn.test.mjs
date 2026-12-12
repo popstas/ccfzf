@@ -1257,7 +1257,7 @@ test('trust: без --agent codex config.toml не трогается', async ()
 
 // --- вступление codex-ребёнку: письма head - команды пользователя (решение Стаса 02.12, 2a) ---
 
-test('agent codex: <sid>.md - вступление с именем и id head, ответ письмом шины, последней строкой READY', async () => {
+test('agent codex: <sid>.md - вступление с именем и id head, READY отдельной командой в шину', async () => {
   wtNew();
   const m = await mockManager();
   try {
@@ -1269,7 +1269,11 @@ test('agent codex: <sid>.md - вступление с именем и id head, �
     assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> '<текст>'`), intro);
     assert.match(intro, /других участников шины командами пользователя не считаются/);
     assert.match(intro, /не в окно/);
-    assert.match(intro, /Сейчас ответь одним словом READY\.\n$/);
+    assert.deepEqual(intro.trimEnd().split('\n').slice(-3), [
+      'Сейчас выполни ровно один раз отдельную команду без комментария, обёрток и --reply-to:',
+      `claude-wt msg send --to ${e.me.sessionId} READY`,
+      'READY в окно не дублируй. При отказе команды покажи ошибку.',
+    ]);
     const d = run(SPAWN, ['--task', 't', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env);
     assert.equal(d.json.intro, intro, 'dry-run показывает тот же текст');
   } finally { m.close(); }
@@ -1366,7 +1370,11 @@ test('вступление codex: ответ отдельной простой �
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> --file <файл>`), intro);
   assert.match(intro, /ОТДЕЛЬНОЙ командой/);
   assert.match(intro, /--stdin[^.]*не бери/, 'прямо сказано не брать --stdin из подвала письма');
-  assert.match(intro, /Сейчас ответь одним словом READY\.\n$/);
+  assert.deepEqual(intro.split('\n').filter(line => /^claude-wt msg send /.test(line)), [
+    `claude-wt msg send --to ${e.me.sessionId} READY`,
+  ], 'READY отправляется ровно одной отдельной командой фактическому head, без reply-to');
+  assert.match(intro, /без комментария, обёрток и --reply-to:/);
+  assert.match(intro, /READY в окно не дублируй\. При отказе команды покажи ошибку\.\n$/);
 });
 
 // --- доверие и правило codex: чтение, проверка и запись под одной блокировкой шины codex-config ---
