@@ -14,7 +14,8 @@ test('--help называет команды сессий и head', () => {
   assert.match(r.stdout, /session spawn .*\[--effort <level>\]/);
   assert.match(r.stdout, /session spawn .*\[--no-advisor\]/);
   assert.match(r.stdout, /session spawn .*\[--env KEY=VAL\]/);
-  assert.match(r.stdout, /session spawn .*\[--agent codex\]/);
+  assert.match(r.stdout, /session spawn .*\[--agent codex\|agy\]/);
+  assert.match(r.stdout, /agent codex\|agy /);
 });
 
 test('session find --help — справка с кодом 0, а не поиск', () => {

@@ -220,3 +220,57 @@ def test_agy_title_outputs_clean_title_writes_status_and_syncs_question():
         r3 = run_hook("agy-title.py", {"conversation_id": "", "cwd": "/home/u/vault"},
                       {**env, "CCFZF_AGY_NAME": "vault-agy"})
         assert r3.returncode == 0 and r3.stdout.strip() == "vault-agy"
+
+
+def test_agy_progress_wait_external_quiet_stop_and_prompt_clear():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        state_dir.mkdir()
+        agy = make_agy_dir(tmp)
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/proj"}
+
+        # Предыдущее состояние с известным loudAt и объявленное external-ожидание.
+        (state_dir / f"{SID}.state.json").write_text(json.dumps({
+            "sessionId": SID, "source": "agy", "state": "active", "loudAt": 12345, "updated": 12345,
+        }))
+        wait_path = state_dir / f"{SID}.wait.json"
+        wait_path.write_text(json.dumps({
+            "sessionId": SID, "kind": "external", "ask": "жду ребёнка", "setAt": 12346,
+        }))
+
+        # 1. Stop при kind == "external" -> quiet: True, loudAt сохранён (не сдвинут!).
+        r_stop = run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env)
+        assert r_stop.returncode == 0
+        st = json.loads((state_dir / f"{SID}.state.json").read_text())
+        assert st["state"] == "review"
+        assert st["quiet"] is True
+        assert st["loudAt"] == 12345
+
+        # 2. PreInvocation с триггером побудки шины НЕ удаляет wait.json!
+        r_wake = run_hook(
+            "agy-progress.py",
+            {**base, "hookEventName": "PreInvocation", "invocationNum": 0,
+             "lastUserInput": "Проверь входящие письма шины."},
+            env,
+        )
+        assert r_wake.returncode == 0
+        assert wait_path.exists()
+
+        # 3. PreInvocation с обычным промптом человека удаляет wait.json.
+        r_human = run_hook(
+            "agy-progress.py",
+            {**base, "hookEventName": "PreInvocation", "invocationNum": 0,
+             "lastUserInput": "Расскажи статус"},
+            env,
+        )
+        assert r_human.returncode == 0
+        assert not wait_path.exists()
+
+        # 4. Stop после снятия wait.json -> quiet: False, loudAt обновлён.
+        r_stop2 = run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env)
+        assert r_stop2.returncode == 0
+        st2 = json.loads((state_dir / f"{SID}.state.json").read_text())
+        assert st2["quiet"] is False
+        assert st2["loudAt"] == st2["updated"] and st2["loudAt"] > 12345

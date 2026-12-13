@@ -7,7 +7,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:f
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { paths, readJson } from '../sources.mjs';
-import { NO_CALLER, context, ownTarget } from '../act.mjs';
+import { NO_CALLER, callerSessionId, context, ownTarget } from '../act.mjs';
 
 export const WAIT_KINDS = ['decision', 'review', 'external'];
 const ASK_MAX = 500;
@@ -16,8 +16,9 @@ const fileOf = (env, id) => join(paths(env).stateDir, `${id}.wait.json`);
 
 // Цель: без аргумента — сама вызывающая сессия (без чтения картины), иначе своя по own/lineage.
 function target(args, env) {
-  if (!env.CLAUDE_CODE_SESSION_ID) return { fail: { code: EXIT.REFUSED, error: NO_CALLER } };
-  if (!args[0]) return { id: env.CLAUDE_CODE_SESSION_ID };
+  const caller = callerSessionId(env);
+  if (!caller) return { fail: { code: EXIT.REFUSED, error: NO_CALLER } };
+  if (!args[0]) return { id: caller };
   const ctx = context(env);
   if (ctx.fail) return ctx;
   const t = ownTarget(args[0], ctx.pic);
@@ -47,7 +48,7 @@ export async function set(args, opts, env) {
   try {
     mkdirSync(paths(env).stateDir, { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify({ sessionId: t.id, ...wait, setBy: env.CLAUDE_CODE_SESSION_ID })}\n`);
+    writeFileSync(tmp, `${JSON.stringify({ sessionId: t.id, ...wait, setBy: callerSessionId(env) })}\n`);
     renameSync(tmp, file);
   } catch (e) {
     return { code: EXIT.REFUSED, error: `cannot write ${file}: ${e.message}` };

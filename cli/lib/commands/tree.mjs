@@ -1,12 +1,12 @@
 // claude-wt tree: сессии, окна, head/дети, снимки; «свои» помечены.
 import { EXIT } from '../out.mjs';
 import { paths, readState, readChildren, readHeads } from '../sources.mjs';
-import { ownSet } from '../own.mjs';
+import { callerSessionId, ownSet } from '../own.mjs';
 
 // Общая сборка картины: её же используют команды действия.
 export function picture(env) {
   const p = paths(env);
-  const caller = env.CLAUDE_CODE_SESSION_ID || null;
+  const caller = callerSessionId(env);
   const state = readState({ bin: p.ccfzfBin });
   const children = readChildren(p.childrenDir);
   const own = ownSet(caller, p.childrenDir, children);

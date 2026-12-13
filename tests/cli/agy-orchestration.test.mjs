@@ -368,3 +368,55 @@ test('Task 5: session close в agy проверяет busy (.state.json), уби
   assert.equal(e.exists(`.claude/claude-wt/${childAgentId}.closed.json`), true);
   assert.equal(e.exists(`.ccfzf/bus/members/${childAgentId}.json`), false);
 });
+
+test('Task 6: claude-wt wait set|show|clear работает по ANTIGRAVITY_CONVERSATION_ID для себя и для agy-потомка', () => {
+  const stateDir = join(e.home, '.claude', 'claude-wt');
+  const headId = '11111111-2222-4333-8444-555555555555';
+  const spawnId = '22222222-3333-4444-8555-666666666666';
+  const coordId = '33333333-4444-4555-8666-777777777777';
+  const fakeCcfzf = join(e.home, 'bin', 'fake-ccfzf');
+  const stateFile = join(e.home, 'fake-state.json');
+  writeFileSync(stateFile, JSON.stringify({
+    sessions: [
+      { id: headId, title: 'boss-agy', live: true, vendor: 'agy' },
+      { id: coordId, title: 'co-task', live: true, vendor: 'agy', headId },
+    ],
+    snapshots: [],
+  }));
+  writeFileSync(fakeCcfzf, `#!/bin/sh\ncat '${stateFile}'\n`, 'utf8');
+  chmodSync(fakeCcfzf, 0o755);
+
+  e.write(`.ccfzf/children/${spawnId}.json`, {
+    sessionId: spawnId, agent: 'agy', agentId: coordId, name: 'co-task', headId,
+  });
+
+  const env = {
+    ...agyHead(e),
+    CLAUDE_WT_STATE_DIR: stateDir,
+    CCFZF_BIN: fakeCcfzf,
+  };
+
+  // wait set / show / clear на себя.
+  const rSet = run(['wait', 'set', '--kind', 'external', '--ask', 'жду отчёт co-task', '--json'], [], env);
+  assert.equal(rSet.code, 0, rSet.stdout + rSet.stderr);
+  assert.equal(rSet.json.id, headId);
+  const rawWait = e.read(`.claude/claude-wt/${headId}.wait.json`);
+  assert.equal(rawWait.kind, 'external');
+  assert.equal(rawWait.setBy, headId);
+
+  const rShow = run(['wait', 'show', '--json'], [], env);
+  assert.equal(rShow.code, 0, rShow.stdout + rShow.stderr);
+  assert.equal(rShow.json.wait.kind, 'external');
+  assert.equal(rShow.json.wait.ask, 'жду отчёт co-task');
+
+  const rClear = run(['wait', 'clear', '--json'], [], env);
+  assert.equal(rClear.code, 0, rClear.stdout + rClear.stderr);
+  assert.equal(rClear.json.cleared, true);
+  assert.equal(e.exists(`.claude/claude-wt/${headId}.wait.json`), false);
+
+  // wait set на своего agy-потомка (через ownTarget и обновлённый lineage).
+  const rChild = run(['wait', 'set', '--kind', 'external', '--ask', 'ждёт исполнителя', coordId, '--json'], [], env);
+  assert.equal(rChild.code, 0, rChild.stdout + rChild.stderr);
+  assert.equal(rChild.json.id, coordId);
+  assert.equal(e.read(`.claude/claude-wt/${coordId}.wait.json`).setBy, headId);
+});

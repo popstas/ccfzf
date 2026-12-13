@@ -26,6 +26,8 @@ from agy_common import (  # noqa: E402
 )
 from choices import write_atomic  # noqa: E402
 
+WAKE_TRIGGER = "Проверь входящие письма шины."
+
 
 def is_subagent(sid: str, agy_dir: Path) -> bool:
     root_id = os.environ.get("ANTIGRAVITY_ROOT_CONVERSATION_ID", "").strip()
@@ -52,6 +54,7 @@ def handle(payload: dict) -> None:
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     state_path = state_dir / f"{sid}.state.json"
     status_path = state_dir / f"{sid}.status.json"
+    wait_path = state_dir / f"{sid}.wait.json"
 
     prev = read_json_dict(state_path)
     status = read_json_dict(status_path)
@@ -69,7 +72,9 @@ def handle(payload: dict) -> None:
     last_summary = prev.get("lastSummary", "")
     summary_at = int(prev.get("summaryAt") or 0)
     turn_at = prev.get("turnAt") or 0
+    turn_from = prev.get("turnFrom") or "human"
     loud_at = int(prev.get("loudAt") or 0)
+    quiet = False
     prompt = prev.get("prompt", "")
     question = prev.get("question", "")
     turn_asked = bool(prev.get("turnAsked", False))
@@ -94,8 +99,16 @@ def handle(payload: dict) -> None:
         if inv_num == 0 or inv_num is None or not turn_at:
             turn_at = now_f
             user_in = clean_text(payload.get("lastUserInput") or "", 200)
+            is_bus_wake = user_in == WAKE_TRIGGER
+            turn_from = "bus" if is_bus_wake else "human"
             if user_in:
                 prompt = user_in
+            # Промпт человека снимает объявленное ожидание; пробуждение шины external не трогает.
+            if not is_bus_wake:
+                try:
+                    wait_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             summary = ""
             question = ""
             turn_asked = False
@@ -119,7 +132,12 @@ def handle(payload: dict) -> None:
             context_pct = facts["contextPct"]
         if not model and facts["model"]:
             model = facts["model"]
-        loud_at = now
+        wait_rec = read_json_dict(wait_path)
+        if wait_rec.get("kind") == "external":
+            quiet = True
+        else:
+            quiet = False
+            loud_at = now
 
     record = {
         "sessionId": sid,
@@ -131,8 +149,8 @@ def handle(payload: dict) -> None:
         "lastSummary": last_summary,
         "summaryAt": summary_at,
         "turnAt": turn_at,
-        "turnFrom": "human",
-        "quiet": False,
+        "turnFrom": turn_from,
+        "quiet": quiet,
         "loudAt": loud_at,
         "turnAsked": turn_asked,
         "prompt": prompt,

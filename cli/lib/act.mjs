@@ -5,12 +5,14 @@ import { lc } from './hosts.mjs';
 import { resolveSession, resolveError } from './resolve.mjs';
 import { picture } from './commands/tree.mjs';
 import { managerFor } from './manager.mjs';
+import { callerSessionId } from './own.mjs';
 
+export { callerSessionId };
 export const NO_CALLER = 'not inside a Claude Code session (CLAUDE_CODE_SESSION_ID is unset); only tree and snapshot list work';
 
 // Картина + вызывающий; без вызывающего — отказ до чтения остального.
 export function context(env) {
-  if (!env.CLAUDE_CODE_SESSION_ID) return { fail: { code: EXIT.REFUSED, error: NO_CALLER } };
+  if (!callerSessionId(env)) return { fail: { code: EXIT.REFUSED, error: NO_CALLER } };
   const pic = picture(env);
   return { pic, trackers: () => readTrackers(pic.p.windowsDir) };
 }
