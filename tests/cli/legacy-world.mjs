@@ -11,6 +11,19 @@ import { dirname, join } from 'node:path';
 import { CLI } from './helpers.mjs';
 import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 
+export function agyHead(e, overrides = {}) {
+  const { CLAUDE_CODE_SESSION_ID, CLAUDE_PID, ...env } = e.env;
+  const id = '11111111-2222-4333-8444-555555555555';
+  env.ANTIGRAVITY_CONVERSATION_ID = id;
+  env.CLAUDE_WT_AGENT = 'agy';
+  const proc = openBus(env).procOf(process.pid);
+  e.write(`.ccfzf/bus/members/${id}.json`, {
+    id, name: 'home-agy', tool: 'agy', cwd: '/p/demo',
+    pid: process.pid, boot: proc.boot, pidStarted: proc.started, ...overrides,
+  });
+  return env;
+}
+
 export function codexHead(e, overrides = {}) {
   const { CLAUDE_CODE_SESSION_ID, CLAUDE_PID, ...env } = e.env;
   const id = '019abb00-1000-7000-8000-123456789abc';
@@ -48,7 +61,7 @@ export function legacyWorld({ name = 'boss', cwd = '/p/demo', sessionId = random
   write(`.claude/sessions/${me.pid}.json`, { pid: me.pid, sessionId: me.sessionId, name, cwd, procStart: '1' });
   agents([meAgent]);
 
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE_|CCFZF_|SPAWN_TEST_|SESSION_RENAME_|WT_|XDG_|FAKE_)/.test(k)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE_|CCFZF_|SPAWN_TEST_|SESSION_RENAME_|WT_|XDG_|FAKE_|ANTIGRAVITY_)/.test(k)));
   delete env.CODEX_THREAD_ID;
   Object.assign(env, {
     HOME: home,

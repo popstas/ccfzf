@@ -30,11 +30,12 @@ export function kidsByParent(children) {
 }
 
 
-// id сессии codex-ребёнка: его строка и окно ключуются по agentId (id треда codex), а sessionId записи - spawn-id.
+// id сессии codex/agy-ребёнка: его строка и окно ключуются по agentId, а sessionId записи - spawn-id.
 export const codexAgentId = (c) => (c?.agent === 'codex' && typeof c.agentId === 'string' && UUID.test(c.agentId) ? c.agentId : null);
+export const vendorAgentId = (c) => ((c?.agent === 'codex' || c?.agent === 'agy') && typeof c.agentId === 'string' && UUID.test(c.agentId) ? c.agentId : null);
 
-// Все потомки вглубь, без самой сессии. У codex-ребёнка - и spawn-id, и agentId; вглубь - по sessionId
-// (своих детей у codex-детей нет).
+// Все потомки вглубь, без самой сессии. У codex/agy-ребёнка - и spawn-id, и agentId; вглубь идём
+// по обоим (у 3-уровневой цепочки head -> coord -> executor дети coord ссылаются на его agentId).
 export function descendants(id, childrenDir, children = readChildren(childrenDir)) {
   const kids = kidsByParent(children);
   const out = new Set();
@@ -42,11 +43,17 @@ export function descendants(id, childrenDir, children = readChildren(childrenDir
   const queue = [id];
   while (queue.length) {
     for (const c of kids.get(queue.shift()) ?? []) {
-      if (seen.has(c.sessionId)) continue;
-      seen.add(c.sessionId);
-      out.add(c.sessionId);
-      if (codexAgentId(c)) out.add(codexAgentId(c));
-      queue.push(c.sessionId);
+      const aid = vendorAgentId(c);
+      if (!seen.has(c.sessionId)) {
+        seen.add(c.sessionId);
+        out.add(c.sessionId);
+        queue.push(c.sessionId);
+      }
+      if (aid && !seen.has(aid)) {
+        seen.add(aid);
+        out.add(aid);
+        queue.push(aid);
+      }
     }
   }
   return out;
