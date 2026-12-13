@@ -195,9 +195,42 @@ def model_window(model: str) -> int:
     return 1048576
 
 
+def _read_full_step_content(transcript_path: Path, step_index) -> str:
+    """Дочитывает необрезанный content из соседнего transcript_full.jsonl по step_index."""
+    full_path = transcript_path.with_name("transcript_full.jsonl")
+    if not full_path.is_file():
+        return ""
+    try:
+        size = full_path.stat().st_size
+        tail_bytes = 2 * 1024 * 1024
+        with full_path.open("rb") as fh:
+            if size > tail_bytes:
+                fh.seek(size - tail_bytes)
+                fh.readline()
+            lines = fh.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if (
+            isinstance(rec, dict)
+            and rec.get("type") == "PLANNER_RESPONSE"
+            and rec.get("step_index") == step_index
+            and isinstance(rec.get("content"), str)
+            and rec["content"].strip()
+        ):
+            return rec["content"]
+    return ""
+
+
 def transcript_facts(transcript_path: str | Path) -> dict:
-    """Извлекает из хвоста transcript.jsonl summary, model, contextPct и contextTokens."""
-    out = {"summary": "", "model": "", "contextPct": 0, "contextTokens": 0}
+    """Извлекает из хвоста transcript.jsonl summary, answer, model, contextPct и contextTokens."""
+    out = {"summary": "", "answer": "", "model": "", "contextPct": 0, "contextTokens": 0}
     if not transcript_path:
         return out
     p = Path(transcript_path)
@@ -215,6 +248,7 @@ def transcript_facts(transcript_path: str | Path) -> dict:
     except OSError:
         return out
 
+    hit_user_input = False
     for line in reversed(lines):
         if not line.strip():
             continue
@@ -224,9 +258,24 @@ def transcript_facts(transcript_path: str | Path) -> dict:
             continue
         if not isinstance(rec, dict):
             continue
-        if rec.get("type") == "PLANNER_RESPONSE":
-            if not out["summary"]:
-                out["summary"] = first_line(rec.get("content", ""), 200)
+        rec_type = rec.get("type")
+        if rec_type == "USER_INPUT":
+            hit_user_input = True
+            if out["model"] and out["contextPct"]:
+                break
+            continue
+        if rec_type == "PLANNER_RESPONSE":
+            if not hit_user_input and not out["answer"]:
+                content = rec.get("content", "")
+                trunc = rec.get("truncated_fields")
+                if isinstance(trunc, list) and "content" in trunc and rec.get("step_index") is not None:
+                    full_content = _read_full_step_content(p, rec.get("step_index"))
+                    if full_content:
+                        content = full_content
+                if isinstance(content, str) and content.strip():
+                    out["answer"] = content
+                    if not out["summary"]:
+                        out["summary"] = first_line(content, 200)
             if not out["model"] and isinstance(rec.get("model"), str):
                 out["model"] = rec["model"]
             if not out["contextPct"]:
@@ -240,7 +289,7 @@ def transcript_facts(transcript_path: str | Path) -> dict:
                     win = model_window(out["model"])
                     out["contextPct"] = min(100, max(1, round(total * 100 / win)))
                     out["contextTokens"] = int(total)
-            if out["summary"] and out["model"] and out["contextPct"]:
+            if (out["answer"] or hit_user_input) and out["model"] and out["contextPct"]:
                 break
     return out
 

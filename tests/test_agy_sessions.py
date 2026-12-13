@@ -98,7 +98,7 @@ def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=Non
     projects_dump = tmp / "projects.json"
 
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if not k.startswith("CCFZF_AGY")},
         "HOME": str(home),
         "SHELL": "/bin/bash",
         "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
@@ -350,3 +350,29 @@ def test_agy_transcript_facts_of_the_previous_cache_version_are_reread():
         old = {str(tr): {"mtime": mtime, "v": 2, "agy": {"summary": "x", "model": "m", "contextPct": 1}}}
         got = mod["agy_transcript_facts"](str(tr), mtime, old)
         assert got["agy"]["contextTokens"] == 3030, got
+
+
+def test_agy_state_sets_agent_asks_when_choices_present():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj = tmp / "proj"
+        proj.mkdir()
+        now = int(__import__("time").time())
+        w = setup_world(
+            tmp,
+            rows=[{"id": SID_LIVE, "title": "agy-asks", "uris": [f"file://{proj}"]}],
+            live_locks={4242: SID_LIVE},
+            state_files={SID_LIVE: {
+                "sessionId": SID_LIVE, "source": "agy", "state": "review", "updated": now,
+                "turnAt": now - 5, "turnId": "a" * 32,
+                "choices": {
+                    "id": "a" * 32,
+                    "questions": [{"n": 1, "options": ["a", "b"]}],
+                    "marks": ["Сделалразборзадачииподготовилдваварианта"],
+                },
+            }},
+        )
+        r = w["run"]("--state")
+        assert r.returncode == 0, r.stderr
+        by_id = {s["id"]: s for s in json.loads(r.stdout)["sessions"]}
+        assert by_id[SID_LIVE]["agent"]["asks"] is True

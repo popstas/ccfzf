@@ -332,3 +332,277 @@ def test_agy_progress_carries_tokens_from_status_or_transcript():
         assert run_hook("agy-progress.py", {**base, "hookEventName": "PreToolUse"}, env).returncode == 0
         st = json.loads(state_path.read_text())
         assert st["contextTokens"] == 242661 and st["compactPct"] == 52, st
+
+
+CHOICES_REPLY = (
+    "Сделал разбор задачи и подготовил два варианта дальнейшего шага.\n\n"
+    "1. Какой вариант внедрения выбираем?\n"
+    "a) Быстрый вариант с минимальными правками (рекомендую)\n"
+    "b) Полный рефакторинг модуля\n\n"
+    "2. Нужен ли отдельный прогон на стенде?\n"
+    "a) Да, сразу проверить на стенде\n"
+    "b) Нет, хватит автотестов\n"
+)
+
+
+def test_agy_progress_stop_extracts_choices_asked_and_answer():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        agy = make_agy_dir(tmp)
+        tr = tmp / "transcript.jsonl"
+        tr.write_text(
+            "\n".join([
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "Сделай план"}),
+                json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": CHOICES_REPLY}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/proj", "transcriptPath": str(tr)}
+
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "PreInvocation", "invocationNum": 0,
+                                            "lastUserInput": "Сделай план"}, env).returncode == 0
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop",
+                                            "terminationReason": "NO_TOOL_CALL"}, env).returncode == 0
+
+        st = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st["state"] == "review"
+        assert st["freeQuestion"] is False
+        assert isinstance(st.get("turnId"), str) and len(st["turnId"]) == 32
+        assert isinstance(st.get("choices"), dict)
+        assert st["choices"]["id"] == st["turnId"]
+        assert st["choices"]["questions"] == [
+            {"n": 1, "options": ["a", "b"]},
+            {"n": 2, "options": ["a", "b"]},
+        ]
+
+        asked_path = state_dir / f"{SID}.asked.json"
+        answer_path = state_dir / f"{SID}.answer.json"
+        assert asked_path.is_file()
+        assert answer_path.is_file()
+
+        asked = json.loads(asked_path.read_text(encoding="utf-8"))
+        assert asked["source"] == "agy"
+        assert asked["id"] == st["turnId"]
+        assert asked["turnId"] == st["turnId"]
+        assert asked["questions"][0]["recommended"] == "a"
+        assert "подготовил два варианта" in asked.get("message", "")
+        assert "Быстрый вариант" not in asked.get("message", "")
+
+        ans = json.loads(answer_path.read_text(encoding="utf-8"))
+        assert ans["source"] == "agy"
+        assert ans["turnId"] == st["turnId"]
+        assert ans["at"] >= st["turnAt"]
+        assert "Полный рефакторинг модуля" in ans["text"]
+
+        # Промпт человека на PreInvocation очищает choices, turnId, asked.json и answer.json.
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "PreInvocation", "invocationNum": 0,
+                                            "lastUserInput": "1a 2a"}, env).returncode == 0
+        st2 = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st2["choices"] is None
+        assert st2["freeQuestion"] is False
+        assert st2.get("turnId", "") == ""
+        assert not asked_path.exists()
+        assert not answer_path.exists()
+
+
+def test_agy_progress_stop_free_question_plain_answer_and_session_start_clear():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        state_dir.mkdir()
+        agy = make_agy_dir(tmp)
+        tr = tmp / "transcript.jsonl"
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/proj", "transcriptPath": str(tr)}
+
+        # Старый asked.json от прошлого хода должен удалиться при свободном вопросе.
+        asked_path = state_dir / f"{SID}.asked.json"
+        answer_path = state_dir / f"{SID}.answer.json"
+        asked_path.write_text(json.dumps({"id": "old", "source": "agy", "questions": []}), encoding="utf-8")
+
+        tr.write_text(
+            "\n".join([
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "Проверь ветку"}),
+                json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE",
+                            "content": "Все тесты зелёные.\n\nВыкатываем ветку на nb сейчас?"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        st = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st["choices"] is None
+        assert st["freeQuestion"] is True
+        assert isinstance(st.get("turnId"), str) and len(st["turnId"]) == 32
+        assert not asked_path.exists()
+        ans = json.loads(answer_path.read_text(encoding="utf-8"))
+        assert ans["source"] == "agy" and ans["turnId"] == st["turnId"]
+        assert "Выкатываем ветку на nb сейчас?" in ans["text"]
+
+        # Обычный ответ без вопросов -> freeQuestion: false, новый turnId и обновлённый answer.json.
+        tr.write_text(
+            "\n".join([
+                json.dumps({"step_index": 2, "type": "USER_INPUT", "content": "да"}),
+                json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE",
+                            "content": "Готово, ветка выкачена и проверена."}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        st2 = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st2["choices"] is None
+        assert st2["freeQuestion"] is False
+        assert st2["turnId"] != st["turnId"]
+        ans2 = json.loads(answer_path.read_text(encoding="utf-8"))
+        assert ans2["turnId"] == st2["turnId"]
+        assert ans2["text"] == "Готово, ветка выкачена и проверена."
+
+        # SessionStart очищает всё.
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "SessionStart"}, env).returncode == 0
+        st3 = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st3["choices"] is None and st3["freeQuestion"] is False and st3.get("turnId", "") == ""
+        assert not answer_path.exists()
+
+
+def test_agy_progress_reads_truncated_content_from_transcript_full():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        agy = make_agy_dir(tmp)
+        tr = tmp / "transcript.jsonl"
+        tr_full = tmp / "transcript_full.jsonl"
+        tr.write_text(
+            "\n".join([
+                json.dumps({"step_index": 4, "type": "USER_INPUT", "content": "Разбери"}),
+                json.dumps({
+                    "step_index": 5, "type": "PLANNER_RESPONSE",
+                    "content": "Сделал разбор задачи... [truncated]",
+                    "truncated_fields": ["content"],
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        tr_full.write_text(
+            "\n".join([
+                json.dumps({"step_index": 4, "type": "USER_INPUT", "content": "Разбери"}),
+                json.dumps({"step_index": 5, "type": "PLANNER_RESPONSE", "content": CHOICES_REPLY}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/proj", "transcriptPath": str(tr)}
+
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        st = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st["choices"] is not None
+        assert len(st["choices"]["questions"]) == 2
+        ans = json.loads((state_dir / f"{SID}.answer.json").read_text(encoding="utf-8"))
+        assert "Полный рефакторинг модуля" in ans["text"]
+
+
+def test_agy_progress_user_input_boundary_and_error_stop_do_not_leak_old_choices():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        state_dir.mkdir()
+        agy = make_agy_dir(tmp)
+        tr = tmp / "transcript.jsonl"
+        # Старый ход с вопросами, затем новый USER_INPUT без PLANNER_RESPONSE (обрыв/ошибка).
+        tr.write_text(
+            "\n".join([
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "Первый ход"}),
+                json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": CHOICES_REPLY,
+                            "model": "gemini-4-neon-high", "input_tokens": 100000}),
+                json.dumps({"step_index": 2, "type": "USER_INPUT", "content": "Второй ход"}),
+                json.dumps({"step_index": 3, "type": "GENERIC", "content": "Error"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        asked_path = state_dir / f"{SID}.asked.json"
+        answer_path = state_dir / f"{SID}.answer.json"
+        asked_path.write_text(json.dumps({"id": "old", "source": "agy", "questions": []}), encoding="utf-8")
+        answer_path.write_text(json.dumps({"text": "old", "at": 1, "source": "agy"}), encoding="utf-8")
+
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/proj", "transcriptPath": str(tr)}
+
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop",
+                                            "terminationReason": "ERROR"}, env).returncode == 0
+        st = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st["apiError"] is True
+        assert st["choices"] is None
+        assert st["freeQuestion"] is False
+        assert st.get("turnId", "") == ""
+        assert st["model"] == "gemini-4-neon-high"
+        assert not asked_path.exists()
+        assert not answer_path.exists()
+
+
+def test_agy_progress_bus_turn_carry_and_quiet_external_clear():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        agy = make_agy_dir(tmp)
+        tr = tmp / "transcript.jsonl"
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/proj", "transcriptPath": str(tr)}
+        asked_path = state_dir / f"{SID}.asked.json"
+        wait_path = state_dir / f"{SID}.wait.json"
+
+        # 1. Ход человека -> Stop с вопросами 1a/2b.
+        tr.write_text(
+            "\n".join([
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "Сделай план"}),
+                json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": CHOICES_REPLY}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "PreInvocation", "invocationNum": 0,
+                                            "lastUserInput": "Сделай план"}, env).returncode == 0
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        st0 = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        orig_choices = st0["choices"]
+        orig_turn_id = st0["turnId"]
+        assert orig_choices is not None and asked_path.is_file()
+
+        # 2. Не тихий ход от шины (WAKE_TRIGGER) без новых вопросов переносит choices и asked.json.
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "PreInvocation", "invocationNum": 0,
+                                            "lastUserInput": "Проверь входящие письма шины."}, env).returncode == 0
+        st_bus = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st_bus["choices"] == orig_choices and st_bus["turnId"] == orig_turn_id
+        assert asked_path.is_file()
+
+        tr.write_text(
+            "\n".join([
+                json.dumps({"step_index": 2, "type": "USER_INPUT", "content": "Проверь входящие письма шины."}),
+                json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "content": "Принял отчёт, жду ваших ответов выше."}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        st_carry = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st_carry["choices"] == orig_choices
+        assert st_carry["turnId"] == orig_turn_id
+        assert asked_path.is_file()
+
+        # 3. Тихий ход извне с wait.json ask == "-" — исключение: переносит choices и asked.json.
+        wait_path.write_text(json.dumps({"sessionId": SID, "kind": "external", "ask": "-", "setAt": 1}), encoding="utf-8")
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "PreInvocation", "invocationNum": 0,
+                                            "lastUserInput": "Проверь входящие письма шины."}, env).returncode == 0
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        st_dash = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st_dash["quiet"] is True
+        assert st_dash["choices"] == orig_choices
+        assert asked_path.is_file()
+
+        # 4. Обычный тихий ход извне (wait.json external, ask != "-") без новых вопросов стирает choices и asked.json.
+        wait_path.write_text(json.dumps({"sessionId": SID, "kind": "external", "ask": "жду ребёнка", "setAt": 2}), encoding="utf-8")
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "PreInvocation", "invocationNum": 0,
+                                            "lastUserInput": "Проверь входящие письма шины."}, env).returncode == 0
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        st_quiet = json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+        assert st_quiet["quiet"] is True
+        assert st_quiet["choices"] is None
+        assert st_quiet["freeQuestion"] is False
+        assert not asked_path.exists()

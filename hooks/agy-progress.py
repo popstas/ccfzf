@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import sys
 import time
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agy_common import (  # noqa: E402
@@ -25,9 +26,16 @@ from agy_common import (  # noqa: E402
     transcript_facts,
     valid_uuid,
 )
-from choices import write_atomic  # noqa: E402
+from choices import analyze, free_question, limited, write_atomic  # noqa: E402
 
 WAKE_TRIGGER = "Проверь входящие письма шины."
+
+
+def _unlink(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def is_subagent(sid: str, agy_dir: Path) -> bool:
@@ -56,6 +64,8 @@ def handle(payload: dict) -> None:
     state_path = state_dir / f"{sid}.state.json"
     status_path = state_dir / f"{sid}.status.json"
     wait_path = state_dir / f"{sid}.wait.json"
+    asked_path = state_dir / f"{sid}.asked.json"
+    answer_path = state_dir / f"{sid}.answer.json"
 
     prev = read_json_dict(state_path)
     status = read_json_dict(status_path)
@@ -81,6 +91,9 @@ def handle(payload: dict) -> None:
     turn_asked = bool(prev.get("turnAsked", False))
     api_error = bool(prev.get("apiError", False))
     fresh = bool(prev.get("fresh", False))
+    turn_id = prev.get("turnId") if isinstance(prev.get("turnId"), str) else ""
+    choices = prev.get("choices") if isinstance(prev.get("choices"), dict) else None
+    free_question_flag = bool(prev.get("freeQuestion", False))
 
     model = status.get("model") or payload.get("modelName") or prev.get("model") or ""
     context_pct = int(status.get("contextPct") or prev.get("contextPct") or 0)
@@ -95,6 +108,11 @@ def handle(payload: dict) -> None:
         turn_asked = False
         api_error = False
         fresh = True
+        turn_id = ""
+        choices = None
+        free_question_flag = False
+        _unlink(asked_path)
+        _unlink(answer_path)
     elif event == "PreInvocation":
         state = "active"
         ev_name = "start"
@@ -106,12 +124,15 @@ def handle(payload: dict) -> None:
             turn_from = "bus" if is_bus_wake else "human"
             if user_in:
                 prompt = user_in
-            # Промпт человека снимает объявленное ожидание; пробуждение шины external не трогает.
+            # Промпт человека снимает объявленное ожидание и сбрасывает вопросы прошлого хода;
+            # пробуждение шины external и прошлые вопросы не трогает.
             if not is_bus_wake:
-                try:
-                    wait_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                _unlink(wait_path)
+                turn_id = ""
+                choices = None
+                free_question_flag = False
+                _unlink(asked_path)
+                _unlink(answer_path)
             summary = ""
             question = ""
             turn_asked = False
@@ -144,6 +165,50 @@ def handle(payload: dict) -> None:
             quiet = False
             loud_at = now
 
+        raw_last = payload.get("lastAssistantMessage") or payload.get("last_assistant_message") or ""
+        answer_text = raw_last if isinstance(raw_last, str) and raw_last.strip() else facts["answer"]
+        carry = (turn_from == "bus") and (not quiet or wait_rec.get("ask") == "-")
+        if answer_text.strip() and not api_error:
+            new_turn_id = uuid.uuid4().hex
+            short, full = analyze(answer_text, new_turn_id)
+            new_free = (short is None) and free_question(answer_text)
+            if short and full:
+                asked_data = {**full, "source": SOURCE, "turnId": new_turn_id}
+                write_atomic(asked_path, asked_data)
+                if asked_path.is_file() and read_json_dict(asked_path) == asked_data:
+                    ans_data = {"text": limited(answer_text), "at": now_f, "source": SOURCE, "turnId": new_turn_id}
+                    write_atomic(answer_path, ans_data)
+                    choices = short
+                    free_question_flag = False
+                    turn_id = new_turn_id
+                else:
+                    _unlink(asked_path)
+                    choices = None
+                    free_question_flag = False
+                    turn_id = ""
+            elif carry and isinstance(prev.get("choices"), dict):
+                choices = prev["choices"]
+                free_question_flag = bool(prev.get("freeQuestion", False))
+                turn_id = prev.get("turnId") if isinstance(prev.get("turnId"), str) else ""
+            else:
+                _unlink(asked_path)
+                ans_data = {"text": limited(answer_text), "at": now_f, "source": SOURCE, "turnId": new_turn_id}
+                write_atomic(answer_path, ans_data)
+                if answer_path.is_file() and read_json_dict(answer_path) == ans_data:
+                    choices = None
+                    free_question_flag = new_free
+                    turn_id = new_turn_id
+                else:
+                    choices = None
+                    free_question_flag = False
+                    turn_id = ""
+        else:
+            choices = None
+            free_question_flag = False
+            turn_id = ""
+            _unlink(asked_path)
+            _unlink(answer_path)
+
     record = {
         "sessionId": sid,
         "source": SOURCE,
@@ -154,14 +219,15 @@ def handle(payload: dict) -> None:
         "lastSummary": last_summary,
         "summaryAt": summary_at,
         "turnAt": turn_at,
+        "turnId": turn_id,
         "turnFrom": turn_from,
         "quiet": quiet,
         "loudAt": loud_at,
         "turnAsked": turn_asked,
         "prompt": prompt,
         "question": question,
-        "choices": None,
-        "freeQuestion": False,
+        "choices": choices,
+        "freeQuestion": free_question_flag,
         "apiError": api_error,
         "fresh": fresh,
         "codeBlocks": [],
