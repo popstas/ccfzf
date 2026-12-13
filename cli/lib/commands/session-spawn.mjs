@@ -74,6 +74,8 @@ const MODEL = /^[a-z0-9][a-z0-9.[\]-]{0,60}$/;
 // Тот же список у claude-wt-new: другое слово он остановит (код 2). У agy дополнительно есть none.
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const AGY_EFFORTS = ['none', ...EFFORTS];
+const AGY_MODEL = /^[a-z0-9][a-z0-9._-]{0,60}$/;
+const AGY_MODEL_EFFORT_SUFFIX = /-(none|low|medium|high|xhigh|max)$/;
 const CODEX_MODEL = /^[a-z0-9][a-z0-9._-]{0,60}$/;
 const CODEX_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 // Что head может дать ребёнку через --env. Те же имя и значение проверяет claude-wt-new.
@@ -275,10 +277,11 @@ function sideArgs(args, positional) {
   let model;
   if (args.model !== undefined) {
     if (typeof args.model !== 'string') fail('--model <name> needs a model name, e.g. sonnet');
-    const pattern = agent === 'codex' ? CODEX_MODEL : MODEL;
+    const pattern = agent === 'codex' ? CODEX_MODEL : agent === 'agy' ? AGY_MODEL : MODEL;
     if (!pattern.test(args.model)) fail(`--model: "${args.model}" does not match ${pattern}`);
-    if (agent === 'codex' && ['sonnet', 'opus', 'haiku'].includes(args.model)) {
-      fail(`--model: "${args.model}" is a Claude alias, not a Codex model slug`);
+    if ((agent === 'codex' || agent === 'agy') && ['sonnet', 'opus', 'haiku'].includes(args.model)) {
+      const label = agent === 'codex' ? 'Codex' : 'agy';
+      fail(`--model: "${args.model}" is a Claude alias, not a ${label} model slug`);
     }
     model = args.model;
   }
@@ -290,7 +293,7 @@ function sideArgs(args, positional) {
     return [...Object.keys(args).filter((k) => k !== key).map((k) => `--${k}`), ...positional].find((w) => re.test(w));
   };
   if (strayWord('agent') !== undefined) fail('--agent and its value must be two separate words');
-  if (agent === 'codex' && strayWord('model') !== undefined) fail('--model and its name must be two separate words');
+  if ((agent === 'codex' || agent === 'agy') && strayWord('model') !== undefined) fail('--model and its name must be two separate words');
   const stray = strayWord('effort');
   if (stray !== undefined) fail(`--effort and its level must be two separate words, got: "${stray}"`);
   let effort;
@@ -300,6 +303,14 @@ function sideArgs(args, positional) {
     if (typeof args.effort !== 'string') fail(`--effort <level> needs a level: ${levels}`);
     if (!allowed.includes(args.effort)) fail(`--effort: "${args.effort}" is not one of ${levels}`);
     effort = args.effort;
+  }
+  // В agy вариант модели с суффиксом effort (gemini-4-neon-high) конфликтует с другим --effort.
+  if (agent === 'agy' && model && effort) {
+    const suffix = AGY_MODEL_EFFORT_SUFFIX.exec(model)?.[1];
+    if (suffix && suffix !== effort) {
+      const base = model.slice(0, -(suffix.length + 1));
+      fail(`--model "${model}" conflicts with --effort "${effort}": use base model "${base}" with --effort ${effort}, or omit --effort`);
+    }
   }
   // Флаг, как --fork: разбор съел бы следующее слово значением. --no-advisor=1, -no-advisor и флаг, склеенный
   // с другим в одно слово, разбор молча пропустил бы, и ребёнок стартовал бы с advisor.
@@ -393,6 +404,12 @@ function requireWrapperSupport(env, side) {
   if (side.agent === 'codex' && (side.model || side.effort)
       && !w.text.includes('CCFZF_CODEX_MODEL_EFFORT_V1')) {
     fail('--model/--effort: this claude-wt-new does not support Codex model and effort', {
+      why: `${w.path}: update claude-wt-new from popstas/ccfzf`,
+    });
+  }
+  if (side.agent === 'agy' && (side.model || side.effort)
+      && !w.text.includes('CCFZF_AGY_MODEL_EFFORT_V1')) {
+    fail('--model/--effort: this claude-wt-new does not support agy model and effort', {
       why: `${w.path}: update claude-wt-new from popstas/ccfzf`,
     });
   }

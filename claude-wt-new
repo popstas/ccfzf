@@ -56,8 +56,13 @@
 #                         or a file that cannot be read is not passed on, the
 #                         reason goes to stderr, and the child starts on the
 #                         default model.
-#                         Для Codex: [a-z0-9][a-z0-9._-]{0,60}; неверный или
+#                         Для Codex и agy: [a-z0-9][a-z0-9._-]{0,60}, без
+#                         Claude-алиасов (sonnet/opus/haiku); неверный или
 #                         нечитаемый файл останавливает запуск без fallback.
+#                         Для agy предпочтительно базовое имя модели без
+#                         суффикса effort (gemini-4-neon) + отдельный --effort;
+#                         суффикс effort в модели, конфликтующий с .effort,
+#                         останавливает запуск.
 #   <sessionId>.effort    the effort level, passed on as `--effort <level>`:
 #                         exactly low, medium, high, xhigh or max; trailing
 #                         newlines are dropped, nothing else is corrected.
@@ -252,12 +257,12 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
     fork=1
   fi
   if side model; then
-    if [[ $agent == codex ]]; then
+    if [[ $agent == codex || $agent == agy ]]; then
       side_readable "model file"
       line=$(<"$f") || die "cannot read model file: $f"
       model_re="^[$lc][$lc._-]{0,60}\$"
       [[ $line =~ $model_re ]] || die "bad model in $f: '$line'"
-      case $line in sonnet | opus | haiku) die "bad Codex model in $f: Claude alias '$line'" ;; esac
+      case $line in sonnet | opus | haiku) die "bad $agent model in $f: Claude alias '$line'" ;; esac
       model=$line
     else
       # Not refused: a bad or unreadable model file starts on the default model.
@@ -283,6 +288,11 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
       minimal | ultra) [[ $agent == codex ]] || die "bad effort in $f: '$line'"; effort=$line ;;
       *) die "bad effort in $f: '$line'" ;;
     esac
+  fi
+  if [[ $agent == agy && -n $model && -n $effort ]]; then
+    if [[ $model =~ -(none|low|medium|high|xhigh|max)$ && ${BASH_REMATCH[1]} != "$effort" ]]; then
+      die "model '$model' conflicts with effort '$effort' for agy"
+    fi
   fi
   if side no-advisor; then
     side_readable "no-advisor file"
@@ -495,6 +505,7 @@ if [[ -n $agent ]]; then
   fi
   wt="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' "${wt_args[@]}" --)"
   if [[ $agent == agy ]]; then
+    # CCFZF_AGY_MODEL_EFFORT_V1: spawn проверяет поддержку модели и effort для agy.
     # Доверие каталога для agy-ребёнка — только на сессию через --settings (глобальный settings.json не трогаем).
     git_root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)
     settings_json=$(python3 - "$cwd" "$git_root" <<'PY'

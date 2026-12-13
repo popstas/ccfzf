@@ -96,25 +96,78 @@ test('Task 4: session spawn из agy head (dry-run): авто --agent agy, --mod
   e.tracker('nb', { projects: ['/p/demo'] });
   assert.equal(run(['head', 'mark'], [], env).code, 0);
 
-  // dry-run с --model и --effort none (без --agent — подставляется agy автоматически).
+  // dry-run с базовой --model и --effort (без --agent — подставляется agy автоматически).
   const r = run([
     'session', 'spawn', '--task', 'smoke', '--cwd', '/p/demo',
-    '--model', 'gemini-4-neon-high', '--effort', 'none', '--dry-run',
+    '--model', 'gemini-4-neon', '--effort', 'low', '--dry-run',
   ], [], env);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(r.json.agent, 'agy');
   assert.equal(r.json.body.name, 'smoke-agy');
-  assert.equal(r.json.model, 'gemini-4-neon-high');
-  assert.equal(r.json.effort, 'none');
+  assert.equal(r.json.model, 'gemini-4-neon');
+  assert.equal(r.json.effort, 'low');
   assert.match(r.json.intro, new RegExp(`claude-wt msg send --to ${env.ANTIGRAVITY_CONVERSATION_ID} READY`));
   assert.equal(r.json.trustWouldWrite, undefined);
   assert.equal(r.json.busRuleWouldAdd, undefined);
+
+  // Вариант с суффиксом effort без --effort и с совпадающим --effort допускаются.
+  const rSuffixed = run([
+    'session', 'spawn', '--task', 'smoke', '--cwd', '/p/demo',
+    '--model', 'gemini-4-carbon-low', '--dry-run',
+  ], [], env);
+  assert.equal(rSuffixed.code, 0, rSuffixed.stdout + rSuffixed.stderr);
+  assert.equal(rSuffixed.json.model, 'gemini-4-carbon-low');
+  assert.equal(rSuffixed.json.effort, undefined);
+
+  const rMatch = run([
+    'session', 'spawn', '--task', 'smoke', '--cwd', '/p/demo',
+    '--model', 'gemini-4-neon-high', '--effort', 'high', '--dry-run',
+  ], [], env);
+  assert.equal(rMatch.code, 0, rMatch.stdout + rMatch.stderr);
+
+  // Конфликт суффикса модели и --effort отклоняется с подсказкой базовой модели.
+  const rConflict = run([
+    'session', 'spawn', '--task', 'smoke', '--cwd', '/p/demo',
+    '--model', 'gemini-4-neon-high', '--effort', 'low', '--dry-run',
+  ], [], env);
+  assert.equal(rConflict.code, 1);
+  assert.match(rConflict.json.error, /conflicts with --effort/);
+  assert.match(rConflict.json.error, /gemini-4-neon/);
+
+  // Claude-алиасы и склеенный --model=... отклоняются для agy.
+  for (const badModel of [
+    ['--model', 'sonnet'],
+    ['--model', 'opus'],
+    ['--model', 'haiku'],
+    ['--model', 'opus[1m]'],
+    ['--model=gemini-4-neon'],
+  ]) {
+    const rm = run(['session', 'spawn', '--task', 'bad', '--cwd', '/p/demo', ...badModel, '--dry-run'], [], env);
+    assert.equal(rm.code, 1, `ожидался отказ для ${badModel.join(' ')}`);
+    assert.match(rm.json.error, /--model/);
+  }
 
   // Запрещённые Claude-only флаги отклоняются.
   for (const bad of [['--fork'], ['--no-advisor'], ['--permission-mode', 'auto']]) {
     const rb = run(['session', 'spawn', '--task', 'bad', '--cwd', '/p/demo', ...bad, '--dry-run'], [], env);
     assert.equal(rb.code, 1, `ожидался отказ для ${bad.join(' ')}`);
   }
+});
+
+test('Task 4: session spawn --agent agy с --model/--effort отказывает при старом claude-wt-new без маркера', () => {
+  const env = agyHead(e);
+  e.tracker('nb', { projects: ['/p/demo'] });
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+  const oldWtNew = join(e.home, 'bin', 'claude-wt-new');
+  writeFileSync(oldWtNew, '#!/usr/bin/env bash\n# f=$side_dir/$sid.agent f=$side_dir/$sid.model f=$side_dir/$sid.effort\n', 'utf8');
+  chmodSync(oldWtNew, 0o755);
+
+  const r = run([
+    'session', 'spawn', '--task', 'smoke', '--cwd', '/p/demo',
+    '--model', 'gemini-4-neon', '--effort', 'high', '--dry-run',
+  ], [], env);
+  assert.equal(r.code, 1);
+  assert.match(r.json.error, /does not support agy model and effort/);
 });
 
 test('Task 4: session spawn из agy head в mock-менеджер пишет .agent/.model/.effort/.md/.task.md и не трогает .codex', async (t) => {
@@ -132,13 +185,13 @@ test('Task 4: session spawn из agy head в mock-менеджер пишет .a
 
   const r = await runAsync([
     'session', 'spawn', '--agent', 'agy', '--name', 'co-smoke', '--cwd', '/p/demo',
-    '--model', 'gemini-4-neon-high', '--effort', 'high', '--prompt-file', taskSrc, '--url', mgr.url,
+    '--model', 'gemini-4-neon', '--effort', 'high', '--prompt-file', taskSrc, '--url', mgr.url,
   ], [], env);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(r.json.ok, true);
   assert.equal(r.json.agent, 'agy');
   assert.equal(readFileSync(r.json.agentFile, 'utf8').trim(), 'agy');
-  assert.equal(readFileSync(r.json.modelFile, 'utf8').trim(), 'gemini-4-neon-high');
+  assert.equal(readFileSync(r.json.modelFile, 'utf8').trim(), 'gemini-4-neon');
   assert.equal(readFileSync(r.json.effortFile, 'utf8').trim(), 'high');
   assert.match(readFileSync(r.json.promptFile, 'utf8'), /READY/);
   assert.equal(readFileSync(r.json.taskFile, 'utf8'), 'Проверь статус\n');
@@ -178,7 +231,7 @@ with open(${JSON.stringify(logFile)}, "a", encoding="utf-8") as fh:
   const promptFile = join(prompts, `${childSid}.md`);
   writeFileSync(promptFile, 'Вступление\n', 'utf8');
   writeFileSync(join(prompts, `${childSid}.agent`), 'agy\n', 'utf8');
-  writeFileSync(join(prompts, `${childSid}.model`), 'gemini-4-neon-high\n', 'utf8');
+  writeFileSync(join(prompts, `${childSid}.model`), 'gemini-4-neon\n', 'utf8');
   writeFileSync(join(prompts, `${childSid}.effort`), 'xhigh\n', 'utf8');
 
   // Запускаем без claude в PATH (проверка agy-only) и с унаследованным ANTIGRAVITY_CONVERSATION_ID.
@@ -214,7 +267,7 @@ with open(${JSON.stringify(logFile)}, "a", encoding="utf-8") as fh:
   assert.ok(sep > 0);
   const tail = args.slice(sep + 1);
   assert.ok(tail.includes('--mode') && tail[tail.indexOf('--mode') + 1] === 'auto');
-  assert.ok(tail.includes('--model') && tail[tail.indexOf('--model') + 1] === 'gemini-4-neon-high');
+  assert.ok(tail.includes('--model') && tail[tail.indexOf('--model') + 1] === 'gemini-4-neon');
   assert.ok(tail.includes('--effort') && tail[tail.indexOf('--effort') + 1] === 'xhigh');
   const settingsIdx = tail.indexOf('--settings');
   assert.ok(settingsIdx >= 0);
@@ -229,6 +282,33 @@ with open(${JSON.stringify(logFile)}, "a", encoding="utf-8") as fh:
     env: wtEnv, encoding: 'utf8',
   });
   assert.equal(rBadAgent.status, 3, rBadAgent.stderr);
+
+  // Отказ при конфликте суффикса .model и .effort для agy.
+  const conflictSid = '44444444-5555-4666-8777-888888888888';
+  const conflictPrompt = join(prompts, `${conflictSid}.md`);
+  writeFileSync(conflictPrompt, 'hi\n', 'utf8');
+  writeFileSync(join(prompts, `${conflictSid}.agent`), 'agy\n', 'utf8');
+  writeFileSync(join(prompts, `${conflictSid}.model`), 'gemini-4-neon-high\n', 'utf8');
+  writeFileSync(join(prompts, `${conflictSid}.effort`), 'low\n', 'utf8');
+  const rConflict = spawnSync(WT_NEW, [work, 'bad-conflict', conflictSid, conflictPrompt, '-', 'boss-agy', headId], {
+    env: wtEnv, encoding: 'utf8',
+  });
+  assert.equal(rConflict.status, 2, rConflict.stderr);
+  assert.match(rConflict.stderr, /conflicts with effort/);
+
+  // Отказ при Claude-алиасе или невалидном .model для agy.
+  writeFileSync(join(prompts, `${conflictSid}.model`), 'sonnet\n', 'utf8');
+  const rAlias = spawnSync(WT_NEW, [work, 'bad-alias', conflictSid, conflictPrompt, '-', 'boss-agy', headId], {
+    env: wtEnv, encoding: 'utf8',
+  });
+  assert.equal(rAlias.status, 2, rAlias.stderr);
+  assert.match(rAlias.stderr, /Claude alias/);
+
+  writeFileSync(join(prompts, `${conflictSid}.model`), 'bad model!\n', 'utf8');
+  const rBadModel = spawnSync(WT_NEW, [work, 'bad-model', conflictSid, conflictPrompt, '-', 'boss-agy', headId], {
+    env: wtEnv, encoding: 'utf8',
+  });
+  assert.equal(rBadModel.status, 2, rBadModel.stderr);
 
   // Отказ при Claude-only side-файле (.fork) рядом с .agent = agy.
   writeFileSync(join(prompts, `${childSid}.fork`), `${headId}\n`, 'utf8');
@@ -437,7 +517,7 @@ test('Task 6: claude-wt wait set|show|clear работает по ANTIGRAVITY_CO
 test('Review fix: stats.statLine помечает agy-запуск ролью agy (не codex)', () => {
   const line = statLine({
     at: '2026-12-13T18:00:00Z', ok: true, sessionId: 's1', name: 'co-task',
-    headId: 'h1', cwd: '/p/demo', agent: 'agy', model: 'gemini-4-neon-high',
+    headId: 'h1', cwd: '/p/demo', agent: 'agy', model: 'gemini-4-neon', effort: 'high',
   });
   assert.equal(line.role, 'agy');
 });

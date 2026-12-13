@@ -103,14 +103,14 @@ test('agent agy с --prompt-file и --name передаёт -i <текст> и �
     CCFZF_AGY_DIR: join(dir, 'agy'),
   };
 
-  const r = await agent(['agy', '--mode', 'auto', '--model', 'gemini-4-neon-high'], {
+  const r = await agent(['agy', '--mode', 'auto', '--model', 'gemini-4-neon', '--effort', 'high'], {
     'prompt-file': promptFile,
     name: 'co-x',
   }, env, { cwd: dir });
   assert.equal(r.code, 0, r.error);
   const calls = stub.calls();
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0].args, ['--mode', 'auto', '--model', 'gemini-4-neon-high', '-i', 'Привет, пошли READY\n']);
+  assert.deepEqual(calls[0].args, ['--mode', 'auto', '--model', 'gemini-4-neon', '--effort', 'high', '-i', 'Привет, пошли READY\n']);
   assert.equal(calls[0].env.CLAUDE_WT_AGENT_NAME, 'co-x');
   assert.equal(calls[0].env.CCFZF_AGY_NAME, 'co-x');
 });
