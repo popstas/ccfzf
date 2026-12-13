@@ -206,7 +206,7 @@ def transcript_facts(transcript_path: str | Path) -> dict:
             continue
         if not isinstance(rec, dict):
             continue
-        if rec.get("type") == "PLANNER_RESPONSE" or rec.get("source") == "MODEL":
+        if rec.get("type") == "PLANNER_RESPONSE":
             if not out["summary"]:
                 out["summary"] = first_line(rec.get("content", ""), 200)
             if not out["model"] and isinstance(rec.get("model"), str):

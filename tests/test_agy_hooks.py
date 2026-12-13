@@ -99,6 +99,8 @@ def test_agy_progress_lifecycle_and_transcript_summary():
                             "model": "gemini-4-neon-high", "input_tokens": 10000,
                             "cache_read_tokens": 200000, "output_tokens": 500,
                             "content": "\n\nГотово: всё собрано и проверено.\nВторая строка."}),
+                json.dumps({"step_index": 2, "source": "MODEL", "type": "GENERIC",
+                            "content": "Created At: 2026-12-13T17:40:00+01:00\nCommand exited with code 0."}),
             ]) + "\n",
             encoding="utf-8",
         )

@@ -3136,7 +3136,7 @@ def agy_model_window(model):
 
 def agy_transcript_facts(path, mtime, cache):
     cached = (cache or {}).get(path)
-    if isinstance(cached, dict) and cached.get("mtime") == mtime and isinstance(cached.get("agy"), dict):
+    if isinstance(cached, dict) and cached.get("mtime") == mtime and cached.get("v") == 2 and isinstance(cached.get("agy"), dict):
         return cached
     out = {"summary": "", "model": "", "contextPct": 0}
     try:
@@ -3147,7 +3147,7 @@ def agy_transcript_facts(path, mtime, cache):
                 fh.readline()
             lines = fh.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
-        return {"mtime": mtime, "agy": out}
+        return {"mtime": mtime, "v": 2, "agy": out}
     for line in reversed(lines):
         if not line.strip():
             continue
@@ -3157,7 +3157,7 @@ def agy_transcript_facts(path, mtime, cache):
             continue
         if not isinstance(rec, dict):
             continue
-        if rec.get("type") == "PLANNER_RESPONSE" or rec.get("source") == "MODEL":
+        if rec.get("type") == "PLANNER_RESPONSE":
             if not out["summary"]:
                 for ln in str(rec.get("content") or "").splitlines():
                     t = clean(ln)
@@ -3175,7 +3175,7 @@ def agy_transcript_facts(path, mtime, cache):
                     out["contextPct"] = min(100, max(1, round(total * 100 / agy_model_window(out["model"]))))
             if out["summary"] and out["model"] and out["contextPct"]:
                 break
-    return {"mtime": mtime, "agy": out}
+    return {"mtime": mtime, "v": 2, "agy": out}
 
 
 def agy_read_db_rows(adir):

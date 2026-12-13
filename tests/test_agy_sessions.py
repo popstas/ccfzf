@@ -145,6 +145,8 @@ def test_state_and_dump_include_agy_sessions_and_filter_noise():
                 {"source": "MODEL", "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
                  "input_tokens": 50000, "cache_read_tokens": 150000, "output_tokens": 1000,
                  "content": "Итог закрытой сессии"},
+                {"source": "MODEL", "type": "GENERIC",
+                 "content": "Created At: 2026-12-13T17:40:00+01:00\nCommand exited with code 0."},
             ]},
         )
 
