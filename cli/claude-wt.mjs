@@ -185,6 +185,8 @@ codes are compatible with the skill scripts: one JSON line on stdout, always):
                                          unavailable|timeout}
   session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
+                                         Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
+                                         independently or together; launch flags are saved for resume
   head mark                              mark this session as a head
   head adopt [--release] <name|id>...    take live sessions in as children (or let them go)
 

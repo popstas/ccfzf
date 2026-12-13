@@ -107,6 +107,10 @@ have to know about them. The files are looked up in the directory of
   (`claude-wt session spawn --model` writes it). Trailing newlines are dropped,
   and the rest must match `^[a-z0-9][a-z0-9.[\]-]{0,60}$`: `sonnet`,
   `claude-sonnet-5-5`, `opus[1m]`.
+  With Codex it must match `^[a-z0-9][a-z0-9._-]{0,60}$`, such as
+  `gpt-6.1-terra` or `gpt-6.2-sol`. An invalid or unreadable Codex model
+  file refuses the launch instead of falling back to a different model.
+  Claude aliases `sonnet`, `opus` and `haiku` are refused for Codex.
 - `<sessionId>.effort` holds the effort level, passed on as `--effort <level>`
   (`claude-wt session spawn --effort` writes it): exactly `low`, `medium`,
   `high`, `xhigh` or `max`. Trailing newlines are dropped, nothing else is
@@ -115,6 +119,11 @@ have to know about them. The files are looked up in the directory of
   exit 2, as below. The flag holds for this launch only: a child that is closed
   and opened again with `claude --resume` may be back on the default effort,
   because nothing reads the file then.
+  For Codex, the levels are `none`, `minimal`, `low`, `medium`, `high`,
+  `xhigh`, `max` and `ultra`, passed as two arguments `-c model_reasoning_effort=<level>`.
+  Codex model and effort are optional and independent; both launch paths
+  pass them after the `agent codex --` separator, so the existing Codex
+  journal preserves them for resume. Omitting one adds no override for it.
 - `<sessionId>.no-advisor` starts the child without the advisor tool
   (`claude-wt session spawn --no-advisor` writes it): claude runs with
   `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, exported in the launch string after the
@@ -159,12 +168,12 @@ have to know about them. The files are looked up in the directory of
   codex runs would fail, `msg send` included), codex starts with
   `--sandbox danger-full-access -a never` instead and the window says so on
   stderr. Any of Claude's side files next to it (`.mcp.json`, `.channels`,
-  `.fork`, `.model`, `.effort`, `.no-advisor`, `.env`) is a wrong argument by its mere presence, even a
-  model Claude would skip: codex would start without what was asked for. A
+  `.fork`, `.no-advisor`, `.env`) is a wrong argument by its mere presence.
+  `.model` and `.effort` are supported independently as described above. A
   file with anything else, or one that cannot be read, is exit 2 too.
 
 A line of another shape, or a side file that is not a readable regular file, is
-a wrong argument: exit 2, and nothing written or started. The model file is the
+a wrong argument: exit 2, and nothing written or started. The Claude model file is the
 exception: a model is a wish, not a condition of the launch, so a bad name or an
 unreadable file is not passed on, the reason goes to stderr, and the child
 starts on the default model. Without the files the

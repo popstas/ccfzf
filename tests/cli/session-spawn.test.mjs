@@ -278,10 +278,11 @@ test('no new flags: no side files, body unchanged', async () => {
 
 // claude-wt-new в подставном PATH раньше настоящего: с поддержкой форка, модели, effort, агента и
 // запуска без advisor или без.
-const wtNew = (fork = true, model = true, effort = true, agent = true, noAdvisor = true, envFile = true) => {
+const wtNew = (fork = true, model = true, effort = true, agent = true, noAdvisor = true, envFile = true, codexOptions = true) => {
   const lines = [fork && 'f=$side_dir/$sid.fork', model && 'f=$side_dir/$sid.model',
     effort && 'f=$side_dir/$sid.effort', agent && 'f=$side_dir/$sid.agent',
-    noAdvisor && 'f=$side_dir/$sid.no-advisor', envFile && 'f=$side_dir/$sid.env'].filter(Boolean).map((l) => `${l}\n`).join('');
+    noAdvisor && 'f=$side_dir/$sid.no-advisor', envFile && 'f=$side_dir/$sid.env',
+    codexOptions && '# CCFZF_CODEX_MODEL_EFFORT_V1'].filter(Boolean).map((l) => `${l}\n`).join('');
   e.write('bin/claude-wt-new', `#!/bin/sh\n${lines}exit 0\n`);
   chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
 };
@@ -933,6 +934,100 @@ test('вступление ребёнку зовёт CLI: claude-wt session find
 const codexArgs = (url, ...extra) => ['--task', 'review-x', '--agent', 'codex', '--url', url, '--session-id', SID, ...extra];
 // Имя в шине не гарантировано (freeName даёт -2, -3): ждать по agentId из записи ребёнка, писать по нему же.
 const NEXT_CODEX = /agentId.*claude-wt msg members --json.*id.*tool codex.*state alive.*claude-wt msg send --to <agentId>/;
+for (const explicit of [true, false]) for (const [model, effort] of [
+  ['gpt-6.1-terra', undefined], [undefined, 'high'], ['gpt-6.2-sol', 'high'],
+]) test(`Codex model/effort: explicit=${explicit}, model=${model}, effort=${effort}`, async t => {
+  wtNew();
+  const env = explicit ? e.env : codexHead(e);
+  if (!explicit) assert.equal(run(['head', 'mark'], [], env).code, 0);
+  const m = await mockManager();
+  t.after(() => m.close());
+  const flags = [...(explicit ? ['--agent', 'codex'] : []),
+    ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];
+  const args = ['--task', 'review', '--cwd', e.home, '--url', m.url, '--session-id', SID, ...flags];
+  const d = run(SPAWN, [...args, '--dry-run'], env);
+  assert.equal(d.code, 0, d.stdout + d.stderr);
+  assert.deepEqual([d.json.model, d.json.effort], [model, effort]);
+  assert.deepEqual([d.json.statLine.model, d.json.statLine.effort], [model ?? null, effort ?? null]);
+  assert.deepEqual(prompts(), [], 'dry-run не пишет спутники');
+  const r = await runAsync(SPAWN, args, env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual([r.json.model, r.json.effort], [model, effort]);
+  const expected = [`${SID}.agent`, `${SID}.md`];
+  for (const [ext, value] of [['model', model], ['effort', effort]]) if (value) {
+    expected.push(`${SID}.${ext}`);
+    assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.${ext}`), 'utf8'), value + '\n');
+    assert.equal(mode(`.ccfzf/prompts/${SID}.${ext}`), 0o600);
+    assert.equal(r.json[ext + 'File'], join(e.home, `.ccfzf/prompts/${SID}.${ext}`));
+  }
+  assert.deepEqual(prompts(), expected.sort());
+  assert.ok(!('model' in m.bodies[0]) && !('effort' in m.bodies[0]) && !('permissionMode' in m.bodies[0]));
+  assert.deepEqual(statLines().map(s => [s.model, s.effort]), [[model ?? null, effort ?? null]]);
+});
+
+test('Codex model/effort: старый wrapper со спутниками Claude отвергается только при этих флагах', () => {
+  wtNew(true, true, true, true, true, true, false);
+  for (const flags of [['--model', 'gpt-6.2-sol'], ['--effort', 'high']]) {
+    const d = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run', ...flags], e.env);
+    assert.equal(d.code, 1, d.stdout);
+    assert.match(d.json.error, /Codex.*model.*effort|model.*effort.*Codex/i);
+  }
+  assert.equal(run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run'], e.env).code, 0);
+  assert.equal(dry('--model', 'sonnet', '--effort', 'max').code, 0, 'Claude без изменений');
+  assert.deepEqual(prompts(), []);
+  e.write('bin/claude-wt-new', readFileSync(join(import.meta.dirname, '../../claude-wt-new'), 'utf8'));
+  assert.equal(run(SPAWN, ['--task', 't', '--agent', 'codex', '--model', 'gpt-6.2-sol', '--effort', 'high', '--dry-run'], e.env).code, 0);
+});
+
+test('Codex model/effort: мусор отвергается до запроса и записи', async t => {
+  wtNew();
+  const m = await mockManager();
+  t.after(() => m.close());
+  const bad = [
+    ['--model'], ['--model', ''], ['--model', 'Sol'], ['--model', 'a b'], ['--model', '$(id)'],
+    ['--model', 'a;id'], ['--model', 'a\nb'], ['--model', 'a/b'], ['--model', '-sol'],
+    ['--model', 'sol[1m]'], ['--model=gpt-6.2-sol'], ['--model gpt-6.2-sol'],
+    ['--model', 'sonnet'], ['--model', 'opus'], ['--model', 'haiku'],
+    ['--effort'], ['--effort', 'ultra-high'], ['--effort', 'High'], ['--effort', 'high\nx'],
+    ['--effort', 'high;id'], ['--effort=high'], ['--effort high'],
+  ];
+  for (const flags of bad) {
+    const r = await runAsync(SPAWN, codexArgs(m.url, ...flags), e.env);
+    assert.equal(r.code, 1, `${JSON.stringify(flags)}: ${r.stdout + r.stderr}`);
+    assert.match(r.json.error, /--model|--effort/);
+  }
+  assert.deepEqual(m.bodies, []);
+  assert.deepEqual(prompts(), []);
+});
+
+test('Codex model/effort: max и ultra поддерживаются независимо от модели', () => {
+  wtNew();
+  for (const effort of ['max', 'ultra']) for (const model of [undefined, 'gpt-6.1-terra', 'gpt-6.2-sol']) {
+    const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--effort', effort,
+      ...(model ? ['--model', model] : []), '--dry-run'], e.env);
+    assert.equal(r.code, 0, `${model} ${effort}: ${r.stdout}`);
+    assert.equal(r.json.effort, effort);
+    assert.equal(r.json.model, model);
+  }
+  assert.deepEqual(prompts(), []);
+});
+
+test('Codex model/effort: отказ удаляет оба спутника, таймаут сохраняет', async t => {
+  wtNew();
+  const flags = ['--model', 'gpt-6.2-sol', '--effort', 'high'];
+  const m = await mockManager(403);
+  t.after(() => m.close());
+  assert.equal((await runAsync(SPAWN, codexArgs(m.url, ...flags), e.env)).code, 1);
+  assert.deepEqual(prompts(), []);
+  const srv = http.createServer(() => {});
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const r = await runAsync(SPAWN, codexArgs(`http://127.0.0.1:${srv.address().port}`, ...flags, '--timeout', '0.2'), e.env);
+  assert.equal(r.code, 3, r.stdout);
+  assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.effort`, `${SID}.md`, `${SID}.model`]);
+  assert.deepEqual(statLines().map(s => [s.ok, s.model, s.effort]), [['unknown', 'gpt-6.2-sol', 'high']]);
+});
+
 for (const flags of [[], ['--agent', 'codex']]) test('Codex head spawn ' + flags.join(' '), async t => {
   wtNew();
   const env = codexHead(e);
@@ -955,7 +1050,7 @@ test('Codex head refuses invalid launches before HTTP', async t => {
   const launch = (...extra) => runAsync(SPAWN, ['--url', m.url, '--task', 'check', '--cwd', e.home, ...extra], env);
   assert.equal((await launch()).code, 1);
   assert.equal(run(['head', 'mark'], [], env).code, 0);
-  for (const args of [['--agent=claude'], ['--agent='], ['--agent', 'claude'], ['--agent'], ['--model', 'sonnet']])
+  for (const args of [['--agent=claude'], ['--agent='], ['--agent', 'claude'], ['--agent'], ['--model', 'Bad Model']])
     assert.equal((await launch(...args)).code, 1);
   codexHead(e, { pidStarted: -1 });
   assert.equal((await launch()).code, 1);
@@ -1003,7 +1098,7 @@ test('agent codex несовместим с флагами Claude: отказ д
   wtNew();
   const m = await mockManager();
   try {
-    for (const extra of [['--fork'], ['--model', 'sonnet'], ['--effort', 'medium'], ['--no-advisor'], ['--mcp-config', mcpFile()],
+    for (const extra of [['--fork'], ['--no-advisor'], ['--mcp-config', mcpFile()],
       ['--dev-channels', 'server:x'], ['--permission-mode', 'auto']]) {
       const r = await runAsync(SPAWN, codexArgs(m.url, ...extra), e.env);
       assert.equal(r.code, 1, `${extra}: ${r.stdout}`);

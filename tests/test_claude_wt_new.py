@@ -15,6 +15,8 @@ import subprocess
 import tempfile
 import time
 
+import pytest
+
 WRAPPER = pathlib.Path(__file__).resolve().parent.parent / "claude-wt-new"
 SID = "11111111-2222-4333-8444-555555555555"
 HEAD_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
@@ -1117,8 +1119,7 @@ def test_agent_file_that_cannot_be_read():
 
 def test_agent_with_claude_sidecars():
     """Флаги Claude codex не поймёт: и плохой .model (его Claude-ветка пропускает) - тоже отказ."""
-    cases = {"model": dict(model="sonnet\n"), "bad model": dict(model="Bad Model\n"),
-             "effort": dict(effort="medium\n"), "fork": dict(fork=""),
+    cases = {"fork": dict(fork=""),
              "no-advisor": dict(no_advisor=""), "env": dict(env=CODE_MODE),
              "mcp": dict(mcp="{}"), "channels": dict(channels="server:x\n")}
     for label, kw in cases.items():
@@ -1131,6 +1132,70 @@ def test_agent_with_claude_sidecars():
         assert "agent" in r.stderr, (label, r.stderr)
         assert wt_called(out) is None, label
         e.nothing_happened(label)
+
+
+@pytest.mark.parametrize('sandbox_ok', [True, False])
+@pytest.mark.parametrize('model,effort', [
+    ('gpt-6.1-terra', None), (None, 'high'), ('gpt-6.2-sol', 'high'),
+])
+def test_codex_model_effort_are_independent_argv(sandbox_ok, model, effort):
+    e = Env()
+    out, extra = codex_env(e, sandbox_ok=sandbox_ok)
+    agent_file(e)
+    side(e, model=model, effort=effort)
+    r = e.run(*e.good(name='t-codex'), extra_env=extra)
+    assert r.returncode == 0, r.stderr
+    expected = codex_argv(e) if sandbox_ok else [
+        'agent', 'codex', '--name', 't-codex', '--prompt-file', str(e.prompt.resolve()),
+        '--', '--sandbox', 'danger-full-access', '-a', 'never']
+    if model:
+        expected += ['--model', model]
+    if effort:
+        expected += ['-c', 'model_reasoning_effort=' + effort]
+    assert wt_called(out)['argv'] == expected
+    assert e.called() is None
+
+
+@pytest.mark.parametrize('level', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+def test_codex_effort_levels(level):
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    side(e, effort=level + '\n')
+    r = e.run(*e.good(name='t-codex'), extra_env=extra)
+    assert r.returncode == 0, r.stderr
+    assert wt_called(out)['argv'] == codex_argv(e) + ['-c', 'model_reasoning_effort=' + level]
+
+
+@pytest.mark.parametrize('ext,value', [
+    ('model', ''), ('model', 'Bad Model'), ('model', 'sol[1m]'), ('model', '$(id)'),
+    ('model', 'x;id'), ('model', 'sol\nx'), ('model', '-sol'), ('model', 'a/b'),
+    ('model', 'sonnet'), ('model', 'opus'), ('model', 'haiku'),
+    ('effort', ''), ('effort', 'ultra-high'), ('effort', 'High'), ('effort', 'high\nx'),
+    ('effort', 'high;id'),
+])
+def test_codex_bad_model_effort_never_falls_back(ext, value):
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    side(e, **{ext: value})
+    r = e.run(*e.good(name='t-codex'), extra_env=extra)
+    assert r.returncode == 2, r.stderr
+    assert ext in r.stderr
+    assert wt_called(out) is None
+    e.nothing_happened(ext + ':' + value)
+
+
+@pytest.mark.parametrize('ext', ['model', 'effort'])
+def test_codex_unreadable_model_effort_never_falls_back(ext):
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    (e.prompt.parent / (SID + '.' + ext)).symlink_to(e.root / 'missing')
+    r = e.run(*e.good(name='t-codex'), extra_env=extra)
+    assert r.returncode == 2, r.stderr
+    assert wt_called(out) is None
+    e.nothing_happened(ext)
 
 
 def test_agent_head_check_still_applies():
