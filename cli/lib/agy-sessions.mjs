@@ -5,10 +5,11 @@ import { isatty } from 'node:tty';
 import { jsonFiles, readJson } from './sources.mjs';
 import { openBus } from './bus/adapters/index.mjs';
 import {
-  agy, agyDirOf, writeAnnotationTitle,
+  agy, agyDirOf, sendSocketRequest, wakeSocketPath, writeAnnotationTitle,
 } from './bus/adapters/agy.mjs';
 import { chainEndIn, listMembers, visibleName } from './bus/members.mjs';
 import { processState, procOf } from './bus/proc.mjs';
+import { cleanName } from './bus/render.mjs';
 import { terminalTitle } from './codex-title.mjs';
 
 export const inAgy = (env) => Boolean(env?.ANTIGRAVITY_CONVERSATION_ID || env?.CLAUDE_WT_AGENT === 'agy');
@@ -38,24 +39,46 @@ export function agySessions(p, env) {
     }));
 }
 
-// OSC 0 отправляем напрямую в PTY живого процесса agy, перепроверяя matchProcess и processState.
-export function updateAgyTitle(member, name) {
-  let fd;
+// OSC 0 отправляем через Unix-сокет agy-pty.py (атомарно в stdout прокси -> WezTerm);
+// если прокси нет, ищем /dev/pts/N в /proc/<pid>/fd/{1,0,2} (у живого agy fd/1 — лог, PTY на fd/0).
+export async function updateAgyTitle(member, name, { bus, procOf: readProc = procOf } = {}) {
+  const clean = cleanName(name);
+  if (!clean) return false;
   try {
-    const path = `/proc/${member.pid}/fd/1`;
-    if (agy.matchProcess(procOf(member.pid)) !== 'interactive') return false;
-    if (!/^\/dev\/pts\/\d+$/.test(readlinkSync(path))) return false;
-    fd = openSync(path, constants.O_WRONLY | constants.O_NOCTTY | constants.O_NONBLOCK);
-    if (!isatty(fd) || processState(member, procOf) !== 'alive') return false;
-    const title = terminalTitle(name);
-    return writeSync(fd, title) === Buffer.byteLength(title);
+    if (agy.matchProcess(readProc(member.pid)) !== 'interactive') return false;
+    if (processState(member, readProc) !== 'alive') return false;
   } catch {
     return false;
-  } finally {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch { /* заголовок уже отправлен */ }
+  }
+
+  if (bus && Number.isInteger(member.pid) && member.pidStarted !== undefined) {
+    try {
+      const sockPath = wakeSocketPath(bus, member.pid, member.pidStarted);
+      const resp = await sendSocketRequest(sockPath, { action: 'title', name: clean });
+      if (resp?.ok === true) return true;
+    } catch { /* fallback на прямой PTY ниже */ }
+  }
+
+  for (const n of ['1', '0', '2']) {
+    const path = `/proc/${member.pid}/fd/${n}`;
+    let target;
+    try { target = readlinkSync(path); } catch { continue; }
+    if (!/^\/dev\/pts\/\d+$/.test(target)) continue;
+    let fd;
+    try {
+      fd = openSync(path, constants.O_WRONLY | constants.O_NOCTTY | constants.O_NONBLOCK);
+      if (!isatty(fd) || processState(member, readProc) !== 'alive') return false;
+      const title = terminalTitle(clean);
+      return writeSync(fd, title) === Buffer.byteLength(title);
+    } catch {
+      continue;
+    } finally {
+      if (fd !== undefined) {
+        try { closeSync(fd); } catch { /* заголовок уже отправлен */ }
+      }
     }
   }
+  return false;
 }
 
 // Сохранить имя разговора: сначала пробуем локальный ConversationService/UpdateConversation

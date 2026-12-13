@@ -28,6 +28,16 @@ import uuid
 DEFAULT_WAKE_TEXT = "Проверь входящие письма шины."
 _LETTER_RE = re.compile(r"^\d{1,16}-[^.]+\.json$")
 _PRESENCE_RE = re.compile(r"/presence/([0-9a-fA-F-]{36})\.lock$")
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_KITTY_CTRL_RESET_KEYS = frozenset({
+    99, 67,      # c / C
+    117, 85,     # u / U
+    100, 68,     # d / D
+    109, 77,     # m / M
+    1089, 1057,  # с / С (русская раскладка)
+    1075, 1043,  # г / Г (русская раскладка, Ctrl+U)
+    1074, 1042,  # в / В (русская раскладка, Ctrl+D)
+})
 
 
 def _env_sec(name: str, default_ms: float) -> float:
@@ -99,9 +109,23 @@ def _is_idle_state(state_dir: Path, conv_id: str, idle_min_sec: float) -> bool:
     if data.get("state") not in ("idle", "review"):
         return False
     updated = data.get("updated")
-    if not isinstance(updated, (int, float)):
+    if not isinstance(updated, (int, float)) or isinstance(updated, bool):
         return False
     return (time.time() - float(updated)) >= idle_min_sec
+
+
+def _read_state_turn_at(state_dir: Path, conv_id: str) -> float | None:
+    state_file = state_dir / f"{conv_id}.state.json"
+    try:
+        data = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    turn_at = data.get("turnAt")
+    if isinstance(turn_at, (int, float)) and not isinstance(turn_at, bool) and turn_at > 0:
+        return float(turn_at)
+    return None
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -129,23 +153,87 @@ def _copy_winsize(src_fd: int, dst_fd: int) -> None:
 
 
 class DraftTracker:
-    """Отслеживает, печатает ли пользователь черновик в stdin (игнорируя ANSI focus/mouse/стрелки)."""
+    """Отслеживает, печатает ли пользователь черновик в stdin (игнорируя ответы терминала и ANSI-служебные)."""
 
     def __init__(self, grace_sec: float) -> None:
         self.grace_sec = grace_sec
         self.draft_dirty = False
         self.last_printable_at = 0.0
-        # Состояния парсера escape-последовательностей: normal | esc | csi | ss3 | osc | osc_esc
+        self.last_printable_wall = 0.0
+        # Состояния парсера escape-последовательностей:
+        # normal | esc | csi | ss3 | osc | osc_esc | str_seq | str_esc
         self._esc_state = "normal"
         self._esc_at = 0.0
+        self._csi_buf = bytearray()
 
-    def feed(self, data: bytes, now: float) -> None:
+    @staticmethod
+    def _parse_int(raw: str) -> int | None:
+        if not raw or not raw.isdigit():
+            return None
+        return int(raw)
+
+    def _handle_csi(self, params: bytes, final: int, now: float, wall_now: float) -> None:
+        # Приватные префиксы (?, >, <, =) — ответы терминала (DA1/DA2/Kitty query) и SGR-мышь.
+        if params and params[0] in (0x3F, 0x3E, 0x3C, 0x3D):
+            return
+        text = params.decode("ascii", errors="ignore")
+        if final == 0x75:  # 'u' — Kitty keyboard protocol
+            parts = text.split(";")
+            key_sub = parts[0].split(":")
+            keycode = self._parse_int(key_sub[0])
+            if keycode is None:
+                return
+            base_key = self._parse_int(key_sub[2]) if len(key_sub) >= 3 else None
+            mod = 1
+            event_type = 1
+            if len(parts) >= 2 and parts[1]:
+                mod_sub = parts[1].split(":")
+                if mod_sub[0]:
+                    parsed_mod = self._parse_int(mod_sub[0])
+                    if parsed_mod is None:
+                        return
+                    mod = parsed_mod
+                if len(mod_sub) >= 2 and mod_sub[1]:
+                    parsed_ev = self._parse_int(mod_sub[1])
+                    if parsed_ev is not None:
+                        event_type = parsed_ev
+            if event_type == 3:  # key release
+                return
+            eff = max(0, mod - 1) & 0x0F  # без CapsLock (64) и NumLock (128)
+            if keycode in (13, 57414) and eff == 0:
+                self.draft_dirty = False
+                return
+            if eff == 4 and (keycode in _KITTY_CTRL_RESET_KEYS or (base_key is not None and base_key in _KITTY_CTRL_RESET_KEYS)):
+                self.draft_dirty = False
+                return
+            if (keycode in (13, 57414) and eff == 1) or keycode in (127, 8):
+                self.last_printable_at = now
+                self.last_printable_wall = wall_now
+            return
+
+        if final == 0x7E:  # '~' — xterm modifyOtherKeys (27;mod;keycode~)
+            parts = text.split(";")
+            if len(parts) != 3 or parts[0] != "27":
+                return
+            mod = self._parse_int(parts[1])
+            keycode = self._parse_int(parts[2])
+            if mod is None or keycode is None:
+                return
+            eff = max(0, mod - 1) & 0x0F
+            if keycode == 13 and eff == 0:
+                self.draft_dirty = False
+            elif eff == 4 and keycode in _KITTY_CTRL_RESET_KEYS:
+                self.draft_dirty = False
+
+    def feed(self, data: bytes, now: float, wall_now: float | None = None) -> None:
+        wnow = time.time() if wall_now is None else wall_now
         for b in data:
             st = self._esc_state
             if st == "esc":
                 if (now - self._esc_at) < 0.05:
                     if b == 0x5B:  # '[' -> CSI
                         self._esc_state = "csi"
+                        self._csi_buf.clear()
                         continue
                     if b == 0x4F:  # 'O' -> SS3
                         self._esc_state = "ss3"
@@ -153,26 +241,58 @@ class DraftTracker:
                     if b == 0x5D:  # ']' -> OSC
                         self._esc_state = "osc"
                         continue
-                # Одиночный Esc (не CSI/SS3/OSC): сбрасываем состояние и обрабатываем байт как обычный,
-                # чтобы не проглотить Enter, ^C или ^U после Esc.
+                    if b in (0x50, 0x5F, 0x5E, 0x58):  # 'P' DCS, '_' APC, '^' PM, 'X' SOS
+                        self._esc_state = "str_seq"
+                        continue
+                # Одиночный Esc (не CSI/SS3/OSC/DCS/APC/PM/SOS): сбрасываем состояние и обрабатываем байт
+                # как обычный, чтобы не проглотить Enter, ^C или ^U после Esc.
                 self._esc_state = "normal"
                 st = "normal"
             if st == "csi":
+                if b in (0x18, 0x1A):  # CAN, SUB
+                    self._esc_state = "normal"
+                    self._csi_buf.clear()
+                    continue
+                if b == 0x1B:
+                    self._esc_state = "esc"
+                    self._esc_at = now
+                    self._csi_buf.clear()
+                    continue
                 # Финальный байт CSI: 0x40..0x7E
                 if 0x40 <= b <= 0x7E:
+                    params = bytes(self._csi_buf)
+                    self._csi_buf.clear()
                     self._esc_state = "normal"
+                    self._handle_csi(params, b, now, wnow)
+                elif len(self._csi_buf) < 64:
+                    self._csi_buf.append(b)
                 continue
             if st == "ss3":
                 self._esc_state = "normal"
                 continue
             if st == "osc":
-                if b == 0x07:  # BEL
+                if b in (0x07, 0x18, 0x1A):  # BEL, CAN, SUB
                     self._esc_state = "normal"
                 elif b == 0x1B:
                     self._esc_state = "osc_esc"
                 continue
             if st == "osc_esc":
-                self._esc_state = "normal"
+                if b in (0x5C, 0x18, 0x1A):  # '\\' (ST), CAN, SUB
+                    self._esc_state = "normal"
+                elif b != 0x1B:
+                    self._esc_state = "osc"
+                continue
+            if st == "str_seq":
+                if b in (0x18, 0x1A):  # CAN, SUB
+                    self._esc_state = "normal"
+                elif b == 0x1B:
+                    self._esc_state = "str_esc"
+                continue
+            if st == "str_esc":
+                if b in (0x5C, 0x18, 0x1A):  # '\\' (ST), CAN, SUB
+                    self._esc_state = "normal"
+                elif b != 0x1B:
+                    self._esc_state = "str_seq"
                 continue
 
             # normal
@@ -184,8 +304,23 @@ class DraftTracker:
             elif b >= 0x20 and b != 0x7F:
                 self.draft_dirty = True
                 self.last_printable_at = now
+                self.last_printable_wall = wnow
             elif b in (0x7F, 0x08):  # Backspace
                 self.last_printable_at = now
+                self.last_printable_wall = wnow
+
+    def clear_if_turn_started(self, turn_at: float | None) -> bool:
+        """Сбрасывает draft_dirty, если agy уже стартовал ход позже последнего печатного символа."""
+        if (
+            self.draft_dirty
+            and isinstance(turn_at, (int, float))
+            and not isinstance(turn_at, bool)
+            and float(turn_at) > self.last_printable_wall
+        ):
+            self.draft_dirty = False
+            self.last_printable_at = 0.0
+            return True
+        return False
 
     def is_typing(self, now: float) -> bool:
         if self.draft_dirty:
@@ -215,7 +350,9 @@ def _parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
 def _handle_client(
     conn: socket.socket,
     tracker: DraftTracker,
+    sync_draft,
     trigger_wake,
+    set_title,
     default_text: str,
 ) -> None:
     try:
@@ -231,10 +368,10 @@ def _handle_client(
             req = json.loads(line) if line else {}
         except ValueError:
             req = {}
-        if not isinstance(req, dict) or req.get("action") != "wake":
-            resp = {"ok": False, "reason": "bad request"}
-        else:
+        action = req.get("action") if isinstance(req, dict) else None
+        if action == "wake":
             now = time.monotonic()
+            sync_draft()
             if tracker.is_typing(now):
                 resp = {"ok": False, "reason": "user typing"}
             else:
@@ -243,6 +380,12 @@ def _handle_client(
                     text = default_text
                 ok, reason = trigger_wake(text, now)
                 resp = {"ok": True} if ok else {"ok": False, "reason": reason}
+        elif action == "title":
+            raw_name = req.get("name")
+            ok, reason = set_title(raw_name if isinstance(raw_name, str) else "")
+            resp = {"ok": True} if ok else {"ok": False, "reason": reason}
+        else:
+            resp = {"ok": False, "reason": "bad request"}
         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
     except OSError:
         pass
@@ -323,6 +466,20 @@ def main() -> int:
         next_sweep_at = time.monotonic() + sweep_interval_sec
         stdin_open = True
 
+        def sync_draft() -> None:
+            if not tracker.draft_dirty:
+                return
+            cid = _find_conv_id(child_pid)
+            if cid:
+                tracker.clear_if_turn_started(_read_state_turn_at(state_dir, cid))
+
+        def set_title(raw_name: str) -> tuple[bool, str]:
+            clean = _CTRL_RE.sub(" ", raw_name).strip()
+            if not clean:
+                return False, "empty title"
+            _write_all(1, f"\x1b]0;{clean}\x07".encode("utf-8"))
+            return True, ""
+
         def trigger_wake(text: str, now: float) -> tuple[bool, str]:
             nonlocal pending_cr_at, last_wake_at
             if pending_cr_at is not None:
@@ -343,6 +500,7 @@ def main() -> int:
 
             if now >= next_sweep_at:
                 next_sweep_at = now + sweep_interval_sec
+                sync_draft()
                 if (
                     pending_cr_at is None
                     and not tracker.is_typing(now)
@@ -394,7 +552,7 @@ def main() -> int:
                         break
                     except OSError:
                         break
-                    _handle_client(conn, tracker, trigger_wake, default_wake_text)
+                    _handle_client(conn, tracker, sync_draft, trigger_wake, set_title, default_wake_text)
 
         _, status = os.waitpid(child_pid, 0)
         if os.WIFEXITED(status):

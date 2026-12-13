@@ -52,7 +52,7 @@ export default async function sessionRename(argv, env) {
     let titleUpdated = false;
     const error = await renameMember(bus, 'agy', target.agentId, to, async (member) => {
       await persistAgyTitle(env, target.agentId, to);
-      titleUpdated = updateAgyTitle(member, to);
+      titleUpdated = await updateAgyTitle(member, to, { bus });
     });
     if (error) fail(error);
     return {

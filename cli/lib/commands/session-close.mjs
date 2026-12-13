@@ -164,10 +164,12 @@ async function closeAgy(p, env, args, me, sessionId, record) {
   let state;
   try {
     const { openBus } = await import('../bus/adapters/index.mjs');
-    const { currentMember } = await import('../bus/members.mjs');
+    const { currentMember, visibleName } = await import('../bus/members.mjs');
     const { processState } = await import('../bus/proc.mjs');
     bus = openBus(env);
     member = currentMember(bus, record.agentId);
+    const liveName = member ? visibleName(bus, member) : null;
+    if (liveName) base.name = liveName;
     state = member?.tool === 'agy' ? processState(member, bus.procOf) : 'gone';
   } catch (e) {
     no(`cannot read the bus member ${record.agentId}: ${e.code ?? e.message}; not signalling`);

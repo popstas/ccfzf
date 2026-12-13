@@ -12,7 +12,10 @@ import { descendants } from '../../cli/lib/lineage.mjs';
 import { statLine } from '../../cli/lib/stats.mjs';
 import { agyHead, codexHead, legacyWorld, liveProcess, run, runAsync } from './legacy-world.mjs';
 import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
+import { wakeSocketPath } from '../../cli/lib/bus/adapters/agy.mjs';
+import { updateAgyTitle } from '../../cli/lib/agy-sessions.mjs';
 import { mockManager } from './helpers.mjs';
+import net from 'node:net';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WT_NEW = join(REPO, 'claude-wt-new');
@@ -481,4 +484,82 @@ test('Review fix: window layout и window icons работают для agy head
   const rIcons = await runAsync(['window', 'icons', '--json'], [], env);
   assert.equal(rIcons.code, 0, rIcons.stdout + rIcons.stderr);
   assert.deepEqual(rIcons.json.names, ['agy']);
+});
+
+test('Stage B fix: updateAgyTitle обновляет OSC 0 заголовок через Unix-сокет agy-pty.py', async (t) => {
+  const env = agyHead(e);
+  const bus = openBus(env);
+  const fakePid = process.pid;
+  const fakeStarted = 424242;
+  const fakeBoot = 'boot-test-1';
+  const sockPath = wakeSocketPath(bus, fakePid, fakeStarted);
+  mkdirSync(dirname(sockPath), { recursive: true });
+
+  const received = [];
+  const srv = net.createServer((conn) => {
+    let buf = '';
+    conn.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      if (buf.includes('\n')) {
+        received.push(JSON.parse(buf.split('\n')[0]));
+        conn.end('{"ok":true}\n');
+      }
+    });
+  });
+  await new Promise((resolve) => srv.listen(sockPath, resolve));
+  t.after(() => srv.close());
+
+  const member = {
+    id: env.ANTIGRAVITY_CONVERSATION_ID,
+    tool: 'agy',
+    pid: fakePid,
+    pidStarted: fakeStarted,
+    boot: fakeBoot,
+  };
+  const fakeProcOf = () => ({
+    pid: fakePid,
+    comm: 'agy',
+    argv: ['agy'],
+    started: fakeStarted,
+    boot: fakeBoot,
+  });
+
+  const updated = await updateAgyTitle(member, 'co-cifra-done', { bus, procOf: fakeProcOf });
+  assert.equal(updated, true);
+  assert.deepEqual(received, [{ action: 'title', name: 'co-cifra-done' }]);
+});
+
+test('Stage B fix: session close после session rename возвращает актуальное имя из шины', async (t) => {
+  const stateDir = join(e.home, '.claude', 'claude-wt');
+  const env = {
+    ...agyHead(e),
+    CLAUDE_WT_STATE_DIR: stateDir,
+    CCFZF_AGY_DIR: join(e.home, '.gemini', 'antigravity-cli'),
+  };
+  const headId = env.ANTIGRAVITY_CONVERSATION_ID;
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+
+  const childProc = liveProcess();
+  t.after(() => childProc.kill());
+
+  const spawnId = '22222222-3333-4444-8555-666666666666';
+  const childAgentId = '33333333-4444-4555-8666-777777777777';
+  const proc = openBus(env).procOf(childProc.pid);
+  e.write(`.ccfzf/bus/members/${childAgentId}.json`, {
+    id: childAgentId, name: 'co-cifra-reply', tool: 'agy', cwd: '/p/sub',
+    pid: childProc.pid, boot: proc.boot, pidStarted: proc.started,
+  });
+  e.write(`.ccfzf/children/${spawnId}.json`, {
+    sessionId: spawnId, agent: 'agy', agentId: childAgentId, name: 'co-cifra-reply', head: 'home-agy', headId, cwd: '/p/sub',
+  });
+  e.write(`.claude/claude-wt/${childAgentId}.state.json`, { sessionId: childAgentId, state: 'review' });
+
+  const rRename = run(['session', 'rename', '--session-id', spawnId, '--to', 'co-cifra-done'], [], env);
+  assert.equal(rRename.code, 0, rRename.stdout + rRename.stderr);
+
+  const rClose = await runAsync(['session', 'close', '--session-id', spawnId, '--wait', '5'], [], env);
+  assert.equal(rClose.code, 0, rClose.stdout + rClose.stderr);
+  assert.equal(rClose.json.ok, true);
+  assert.equal(rClose.json.closed, true);
+  assert.equal(rClose.json.name, 'co-cifra-done');
 });

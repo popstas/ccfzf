@@ -222,9 +222,9 @@ async function linkSpawn(bus, spawnId, id, opts = {}) {
   }
 }
 
-// --- пробуждение через локальный Unix-сокет agy-pty.py ---
+// --- запросы к локальному Unix-сокету agy-pty.py ---
 
-function sendSocketWake(sockPath, payload) {
+export function sendSocketRequest(sockPath, payload) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (val) => {
@@ -283,7 +283,7 @@ async function deliver(member, _letterText, {
   if (!bus || !proc) return { ok: false, reason: 'no pty context' };
 
   const sockPath = wakeSocketPath(bus, proc.pid, proc.started);
-  const resp = await sendSocketWake(sockPath, { action: 'wake', text: WAKE_TRIGGER });
+  const resp = await sendSocketRequest(sockPath, { action: 'wake', text: WAKE_TRIGGER });
   if (!resp?.ok) {
     return { ok: false, reason: typeof resp?.reason === 'string' ? resp.reason : 'wake rejected' };
   }
