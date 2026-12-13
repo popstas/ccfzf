@@ -1,4 +1,5 @@
 import { codexSessions, inCodex } from '../codex-sessions.mjs';
+import { agySessions, inAgy } from '../agy-sessions.mjs';
 // claude-wt session find: живая сессия по sessionId (или имени) и её текущее имя.
 //   session find --session-id <uuid> [--timeout 45] [--interval 2]
 //   session find --name <name>
@@ -56,7 +57,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function find(argv, env) {
   const args = parseLegacyArgs(argv).flags;
   const p = legacyPaths(env);
-  const agents = () => inCodex(env) ? codexSessions(p, env) : liveAgents(p, env);
+  const agents = () => (inAgy(env) ? agySessions(p, env) : inCodex(env) ? codexSessions(p, env) : liveAgents(p, env));
 
   if (args.list) {
     let list = agents();

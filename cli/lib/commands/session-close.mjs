@@ -1,5 +1,6 @@
 import { currentHead } from '../current-head.mjs';
 import { inCodex } from '../codex-sessions.mjs';
+import { inAgy } from '../agy-sessions.mjs';
 // claude-wt session close: закрыть дочернюю сессию этого head — SIGTERM её claude, дождаться выхода.
 //   session close --session-id <uuid> [--wait 15] [--force] [--kill]
 //     --force  закрыть и занятого ребёнка
@@ -14,7 +15,7 @@ import { inCodex } from '../codex-sessions.mjs';
 // 'unknown', pid, signal, why}: признака «занят» у codex нет, --force ему не нужен.
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson, UUID } from '../sources.mjs';
+import { paths, readJson, UUID } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { createdAtMs, ISSUED_NAME_TTL_MS } from './session-spawn.mjs';
@@ -50,19 +51,23 @@ export default async function sessionClose(argv, env) {
 
   // --- только head с живой меткой, то же правило, что у session spawn; head может быть и ребёнком ---
   const codex = inCodex(env);
-  const me = codex ? (await currentHead(env)).headId : env.CLAUDE_CODE_SESSION_ID;
+  const agy = inAgy(env);
+  const busVendor = agy ? 'agy' : codex ? 'codex' : null;
+  const me = busVendor ? (await currentHead(env)).headId : env.CLAUDE_CODE_SESSION_ID;
   const registry = () => readRegistry(p);
   if (!me) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'CLAUDE_CODE_SESSION_ID missing' });
   const mark = readJson(join(p.headsDir, `${me}.json`));
-  if (mark?.sessionId !== me || (codex && mark.tool !== 'codex')) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'no head mark' });
-  if (!codex && !registry().some((r) => r.sessionId === me)) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'head mark of a session that is not alive' });
+  if (mark?.sessionId !== me || (busVendor && mark.tool !== busVendor)) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'no head mark' });
+  if (!busVendor && !registry().some((r) => r.sessionId === me)) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'head mark of a session that is not alive' });
   if (sessionId === me) out(false, { sessionId, closed: false, why: 'a head does not close itself' });
 
-  // codex-ребёнок - до liveAgents: среди сессий Claude Code его нет.
+  // codex/agy-ребёнок - до liveAgents: среди сессий Claude Code его нет.
   const record = readJson(join(p.childrenDir, `${sessionId}.json`));
   if (record?.agent === 'codex') await closeCodex(p, env, args, me, sessionId, record);
+  if (record?.agent === 'agy') await closeAgy(p, env, args, me, sessionId, record);
 
   if (codex) out(false, { sessionId, closed: false, why: 'expected a Codex child launch ID' });
+  if (agy) out(false, { sessionId, closed: false, why: 'expected an agy child launch ID' });
 
   // --- цель: живая, своя, свободная ---
   const live = liveAgents(p, env);
@@ -143,6 +148,52 @@ async function closeCodex(p, env, args, me, sessionId, record) {
   await leaveBus(env, member.id);
   out(true, {
     ...base, closed: true, busy: 'unknown', pid, signal, why,
+  });
+}
+
+async function closeAgy(p, env, args, me, sessionId, record) {
+  const name = record.name;
+  const base = { sessionId, name, agent: 'agy', ...(typeof record.agentId === 'string' && { agentId: record.agentId }) };
+  const no = (why, extra = {}) => out(false, { ...base, closed: false, busy: 'unknown', ...extra, why });
+  if (record.headId !== me) no(`not your child (head: ${record.head ?? record.headId})`);
+  if (typeof record.agentId !== 'string' || record.agentId === '') {
+    no('agy has not joined the bus yet: no agentId in its record, nothing to signal');
+  }
+  let bus;
+  let member;
+  let state;
+  try {
+    const { openBus } = await import('../bus/adapters/index.mjs');
+    const { currentMember } = await import('../bus/members.mjs');
+    const { processState } = await import('../bus/proc.mjs');
+    bus = openBus(env);
+    member = currentMember(bus, record.agentId);
+    state = member?.tool === 'agy' ? processState(member, bus.procOf) : 'gone';
+  } catch (e) {
+    no(`cannot read the bus member ${record.agentId}: ${e.code ?? e.message}; not signalling`);
+  }
+  if (member?.id === me) no('a head does not close itself');
+  if (state === 'gone' && member?.tool === 'agy' && member.pid === null && member.movedTo == null) {
+    no(`agy member ${member.id} is no longer served by a process: the window may still be open - the user closes it`);
+  }
+  if (state === 'gone') {
+    dropSide(p, sessionId);
+    no(NOT_RUNNING, { sideRemoved: true });
+  }
+  if (state !== 'alive') no(`cannot tell whether agy process ${member.pid} is still the same: not signalling`);
+  const st = readJson(join(paths(env).stateDir, `${member.id}.state.json`));
+  const busy = st?.state === 'active' ? 'busy' : (st?.state ? 'idle' : 'unknown');
+  if (busy === 'busy' && !args.force) {
+    no('child is busy (working): ask the user, then --force', { busy: 'busy' });
+  }
+  const pid = member.pid;
+  const { closed, signal, why } = await stop(pid, args);
+  if (!closed) no(`did not exit after ${signal}; SIGKILL only on an explicit request of the user (--kill)`, { pid, busy });
+  dropSide(p, sessionId);
+  markClosed(env, p, member.id, me);
+  await leaveBus(env, member.id);
+  out(true, {
+    ...base, closed: true, busy, pid, signal, why,
   });
 }
 

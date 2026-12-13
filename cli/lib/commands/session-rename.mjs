@@ -1,6 +1,7 @@
 import { updateCodexTitle } from '../codex-title.mjs';
 import { renameCodexSession } from '../bus/adapters/codex-sessions.mjs';
 import { codexSessions, inCodex } from '../codex-sessions.mjs';
+import { agySessions, inAgy, persistAgyTitle, updateAgyTitle } from '../agy-sessions.mjs';
 import { currentHead } from '../current-head.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { renameMember } from '../bus/members.mjs';
@@ -33,12 +34,40 @@ export default async function sessionRename(argv, env) {
   const id = args['session-id'];
   if (typeof id !== 'string') fail('usage: claude-wt session rename --session-id <uuid> --to <new name> | --cancel');
   if (inCodex(env) && args.cancel) fail('Codex bus renames are immediate');
+  if (inAgy(env) && args.cancel) fail('agy bus renames are immediate');
   const file = join(dir, id);
 
   if (args.cancel) { rmSync(file, { force: true }); return { code: 0, out: { ok: true, cancelled: true, sessionId: id } }; }
 
   const to = typeof args.to === 'string' ? args.to.trim() : '';
   if (!to || /[\x00-\x1f]/.test(to)) fail('--to <new name> is required, one line');
+
+  if (inAgy(env)) {
+    const me = await currentHead(env);
+    const target = agySessions(p, env).find((s) => s.sessionId === id || s.agentId === id);
+    if (!target || (target.agentId !== me.headId && target.child?.headId !== me.headId)) {
+      fail('expected yourself or a live agy child');
+    }
+    const bus = openBus(env);
+    let titleUpdated = false;
+    const error = await renameMember(bus, 'agy', target.agentId, to, async (member) => {
+      await persistAgyTitle(env, target.agentId, to);
+      titleUpdated = updateAgyTitle(member, to);
+    });
+    if (error) fail(error);
+    return {
+      code: 0,
+      out: {
+        ok: true,
+        sessionId: target.sessionId,
+        agentId: target.agentId,
+        name: to,
+        scope: 'bus',
+        persisted: true,
+        titleUpdated,
+      },
+    };
+  }
 
   if (inCodex(env)) {
     const me = await currentHead(env);

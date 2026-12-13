@@ -9,7 +9,8 @@ import {
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { descendants } from '../../cli/lib/lineage.mjs';
-import { agyHead, codexHead, legacyWorld, run, runAsync } from './legacy-world.mjs';
+import { agyHead, codexHead, legacyWorld, liveProcess, run, runAsync } from './legacy-world.mjs';
+import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { mockManager } from './helpers.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -231,4 +232,139 @@ with open(${JSON.stringify(logFile)}, "a", encoding="utf-8") as fh:
     env: wtEnv, encoding: 'utf8',
   });
   assert.equal(rBadSide.status, 2, rBadSide.stderr);
+});
+
+test('Task 5: session find в agy ищет по --list, --name, spawnId и agentId, и возвращает placement окна', () => {
+  const env = agyHead(e);
+  const headId = env.ANTIGRAVITY_CONVERSATION_ID;
+  const spawnId = '22222222-3333-4444-8555-666666666666';
+  const childAgentId = '33333333-4444-4555-8666-777777777777';
+  const proc = openBus(env).procOf(process.pid);
+  e.write(`.ccfzf/bus/members/${childAgentId}.json`, {
+    id: childAgentId, name: 'co-work', tool: 'agy', cwd: '/p/sub',
+    pid: process.pid, boot: proc.boot, pidStarted: proc.started,
+  });
+  e.write(`.ccfzf/children/${spawnId}.json`, {
+    sessionId: spawnId, agent: 'agy', agentId: childAgentId, name: 'co-work', head: 'home-agy', headId, cwd: '/p/sub',
+  });
+  e.write('.ccfzf/windows/nb.json', {
+    host: 'nb', generated: Math.floor(Date.now() / 1000),
+    windows: { [childAgentId]: { monitor: 1, zone: 2, slot: 1 } },
+  });
+
+  const rList = run(['session', 'find', '--list'], [], env);
+  assert.equal(rList.code, 0, rList.stdout + rList.stderr);
+  assert.equal(rList.json.length, 2);
+
+  const rName = run(['session', 'find', '--name', 'co-work'], [], env);
+  assert.equal(rName.code, 0, rName.stdout + rName.stderr);
+  assert.equal(rName.json.sessionId, spawnId);
+  assert.equal(rName.json.agentId, childAgentId);
+  assert.equal(rName.json.windowHost, 'nb');
+  assert.equal(rName.json.zone, 2);
+
+  const rSpawn = run(['session', 'find', '--session-id', spawnId, '--timeout', '0'], [], env);
+  assert.equal(rSpawn.code, 0);
+  assert.equal(rSpawn.json.agentId, childAgentId);
+
+  const rAgent = run(['session', 'find', '--session-id', childAgentId, '--timeout', '0'], [], env);
+  assert.equal(rAgent.code, 0);
+  assert.equal(rAgent.json.sessionId, spawnId);
+});
+
+test('Task 5: session rename в agy обновляет шину и .pbtxt (сохраняя поля), отказывает на чужое и --cancel', () => {
+  const env = { ...agyHead(e), CCFZF_AGY_DIR: join(e.home, '.gemini', 'antigravity-cli') };
+  const headId = env.ANTIGRAVITY_CONVERSATION_ID;
+  const spawnId = '22222222-3333-4444-8555-666666666666';
+  const childAgentId = '33333333-4444-4555-8666-777777777777';
+  const foreignAgentId = '44444444-5555-4666-8777-888888888888';
+  const proc = openBus(env).procOf(process.pid);
+  e.write(`.ccfzf/bus/members/${childAgentId}.json`, {
+    id: childAgentId, name: 'co-old', tool: 'agy', cwd: '/p/sub',
+    pid: process.pid, boot: proc.boot, pidStarted: proc.started,
+  });
+  e.write(`.ccfzf/bus/members/${foreignAgentId}.json`, {
+    id: foreignAgentId, name: 'foreign-agy', tool: 'agy', cwd: '/p/other',
+    pid: process.pid, boot: proc.boot, pidStarted: proc.started,
+  });
+  e.write(`.ccfzf/children/${spawnId}.json`, {
+    sessionId: spawnId, agent: 'agy', agentId: childAgentId, name: 'co-old', head: 'home-agy', headId, cwd: '/p/sub',
+  });
+  e.write(`.gemini/antigravity-cli/annotations/${childAgentId}.pbtxt`, 'plan_execute: true\ntitle: "co-old"\n');
+
+  // --cancel запрещён.
+  const rCancel = run(['session', 'rename', '--session-id', spawnId, '--cancel'], [], env);
+  assert.equal(rCancel.code, 1);
+
+  // Переименование своего ребёнка (по spawnId).
+  const rChild = run(['session', 'rename', '--session-id', spawnId, '--to', 'co-new'], [], env);
+  assert.equal(rChild.code, 0, rChild.stdout + rChild.stderr);
+  assert.equal(rChild.json.ok, true);
+  assert.equal(rChild.json.name, 'co-new');
+  assert.equal(rChild.json.scope, 'bus');
+  assert.equal(rChild.json.persisted, true);
+  assert.equal(e.read(`.ccfzf/bus/members/${childAgentId}.json`).name, 'co-new');
+  const pb = readFileSync(join(e.home, `.gemini/antigravity-cli/annotations/${childAgentId}.pbtxt`), 'utf8');
+  assert.match(pb, /plan_execute: true/);
+  assert.match(pb, /title: "co-new"/);
+
+  // Переименование себя.
+  const rSelf = run(['session', 'rename', '--session-id', headId, '--to', 'boss-renamed'], [], env);
+  assert.equal(rSelf.code, 0, rSelf.stdout + rSelf.stderr);
+  assert.equal(e.read(`.ccfzf/bus/members/${headId}.json`).name, 'boss-renamed');
+
+  // Чужая сессия -> отказ.
+  const rForeign = run(['session', 'rename', '--session-id', foreignAgentId, '--to', 'hijack'], [], env);
+  assert.equal(rForeign.code, 1);
+});
+
+test('Task 5: session close в agy проверяет busy (.state.json), убивает своего ребёнка, чистит спутники и шину', async (t) => {
+  const stateDir = join(e.home, '.claude', 'claude-wt');
+  const env = { ...agyHead(e), CLAUDE_WT_STATE_DIR: stateDir };
+  const headId = env.ANTIGRAVITY_CONVERSATION_ID;
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+
+  const childProc = liveProcess();
+  t.after(() => childProc.kill());
+
+  const spawnId = '22222222-3333-4444-8555-666666666666';
+  const childAgentId = '33333333-4444-4555-8666-777777777777';
+  const foreignSpawnId = '55555555-6666-4777-8888-999999999999';
+  const proc = openBus(env).procOf(childProc.pid);
+  e.write(`.ccfzf/bus/members/${childAgentId}.json`, {
+    id: childAgentId, name: 'co-close', tool: 'agy', cwd: '/p/sub',
+    pid: childProc.pid, boot: proc.boot, pidStarted: proc.started,
+  });
+  e.write(`.ccfzf/children/${spawnId}.json`, {
+    sessionId: spawnId, agent: 'agy', agentId: childAgentId, name: 'co-close', head: 'home-agy', headId, cwd: '/p/sub',
+  });
+  e.write(`.ccfzf/children/${foreignSpawnId}.json`, {
+    sessionId: foreignSpawnId, agent: 'agy', agentId: childAgentId, name: 'foreign', head: 'other', headId: '99999999-0000-4000-8000-000000000000', cwd: '/p/sub',
+  });
+  e.write(`.ccfzf/prompts/${spawnId}.md`, 'intro');
+  e.write(`.ccfzf/prompts/${spawnId}.agent`, 'agy\n');
+  e.write(`.claude/claude-wt/${childAgentId}.state.json`, { sessionId: childAgentId, state: 'active' });
+
+  // Себя закрыть нельзя.
+  assert.equal((await runAsync(['session', 'close', '--session-id', headId], [], env)).code, 1);
+
+  // Чужого ребёнка закрыть нельзя.
+  assert.equal((await runAsync(['session', 'close', '--session-id', foreignSpawnId], [], env)).code, 1);
+
+  // Занятый ребёнок (state: active) без --force -> отказ.
+  const rBusy = await runAsync(['session', 'close', '--session-id', spawnId], [], env);
+  assert.equal(rBusy.code, 1);
+  assert.match(rBusy.json.why, /busy/i);
+
+  // С --force закрывает процесс, чистит спутники, пишет .closed.json и удаляет из шины.
+  const rOk = await runAsync(['session', 'close', '--session-id', spawnId, '--force', '--wait', '5'], [], env);
+  assert.equal(rOk.code, 0, rOk.stdout + rOk.stderr);
+  assert.equal(rOk.json.ok, true);
+  assert.equal(rOk.json.closed, true);
+  assert.equal(rOk.json.agent, 'agy');
+  assert.equal(rOk.json.agentId, childAgentId);
+  assert.equal(e.exists(`.ccfzf/prompts/${spawnId}.md`), false);
+  assert.equal(e.exists(`.ccfzf/prompts/${spawnId}.agent`), false);
+  assert.equal(e.exists(`.claude/claude-wt/${childAgentId}.closed.json`), true);
+  assert.equal(e.exists(`.ccfzf/bus/members/${childAgentId}.json`), false);
 });
