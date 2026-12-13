@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CLI, runCli, runCliAsync, world } from './helpers.mjs';
 
@@ -37,6 +37,16 @@ function procRoot(dir) {
     set,
     parent: (pid) => set(process.pid, 'bash', pid),
     codex: (pid) => set(pid, 'codex', 1, ['codex', '--no-daemon']), // окно, как его запускает claude-wt agent codex
+    agy: (pid, sid, agyDir) => {
+      set(pid, 'agy', 1, ['agy']);
+      const fdDir = join(root, String(pid), 'fd');
+      mkdirSync(fdDir, { recursive: true });
+      const lockDir = join(agyDir, 'presence');
+      mkdirSync(lockDir, { recursive: true });
+      const lock = join(lockDir, `${sid}.lock`);
+      writeFileSync(lock, '');
+      symlinkSync(lock, join(fdDir, '19'));
+    },
     gone: (pid) => rmSync(join(root, String(pid)), { recursive: true, force: true }),
     // stat не прочесть (каталог на месте файла): процесс есть, время запуска не узнать.
     blur: (pid) => { rmSync(join(root, String(pid), 'stat')); mkdirSync(join(root, String(pid), 'stat')); },
@@ -1476,5 +1486,59 @@ test('check штампов: чужой захват — отказ до ssh', ()
     assert.equal(r.status, 1);
     assert.match(r.json.error, /held by alpha/);
     assert.equal(r.json.stamps, undefined);
+  } finally { x.w.cleanup(); }
+});
+
+test('agy: claim пишет agent=agy и имя из annotations, release снимает без --force', () => {
+  const x = env();
+  try {
+    const agyDir = join(x.w.dir, 'agy');
+    mkdirSync(join(agyDir, 'annotations'), { recursive: true });
+    writeFileSync(join(agyDir, 'annotations', `${A}.pbtxt`), 'title:"agy-adopt"\n');
+    x.proc.agy(401, A, agyDir);
+    const agyEnv = { ...x.env, CCFZF_AGY_DIR: agyDir, ANTIGRAVITY_CONVERSATION_ID: A };
+
+    const c = dep(['claim', '--target', T, '--branch', 'feat/agy'], agyEnv);
+    assert.equal(c.status, 0, c.stderr);
+    assert.equal(c.json.claim.agent, 'agy');
+    assert.equal(c.json.claim.sessionId, A);
+    assert.equal(c.json.claim.name, 'agy-adopt');
+
+    // Чужой --session из agy — отказ
+    const spoof = dep(['claim', '--target', T, '--branch', 'feat/x', '--session', B], agyEnv);
+    assert.equal(spoof.status, 1);
+    assert.match(spoof.json.error, /agy acts only as itself/);
+
+    // Живой захват agy не отдаётся другой сессии
+    const blocked = dep(['claim', '--target', T, '--branch', 'feat/b'], { ...x.as(B), CCFZF_AGY_DIR: agyDir });
+    assert.equal(blocked.status, 1);
+    assert.equal(blocked.json.holder.agent, 'agy');
+    assert.equal(blocked.json.holder.alive, true);
+
+    // Обычный release из той же agy снимает захват без --force
+    const rel = dep(['release', '--target', T], agyEnv);
+    assert.equal(rel.status, 0, rel.stderr);
+    assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
+  } finally { x.w.cleanup(); }
+});
+
+test('agy: умерший процесс освобождает захват, нечитаемый /proc -> aliveUnknown', () => {
+  const x = env();
+  try {
+    const agyDir = join(x.w.dir, 'agy');
+    x.proc.agy(402, A, agyDir);
+    x.put({ sessionId: A, agent: 'agy', name: 'agy-one', branch: 'feat/old', pr: null, since: OLD, updated: OLD });
+
+    // Нечитаемый /proc -> консервативно aliveUnknown (чужому отказ)
+    const un = dep(['status', '--target', T], { ...x.as(B), CCFZF_AGY_DIR: agyDir, CCFZF_PROC_DIR: join(x.w.dir, 'missing-proc') });
+    assert.equal(un.status, 0, un.stderr);
+    assert.equal(un.json.targets[0].holder.alive, true);
+    assert.equal(un.json.targets[0].holder.aliveUnknown, true);
+
+    // Процесс agy умер -> захват освобождается и забирается сессией B
+    x.proc.gone(402);
+    const take = dep(['claim', '--target', T, '--branch', 'feat/b'], { ...x.as(B), CCFZF_AGY_DIR: agyDir });
+    assert.equal(take.status, 0, take.stderr);
+    assert.equal(take.json.claim.sessionId, B);
   } finally { x.w.cleanup(); }
 });
