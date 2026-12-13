@@ -978,3 +978,101 @@ def test_docs_fragment_matches_installer():
         assert json.loads(block) == printed
     finally:
         h.close()
+
+
+def test_statusline_writes_context_tokens_and_compact_pct():
+    """Токены — вход плюс выход, compactPct — used_percentage; contextPct прежний."""
+    h = Home()
+    try:
+        st = statusline(h, context_window_size=1000000, total_input_tokens=54312,
+                        total_output_tokens=4, used_percentage=14)
+        assert st["contextTokens"] == 54316 and st["compactPct"] == 14, st
+        assert st["contextPct"] == 5, st
+    finally:
+        h.close()
+
+
+def test_statusline_zero_frame_rescales_compact_pct_from_previous():
+    """После /compact used_percentage пуст: доля — по прошлым токенам и доле."""
+    h = Home()
+    try:
+        compacted_transcript(h.transcript, tail="reply")  # оценка из транскрипта: 70k
+        h.state_dir.mkdir(parents=True)
+        status = h.state_dir / (SID + ".status.json")
+        status.write_text(json.dumps({"sessionId": SID, "contextTokens": 280000,
+                                      "compactPct": 70, "contextPct": 28,
+                                      "contextSize": 1000000, "updated": 1}))
+        st = statusline(h, context_window_size=1000000, total_input_tokens=0,
+                        total_output_tokens=0, used_percentage=None)
+        assert st["contextTokens"] == 70000 and st["compactPct"] == 18, st  # 70k*70/280k=17.5
+        for junk in (0, "x", -5):  # мусор в used_percentage читается как «нет»
+            st = statusline(h, context_window_size=1000000, total_input_tokens=0,
+                            total_output_tokens=0, used_percentage=junk)
+            assert st["compactPct"] in (18, 17), st
+        # прошлой записи нет — доли взять неоткуда
+        status.unlink()
+        st = statusline(h, context_window_size=1000000, total_input_tokens=0,
+                        total_output_tokens=0, used_percentage=None)
+        assert st["contextTokens"] == 70000 and st["compactPct"] == 0, st
+    finally:
+        h.close()
+
+
+def test_compact_recomputes_tokens_and_both_pct():
+    """--compact: токены из границы сжатия, доля по прошлому отношению."""
+    h = Home()
+    try:
+        compacted_transcript(h.transcript)  # граница: 30k + первый запрос 50k = 80k
+        h.state_dir.mkdir(parents=True)
+        status = h.state_dir / (SID + ".status.json")
+        status.write_text(json.dumps({"sessionId": SID, "costUsd": 5, "contextPct": 18,
+                                      "contextTokens": 160000, "compactPct": 40,
+                                      "contextSize": 1000000, "updated": 1}))
+        res = h.run("wt-progress.sh", "compact",
+                    stdin=h.stdin(hook_event_name="PostCompact", trigger="manual"))
+        assert res.returncode == 0 and res.stderr == "", res.stderr
+        st = json.loads(status.read_text())
+        assert st["contextPct"] == 8 and st["contextTokens"] == 80000 and st["compactPct"] == 20, st
+        # в прошлой записи токенов нет — доля неизвестна
+        status.write_text(json.dumps({"sessionId": SID, "costUsd": 5, "contextPct": 18,
+                                      "contextTokens": 0, "compactPct": 40,
+                                      "contextSize": 1000000, "updated": 1}))
+        res = h.run("wt-progress.sh", "compact",
+                    stdin=h.stdin(hook_event_name="PostCompact", trigger="manual"))
+        assert res.returncode == 0, res.stderr
+        st = json.loads(status.read_text())
+        assert st["contextTokens"] == 80000 and st["compactPct"] == 0, st
+    finally:
+        h.close()
+
+
+def test_context_tokens_and_compact_pct_reach_state():
+    h = Home()
+    try:
+        transcript(h.transcript, "q", "Ответ агента подлиннее")
+        statusline(h, context_window_size=1000000, total_input_tokens=54312,
+                   total_output_tokens=4, used_percentage=14)
+        res = h.run("wt-progress.sh", "start",
+                    stdin=h.stdin(hook_event_name="UserPromptSubmit", prompt="дальше"))
+        assert res.returncode == 0, res.stderr
+        st = h.state()
+        assert st["contextTokens"] == 54316 and st["compactPct"] == 14, st
+    finally:
+        h.close()
+
+
+def test_state_survives_junk_in_context_tokens():
+    """Мусор в status.json (строка, отрицательное, null) читается как 0."""
+    h = Home()
+    try:
+        transcript(h.transcript, "q", "Ответ агента подлиннее")
+        h.state_dir.mkdir(parents=True)
+        (h.state_dir / (SID + ".status.json")).write_text(json.dumps(
+            {"sessionId": SID, "contextTokens": "abc", "compactPct": -3, "updated": 1}))
+        res = h.run("wt-progress.sh", "start",
+                    stdin=h.stdin(hook_event_name="UserPromptSubmit", prompt="дальше"))
+        assert res.returncode == 0, res.stderr
+        st = h.state()
+        assert st["contextTokens"] == 0 and st["compactPct"] == 0, st
+    finally:
+        h.close()

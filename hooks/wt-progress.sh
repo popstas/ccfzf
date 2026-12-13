@@ -805,11 +805,13 @@ save_state() {
   # старого статуслайна, сбой чтения) — переносится прошлая из state.json:
   # запись собирается заново на каждом событии, и одно пустое чтение стёрло бы
   # букву модели у карточки до следующей перерисовки статуслайна.
-  local cost_usd=0 context_pct=0 model="" status_file="$state_dir/$session_id.status.json"
+  local cost_usd=0 context_pct=0 context_tokens=0 compact_pct=0 model="" status_file="$state_dir/$session_id.status.json"
   if [ -f "$status_file" ]; then
     jq_fields "$status_file" \
       cost_usd r '.costUsd // 0' 0 \
       context_pct r '.contextPct // 0' 0 \
+      context_tokens r '.contextTokens // 0' 0 \
+      compact_pct r '.compactPct // 0' 0 \
       model r '.model | strings' ''
   fi
   [ -n "$model" ] || model="${s_model:-}"
@@ -817,6 +819,8 @@ save_state() {
   # цифр: сомнительное превращается в ноль, то есть «данных нет».
   case "$cost_usd" in '' | *[!0-9]*) cost_usd=0 ;; esac
   case "$context_pct" in '' | *[!0-9]*) context_pct=0 ;; esac
+  case "$context_tokens" in '' | *[!0-9]*) context_tokens=0 ;; esac
+  case "$compact_pct" in '' | *[!0-9]*) compact_pct=0 ;; esac
 
   # `turnFrom` — кто начал текущий ход (turn_origin), ставится на start и
   # держится до следующего start. `quiet` — тихий конец хода (quiet_verdict):
@@ -1108,6 +1112,8 @@ save_state() {
       --arg cwd "$cwd" \
       --argjson cost_usd "$cost_usd" \
       --argjson context_pct "$context_pct" \
+      --argjson context_tokens "$context_tokens" \
+      --argjson compact_pct "$compact_pct" \
       --arg model "$model" \
       --argjson summary_at "$summary_at" \
       --argjson turn_at "$turn_at" \
@@ -1138,6 +1144,7 @@ save_state() {
         turnCommand: $turn_command,
         branch: $branch, pr_url: $pr_url,
         costUsd: $cost_usd, contextPct: $context_pct,
+        contextTokens: $context_tokens, compactPct: $compact_pct,
         transcript: $transcript, cwd: $cwd, updated: $updated}
        # Модель и её семейство — только непустые (карточка без поля букву не
        # рисует). Семейство — слово после `claude-`: opus, sonnet, haiku, fable

@@ -1792,7 +1792,9 @@ never a failed registration.
   the facts memo: `task_started` with no later end is `active`, `task_complete`
   is `review` (with `summary`, the first line of the last answer),
   `turn_aborted` is `idle`; `contextPct` is the last `token_count` against the
-  model's window; `updated` is the rollout's mtime, `source` is `codex`. A
+  model's window, `contextTokens` its `last_token_usage.total_tokens` and
+  `compactPct` that over `model_auto_compact_token_limit` of `config.toml`
+  (0 when unknown, see [state.md](state.md)); `updated` is the rollout's mtime, `source` is `codex`. A
   missing or unreadable rollout leaves the row without `agent`. "Waits for
   permission" can't be seen without hooks.
 - **Resuming.** `ccfzf --session <id>` resumes a closed codex with its saved

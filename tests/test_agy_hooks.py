@@ -274,3 +274,61 @@ def test_agy_progress_wait_external_quiet_stop_and_prompt_clear():
         st2 = json.loads((state_dir / f"{SID}.state.json").read_text())
         assert st2["quiet"] is False
         assert st2["loudAt"] == st2["updated"] and st2["loudAt"] > 12345
+
+
+USAGE = {"input_tokens": 3057, "cache_read_input_tokens": 236357,
+         "cache_creation_input_tokens": 0, "output_tokens": 3247}
+
+
+def test_agy_title_writes_context_tokens_and_keeps_them_on_the_start_frame():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        state_dir.mkdir()
+        agy = make_agy_dir(tmp)
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        status_path = state_dir / f"{SID}.status.json"
+        frame = {"conversation_id": SID, "cwd": "/home/u/proj", "model": {"id": "m"},
+                 "context_window": {"context_window_size": 1048576, "used_percentage": 52.1,
+                                    "current_usage": USAGE, "total_output_tokens": 999999}}
+        assert run_hook("agy-title.py", frame, env).returncode == 0
+        st = json.loads(status_path.read_text())
+        # total_output_tokens накопительный - в токены контекста не входит
+        assert st["contextTokens"] == 242661 and st["compactPct"] == 52 and st["contextPct"] == 52, st
+        # стартовый кадр: current_usage null, used_percentage 0 - прошлое не затирается
+        frame["context_window"] = {"context_window_size": 1048576, "used_percentage": 0,
+                                   "current_usage": None}
+        assert run_hook("agy-title.py", frame, env).returncode == 0
+        st = json.loads(status_path.read_text())
+        assert st["contextTokens"] == 242661 and st["compactPct"] == 52, st
+        # мусор вместо чисел читается как «нет»
+        frame["context_window"] = {"used_percentage": "x", "current_usage": {"input_tokens": "5", "output_tokens": -1}}
+        assert run_hook("agy-title.py", frame, env).returncode == 0
+        st = json.loads(status_path.read_text())
+        assert st["contextTokens"] == 242661 and st["compactPct"] == 52, st
+
+
+def test_agy_progress_carries_tokens_from_status_or_transcript():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        state_dir.mkdir()
+        agy = make_agy_dir(tmp)
+        tr = tmp / "transcript.jsonl"
+        tr.write_text(json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                                  "input_tokens": 10000, "cache_read_tokens": 200000,
+                                  "output_tokens": 500, "content": "Готово"}) + "\n", encoding="utf-8")
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/proj", "transcriptPath": str(tr),
+                "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"}
+        state_path = state_dir / f"{SID}.state.json"
+        # status.json нет: токены из транскрипта, доли до автокомпакта нет
+        assert run_hook("agy-progress.py", base, env).returncode == 0
+        st = json.loads(state_path.read_text())
+        assert st["contextTokens"] == 210500 and st["compactPct"] == 0, st
+        # status.json есть: берутся его числа, и они переживают следующее событие
+        (state_dir / f"{SID}.status.json").write_text(json.dumps(
+            {"contextPct": 30, "contextTokens": 242661, "compactPct": 52, "model": "m", "updated": 1}))
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "PreToolUse"}, env).returncode == 0
+        st = json.loads(state_path.read_text())
+        assert st["contextTokens"] == 242661 and st["compactPct"] == 52, st

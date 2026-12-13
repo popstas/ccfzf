@@ -353,7 +353,7 @@ def test_dump_codex_row_has_the_dump_fields_and_compact_agent(w):
         assert s["vendor"] == "codex" and s["title"] == "bus-smoke-codex" and s["live"] is True, s
         assert s["shell"] is False and s["kind"] == "interactive", s
         assert s["agent"] == {"state": "review", "summary": "Готово: тесты зелёные", "turnAt": 1000,
-                              "contextPct": 20}, s["agent"]
+                              "contextPct": 20, "contextTokens": 50000, "compactPct": 0}, s["agent"]
         assert set(s) <= set(CC["DUMP_KEEP"]) | set(CC["DUMP_OPTIONAL"]) | {"vendor", "agent", "leaf"}, s
         assert s["leaf"] is True, s
         # У строк Claude ни vendor, ни agent, набор полей прежний.
@@ -590,3 +590,59 @@ def test_a_journal_line_without_any_spawn_id_gets_its_head_by_agent_id(w):
     _kid_record(w)
     s = w.state()[X]
     assert s["head"] == "boss" and s["headId"] == HEAD_ID, s
+
+
+def _config(w, text):
+    os.makedirs(w.codex, exist_ok=True)
+    with open(os.path.join(w.codex, "config.toml"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def _tokens_row(w, used, window):
+    w.journal(X, flags=[])
+    w.member(X)
+    w.rollout(X, [started_ev(1000), tokens_ev(used, window), complete_ev(at=1000)])
+    return w.state()[X]["agent"]
+
+
+@with_world
+def test_codex_compact_pct_from_config_limit(w):
+    _config(w, 'model = "gpt"\nmodel_auto_compact_token_limit = 348800\n[tui]\nx = 1\n')
+    a = _tokens_row(w, 174400, 828400)
+    assert a["contextTokens"] == 174400 and a["compactPct"] == 50, a
+    assert a["contextPct"] == CC["codex_context_pct"](174400, 828400), a  # прежняя формула
+
+
+@with_world
+def test_codex_compact_pct_is_zero_when_limit_not_below_window(w):
+    _config(w, "model_auto_compact_token_limit = 348800\n")
+    a = _tokens_row(w, 100000, 258400)
+    assert a["contextTokens"] == 100000 and a.get("compactPct", 0) == 0, a
+
+
+@with_world
+def test_codex_compact_pct_without_usable_config(w):
+    for text in (None, "{{ not toml", 'model_auto_compact_token_limit = "x"\n',
+                 "[tui]\nmodel_auto_compact_token_limit = 348800\n", "model_auto_compact_token_limit = -5\n"):
+        if text is not None:
+            _config(w, text)
+        a = _tokens_row(w, 174400, 828400)
+        assert a["state"] == "review" and a["contextTokens"] == 174400, (text, a)
+        assert a.get("compactPct", 0) == 0, (text, a)
+
+
+@with_world
+def test_codex_limit_with_underscores_and_above_limit(w):
+    _config(w, "model_auto_compact_token_limit = 348_800  # comment\n")
+    assert _tokens_row(w, 174400, 828400)["compactPct"] == 50
+    assert _tokens_row(w, 400000, 828400)["compactPct"] == 100
+
+
+@with_world
+def test_codex_facts_of_the_previous_cache_version_are_reread(w):
+    path = w.rollout(X, [started_ev(1000), tokens_ev(60000, 200000), complete_ev(at=1000)])
+    mtime = os.path.getmtime(path)
+    old = {path: {"mtime": mtime, "codex": {"state": "review", "summary": "s", "turnAt": 1,
+                                             "contextPct": 2, "cwd": "/w"}}}
+    got = CC["codex_facts_for"](path, mtime, old)
+    assert got["codex"]["contextTokens"] == 60000, got
