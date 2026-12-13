@@ -1,0 +1,228 @@
+"""Тесты сбора и возобновления сессий agy в ccfzf (--state, --dump, --session)."""
+import json
+import os
+import sqlite3
+import subprocess
+import tempfile
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parent.parent / "ccfzf"
+
+SID_LIVE = "79f7a294-9a12-41cb-8a0c-cdf78582e273"
+SID_CLOSED = "821d84c1-8794-4c6a-8ff5-bc1c7c9d154f"
+SID_SUB = "11111111-2222-4333-8444-555555555555"
+SID_TMP = "22222222-3333-4444-8555-666666666666"
+SID_HIDDEN = "33333333-4444-4555-8666-777777777777"
+
+STUB = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["STUB_LOG"], "a") as fh:
+    fh.write(json.dumps({
+        "bin": os.path.basename(sys.argv[0]),
+        "args": sys.argv[1:],
+        "cwd": os.getcwd(),
+        "agy_name": os.environ.get("CCFZF_AGY_NAME", ""),
+    }) + "\\n")
+"""
+
+
+def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=None, transcripts=None, corrupt_db=False):
+    home = tmp / "home"
+    proj = tmp / "proj"
+    agy_dir = tmp / "agy"
+    proc_dir = tmp / "proc"
+    state_dir = home / ".claude" / "claude-wt"
+    bin_dir = tmp / "bin"
+    log = tmp / "stub.log"
+    for d in (home, proj, agy_dir / "annotations", agy_dir / "presence", agy_dir / "brain", proc_dir, state_dir, bin_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    for name in ("agy", "fzf", "claude", "claude-wt"):
+        p = bin_dir / name
+        p.write_text(STUB, encoding="utf-8")
+        p.chmod(0o755)
+    log.write_text("", encoding="utf-8")
+
+    db = agy_dir / "conversation_summaries.db"
+    if corrupt_db:
+        db.write_bytes(b"not a sqlite database")
+    else:
+        conn = sqlite3.connect(db)
+        conn.execute(
+            "CREATE TABLE conversation_summaries ("
+            "conversation_id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', "
+            "preview TEXT NOT NULL DEFAULT '', step_count INTEGER NOT NULL DEFAULT 0, "
+            "last_modified_time DATETIME NOT NULL, workspace_uris TEXT NOT NULL, "
+            "status TEXT NOT NULL DEFAULT '', parent_conversation_id TEXT NOT NULL DEFAULT '')"
+        )
+        for r in rows:
+            conn.execute(
+                "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    r["id"], r.get("title", ""), r.get("preview", ""), r.get("steps", 1),
+                    r.get("mtime", "2026-12-13 16:00:00+00:00"),
+                    json.dumps(r.get("uris", [f"file://{proj}"])),
+                    r.get("status", "CASCADE_RUN_STATUS_IDLE"),
+                    r.get("parent", ""),
+                ),
+            )
+        conn.commit()
+        conn.close()
+
+    for sid, txt in (pbtxt or {}).items():
+        (agy_dir / "annotations" / f"{sid}.pbtxt").write_text(txt, encoding="utf-8")
+
+    for pid, sid in (live_locks or {}).items():
+        fd_dir = proc_dir / str(pid) / "fd"
+        fd_dir.mkdir(parents=True, exist_ok=True)
+        (proc_dir / str(pid) / "comm").write_text("agy\n", encoding="utf-8")
+        (proc_dir / str(pid) / "cmdline").write_bytes(b"agy\x00")
+        lock = agy_dir / "presence" / f"{sid}.lock"
+        lock.write_text("", encoding="utf-8")
+        os.symlink(lock, fd_dir / "19")
+
+    for sid, obj in (state_files or {}).items():
+        (state_dir / f"{sid}.state.json").write_text(json.dumps(obj), encoding="utf-8")
+
+    for sid, lines in (transcripts or {}).items():
+        lp = agy_dir / "brain" / sid / ".system_generated" / "logs"
+        lp.mkdir(parents=True, exist_ok=True)
+        (lp / "transcript.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+
+    marks = tmp / "marks"
+    marks.write_text(f"proj\t{proj}\n", encoding="utf-8")
+    sessions_dump = tmp / "sessions.json"
+    projects_dump = tmp / "projects.json"
+
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "SHELL": "/bin/bash",
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "STUB_LOG": str(log),
+        "FZF_MARKS_FILE": str(marks),
+        "CCFZF_AGY_DIR": str(agy_dir),
+        "CCFZF_PROC_DIR": str(proc_dir),
+        "CLAUDE_WT_STATE_DIR": str(state_dir),
+        "CCFZF_SESSIONS_FILE": str(sessions_dump),
+        "CCFZF_PROJECTS_FILE": str(projects_dump),
+        "CCFZF_WINDOWS_FILE": "",
+        "CCFZF_WINDOWS_DIR": "",
+        "CCFZF_FACTS_FILE": "",
+        "CCFZF_AGY_LIVE_WAIT": "0.05",
+    }
+
+    def run(*args, **extra):
+        return subprocess.run([str(SRC), *args], env={**env, **extra}, text=True, capture_output=True)
+
+    def calls():
+        return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+
+    return {"proj": proj, "run": run, "calls": calls, "dump": sessions_dump, "agy_dir": agy_dir}
+
+
+def test_state_and_dump_include_agy_sessions_and_filter_noise():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj = tmp / "proj"
+        proj.mkdir()
+        w = setup_world(
+            tmp,
+            rows=[
+                {"id": SID_LIVE, "title": "db-live", "status": "CASCADE_RUN_STATUS_RUNNING", "uris": [f"file://{proj}"]},
+                {"id": SID_CLOSED, "title": "", "steps": 3, "status": "CASCADE_RUN_STATUS_IDLE", "uris": [f"file://{proj}"]},
+                {"id": SID_SUB, "title": "sub", "parent": SID_LIVE, "uris": [f"file://{proj}"]},
+                {"id": SID_TMP, "title": "tmp-chat", "uris": ["file:///tmp/scratch"]},
+                {"id": SID_HIDDEN, "title": "morning-time-1", "uris": [f"file://{proj}"]},
+            ],
+            live_locks={4242: SID_LIVE},
+            pbtxt={SID_LIVE: 'title:"agy-adopt"\n', SID_CLOSED: "plan_execute:true"},
+            state_files={SID_LIVE: {
+                "sessionId": SID_LIVE, "source": "agy", "state": "active",
+                "prompt": "Сделай план", "updated": int(__import__("time").time()),
+                "turnAt": int(__import__("time").time()) - 5, "contextPct": 12,
+            }},
+            transcripts={SID_CLOSED: [
+                {"source": "MODEL", "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                 "input_tokens": 50000, "cache_read_tokens": 150000, "output_tokens": 1000,
+                 "content": "Итог закрытой сессии"},
+            ]},
+        )
+
+        r = w["run"]("--state")
+        assert r.returncode == 0, r.stderr
+        data = json.loads(r.stdout)
+        by_id = {s["id"]: s for s in data["sessions"]}
+
+        assert SID_LIVE in by_id and SID_CLOSED in by_id
+        assert SID_SUB not in by_id and SID_TMP not in by_id and SID_HIDDEN not in by_id
+
+        live_row = by_id[SID_LIVE]
+        assert live_row["vendor"] == "agy"
+        assert live_row["title"] == "agy-adopt"
+        assert live_row["live"] is True and live_row["pid"] == 4242
+        assert live_row["agent"]["state"] == "active" and live_row["agent"]["contextPct"] == 12
+
+        closed_row = by_id[SID_CLOSED]
+        assert closed_row["vendor"] == "agy"
+        assert closed_row["title"] == "proj-agy"
+        assert closed_row["live"] is False
+        assert closed_row["agent"]["state"] == "review"
+        assert closed_row["agent"]["summary"] == "Итог закрытой сессии"
+        assert 18 <= closed_row["agent"]["contextPct"] <= 20
+
+        # --dump также включает vendor: agy и agent
+        rd = w["run"]("--dump")
+        assert rd.returncode == 0, rd.stderr
+        dumped = {s["id"]: s for s in json.loads(w["dump"].read_text())["sessions"]}
+        assert dumped[SID_LIVE]["vendor"] == "agy" and dumped[SID_LIVE]["title"] == "agy-adopt"
+        assert dumped[SID_CLOSED]["vendor"] == "agy" and dumped[SID_CLOSED]["agent"]["state"] == "review"
+
+
+def test_corrupt_agy_db_does_not_break_state():
+    with tempfile.TemporaryDirectory() as td:
+        w = setup_world(Path(td), rows=[], corrupt_db=True)
+        r = w["run"]("--state")
+        assert r.returncode == 0, r.stderr
+        assert isinstance(json.loads(r.stdout)["sessions"], list)
+
+
+def test_session_resume_for_closed_agy_by_id_and_name_and_refuse_live():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj = tmp / "proj"
+        proj.mkdir()
+        w = setup_world(
+            tmp,
+            rows=[
+                {"id": SID_LIVE, "title": "live-agy", "uris": [f"file://{proj}"]},
+                {"id": SID_CLOSED, "title": "closed-agy", "uris": [f"file://{proj}"]},
+            ],
+            live_locks={5555: SID_LIVE},
+        )
+
+        # Закрытая по UUID -> agy -r <id> в cwd
+        r = w["run"]("--session", SID_CLOSED)
+        assert r.returncode == 0, r.stderr
+        assert w["calls"]() == [{"bin": "agy", "args": ["-r", SID_CLOSED], "cwd": os.path.realpath(proj), "agy_name": ""}]
+
+        # Закрытая по имени с --print
+        rp = w["run"]("--session", "closed-agy", "--print")
+        assert rp.returncode == 0, rp.stderr
+        assert f"agy -r {SID_CLOSED}" in rp.stdout and os.path.realpath(proj) in rp.stdout
+
+        # Живая -> отказ (второй процесс не поднимаем)
+        rl = w["run"]("--session", SID_LIVE)
+        assert rl.returncode == 1
+        assert "уже запущен" in rl.stderr, rl.stderr
+        assert len(w["calls"]()) == 1
+
+
+def test_session_refuses_agy_cwd_with_newline():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        bad = tmp / "a\nb"
+        bad.mkdir()
+        w = setup_world(tmp, rows=[{"id": SID_CLOSED, "title": "bad", "uris": [f"file://{bad}"]}])
+        r = w["run"]("--session", SID_CLOSED, "--print")
+        assert r.returncode == 1
+        assert w["calls"]() == []

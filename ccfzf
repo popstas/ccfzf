@@ -277,11 +277,12 @@ if [[ -n $agy_new ]]; then
     printf 'cd %q && %s\n' "$agy_dir" "$agy_cmd"
     exit 0
   fi
-  # Ставим заголовок окна `<dir>-agy` (без управляющих символов), если доступен tty.
+  # Заголовок окна `<dir>-agy` (без управляющих символов) и имя для `agy-title.py`.
+  agy_title=$(basename -- "$agy_dir" | tr -d '\000-\037\177')
+  [[ -n $agy_title ]] || agy_title="agy"
+  export CCFZF_AGY_NAME="${agy_title}-agy"
   if [[ -w /dev/tty ]]; then
-    agy_title=$(basename -- "$agy_dir" | tr -d '\000-\037\177')
-    [[ -n $agy_title ]] || agy_title="agy"
-    printf '\033]0;%s-agy\007' "$agy_title" >/dev/tty 2>/dev/null || true
+    printf '\033]0;%s\007' "$CCFZF_AGY_NAME" >/dev/tty 2>/dev/null || true
   fi
   if ((kiosk)); then
     (cd "$agy_dir" && exec "$SHELL" -ic "$(in_dir "$agy_dir" "$agy_cmd")") && kiosk_rc=0 || kiosk_rc=$?
@@ -2984,6 +2985,350 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
     return {"how": "resume", "cwd": cwd, "args": args}
 
 
+# --- agy (Antigravity CLI): сбор списка и возобновление ----------------------
+AGY_PBTXT_TITLE = re.compile(r'(?:^|\n)\s*title\s*:\s*"((?:\\.|[^"\\])*)"')
+AGY_LOCK_RE = re.compile(r"/presence/([0-9a-fA-F-]{36})\.lock$")
+AGY_MODEL_WINDOWS = (("gemini-4", 1048576), ("gemini-3", 1048576), ("gemini-2", 1048576), ("claude-", 200000))
+AGY_LIVE_WAIT = 3.0
+
+
+def agy_dir(override=None):
+    if override:
+        return os.path.expanduser(override)
+    raw = os.environ.get("CCFZF_AGY_DIR", "").strip()
+    return os.path.expanduser(raw) if raw else os.path.expanduser("~/.gemini/antigravity-cli")
+
+
+def agy_parse_pbtxt_title(text):
+    if not isinstance(text, str) or not text:
+        return ""
+    m = AGY_PBTXT_TITLE.search(text)
+    if not m:
+        return ""
+    raw = m.group(1)
+
+    def _un(match):
+        esc = match.group(1)
+        if esc == '"':
+            return '"'
+        if esc == "\\":
+            return "\\"
+        if esc in ("n", "r", "t"):
+            return " "
+        if esc.startswith("x") and len(esc) == 3:
+            try:
+                ch = chr(int(esc[1:], 16))
+                return "" if ord(ch) < 32 or ord(ch) == 127 else ch
+            except ValueError:
+                return ""
+        return ""
+
+    return clean(re.sub(r'\\(x[0-9a-fA-F]{2}|.)', _un, raw))
+
+
+def agy_pbtxt_title(sid, adir):
+    path = os.path.join(adir, "annotations", sid + ".pbtxt")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return agy_parse_pbtxt_title(fh.read())
+    except OSError:
+        return ""
+
+
+def agy_cwd_from_uris(raw_uris):
+    if not raw_uris:
+        return ""
+    from urllib.parse import unquote
+    try:
+        uris = json.loads(raw_uris) if isinstance(raw_uris, str) else raw_uris
+    except ValueError:
+        return ""
+    if not isinstance(uris, list):
+        return ""
+    for u in uris:
+        if not isinstance(u, str) or not u.startswith("file://"):
+            continue
+        path = unquote(u[7:])
+        if path.startswith("/"):
+            return path
+    return ""
+
+
+def agy_skip_cwd(cwd):
+    if not cwd:
+        return True
+    if re.match(r"^/tmp/claude-\d+/", cwd):
+        return True
+    if (cwd == "/tmp" or cwd.startswith("/tmp/")) and not os.path.isdir(cwd):
+        return True
+    return False
+
+
+def agy_parse_time(ts):
+    if isinstance(ts, (int, float)):
+        return float(ts)
+    if not isinstance(ts, str) or not ts.strip():
+        return 0.0
+    from datetime import datetime
+    s = ts.strip().replace(" ", "T")
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    # Python 3.12 fromisoformat принимает до 6 знаков микросекунд; у SQLite agy бывают наносекунды (9).
+    s = re.sub(r"(\.\d{6})\d+", r"\1", s)
+    try:
+        return datetime.fromisoformat(s).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def agy_live_pids(proc_dir=None):
+    """Карта `{conversation_id: pid}` живых процессов `agy` по fd `.../presence/<id>.lock`."""
+    root = proc_dir or os.environ.get("CCFZF_PROC_DIR") or "/proc"
+    live = {}
+    try:
+        entries = os.listdir(root)
+    except OSError:
+        return live
+    for name in entries:
+        if not name.isdigit():
+            continue
+        pdir = os.path.join(root, name)
+        is_agy = False
+        try:
+            with open(os.path.join(pdir, "comm"), encoding="utf-8", errors="replace") as fh:
+                if fh.read().strip() == "agy":
+                    is_agy = True
+        except OSError:
+            pass
+        if not is_agy:
+            try:
+                with open(os.path.join(pdir, "cmdline"), "rb") as fh:
+                    argv0 = fh.read().split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+                if os.path.basename(argv0) == "agy":
+                    is_agy = True
+            except OSError:
+                continue
+        if not is_agy:
+            continue
+        fd_dir = os.path.join(pdir, "fd")
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            m = AGY_LOCK_RE.search(target)
+            if m:
+                live[m.group(1).lower()] = int(name)
+    return live
+
+
+def agy_model_window(model):
+    m = (model or "").lower()
+    for pref, size in AGY_MODEL_WINDOWS:
+        if m.startswith(pref):
+            return size
+    return 1048576
+
+
+def agy_transcript_facts(path, mtime, cache):
+    cached = (cache or {}).get(path)
+    if isinstance(cached, dict) and cached.get("mtime") == mtime and isinstance(cached.get("agy"), dict):
+        return cached
+    out = {"summary": "", "model": "", "contextPct": 0}
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if size > 512 * 1024:
+                fh.seek(size - 512 * 1024)
+                fh.readline()
+            lines = fh.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return {"mtime": mtime, "agy": out}
+    for line in reversed(lines):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("type") == "PLANNER_RESPONSE" or rec.get("source") == "MODEL":
+            if not out["summary"]:
+                for ln in str(rec.get("content") or "").splitlines():
+                    t = clean(ln)
+                    if t:
+                        out["summary"] = t[:200]
+                        break
+            if not out["model"] and isinstance(rec.get("model"), str):
+                out["model"] = rec["model"]
+            if not out["contextPct"]:
+                total = sum(
+                    v for v in (rec.get("input_tokens"), rec.get("cache_read_tokens"), rec.get("output_tokens"))
+                    if isinstance(v, (int, float)) and v > 0
+                )
+                if total > 0:
+                    out["contextPct"] = min(100, max(1, round(total * 100 / agy_model_window(out["model"]))))
+            if out["summary"] and out["model"] and out["contextPct"]:
+                break
+    return {"mtime": mtime, "agy": out}
+
+
+def agy_read_db_rows(adir):
+    import sqlite3
+    db = os.path.join(adir, "conversation_summaries.db")
+    if not os.path.isfile(db):
+        return []
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
+        cur = conn.execute(
+            "SELECT conversation_id, title, preview, step_count, last_modified_time, "
+            "workspace_uris, status, parent_conversation_id "
+            "FROM conversation_summaries ORDER BY last_modified_time DESC"
+        )
+        return cur.fetchall()
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def agy_resolve_title(sid, db_title, cwd, adir):
+    pb = agy_pbtxt_title(sid, adir)
+    if pb:
+        return pb
+    dt = clean(db_title or "")
+    if dt:
+        return dt
+    base = clean(os.path.basename((cwd or "").rstrip("/\\")))
+    return f"{base}-agy" if base else "agy"
+
+
+def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS, adir=None, proc_dir=None):
+    """Интерактивные сессии Antigravity CLI (`vendor: "agy"`) из SQLite + `/proc` + `.state.json`."""
+    root = agy_dir(adir)
+    db_rows = agy_read_db_rows(root)
+    if not db_rows:
+        return []
+    live_pids = agy_live_pids(proc_dir)
+    rows = []
+    for sid_raw, db_title, preview, steps, mod_time, uris, status, parent in db_rows:
+        if not isinstance(sid_raw, str) or not UUID_RE.match(sid_raw):
+            continue
+        if parent:
+            continue
+        cwd = agy_cwd_from_uris(uris)
+        if agy_skip_cwd(cwd):
+            continue
+        sid = sid_raw.lower()
+        title = agy_resolve_title(sid, db_title, cwd, root)
+        mtime = agy_parse_time(mod_time)
+        tr_path = os.path.join(root, "brain", sid, ".system_generated", "logs", "transcript.jsonl")
+        tr_facts = {}
+        try:
+            tr_mtime = os.path.getmtime(tr_path)
+        except OSError:
+            tr_mtime = 0.0
+        if tr_mtime:
+            if tr_mtime > mtime:
+                mtime = tr_mtime
+            entry = agy_transcript_facts(tr_path, tr_mtime, cache)
+            if facts is not None:
+                facts[tr_path] = entry
+            tr_facts = entry["agy"]
+        # Приоритет — файл хука `~/.claude/claude-wt/<sid>.state.json` (мгновенные переходы + status.json).
+        agent = agent_of(sid, now=now)
+        if agent is None:
+            st_name = "active" if status == "CASCADE_RUN_STATUS_RUNNING" else (
+                "review" if int(steps or 0) > 0 else "idle"
+            )
+            pct, _ = usage_of(sid)
+            if not pct:
+                pct = int(num(tr_facts.get("contextPct")))
+            agent = settle_stale({
+                "state": st_name,
+                "summary": tr_facts.get("summary") or clean(preview or ""),
+                "updated": int(num(mtime)),
+                "turnAt": num(mtime),
+                "contextPct": pct,
+                "source": "agy",
+                **({"model": tr_facts["model"]} if tr_facts.get("model") else {}),
+            }, now)
+        owner = project_owner(cwd, projects, marks or {}) if cwd else ""
+        is_live = sid in live_pids
+        rows.append({
+            "id": sid, "cwd": cwd, "title": title,
+            "projects": sorted(owners_of(cwd, marks or {}, projects)) if cwd else [],
+            "projectCwd": owner if owner and owner != cwd else "",
+            "projectType": project_type_of(owner, projects) if owner else "",
+            "worktree": worktree_field(cwd) if cwd else {},
+            "mtime": mtime, "age": ago(mtime, now) if mtime else "",
+            "live": is_live, "kind": "interactive", "parent": "", "vendor": "agy",
+            "activityAt": int(num(mtime)), "shell": False,
+            **({"pid": live_pids[sid]} if is_live else {}),
+            "agent": agent,
+        })
+    open_rows = [r for r in rows if r["live"]]
+    closed_rows = sorted((r for r in rows if not r["live"]), key=lambda r: -r["mtime"])[:limit]
+    return open_rows + closed_rows
+
+
+def agy_rows_safe(*args, **kw):
+    """agy_sessions, чья ошибка стоит только строк agy, а не всего ответа."""
+    try:
+        return agy_sessions(*args, **kw)
+    except Exception:
+        return []
+
+
+def agy_target(arg, wait=None, sleep=time.sleep, adir=None, proc_dir=None):
+    """Чем `--session <arg>` продолжает agy: None — arg не agy (путь Claude/Codex)."""
+    if not isinstance(arg, str) or not arg:
+        return None
+    root = agy_dir(adir)
+    try:
+        db_rows = agy_read_db_rows(root)
+    except Exception:
+        return None
+    if not db_rows:
+        return None
+    live_pids = agy_live_pids(proc_dir)
+    want_uuid = arg.lower() if UUID_RE.match(arg) else None
+    matches = []
+    for sid_raw, db_title, _preview, _steps, mod_time, uris, _status, parent in db_rows:
+        if not isinstance(sid_raw, str) or not UUID_RE.match(sid_raw) or parent:
+            continue
+        sid = sid_raw.lower()
+        cwd = agy_cwd_from_uris(uris)
+        title = agy_resolve_title(sid, db_title, cwd, root)
+        if want_uuid:
+            if sid != want_uuid:
+                continue
+        elif title != arg:
+            continue
+        matches.append((1 if sid in live_pids else 0, agy_parse_time(mod_time), sid, cwd, title))
+    if not matches:
+        return None
+    matches.sort(key=lambda x: (-x[0], -x[1]))
+    _, _, sid, cwd, title = matches[0]
+    if not cwd or "\n" in cwd or "\r" in cwd or CODEX_CONTROL.search(cwd) or not os.path.isdir(cwd):
+        return {"how": "refuse", "message": "agy %s has no usable cwd" % title}
+    wait_s = AGY_LIVE_WAIT if wait is None else wait
+    deadline = time.monotonic() + max(0.0, float(wait_s))
+    while sid in agy_live_pids(proc_dir):
+        if time.monotonic() >= deadline:
+            return {"how": "refuse", "message": "agy %s уже запущен, второй процесс не поднимаю" % title}
+        sleep(0.1)
+    return {"how": "resume", "cwd": cwd, "sid": sid, "title": title}
+
+
 def set_comment(path, sid, text, now, host):
     """Записать или стереть комментарий. Ответ — удалось ли.
 
@@ -5295,8 +5640,8 @@ def dump_record(s):
     for k in DUMP_OPTIONAL:
         if s.get(k):
             out[k] = s[k]
-    if s.get("vendor") == "codex":
-        out["vendor"] = "codex"
+    if s.get("vendor") in ("codex", "agy"):
+        out["vendor"] = s["vendor"]
         if isinstance(s.get("agent"), dict):
             out["agent"] = {k: s["agent"].get(k, d) for k, d in DUMP_CODEX_AGENT.items()}
     return out
@@ -6448,20 +6793,21 @@ elif mode == "dump":
                 "task": pick_task(vault_tasks.get(f.get("title") or "")) or "",
                 "leaf": True,  # ниже, когда известны и строки codex
             })
-        # Codex-участники шины - после Claude: их строки свои, и строки Claude
-        # от них не меняются.
+        # Codex-участники шины и интерактивные сессии agy - после Claude.
         codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
+        agy_rows = agy_rows_safe(now, cache, facts, marks, window_projects, limit)
+        extra_rows = codex_rows + agy_rows
         # `leaf` — так же, как `headId` и `deploy`: файл пишут оба режима.
         # Закрытый ребёнок голову не держит: нужен `live` и живые строки codex.
         parents = parent_ids(children_dir, cache, facts, live=live,
                              live_heads=live_heads_of(codex_rows))
-        for r in rows + codex_rows:
+        for r in rows + extra_rows:
             r["leaf"] = r["id"] not in parents
         # Скрытые уходят последними: `leaf` посчитан по всем.
         patterns = hide_patterns()
-        sessions = [dump_record(r) for r in put_deploy(rows + codex_rows, deploys)
+        sessions = [dump_record(r) for r in put_deploy(rows + extra_rows, deploys)
                     if not is_hidden(r["title"], patterns)]
-        total += len(codex_rows)
+        total += len(extra_rows)
         if facts != cache:
             save_facts(FACTS_FILE, facts)
 
@@ -6702,21 +7048,23 @@ elif mode == "state":
             "windows": wins,
         })
 
-    # Codex-участники шины (codex_sessions) - после Claude. Окно трекера и
-    # комментарий - как у Claude: менеджер привязывает окно codex по заголовку.
+    # Codex-участники шины (codex_sessions) и интерактивные сессии agy - после Claude.
+    # Окно трекера и комментарий - как у Claude: менеджер привязывает окно по заголовку.
     codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
+    agy_rows = agy_rows_safe(now, cache, facts, marks, window_projects, limit)
+    extra_rows = codex_rows + agy_rows
     parents = parent_ids(children_dir, cache, facts, edges=edges, live=live,
                          live_heads=live_heads_of(codex_rows))
     for r in sessions:
         r["leaf"] = r["id"] not in parents
-    for r in codex_rows:
+    for r in extra_rows:
         r["leaf"] = r["id"] not in parents
         wins = windows.get(r["id"])
         if wins:
             r["window"], r["windows"] = wins[0], wins
         if r["id"] in comments:
             r["comment"] = comments[r["id"]]["text"]
-    sessions += codex_rows
+    sessions += extra_rows
     # Цели выкатки, которые держат живые сессии (`claude-wt deploy`, ADR 0002):
     # пикер рисует по ним метку в круге контекста. Ключа нет без захватов.
     put_deploy(sessions, read_deploy())
@@ -6892,6 +7240,16 @@ elif mode == "codex-target":
     elif t is not None:
         print("refuse\n\n%s" % t["message"])
 
+elif mode == "agy-target":
+    try:
+        t = agy_target(sys.argv[2], wait=float(os.environ.get("CCFZF_AGY_LIVE_WAIT") or AGY_LIVE_WAIT))
+    except Exception:
+        t = None
+    if t is not None and t["how"] == "resume":
+        print("resume\n%s\n%s\n%s" % (t["cwd"], t["sid"], t["title"]))
+    elif t is not None:
+        print("refuse\n\n%s" % t["message"])
+
 elif mode == "comment":
     # Запись комментария. Текст приходит на **stdin**, а не аргументом, и это
     # не удобство: `ssh host cmd args…` склеивает аргументы в одну строку,
@@ -7061,6 +7419,32 @@ if ((state_only)); then
   py state "$MARKS" "$WINDOWS_FILE" "$SESSIONS_FILE" "$limit" "$WINDOWS_DIR" "$COMMENTS_FILE" \
     "$CHILDREN_DIR" "$if_changed" "$VAULTS_CONFIG" "$AUTOCOMPACT_FILE"
   exit 0
+fi
+
+# --- agy: продолжить закрытую сессию по id или имени до скана Claude/marks ---
+if [[ -n $session_id ]]; then
+  agy_how="" agy_cwd="" agy_sid="" agy_res_title=""
+  { IFS= read -r agy_how; IFS= read -r agy_cwd; IFS= read -r agy_sid; IFS= read -r agy_res_title; } \
+    < <(py agy-target "$session_id") || true
+  case $agy_how in
+    refuse) echo "ccfzf: $agy_sid" >&2; exit 1 ;;
+    resume)
+      agy_rcmd="$AGY_CMD -r $agy_sid"
+      if ((print_mode)); then
+        printf 'cd %q && %s\n' "$agy_cwd" "$agy_rcmd"
+        exit 0
+      fi
+      if [[ -w /dev/tty && -n $agy_res_title ]]; then
+        printf '\033]0;%s\007' "$agy_res_title" >/dev/tty 2>/dev/null || true
+      fi
+      if ((kiosk)); then
+        (cd "$agy_cwd" && exec "$SHELL" -ic "$(in_dir "$agy_cwd" "$agy_rcmd")") && kiosk_rc=0 || kiosk_rc=$?
+        kiosk_exit "$kiosk_rc"
+      fi
+      cd "$agy_cwd"
+      exec "$SHELL" -ic "$(in_dir "$agy_cwd" "$agy_rcmd")"
+      ;;
+  esac
 fi
 
 index="$tmp/index.json"

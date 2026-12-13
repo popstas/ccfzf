@@ -13,7 +13,12 @@ SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 STUB = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["STUB_LOG"], "a") as fh:
-    fh.write(json.dumps({"bin": os.path.basename(sys.argv[0]), "args": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+    fh.write(json.dumps({
+        "bin": os.path.basename(sys.argv[0]),
+        "args": sys.argv[1:],
+        "cwd": os.getcwd(),
+        "agy_name": os.environ.get("CCFZF_AGY_NAME", ""),
+    }) + "\\n")
 rc = int(os.environ.get("AGY_STUB_RC", "0"))
 sys.exit(rc)
 """
@@ -56,7 +61,7 @@ def test_agy_new_opens_agy_in_the_directory():
         os.makedirs(sub)
         r, calls = run_ccfzf(tmp, "--agy-new", sub)
         assert r.returncode == 0, r.stderr
-        assert calls == [{"bin": "agy", "args": [], "cwd": os.path.realpath(sub)}], calls
+        assert calls == [{"bin": "agy", "args": [], "cwd": os.path.realpath(sub), "agy_name": "other dir-agy"}], calls
 
 
 def test_agy_new_respects_custom_command_and_print():
