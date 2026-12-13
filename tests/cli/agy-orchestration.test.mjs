@@ -9,6 +9,7 @@ import {
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { descendants } from '../../cli/lib/lineage.mjs';
+import { statLine } from '../../cli/lib/stats.mjs';
 import { agyHead, codexHead, legacyWorld, liveProcess, run, runAsync } from './legacy-world.mjs';
 import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { mockManager } from './helpers.mjs';
@@ -419,4 +420,65 @@ test('Task 6: claude-wt wait set|show|clear работает по ANTIGRAVITY_CO
   assert.equal(rChild.code, 0, rChild.stdout + rChild.stderr);
   assert.equal(rChild.json.id, coordId);
   assert.equal(e.read(`.claude/claude-wt/${coordId}.wait.json`).setBy, headId);
+
+  // wait set по имени (не UUID) в agy-only без бинарника claude.
+  const rByName = run(
+    ['wait', 'set', '--kind', 'external', '--ask', 'по имени', 'co-task', '--json'],
+    [],
+    { ...env, CLAUDE_BIN: '/nonexistent/claude' },
+  );
+  assert.equal(rByName.code, 0, rByName.stdout + rByName.stderr);
+  assert.equal(rByName.json.id, coordId);
+});
+
+test('Review fix: stats.statLine помечает agy-запуск ролью agy (не codex)', () => {
+  const line = statLine({
+    at: '2026-12-13T18:00:00Z', ok: true, sessionId: 's1', name: 'co-task',
+    headId: 'h1', cwd: '/p/demo', agent: 'agy', model: 'gemini-4-neon-high',
+  });
+  assert.equal(line.role, 'agy');
+});
+
+test('Review fix: window layout и window icons работают для agy head и agy-потомков', async (t) => {
+  const headId = '11111111-2222-4333-8444-555555555555';
+  const spawnId = '22222222-3333-4444-8555-666666666666';
+  const childAgentId = '33333333-4444-4555-8666-777777777777';
+  const fakeCcfzf = join(e.home, 'bin', 'fake-ccfzf');
+  const stateFile = join(e.home, 'fake-state.json');
+  writeFileSync(stateFile, JSON.stringify({
+    sessions: [
+      { id: headId, title: 'boss-agy', live: true, vendor: 'agy', window: { host: 'nb', title: 'boss-agy' } },
+      { id: childAgentId, title: 'co-task', live: true, vendor: 'agy', headId, window: { host: 'nb', title: 'co-task' } },
+    ],
+    snapshots: [],
+  }));
+  writeFileSync(fakeCcfzf, `#!/bin/sh\ncat '${stateFile}'\n`, 'utf8');
+  chmodSync(fakeCcfzf, 0o755);
+
+  e.write(`.ccfzf/children/${spawnId}.json`, {
+    sessionId: spawnId, agent: 'agy', agentId: childAgentId, name: 'co-task', headId, createdAt: 10,
+  });
+
+  const mgr = await mockManager((path) => {
+    if (path === '/claude-wt/place') return { status: 200, body: { ok: true, placed: 2 } };
+    if (path === '/claude-wt/window-icons') return { status: 200, body: { ok: true, dir: 'C:\\icons', names: ['agy'] } };
+    return { status: 404, body: { ok: false } };
+  });
+  t.after(() => mgr.close());
+
+  e.tracker('nb', { httpHost: '127.0.0.1', port: mgr.port });
+  const env = {
+    ...agyHead(e),
+    CCFZF_BIN: fakeCcfzf,
+    CLAUDE_BIN: '/nonexistent/claude',
+  };
+
+  const rLayout = await runAsync(['window', 'layout', headId, '--json'], [], env);
+  assert.equal(rLayout.code, 0, rLayout.stdout + rLayout.stderr);
+  assert.deepEqual(rLayout.json.group, [headId, childAgentId]);
+  assert.deepEqual(rLayout.json.skipped, []);
+
+  const rIcons = await runAsync(['window', 'icons', '--json'], [], env);
+  assert.equal(rIcons.code, 0, rIcons.stdout + rIcons.stderr);
+  assert.deepEqual(rIcons.json.names, ['agy']);
 });

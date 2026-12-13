@@ -3,7 +3,7 @@
 // окна своей сессии; `--machine`/`--url` — другая, и тогда вызывающая сессия не
 // нужна. Списки разных машин не сливаются: имя ставится там, где окно.
 import { EXIT } from '../out.mjs';
-import { context, manager } from '../act.mjs';
+import { callerSessionId, context, manager } from '../act.mjs';
 import { picture } from './tree.mjs';
 import { readTrackers } from '../sources.mjs';
 import { post, answer, timeoutMs } from '../manager.mjs';
@@ -18,7 +18,7 @@ export default async function icons(args, opts, env) {
   } else {
     const ctx = context(env);
     if (ctx.fail) return ctx.fail;
-    host = windowHosts(ctx.pic.state, env.CLAUDE_CODE_SESSION_ID)[0];
+    host = windowHosts(ctx.pic.state, callerSessionId(env))[0];
     if (!host) return { code: EXIT.NOT_FOUND, error: 'your session has no window; pass --machine HOST' };
     trackers = ctx.trackers();
   }

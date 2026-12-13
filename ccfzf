@@ -7110,6 +7110,8 @@ elif mode == "state":
             r["window"], r["windows"] = wins[0], wins
         if r["id"] in comments:
             r["comment"] = comments[r["id"]]["text"]
+        if r["id"] in waits:
+            r["wait"] = waits[r["id"]]
     sessions += extra_rows
     # Цели выкатки, которые держат живые сессии (`claude-wt deploy`, ADR 0002):
     # пикер рисует по ним метку в круге контекста. Ключа нет без захватов.

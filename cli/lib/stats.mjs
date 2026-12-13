@@ -56,9 +56,9 @@ export function projectOf(cwd, { recall } = {}) {
   }
 }
 
-// codex важнее имени: coord на codex не открывают, но если откроют - это codex.
+// Явный внешний агент (codex / agy) важнее префикса имени.
 export function roleOf({ name, agent }) {
-  if (agent) return 'codex';
+  if (agent) return agent;
   if (typeof name === 'string' && name.startsWith('co-')) return 'coord';
   return 'executor';
 }

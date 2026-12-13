@@ -137,20 +137,26 @@ class DraftTracker:
         self.last_printable_at = 0.0
         # Состояния парсера escape-последовательностей: normal | esc | csi | ss3 | osc | osc_esc
         self._esc_state = "normal"
+        self._esc_at = 0.0
 
     def feed(self, data: bytes, now: float) -> None:
         for b in data:
             st = self._esc_state
             if st == "esc":
-                if b == 0x5B:  # '[' -> CSI
-                    self._esc_state = "csi"
-                elif b == 0x4F:  # 'O' -> SS3
-                    self._esc_state = "ss3"
-                elif b == 0x5D:  # ']' -> OSC
-                    self._esc_state = "osc"
-                else:
-                    self._esc_state = "normal"
-                continue
+                if (now - self._esc_at) < 0.05:
+                    if b == 0x5B:  # '[' -> CSI
+                        self._esc_state = "csi"
+                        continue
+                    if b == 0x4F:  # 'O' -> SS3
+                        self._esc_state = "ss3"
+                        continue
+                    if b == 0x5D:  # ']' -> OSC
+                        self._esc_state = "osc"
+                        continue
+                # Одиночный Esc (не CSI/SS3/OSC): сбрасываем состояние и обрабатываем байт как обычный,
+                # чтобы не проглотить Enter, ^C или ^U после Esc.
+                self._esc_state = "normal"
+                st = "normal"
             if st == "csi":
                 # Финальный байт CSI: 0x40..0x7E
                 if 0x40 <= b <= 0x7E:
@@ -172,6 +178,7 @@ class DraftTracker:
             # normal
             if b == 0x1B:  # ESC
                 self._esc_state = "esc"
+                self._esc_at = now
             elif b in (0x0D, 0x0A, 0x03, 0x15, 0x04):  # CR, LF, ^C, ^U, ^D
                 self.draft_dirty = False
             elif b >= 0x20 and b != 0x7F:

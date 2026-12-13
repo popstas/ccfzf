@@ -220,6 +220,52 @@ def test_ansi_focus_and_mouse_do_not_set_draft_dirty(tmp_path):
             proc.wait(timeout=5)
 
 
+def test_standalone_esc_before_enter_does_not_wedge_draft_dirty(tmp_path):
+    """Одиночный Esc перед Enter/^C не глотает сброс черновика."""
+    bus_dir = tmp_path / "bus"
+    out_file = tmp_path / "child.log"
+    child_code = (
+        "import os, sys, tty\n"
+        "fd = sys.stdin.fileno()\n"
+        "tty.setraw(fd)\n"
+        f"fh = open({str(out_file)!r}, 'wb', buffering=0)\n"
+        "fh.write(b'RAW_READY\\n')\n"
+        "buf = b''\n"
+        "while True:\n"
+        "  ch = os.read(fd, 64)\n"
+        "  if not ch: break\n"
+        "  fh.write(ch)\n"
+        "  buf += ch\n"
+        "  if b'UNWEDGED' in buf: break\n"
+    )
+    env = {**os.environ, "CCFZF_AGY_PTY_TYPING_GRACE_MS": "100"}
+    proc = subprocess.Popen(
+        [sys.executable, str(PROXY), "--bus-dir", str(bus_dir), "--", sys.executable, "-c", child_code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    try:
+        sock = wait_for_sock(bus_dir / "pty")
+        wait_for_file_text(out_file, "RAW_READY")
+        assert proc.stdin is not None
+        # Пользователь набрал черновик, нажал одиночный Esc, затем Enter (\r).
+        proc.stdin.write(b"draft\x1b\r")
+        proc.stdin.flush()
+        wait_for_file_text(out_file, "draft")
+        time.sleep(0.18)
+
+        resp = send_wake(sock, {"action": "wake", "text": "UNWEDGED"})
+        assert resp == {"ok": True}
+        wait_for_file_text(out_file, "UNWEDGED")
+        proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def test_safety_net_sweep_wakes_idle_session_with_mail(tmp_path):
     """Фоновый sweep будит простаивающий процесс при непустом ящике."""
     bus_dir = tmp_path / "bus"

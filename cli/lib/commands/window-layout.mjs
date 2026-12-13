@@ -5,7 +5,7 @@
 import { EXIT } from '../out.mjs';
 import { lc } from '../hosts.mjs';
 import { context, ownTarget, manager } from '../act.mjs';
-import { descendants, codexAgentId } from '../lineage.mjs';
+import { descendants, vendorAgentId } from '../lineage.mjs';
 import { post, answer, timeoutMs } from '../manager.mjs';
 
 export default async function windowLayout(args, opts, env) {
@@ -22,7 +22,7 @@ export default async function windowLayout(args, opts, env) {
   // codex-ребёнок: окно - по agentId, место в порядке - от его записи, а spawn-id окна не имеет и в skipped не идёт.
   const spawnOf = new Set();
   for (const c of pic.children) {
-    const agentId = codexAgentId(c);
+    const agentId = vendorAgentId(c);
     if (agentId) { created.set(agentId, Number(c.createdAt) || 0); spawnOf.add(c.sessionId); }
   }
   const byId = new Map(pic.sessions.map((s) => [s.id, s]));

@@ -268,6 +268,29 @@ def test_agy_child_has_head_and_resumes_by_spawn_id():
         assert f"claude-wt agent agy --resume {SID_CLOSED} --name co-child" in rp.stdout
 
 
+def test_state_attaches_wait_json_to_agy_sessions():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj = tmp / "proj"
+        proj.mkdir()
+        w = setup_world(
+            tmp,
+            rows=[{"id": SID_LIVE, "title": "agy-wait", "uris": [f"file://{proj}"]}],
+            live_locks={5555: SID_LIVE},
+        )
+        wait_file = tmp / "home" / ".claude" / "claude-wt" / f"{SID_LIVE}.wait.json"
+        wait_file.write_text(
+            json.dumps({"sessionId": SID_LIVE, "kind": "external", "ask": "жду отчёт co-x", "setAt": 1700000000}),
+            encoding="utf-8",
+        )
+        rs = w["run"]("--state")
+        assert rs.returncode == 0, rs.stderr
+        by_id = {s["id"]: s for s in json.loads(rs.stdout)["sessions"]}
+        assert by_id[SID_LIVE].get("wait") == {
+            "kind": "external", "ask": "жду отчёт co-x", "setAt": 1700000000,
+        }
+
+
 def test_session_refuses_agy_cwd_with_newline():
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)

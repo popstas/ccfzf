@@ -20,7 +20,13 @@ export function context(env) {
 // <session> → своя сессия из картины или отказ.
 export function ownTarget(arg, pic) {
   if (!arg) return { fail: { code: EXIT.REFUSED, error: 'missing <session>' } };
-  const r = resolveSession(arg, { state: pic.state, agents: () => readAgents({ bin: pic.p.claudeBin }) });
+  const r = resolveSession(arg, {
+    state: pic.state,
+    agents: () => {
+      if (pic.inAgy) return [];
+      try { return readAgents({ bin: pic.p.claudeBin }); } catch { return []; }
+    },
+  });
   if (r.error === 'not found') return { fail: { code: EXIT.NOT_FOUND, error: resolveError(arg, r) } };
   if (r.error) return { fail: { code: EXIT.REFUSED, error: resolveError(arg, r), candidates: r.candidates } };
   const s = pic.sessions.find((x) => x.id === r.id) ?? { id: r.id, title: null, window: null, own: pic.own.has(r.id) };
