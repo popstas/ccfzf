@@ -25,6 +25,24 @@ _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _PBTXT_TITLE_RE = re.compile(r'(?:^|\n)\s*title\s*:\s*"((?:\\.|[^"\\])*)"')
 
 
+def count_of(v) -> int:
+    """Целое ≥ 0: мусор (строка, bool, отрицательное, null) - 0."""
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0
+
+
+def usage_tokens(cw) -> int:
+    """Токены контекста из `context_window.current_usage` statusline agy.
+
+    `total_output_tokens` не берётся: он накопительный за сессию, а не размер
+    контекста. Нет `current_usage` (стартовый кадр) - 0, «не знаем».
+    """
+    cu = cw.get("current_usage") if isinstance(cw, dict) else None
+    if not isinstance(cu, dict):
+        return 0
+    return sum(count_of(cu.get(k)) for k in (
+        "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
+
+
 def agy_dir_of(env=None) -> Path:
     src = env if env is not None else os.environ
     raw = src.get("CCFZF_AGY_DIR", "").strip()
@@ -178,8 +196,8 @@ def model_window(model: str) -> int:
 
 
 def transcript_facts(transcript_path: str | Path) -> dict:
-    """Извлекает из хвоста transcript.jsonl summary, model и contextPct."""
-    out = {"summary": "", "model": "", "contextPct": 0}
+    """Извлекает из хвоста transcript.jsonl summary, model, contextPct и contextTokens."""
+    out = {"summary": "", "model": "", "contextPct": 0, "contextTokens": 0}
     if not transcript_path:
         return out
     p = Path(transcript_path)
@@ -221,6 +239,7 @@ def transcript_facts(transcript_path: str | Path) -> dict:
                 if total > 0:
                     win = model_window(out["model"])
                     out["contextPct"] = min(100, max(1, round(total * 100 / win)))
+                    out["contextTokens"] = int(total)
             if out["summary"] and out["model"] and out["contextPct"]:
                 break
     return out

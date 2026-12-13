@@ -22,9 +22,11 @@ from agy_common import (  # noqa: E402
     SOURCE,
     agy_dir_of,
     clean_text,
+    count_of,
     read_json_dict,
     resolve_title,
     state_dir_of,
+    usage_tokens,
     valid_uuid,
 )
 from choices import write_atomic  # noqa: E402
@@ -53,14 +55,21 @@ def sync_status_and_question(payload: dict, sid: str, cwd: str) -> None:
         up = cw.get("used_percentage")
         if isinstance(up, (int, float)) and up >= 0:
             used_pct = min(100, max(0, int(round(up))))
-    if used_pct is not None or model:
+    tokens = usage_tokens(cw)
+    if used_pct is not None or model or tokens:
         status_path = state_dir / f"{sid}.status.json"
         prev_st = read_json_dict(status_path)
         new_pct = used_pct if used_pct is not None else int(prev_st.get("contextPct") or 0)
         new_model = model or prev_st.get("model") or ""
-        if prev_st.get("contextPct") != new_pct or prev_st.get("model") != new_model:
+        # Стартовый кадр (current_usage null, used_percentage 0) не затирает известное.
+        new_tokens = tokens or count_of(prev_st.get("contextTokens"))
+        new_compact = used_pct or count_of(prev_st.get("compactPct"))
+        if (prev_st.get("contextPct") != new_pct or prev_st.get("model") != new_model
+                or prev_st.get("contextTokens") != new_tokens or prev_st.get("compactPct") != new_compact):
             write_atomic(status_path, {
                 "contextPct": new_pct,
+                "contextTokens": new_tokens,
+                "compactPct": new_compact,
                 "costUsd": 0,
                 "model": new_model,
                 "updated": now,

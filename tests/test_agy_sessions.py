@@ -300,3 +300,53 @@ def test_session_refuses_agy_cwd_with_newline():
         r = w["run"]("--session", SID_CLOSED, "--print")
         assert r.returncode == 1
         assert w["calls"]() == []
+
+
+def test_agy_row_carries_context_tokens_from_hook_state_and_transcript():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj = tmp / "proj"
+        proj.mkdir()
+        now = int(__import__("time").time())
+        w = setup_world(
+            tmp,
+            rows=[
+                {"id": SID_LIVE, "title": "db-live", "status": "CASCADE_RUN_STATUS_RUNNING", "uris": [f"file://{proj}"]},
+                {"id": SID_CLOSED, "title": "", "steps": 3, "uris": [f"file://{proj}"]},
+            ],
+            live_locks={4242: SID_LIVE},
+            state_files={SID_LIVE: {
+                "sessionId": SID_LIVE, "source": "agy", "state": "active", "updated": now,
+                "turnAt": now - 5, "contextPct": 12, "contextTokens": 242661, "compactPct": 52,
+            }},
+            transcripts={SID_CLOSED: [
+                {"source": "MODEL", "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                 "input_tokens": 50000, "cache_read_tokens": 150000, "output_tokens": 1000, "content": "Итог"},
+            ]},
+        )
+        r = w["run"]("--state")
+        assert r.returncode == 0, r.stderr
+        by_id = {s["id"]: s for s in json.loads(r.stdout)["sessions"]}
+        assert by_id[SID_LIVE]["agent"]["contextTokens"] == 242661
+        assert by_id[SID_LIVE]["agent"]["compactPct"] == 52
+        assert by_id[SID_CLOSED]["agent"]["contextTokens"] == 201000
+        assert "compactPct" not in by_id[SID_CLOSED]["agent"]
+        rd = w["run"]("--dump")
+        assert rd.returncode == 0, rd.stderr
+        dumped = {s["id"]: s for s in json.loads(w["dump"].read_text())["sessions"]}
+        assert dumped[SID_LIVE]["agent"]["contextTokens"] == 242661
+        assert dumped[SID_CLOSED]["agent"]["contextTokens"] == 201000
+
+
+def test_agy_transcript_facts_of_the_previous_cache_version_are_reread():
+    import harness
+    mod = harness.load()
+    with tempfile.TemporaryDirectory() as td:
+        tr = Path(td) / "transcript.jsonl"
+        tr.write_text(json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+                                  "input_tokens": 1000, "cache_read_tokens": 2000, "output_tokens": 30,
+                                  "content": "x"}) + "\n", encoding="utf-8")
+        mtime = tr.stat().st_mtime
+        old = {str(tr): {"mtime": mtime, "v": 2, "agy": {"summary": "x", "model": "m", "contextPct": 1}}}
+        got = mod["agy_transcript_facts"](str(tr), mtime, old)
+        assert got["agy"]["contextTokens"] == 3030, got

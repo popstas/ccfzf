@@ -146,6 +146,22 @@ money from Loki instead and falls back to this sum only when Loki is down and
 the period is open ([claude-wt.md](claude-wt.md#stats-cost-cost-of-a-heads-tree)). The agent's own
 `costUsd` stays in whole dollars.
 
+`agent.contextTokens` is the tokens in the context now (an integer; absent = 0 =
+unknown) and `agent.compactPct` the share of the way to auto-compact, 0-100
+(absent = 0 = the boundary is unknown). `contextPct` is unchanged (share of
+the window). Claude: input plus output tokens of the status line, else the
+transcript estimate; `compactPct` is the status line's `used_percentage`, and
+when that is null or 0 (start, `--resume`, after `/compact`) it is rescaled from
+the previous record: `tokens * previous compactPct / previous contextTokens`,
+`0` with no previous record. Codex: `last_token_usage.total_tokens`, and
+`compactPct` is tokens over `model_auto_compact_token_limit` from
+`$CODEX_HOME/config.toml` (top-level key, `348_800` allowed); no file, no key
+or a limit not below the window gives `0`. Agy: the sum of `current_usage`
+(input, cache read, cache creation, output; never the cumulative
+`total_output_tokens`), `compactPct` is `used_percentage`, and the start frame
+(`current_usage: null`, `used_percentage: 0`) keeps the previous values.
+A reader that gets neither key shows `contextPct` as before.
+
 `agent.model` is the raw `model.id` from the status line input
 (`claude-sonnet-5-5`, `claude-opus-5-5[1m]`), and `agent.modelFamily` the word
 after `claude-` in lower case: `opus`, `sonnet`, `haiku`, `fable`, or any other

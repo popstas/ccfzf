@@ -1212,6 +1212,10 @@ def agent_of(sid, transcript="", turn_at=0, tail=None, mtime=0, now=None):
         "pr_url": state.get("pr_url", ""),
         "costUsd": num(status.get("costUsd", state.get("costUsd", 0))),
         "contextPct": num(status.get("contextPct", state.get("contextPct", 0))),
+        # Токены контекста и доля до автокомпакта (0 - граница неизвестна). Целые:
+        # мусор в файле читается как 0, как и у `contextPct`.
+        "contextTokens": int(num(status.get("contextTokens", state.get("contextTokens", 0)))),
+        "compactPct": int(num(status.get("compactPct", state.get("compactPct", 0)))),
         # Модель сессии — сырой model.id из входа статуслайна. Как и проценты,
         # сначала status.json: его переписывает перерисовка после /model, а
         # state.json — только следующее событие хука. Семейство считается от
@@ -2620,8 +2624,40 @@ def codex_context_pct(used, window):
     return 100 - int(remaining / effective * 100 + 0.5)
 
 
+CODEX_LIMIT_RE = re.compile(r"^\s*model_auto_compact_token_limit\s*=\s*([0-9]+(?:_[0-9]+)*)\s*(?:#.*)?$")
+
+
+def codex_compact_limit(root=None):
+    """`model_auto_compact_token_limit` из верхнего уровня `config.toml` codex.
+
+    Читается строкой, а не tomllib: питон на части машин старше 3.11, а ключ
+    нужен один. `[таблица]` обрывает поиск - ключ в ней относится не к нам.
+    Любая ошибка (файла нет, ключа нет, не число) - 0, «граница неизвестна».
+    """
+    try:
+        with open(os.path.join(root or codex_home(), "config.toml"), encoding="utf-8") as fh:
+            for line in fh:
+                if line.lstrip().startswith("["):
+                    break
+                m = CODEX_LIMIT_RE.match(line.rstrip("\n"))
+                if m:
+                    return int(m.group(1).replace("_", ""))
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def codex_compact_pct(used, window, limit):
+    """Доля до автокомпакта: токены / лимит. Лимит не меньше окна - 0: окно
+    сожмётся раньше, и такая граница ничего не значит."""
+    if not (type(limit) is int and 0 < limit < window and used > 0):
+        return 0
+    return min(100, int(used * 100 / limit + 0.5))
+
+
 def codex_tail_facts(path):
-    """Факты из rollout-файла codex: state, summary, turnAt, contextPct, cwd.
+    """Факты из rollout-файла codex: state, summary, turnAt, contextPct,
+    contextTokens, compactPct, cwd.
 
     Состояние — по последнему событию хода, как у `from_tail` для Claude:
     `task_started` без `task_complete` — ход идёт (`active`), `task_complete` —
@@ -2630,7 +2666,8 @@ def codex_tail_facts(path):
     окна по последнему `token_count`. cwd — из первой строки (`session_meta`).
     Файла нет или в нём нечего понять — пустые значения, не исключение.
     """
-    out = {"state": "", "summary": "", "turnAt": 0, "contextPct": 0, "cwd": ""}
+    out = {"state": "", "summary": "", "turnAt": 0, "contextPct": 0,
+           "contextTokens": 0, "compactPct": 0, "cwd": ""}
     try:
         with open(path, "rb") as fh:
             meta = fh.readline(CODEX_META_LIMIT)
@@ -2676,6 +2713,8 @@ def codex_tail_facts(path):
             window = num(info.get("model_context_window"))
             if type(used) is int and used >= 0 and type(window) is int and window:
                 out["contextPct"] = codex_context_pct(used, window)
+                out["contextTokens"] = used
+                out["compactPct"] = codex_compact_pct(used, window, codex_compact_limit())
                 have_context = True
         elif kind in ("task_started", "task_complete", "turn_aborted") and not out["state"]:
             out["state"] = {"task_started": "active", "task_complete": "review"}.get(kind, "idle")
@@ -2704,9 +2743,9 @@ def codex_facts_for(path, mtime, cache, tail=None):
     rollout активного codex бывает в мегабайты.
     """
     old = cache.get(path) or {}
-    if old.get("mtime") == mtime and isinstance(old.get("codex"), dict):
+    if old.get("mtime") == mtime and old.get("v") == 2 and isinstance(old.get("codex"), dict):
         return old
-    return {"mtime": mtime, "codex": (tail or codex_tail_facts)(path)}
+    return {"mtime": mtime, "v": 2, "codex": (tail or codex_tail_facts)(path)}
 
 
 def codex_heads_by_agent(children_dir, chains, cache=None, facts=None):
@@ -2848,6 +2887,8 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             agent = settle_stale({
                 "state": f["state"], "summary": f.get("summary", ""), "updated": int(num(mtime)),
                 "turnAt": num(f.get("turnAt")), "contextPct": int(num(f.get("contextPct"))),
+                "contextTokens": int(num(f.get("contextTokens"))),
+                "compactPct": int(num(f.get("compactPct"))),
                 "source": "codex",
             }, now)
         owner = project_owner(cwd, projects, marks or {}) if cwd else ""
@@ -3135,9 +3176,9 @@ def agy_model_window(model):
 
 def agy_transcript_facts(path, mtime, cache):
     cached = (cache or {}).get(path)
-    if isinstance(cached, dict) and cached.get("mtime") == mtime and cached.get("v") == 2 and isinstance(cached.get("agy"), dict):
+    if isinstance(cached, dict) and cached.get("mtime") == mtime and cached.get("v") == 3 and isinstance(cached.get("agy"), dict):
         return cached
-    out = {"summary": "", "model": "", "contextPct": 0}
+    out = {"summary": "", "model": "", "contextPct": 0, "contextTokens": 0}
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as fh:
@@ -3146,7 +3187,7 @@ def agy_transcript_facts(path, mtime, cache):
                 fh.readline()
             lines = fh.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
-        return {"mtime": mtime, "v": 2, "agy": out}
+        return {"mtime": mtime, "v": 3, "agy": out}
     for line in reversed(lines):
         if not line.strip():
             continue
@@ -3172,9 +3213,10 @@ def agy_transcript_facts(path, mtime, cache):
                 )
                 if total > 0:
                     out["contextPct"] = min(100, max(1, round(total * 100 / agy_model_window(out["model"]))))
+                    out["contextTokens"] = int(total)
             if out["summary"] and out["model"] and out["contextPct"]:
                 break
-    return {"mtime": mtime, "v": 2, "agy": out}
+    return {"mtime": mtime, "v": 3, "agy": out}
 
 
 def agy_read_db_rows(adir):
@@ -3301,6 +3343,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
                 "updated": int(num(mtime)),
                 "turnAt": num(mtime),
                 "contextPct": pct,
+                "contextTokens": int(num(tr_facts.get("contextTokens"))),
                 "source": "agy",
                 **({"model": tr_facts["model"]} if tr_facts.get("model") else {}),
             }, now)
@@ -5663,7 +5706,8 @@ DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task", "deploy")
 # Строка codex (codex_sessions) несёт ещё `vendor` и компактное `agent`: файлов
 # хуков состояния у codex нет, и менеджеру показать его состояние больше нечем.
 # Только у строк codex — у Claude дамп прежний, байт в байт.
-DUMP_CODEX_AGENT = {"state": "", "summary": "", "turnAt": 0, "contextPct": 0}
+DUMP_CODEX_AGENT = {"state": "", "summary": "", "turnAt": 0, "contextPct": 0,
+                    "contextTokens": 0, "compactPct": 0}
 
 
 def dump_record(s):

@@ -18,6 +18,7 @@ from agy_common import (  # noqa: E402
     SOURCE,
     agy_dir_of,
     clean_text,
+    count_of,
     read_db_row,
     read_json_dict,
     state_dir_of,
@@ -83,6 +84,8 @@ def handle(payload: dict) -> None:
 
     model = status.get("model") or payload.get("modelName") or prev.get("model") or ""
     context_pct = int(status.get("contextPct") or prev.get("contextPct") or 0)
+    context_tokens = count_of(status.get("contextTokens") or prev.get("contextTokens"))
+    compact_pct = count_of(status.get("compactPct") or prev.get("compactPct"))
 
     if event == "SessionStart":
         state = "idle"
@@ -130,6 +133,8 @@ def handle(payload: dict) -> None:
             summary_at = now
         if not status.get("contextPct") and facts["contextPct"]:
             context_pct = facts["contextPct"]
+        if not count_of(status.get("contextTokens")) and facts["contextTokens"]:
+            context_tokens = facts["contextTokens"]
         if not model and facts["model"]:
             model = facts["model"]
         wait_rec = read_json_dict(wait_path)
@@ -166,6 +171,8 @@ def handle(payload: dict) -> None:
         "pr_url": "",
         "costUsd": 0,
         "contextPct": context_pct,
+        "contextTokens": context_tokens,
+        "compactPct": compact_pct,
         "transcript": transcript,
         "cwd": cwd,
         "updated": now,
