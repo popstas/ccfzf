@@ -1,6 +1,7 @@
 // claude-wt agent codex: запустить codex в этом терминале участником шины. Метка шины и имя - в окружении
 // (их увидит SessionStart-хук codex), --no-daemon (окно без общего сервера), первый промпт без задачи:
 // SessionStart приходит только после первого промпта. Код выхода - код codex.
+import { fileURLToPath } from 'node:url';
 import { terminalTitle } from '../codex-title.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -11,10 +12,16 @@ import { openBus } from '../bus/adapters/index.mjs';
 import {
   AGENT_ENV, cleanEnv, codex, codexBinary, FIRST_PROMPT, NAME_ENV, SPAWN_ENV,
 } from '../bus/adapters/codex.mjs';
+import {
+  agy, agyBinary, agyDirOf, cleanAgyEnv, readAnnotationTitle,
+} from '../bus/adapters/agy.mjs';
 import { FLAGS_ENV } from '../bus/adapters/codex-sessions.mjs';
 import { getMember, predictName } from '../bus/members.mjs';
-import { checkId } from '../bus/store.mjs';
+import { busDir, checkId } from '../bus/store.mjs';
 import { cleanName } from '../bus/render.mjs';
+import { paths } from '../sources.mjs';
+
+const AGY_PTY = fileURLToPath(new URL('../bus/adapters/agy-pty.py', import.meta.url));
 
 const refused = (error) => ({ code: EXIT.REFUSED, error });
 
@@ -43,11 +50,75 @@ function resumedName(env, id) {
   }
 }
 
-// rest: [tool, ...флаги codex] (флаги codex - после --). ctx (тесты): cwd.
+function resumedAgyName(env, id) {
+  return resumedName(env, id) ?? (cleanName(readAnnotationTitle(agyDirOf(env), id) ?? '') || null);
+}
+
+function runWrapped(bin, args, runEnv, name, label) {
+  try { process.stdout.write(terminalTitle(name)); } catch { /* stdout закрыт: окну заголовок не нужен */ }
+  const ignore = () => {};
+  process.on('SIGINT', ignore);
+  process.on('SIGQUIT', ignore);
+  let r;
+  try {
+    r = spawnSync(bin, args, { stdio: 'inherit', env: runEnv, shell: false });
+  } finally {
+    process.off('SIGINT', ignore);
+    process.off('SIGQUIT', ignore);
+  }
+  if (r.error) return refused(`cannot run ${label}: ${typeof r.error.code === 'string' ? r.error.code : 'error'}`);
+  if (r.signal) return { code: 128 + (constants.signals[r.signal] ?? 0) };
+  return { code: Number.isInteger(r.status) ? r.status : EXIT.REFUSED };
+}
+
+function runAgy(flags, opts, env, ctx) {
+  if (opts.resume !== undefined) {
+    try { checkId(opts.resume); } catch { return refused('--resume needs an agy session id'); }
+  }
+  if (opts.name !== undefined && cleanName(opts.name) === '') return refused('--name must not be empty');
+  // Ручной запуск (без --prompt-file) идёт без -i (решение 4a); дети от session-spawn передают --prompt-file.
+  let prompt = null;
+  if (opts['prompt-file'] !== undefined) {
+    try { prompt = readFileSync(opts['prompt-file'], 'utf8'); } catch (e) {
+      return refused(`--prompt-file: cannot read ${opts['prompt-file']}: ${typeof e?.code === 'string' ? e.code : 'error'}`);
+    }
+    if (prompt.trim() === '') return refused(`--prompt-file: ${opts['prompt-file']} is empty`);
+  }
+  const asked = cleanName(opts.name ?? (opts.resume === undefined ? null : resumedAgyName(env, opts.resume))
+    ?? `${basename(ctx.cwd ?? process.cwd()) || 'agy'}-agy`) || 'agy';
+  const name = finalName(env, asked, opts.resume);
+  const spawnId = typeof env[SPAWN_ENV] === 'string' && env[SPAWN_ENV] !== '' ? env[SPAWN_ENV] : null;
+  const runEnv = {
+    ...cleanAgyEnv(env),
+    [AGENT_ENV]: 'agy',
+    [NAME_ENV]: name,
+    CCFZF_AGY_NAME: name,
+    ...(spawnId !== null && { [SPAWN_ENV]: spawnId }),
+  };
+  const bin = agyBinary(null, env);
+  const agyArgs = [
+    ...(opts.resume === undefined ? [] : ['-r', opts.resume]),
+    ...flags,
+    ...(prompt === null ? [] : ['-i', prompt]),
+  ];
+  if (agy.matchProcess({ comm: 'agy', argv: ['agy', ...agyArgs] }) !== 'interactive') {
+    return refused(`with these agy flags the window would not join the bus: ${flags.join(' ')}`);
+  }
+  const ptyArgs = [
+    AGY_PTY,
+    '--bus-dir', busDir(env),
+    '--state-dir', paths(env).stateDir,
+    '--', bin, ...agyArgs,
+  ];
+  return runWrapped('python3', ptyArgs, runEnv, name, 'agy');
+}
+
+// rest: [tool, ...флаги агента] (флаги агента - после --). ctx (тесты): cwd.
 export default async function agent(rest, opts, env, ctx = {}) {
   const [tool, ...flags] = rest;
-  if (tool === undefined) return refused('agent needs a tool: claude-wt agent codex');
-  if (tool !== 'codex') return refused(`unknown agent tool: ${tool} (only codex)`);
+  if (tool === undefined) return refused('agent needs a tool: claude-wt agent codex|agy');
+  if (tool === 'agy') return runAgy(flags, opts, env, ctx);
+  if (tool !== 'codex') return refused(`unknown agent tool: ${tool} (only codex, agy)`);
   if (opts.resume !== undefined) {
     try { checkId(opts.resume); } catch { return refused('--resume needs a codex session id'); }
   }
@@ -83,22 +154,5 @@ export default async function agent(rest, opts, env, ctx = {}) {
   if (codex.matchProcess({ comm: 'codex', argv: ['codex', ...args] }) !== 'interactive') {
     return refused(`with these codex flags the window would not join the bus: ${flags.join(' ')} (give a flag value as --flag=value)`);
   }
-  // Как system(3): пока codex работает, Ctrl-C и Ctrl-\ в терминале (вне сырого режима) не убивают обёртку,
-  // иначе codex остался бы читать терминал без неё. Сигнал получает и сам codex. Обработчик JS ловит сигнал и
-  // во время spawnSync: снимаем его после.
-  // Заголовок окна (OSC 0) - итоговое имя в шине; cleanName уже убрал управляющие символы.
-  try { process.stdout.write(terminalTitle(name)); } catch { /* stdout закрыт: окну заголовок не нужен */ }
-  const ignore = () => {};
-  process.on('SIGINT', ignore);
-  process.on('SIGQUIT', ignore);
-  let r;
-  try {
-    r = spawnSync(bin, args, { stdio: 'inherit', env: runEnv, shell: false });
-  } finally {
-    process.off('SIGINT', ignore);
-    process.off('SIGQUIT', ignore);
-  }
-  if (r.error) return refused(`cannot run codex: ${typeof r.error.code === 'string' ? r.error.code : 'error'}`);
-  if (r.signal) return { code: 128 + (constants.signals[r.signal] ?? 0) };
-  return { code: Number.isInteger(r.status) ? r.status : EXIT.REFUSED };
+  return runWrapped(bin, args, runEnv, name, 'codex');
 }

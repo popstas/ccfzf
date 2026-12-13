@@ -118,6 +118,7 @@ def test_draft_dirty_blocks_wake_until_cr_or_ctrl_c(tmp_path):
         "fd = sys.stdin.fileno()\n"
         "tty.setraw(fd)\n"
         f"fh = open({str(out_file)!r}, 'wb', buffering=0)\n"
+        "fh.write(b'RAW_READY\\n')\n"
         "buf = b''\n"
         "while True:\n"
         "  ch = os.read(fd, 64)\n"
@@ -136,6 +137,7 @@ def test_draft_dirty_blocks_wake_until_cr_or_ctrl_c(tmp_path):
     )
     try:
         sock = wait_for_sock(bus_dir / "pty")
+        wait_for_file_text(out_file, "RAW_READY")
         assert proc.stdin is not None
         # Пользователь начал набирать текст без Enter.
         proc.stdin.write(b"draft text")
@@ -185,6 +187,7 @@ def test_ansi_focus_and_mouse_do_not_set_draft_dirty(tmp_path):
         "fd = sys.stdin.fileno()\n"
         "tty.setraw(fd)\n"
         f"fh = open({str(out_file)!r}, 'wb', buffering=0)\n"
+        "fh.write(b'RAW_READY\\n')\n"
         "buf = b''\n"
         "while True:\n"
         "  ch = os.read(fd, 64)\n"
@@ -201,6 +204,7 @@ def test_ansi_focus_and_mouse_do_not_set_draft_dirty(tmp_path):
     )
     try:
         sock = wait_for_sock(bus_dir / "pty")
+        wait_for_file_text(out_file, "RAW_READY")
         assert proc.stdin is not None
         proc.stdin.write(b"\x1b[I\x1b[O\x1b[<0;10;5M\x1b[<0;10;5m")
         proc.stdin.flush()

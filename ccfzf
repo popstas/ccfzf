@@ -92,7 +92,7 @@ MARKS="${FZF_MARKS_FILE:-$HOME/.fzf-marks}"
 CLAUDE_CMD="${CCFZF_CLAUDE_COMMAND:-claude}"
 # claude-wt — для codex: `agent codex` открывает его участником шины.
 CLAUDE_WT_CMD="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt}"
-# agy — Antigravity CLI для `--agy-new` (пока напрямую; позже переключится на `claude-wt agent agy`).
+# agy — Antigravity CLI (через `claude-wt agent agy`, fallback переменная оставлена для совместимости).
 AGY_CMD="${CCFZF_AGY_COMMAND:-agy}"
 
 # What ccfzf sees is also dumped as json for the window tracker on the other
@@ -267,12 +267,11 @@ kiosk_exit() { case $1 in 129|130|143) exit 0 ;; *) exit "$1" ;; esac; }
 # «Open in Antigravity» пикера: через менеджер (`claude-agy-new`) или напрямую
 # по ssh. Вынесено до сканирования сессий и проверки fzf/python3: открывается
 # мгновенно и работает даже на машине без сессий Claude и без fzf-marks.
-# Пока запускает `agy` напрямую (конфиг и права из settings.json); когда
-# появится адаптер шины `claude-wt agent agy`, переключение делается только здесь.
+# Запускает `claude-wt agent agy` (прозрачный PTY-прокси и регистрация в шине).
 if [[ -n $agy_new ]]; then
   [[ -d $agy_new ]] || { echo "ccfzf: --agy-new: no such directory: $agy_new" >&2; exit 1; }
   agy_dir=$(cd "$agy_new" && pwd -P)
-  agy_cmd="$AGY_CMD"
+  agy_cmd="$CLAUDE_WT_CMD agent agy"
   if ((print_mode)); then
     printf 'cd %q && %s\n' "$agy_dir" "$agy_cmd"
     exit 0
@@ -3211,13 +3210,57 @@ def agy_resolve_title(sid, db_title, cwd, adir):
     return f"{base}-agy" if base else "agy"
 
 
-def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS, adir=None, proc_dir=None):
+def agy_heads_by_agent(children_dir, cache=None, facts=None):
+    """Голова agy-ребёнка из children/*.json (agent == "agy" и agentId == sid)."""
+    if not children_dir:
+        return {}
+    d = os.path.expanduser(children_dir)
+    try:
+        dir_mtime = os.path.getmtime(d)
+    except OSError:
+        return {}
+    cache = cache if cache is not None else {}
+    old = cache.get("agy-heads") or {}
+    if old.get("dir") == d and old.get("mtime") == dir_mtime and isinstance(old.get("agents"), dict):
+        agents = old["agents"]
+    else:
+        agents = {}
+        for _, rec in child_records(d):
+            if rec.get("agent") != "agy":
+                continue
+            aid = rec.get("agentId")
+            aid = aid.lower() if isinstance(aid, str) and UUID_RE.match(aid) else ""
+            got = child_head(rec)
+            if aid and got and aid not in agents:
+                agents[aid] = got
+    if facts is not None:
+        facts["agy-heads"] = {"dir": d, "mtime": dir_mtime, "agents": agents}
+    return agents
+
+
+def agy_spawn_agent(arg, children_dir):
+    """agentId записи agy-ребёнка по его spawn-id, или ""."""
+    if not children_dir or not UUID_RE.match(arg):
+        return ""
+    try:
+        with open(os.path.join(os.path.expanduser(children_dir), arg.lower() + ".json"), encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(rec, dict) or str(rec.get("sessionId", "")).lower() != arg.lower() or rec.get("agent") != "agy":
+        return ""
+    aid = rec.get("agentId")
+    return aid.lower() if isinstance(aid, str) and UUID_RE.match(aid) else ""
+
+
+def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS, adir=None, proc_dir=None, children_dir=""):
     """Интерактивные сессии Antigravity CLI (`vendor: "agy"`) из SQLite + `/proc` + `.state.json`."""
     root = agy_dir(adir)
     db_rows = agy_read_db_rows(root)
     if not db_rows:
         return []
     live_pids = agy_live_pids(proc_dir)
+    by_agent = agy_heads_by_agent(children_dir, cache, facts)
     rows = []
     for sid_raw, db_title, preview, steps, mod_time, uris, status, parent in db_rows:
         if not isinstance(sid_raw, str) or not UUID_RE.match(sid_raw):
@@ -3263,6 +3306,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
             }, now)
         owner = project_owner(cwd, projects, marks or {}) if cwd else ""
         is_live = sid in live_pids
+        head_info = by_agent.get(sid) or {}
         rows.append({
             "id": sid, "cwd": cwd, "title": title,
             "projects": sorted(owners_of(cwd, marks or {}, projects)) if cwd else [],
@@ -3273,6 +3317,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
             "live": is_live, "kind": "interactive", "parent": "", "vendor": "agy",
             "activityAt": int(num(mtime)), "shell": False,
             **({"pid": live_pids[sid]} if is_live else {}),
+            **head_info,
             "agent": agent,
         })
     open_rows = [r for r in rows if r["live"]]
@@ -3288,7 +3333,7 @@ def agy_rows_safe(*args, **kw):
         return []
 
 
-def agy_target(arg, wait=None, sleep=time.sleep, adir=None, proc_dir=None):
+def agy_target(arg, children_dir="", wait=None, sleep=time.sleep, adir=None, proc_dir=None):
     """Чем `--session <arg>` продолжает agy: None — arg не agy (путь Claude/Codex)."""
     if not isinstance(arg, str) or not arg:
         return None
@@ -3300,7 +3345,8 @@ def agy_target(arg, wait=None, sleep=time.sleep, adir=None, proc_dir=None):
     if not db_rows:
         return None
     live_pids = agy_live_pids(proc_dir)
-    want_uuid = arg.lower() if UUID_RE.match(arg) else None
+    spawn_aid = agy_spawn_agent(arg, children_dir)
+    want_uuid = spawn_aid or (arg.lower() if UUID_RE.match(arg) else None)
     matches = []
     for sid_raw, db_title, _preview, _steps, mod_time, uris, _status, parent in db_rows:
         if not isinstance(sid_raw, str) or not UUID_RE.match(sid_raw) or parent:
@@ -6795,12 +6841,12 @@ elif mode == "dump":
             })
         # Codex-участники шины и интерактивные сессии agy - после Claude.
         codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
-        agy_rows = agy_rows_safe(now, cache, facts, marks, window_projects, limit)
+        agy_rows = agy_rows_safe(now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
         extra_rows = codex_rows + agy_rows
         # `leaf` — так же, как `headId` и `deploy`: файл пишут оба режима.
-        # Закрытый ребёнок голову не держит: нужен `live` и живые строки codex.
+        # Закрытый ребёнок голову не держит: нужен `live` и живые строки codex/agy.
         parents = parent_ids(children_dir, cache, facts, live=live,
-                             live_heads=live_heads_of(codex_rows))
+                             live_heads=live_heads_of(extra_rows))
         for r in rows + extra_rows:
             r["leaf"] = r["id"] not in parents
         # Скрытые уходят последними: `leaf` посчитан по всем.
@@ -7051,10 +7097,10 @@ elif mode == "state":
     # Codex-участники шины (codex_sessions) и интерактивные сессии agy - после Claude.
     # Окно трекера и комментарий - как у Claude: менеджер привязывает окно по заголовку.
     codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
-    agy_rows = agy_rows_safe(now, cache, facts, marks, window_projects, limit)
+    agy_rows = agy_rows_safe(now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
     extra_rows = codex_rows + agy_rows
     parents = parent_ids(children_dir, cache, facts, edges=edges, live=live,
-                         live_heads=live_heads_of(codex_rows))
+                         live_heads=live_heads_of(extra_rows))
     for r in sessions:
         r["leaf"] = r["id"] not in parents
     for r in extra_rows:
@@ -7242,7 +7288,11 @@ elif mode == "codex-target":
 
 elif mode == "agy-target":
     try:
-        t = agy_target(sys.argv[2], wait=float(os.environ.get("CCFZF_AGY_LIVE_WAIT") or AGY_LIVE_WAIT))
+        t = agy_target(
+            sys.argv[2],
+            sys.argv[3] if len(sys.argv) > 3 else "",
+            wait=float(os.environ.get("CCFZF_AGY_LIVE_WAIT") or AGY_LIVE_WAIT),
+        )
     except Exception:
         t = None
     if t is not None and t["how"] == "resume":
@@ -7425,11 +7475,12 @@ fi
 if [[ -n $session_id ]]; then
   agy_how="" agy_cwd="" agy_sid="" agy_res_title=""
   { IFS= read -r agy_how; IFS= read -r agy_cwd; IFS= read -r agy_sid; IFS= read -r agy_res_title; } \
-    < <(py agy-target "$session_id") || true
+    < <(py agy-target "$session_id" "$CHILDREN_DIR") || true
   case $agy_how in
     refuse) echo "ccfzf: $agy_sid" >&2; exit 1 ;;
     resume)
-      agy_rcmd="$AGY_CMD -r $agy_sid"
+      agy_rcmd="$CLAUDE_WT_CMD agent agy --resume $(printf '%q' "$agy_sid")"
+      [[ -n $agy_res_title ]] && agy_rcmd+=" --name $(printf '%q' "$agy_res_title")"
       if ((print_mode)); then
         printf 'cd %q && %s\n' "$agy_cwd" "$agy_rcmd"
         exit 0

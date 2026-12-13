@@ -26,15 +26,16 @@ with open(os.environ["STUB_LOG"], "a") as fh:
 """
 
 
-def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=None, transcripts=None, corrupt_db=False):
+def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=None, transcripts=None, children=None, corrupt_db=False):
     home = tmp / "home"
     proj = tmp / "proj"
     agy_dir = tmp / "agy"
     proc_dir = tmp / "proc"
+    children_dir = tmp / "children"
     state_dir = home / ".claude" / "claude-wt"
     bin_dir = tmp / "bin"
     log = tmp / "stub.log"
-    for d in (home, proj, agy_dir / "annotations", agy_dir / "presence", agy_dir / "brain", proc_dir, state_dir, bin_dir):
+    for d in (home, proj, agy_dir / "annotations", agy_dir / "presence", agy_dir / "brain", proc_dir, children_dir, state_dir, bin_dir):
         d.mkdir(parents=True, exist_ok=True)
     for name in ("agy", "fzf", "claude", "claude-wt"):
         p = bin_dir / name
@@ -88,6 +89,9 @@ def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=Non
         lp.mkdir(parents=True, exist_ok=True)
         (lp / "transcript.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
 
+    for sid, rec in (children or {}).items():
+        (children_dir / f"{sid}.json").write_text(json.dumps(rec), encoding="utf-8")
+
     marks = tmp / "marks"
     marks.write_text(f"proj\t{proj}\n", encoding="utf-8")
     sessions_dump = tmp / "sessions.json"
@@ -102,6 +106,7 @@ def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=Non
         "FZF_MARKS_FILE": str(marks),
         "CCFZF_AGY_DIR": str(agy_dir),
         "CCFZF_PROC_DIR": str(proc_dir),
+        "CCFZF_CHILDREN_DIR": str(children_dir),
         "CLAUDE_WT_STATE_DIR": str(state_dir),
         "CCFZF_SESSIONS_FILE": str(sessions_dump),
         "CCFZF_PROJECTS_FILE": str(projects_dump),
@@ -202,21 +207,65 @@ def test_session_resume_for_closed_agy_by_id_and_name_and_refuse_live():
             live_locks={5555: SID_LIVE},
         )
 
-        # Закрытая по UUID -> agy -r <id> в cwd
+        # Закрытая по UUID -> claude-wt agent agy --resume <id> --name <title> в cwd
         r = w["run"]("--session", SID_CLOSED)
         assert r.returncode == 0, r.stderr
-        assert w["calls"]() == [{"bin": "agy", "args": ["-r", SID_CLOSED], "cwd": os.path.realpath(proj), "agy_name": ""}]
+        assert w["calls"]() == [{
+            "bin": "claude-wt",
+            "args": ["agent", "agy", "--resume", SID_CLOSED, "--name", "closed-agy"],
+            "cwd": os.path.realpath(proj),
+            "agy_name": "",
+        }]
 
         # Закрытая по имени с --print
         rp = w["run"]("--session", "closed-agy", "--print")
         assert rp.returncode == 0, rp.stderr
-        assert f"agy -r {SID_CLOSED}" in rp.stdout and os.path.realpath(proj) in rp.stdout
+        assert f"claude-wt agent agy --resume {SID_CLOSED} --name closed-agy" in rp.stdout and os.path.realpath(proj) in rp.stdout
 
         # Живая -> отказ (второй процесс не поднимаем)
         rl = w["run"]("--session", SID_LIVE)
         assert rl.returncode == 1
         assert "уже запущен" in rl.stderr, rl.stderr
         assert len(w["calls"]()) == 1
+
+
+def test_agy_child_has_head_and_resumes_by_spawn_id():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj = tmp / "proj"
+        proj.mkdir()
+        spawn_id = "44444444-5555-4666-8777-888888888888"
+        w = setup_world(
+            tmp,
+            rows=[
+                {"id": SID_LIVE, "title": "agy-head", "uris": [f"file://{proj}"]},
+                {"id": SID_CLOSED, "title": "co-child", "uris": [f"file://{proj}"]},
+            ],
+            live_locks={5555: SID_LIVE},
+            children={
+                spawn_id: {
+                    "sessionId": spawn_id,
+                    "agent": "agy",
+                    "agentId": SID_CLOSED,
+                    "name": "co-child",
+                    "head": "agy-head",
+                    "headId": SID_LIVE,
+                    "cwd": str(proj),
+                },
+            },
+        )
+
+        # --state прикрепляет head и headId из children/<spawnId>.json
+        rs = w["run"]("--state")
+        assert rs.returncode == 0, rs.stderr
+        by_id = {s["id"]: s for s in json.loads(rs.stdout)["sessions"]}
+        assert by_id[SID_CLOSED]["head"] == "agy-head"
+        assert by_id[SID_CLOSED]["headId"] == SID_LIVE
+
+        # --session <spawnId> --print резолвит spawnId -> agentId и запускает claude-wt agent agy --resume
+        rp = w["run"]("--session", spawn_id, "--print")
+        assert rp.returncode == 0, rp.stderr
+        assert f"claude-wt agent agy --resume {SID_CLOSED} --name co-child" in rp.stdout
 
 
 def test_session_refuses_agy_cwd_with_newline():

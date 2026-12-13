@@ -30,7 +30,7 @@ def run_ccfzf(tmp, *args, **extra_env):
     log = os.path.join(tmp, "stub.log")
     os.makedirs(home, exist_ok=True)
     os.makedirs(bin_dir, exist_ok=True)
-    for name in ("agy", "custom-agy", "fzf"):
+    for name in ("agy", "custom-agy", "claude-wt", "custom-wt", "fzf"):
         p = os.path.join(bin_dir, name)
         if not os.path.exists(p):
             with open(p, "w") as fh:
@@ -61,16 +61,16 @@ def test_agy_new_opens_agy_in_the_directory():
         os.makedirs(sub)
         r, calls = run_ccfzf(tmp, "--agy-new", sub)
         assert r.returncode == 0, r.stderr
-        assert calls == [{"bin": "agy", "args": [], "cwd": os.path.realpath(sub), "agy_name": "other dir-agy"}], calls
+        assert calls == [{"bin": "claude-wt", "args": ["agent", "agy"], "cwd": os.path.realpath(sub), "agy_name": "other dir-agy"}], calls
 
 
 def test_agy_new_respects_custom_command_and_print():
     with tempfile.TemporaryDirectory() as tmp:
         sub = os.path.join(tmp, "my proj")
         os.makedirs(sub)
-        r, calls = run_ccfzf(tmp, "--agy-new", sub, "--print", CCFZF_AGY_COMMAND="custom-agy")
+        r, calls = run_ccfzf(tmp, "--agy-new", sub, "--print", CCFZF_CLAUDE_WT_COMMAND="custom-wt")
         assert r.returncode == 0, r.stderr
-        assert "custom-agy" in r.stdout and os.path.realpath(sub).replace(" ", "\\ ") in r.stdout, r.stdout
+        assert "custom-wt agent agy" in r.stdout and os.path.realpath(sub).replace(" ", "\\ ") in r.stdout, r.stdout
         assert calls == [], calls
 
 
