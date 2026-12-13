@@ -317,7 +317,8 @@ function hookProc(bus, adapter, startPid) {
 // взял тонкий вход msg-hook.mjs, который и прочитал stdin). Дальше решает адаптер. stdout пуст всегда, error в ответе не бывает: любая ошибка - код 0 (строку журнала пишет адаптер).
 // Код 2 - только когда приёмник отдал письма (текст уже в stderr).
 export async function hook(rest, opts, env, ctx = {}) {
-  const quiet = { code: EXIT.OK, text: '' };
+  const isAgy = rest.length === 1 && rest[0] === 'agy';
+  const quiet = { code: EXIT.OK, text: isAgy ? '{}' : '' };
   try {
     const bus = ctx.bus ?? openBus(env);
     const at = ctx.at ?? bus.now();
@@ -339,7 +340,8 @@ export async function hook(rest, opts, env, ctx = {}) {
       runWaiter: ctx.runWaiter,
       spawn: ctx.spawn,
     });
-    return { code: r?.code === 2 ? 2 : EXIT.OK, text: '' };
+    const outText = typeof r?.stdout === 'string' ? r.stdout : (isAgy ? '{}' : '');
+    return { code: r?.code === 2 ? 2 : EXIT.OK, text: outText };
   } catch {
     return quiet;
   }

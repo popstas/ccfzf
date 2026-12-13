@@ -102,7 +102,7 @@ async function callAdapter(bus, { adapter, member, letter }) {
   const text = renderLetter(letter);
   let reason;
   try {
-    const r = await adapter.deliver(member, text, { env: bus.env, proc });
+    const r = await adapter.deliver(member, text, { env: bus.env, proc, bus, letter });
     if (r?.ok === true) return { ok: true };
     reason = r?.reason;
   } catch (e) {

@@ -42,7 +42,8 @@ function lstatCode(path) {
 // SessionStart (там регистрация) и любой другой ответ lstat - дальше, в msg.mjs. codex сюда не попадает: его хук
 // регистрирует и создаёт каталог шины сам.
 export async function hook(rest, opts, env, ctx = {}) {
-  const quiet = { code: EXIT.OK, text: '' };
+  const isAgy = rest.length === 1 && rest[0] === 'agy';
+  const quiet = { code: EXIT.OK, text: isAgy ? '{}' : '' };
   try {
     let next = ctx;
     if (!ctx.bus && rest.length === 1 && rest[0] === 'claude') {
