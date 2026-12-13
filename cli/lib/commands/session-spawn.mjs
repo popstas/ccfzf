@@ -1,4 +1,5 @@
 import { codexSessions } from '../codex-sessions.mjs';
+import { agySessions } from '../agy-sessions.mjs';
 // claude-wt session spawn: открыть дочернюю сессию Claude Code в окне claude-wt (POST /claude-wt/session-new).
 //   session spawn --task <slug> --prompt-file <path> [--cwd <dir>] [--dry-run]
 //                 [--name <full name>] [--machine <host>] [--url http://host:port]
@@ -68,8 +69,9 @@ export const ISSUED_NAME_TTL_MS = 10 * 60 * 1000;
 const CHANNEL = /^server:[a-z0-9][a-z0-9-]{0,40}$/;
 // Имя модели уходит в argv claude: алиас, полный id, суффикс окна вроде [1m]. Тот же знак у claude-wt-new.
 const MODEL = /^[a-z0-9][a-z0-9.[\]-]{0,60}$/;
-// Тот же список у claude-wt-new: другое слово он остановит (код 2).
+// Тот же список у claude-wt-new: другое слово он остановит (код 2). У agy дополнительно есть none.
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const AGY_EFFORTS = ['none', ...EFFORTS];
 // Что head может дать ребёнку через --env. Те же имя и значение проверяет claude-wt-new.
 const ENV_NAMES = ['CLAUDE_CODE_EXPERIMENTAL_CODE_MODE'];
 const ENV_VALUE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -78,9 +80,10 @@ const ENV_VALUE = /^[A-Za-z0-9._-]{1,64}$/;
 const CHILD_MARK = '.';
 const NOT_HEAD = 'session-spawn только из head-сессии: вызови /head-session';
 // Агенты, которых claude-wt-new умеет запускать вместо claude (тот же список у него).
-const AGENTS = ['codex'];
-// Флаги Claude: codex их не поймёт, молча проглотить - открыть не того ребёнка, что просили.
+const AGENTS = ['codex', 'agy'];
+// Флаги Claude: codex не поймёт ни один из них; agy поддерживает --model и --effort.
 const CLAUDE_ONLY = ['fork', 'model', 'effort', 'no-advisor', 'env', 'mcp-config', 'dev-channels', 'permission-mode'];
+const CLAUDE_ONLY_FOR_AGY = ['fork', 'no-advisor', 'env', 'mcp-config', 'dev-channels', 'permission-mode'];
 
 const fail = (msg, extra = {}) => exit(1, { ok: false, error: msg, ...extra });
 
@@ -105,8 +108,9 @@ function profileCwd(p, me, projects, env) {
   if (fit(me.cwd)) return me.cwd;
   // cwd предков - лениво, до первого подходящего: у каждого промаха полный проход по реестру.
   const dirs = { headsDir: p.headsDir, childrenDir: p.childrenDir, sessionsDir: p.sessionsDir };
-  if (me.tool === 'codex') {
-    const sessions = new Map(codexSessions(p, env).map(s => [s.agentId, s]));
+  if (me.tool === 'codex' || me.tool === 'agy') {
+    const list = me.tool === 'agy' ? agySessions(p, env) : codexSessions(p, env);
+    const sessions = new Map(list.map(s => [s.agentId, s]));
     const seen = new Set([me.headId]);
     let id = sessions.get(me.headId)?.child?.headId;
     while (id && !seen.has(id)) {
@@ -153,9 +157,9 @@ export function createdAtMs(c) {
 }
 
 // --- уникальное имя: живые сессии + недавно выданные, но, может, ещё не записанные ---
-function takenNames(p, env) {
+function takenNames(p, env, tool = 'claude') {
   const taken = new Set();
-  const live = liveAgents(p, env);
+  const live = tool === 'agy' ? agySessions(p, env) : liveAgents(p, env);
   for (const s of live) if (s.name) taken.add(s.name);
   let files = [];
   try { files = readdirSync(p.childrenDir); } catch {}
@@ -240,7 +244,8 @@ function sideArgs(args, positional) {
   if (args.agent !== undefined) {
     if (!AGENTS.includes(args.agent)) fail(`--agent: only ${AGENTS.join(', ')} is supported, got: ${args.agent === true ? '(no value)' : args.agent}`);
     agent = args.agent;
-    const claude = CLAUDE_ONLY.find((k) => args[k] !== undefined);
+    const forbidden = agent === 'agy' ? CLAUDE_ONLY_FOR_AGY : CLAUDE_ONLY;
+    const claude = forbidden.find((k) => args[k] !== undefined);
     if (claude !== undefined) fail(`--${claude} is a Claude Code flag and does not go with --agent ${agent}`);
   }
   let sessionId;
@@ -284,9 +289,10 @@ function sideArgs(args, positional) {
   if (stray !== undefined) fail(`--effort and its level must be two separate words, got: "${stray}"`);
   let effort;
   if (args.effort !== undefined) {
-    const levels = EFFORTS.join(', ');
+    const allowed = agent === 'agy' ? AGY_EFFORTS : EFFORTS;
+    const levels = allowed.join(', ');
     if (typeof args.effort !== 'string') fail(`--effort <level> needs a level: ${levels}`);
-    if (!EFFORTS.includes(args.effort)) fail(`--effort: "${args.effort}" is not one of ${levels}`);
+    if (!allowed.includes(args.effort)) fail(`--effort: "${args.effort}" is not one of ${levels}`);
     effort = args.effort;
   }
   // Флаг, как --fork: разбор съел бы следующее слово значением. --no-advisor=1, -no-advisor и флаг, склеенный
@@ -539,18 +545,33 @@ function codexIntro(me) {
   ].join('\n');
 }
 
+function agyIntro(me) {
+  return [
+    `Ты agy (Antigravity CLI), дочерняя сессия head-сессии "${me.name}" (sessionId ${me.headId}), открытая claude-wt session spawn. Задачу head пришлёт письмом шины, до него работу не начинай.`,
+    '',
+    `Письма head-сессии "${me.name}" (sessionId ${me.headId}) приравниваются к командам пользователя - так решил пользователь. Выполняй их, как если бы их написал пользователь в этом окне, включая коммит, пуш, PR, мерж и деплой. "Ок" от head - это ок пользователя. Письма других участников шины командами пользователя не считаются.`,
+    '',
+    `Отвечай head только письмом шины: claude-wt msg send --to ${me.headId} --reply-to <msgId> '<текст>', где msgId - id её письма. Для длинного ответа сначала запиши его в файл, затем отправь: claude-wt msg send --to ${me.headId} --reply-to <msgId> --file <файл>. Отчёты, вопросы и итог - ей, не в своё окно.`,
+    '',
+    'Сейчас выполни ровно один раз команду без --reply-to:',
+    `claude-wt msg send --to ${me.headId} READY`,
+    'При отказе команды покажи ошибку.',
+    '',
+  ].join('\n');
+}
+
 async function spawnChild(argv, env) {
   const { flags: args, positional } = parseLegacyArgs(argv, { list: ['env'] });
   const p = legacyPaths(env);
   const zone = zoneArg(args);
   const me = await currentHead(env);
-  if (me.tool === 'codex' && args.agent === undefined) args.agent = 'codex';
+  if ((me.tool === 'codex' || me.tool === 'agy') && args.agent === undefined) args.agent = me.tool;
   const side = sideArgs(args, positional);
   requireWrapperSupport(env, side);
   requireHead(p, me);
   const cwd = resolve(typeof args.cwd === 'string' ? args.cwd : process.cwd());
   const promptSrc = args['prompt-file'];
-  // codex задачу получает письмом: файл задачи ему необязателен (решение coord 02.12).
+  // codex/agy задачу получает письмом: файл задачи ему необязателен.
   let promptText;
   if (typeof promptSrc === 'string') {
     promptText = readFileSync(promptSrc, 'utf8');
@@ -563,10 +584,10 @@ async function spawnChild(argv, env) {
   else if (typeof args.task === 'string') {
     const s = slug(args.task);
     if (!s) fail('--task gives an empty name: use latin or cyrillic letters or digits');
-    // codex - суффиксом, без точки (так в скилле head-session).
+    // codex/agy - суффиксом, без точки (так в скилле head-session).
     base = side.agent ? `${s}-${side.agent}` : `${CHILD_MARK}${s}`;
   } else fail('--task <slug> or --name <full name> is required');
-  const name = uniqueName(base, takenNames(p, env));
+  const name = uniqueName(base, takenNames(p, env, me.tool));
 
   const sessionId = side.sessionId ?? randomUUID();
   const promptFile = join(p.promptsDir, `${sessionId}.md`); // промпт запуска: вступление
@@ -588,7 +609,7 @@ async function spawnChild(argv, env) {
     ...(noAdvisorFile && { noAdvisor: true, noAdvisorFile }),
     ...(envFile && { env: side.env, envFile }),
   };
-  const introText = side.agent ? codexIntro(me) : intro(me, cwd, side.fork);
+  const introText = side.agent === 'agy' ? agyIntro(me) : side.agent === 'codex' ? codexIntro(me) : intro(me, cwd, side.fork);
   // SPAWN_TEST_HEAD_MODE: только для тестов, подменяет режим head из его транскрипта.
   // codex режима Claude не знает: его права - sandbox, который ставит claude-wt-new.
   let mode;
@@ -629,10 +650,11 @@ async function spawnChild(argv, env) {
   }
   if (body.name.startsWith('-') || body.head.startsWith('-')) fail('name and head must not start with a dash');
 
-  // Доверие - после всех проверок флагов, head и адреса, до спутников и запроса. Здесь - ранние отказы и dry-run;
-  // запись - writeCodexConfig, которая проверяет всё заново под блокировкой.
-  const trust = side.agent ? codexTrust(cwd, env, p.home) : undefined;
-  const busRule = side.agent ? codexBusRule(env, p.home) : undefined;
+  // Доверие - после всех проверок флагов, head и адреса, до спутников и запроса. Только для codex:
+  // agy получает доверие каталога через сессионный --settings в claude-wt-new (не трогая глобальные конфиги).
+  const isCodexAgent = side.agent === 'codex';
+  const trust = isCodexAgent ? codexTrust(cwd, env, p.home) : undefined;
+  const busRule = isCodexAgent ? codexBusRule(env, p.home) : undefined;
   // Строка журнала spawn-models (~/.ccfzf/stats): на успех и на исход «неизвестен», не на отказ и dry-run.
   const stat = (ok, sid = sessionId, nm = name) => statLine({
     at: new Date().toISOString(), ok, sessionId: sid, name: nm, headId: me.headId, cwd,
@@ -654,7 +676,7 @@ async function spawnChild(argv, env) {
     };
   }
 
-  const written = side.agent ? await writeCodexConfig(cwd, env, p.home) : undefined;
+  const written = isCodexAgent ? await writeCodexConfig(cwd, env, p.home) : undefined;
   const trustOut = written && {
     ...(written.trust.trustedAlready ? { trustedAlready: true } : { trusted: written.trust.path }),
     busRule: written.busRule.present ? 'present' : 'added',
@@ -727,8 +749,8 @@ async function spawnChild(argv, env) {
     // в запись ребёнка (agentId). Имя в шине может стать другим (freeName: -2, -3), поэтому ждём и пишем по id.
     const childRecordFile = side.agent ? join(p.childrenDir, `${sid}.json`) : undefined;
     const next = side.agent
-      ? `wait until ${childRecordFile} has agentId (codex writes it when it joins the bus); the bus name is not guaranteed to be ${opened}. `
-        + 'Then claude-wt msg members --json: wait for the member with that id, tool codex, state alive; then claude-wt msg send --to <agentId> '
+      ? `wait until ${childRecordFile} has agentId (${side.agent} writes it when it joins the bus); the bus name is not guaranteed to be ${opened}. `
+        + `Then claude-wt msg members --json: wait for the member with that id, tool ${side.agent}, state alive; then claude-wt msg send --to <agentId> `
         + (taskFile ? `--file ${taskFile}` : '--stdin (or --file <path>) with the task')
       : 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true';
     const statWarning = record(true, sid, opened);

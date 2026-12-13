@@ -218,10 +218,15 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
     side_readable "agent file"
     line=$(<"$f") || die "cannot read agent file: $f"
     case $line in
-      codex) agent=$line ;;
+      codex | agy) agent=$line ;;
       *) die "bad agent in $f: '$line'" ;;
     esac
-    for ext in mcp.json channels fork model effort no-advisor env; do
+    if [[ $agent == agy ]]; then
+      disallowed=(mcp.json channels fork no-advisor env)
+    else
+      disallowed=(mcp.json channels fork model effort no-advisor env)
+    fi
+    for ext in "${disallowed[@]}"; do
       g=$side_dir/$sid.$ext
       [[ ! -e $g && ! -L $g ]] || die "agent $agent does not take Claude's side file: $g"
     done
@@ -261,6 +266,10 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
     line=$(<"$f") || die "cannot read effort file: $f"
     case $line in
       low | medium | high | xhigh | max) effort=$line ;;
+      none)
+        [[ $agent == agy ]] || die "bad effort in $f: '$line'"
+        effort=$line
+        ;;
       *) die "bad effort in $f: '$line'" ;;
     esac
   fi
@@ -289,7 +298,7 @@ fi
 # `claude agents` answers about this machine and not about that session.
 while IFS= read -r var; do
   unset "$var"
-done < <(compgen -e | grep -E '^(CLAUDE_CODE_.*|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_PLUGIN_DATA|CLAUDE_PLUGIN_ROOT|CLAUDE_PROJECT_DIR|CLAUDE_ENV_FILE)$' || true)
+done < <(compgen -e | grep -E '^(CLAUDE_CODE_.*|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_PLUGIN_DATA|CLAUDE_PLUGIN_ROOT|CLAUDE_PROJECT_DIR|CLAUDE_ENV_FILE|ANTIGRAVITY_CONVERSATION_ID|ANTIGRAVITY_ROOT_CONVERSATION_ID|ANTIGRAVITY_AGENT|ANTIGRAVITY_LS_ADDRESS|ANTIGRAVITY_CSRF_TOKEN|ANTIGRAVITY_TRAJECTORY_ID|ANTIGRAVITY_SOURCE_METADATA)$' || true)
 
 # --- where the child may run ----------------------------------------------------
 # The window manager lets a head open a child anywhere under one root, but it
@@ -336,20 +345,22 @@ if not isinstance(rec, dict) or rec.get("sessionId") != head_id:
 import subprocess
 if sid.lower() == head_id.lower():
     no("session %s is already running" % sid)
-if rec.get("tool") == "codex":
-    if agent != "codex":
-        no("a Codex head can only open Codex children")
+if rec.get("tool") in ("codex", "agy"):
+    tool = rec.get("tool")
+    label = "Codex" if tool == "codex" else "agy"
+    if agent != tool:
+        no("a %s head can only open %s children" % (label, label))
     try:
         wt = os.environ.get("CCFZF_CLAUDE_WT_COMMAND") or "claude-wt"
         data = subprocess.check_output([wt, "msg", "members", "--json"],
                                        stdin=subprocess.DEVNULL, timeout=10)
         members = json.loads(data)["members"]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        no("cannot verify Codex head via claude-wt msg members")
+        no("cannot verify %s head via claude-wt msg members" % label)
     if not isinstance(members, list) or not any(
             isinstance(m, dict) and m.get("id") == head_id and
-            m.get("tool") == "codex" and m.get("state") == "alive" for m in members):
-        no("Codex head session %s is not running" % head_id)
+            m.get("tool") == tool and m.get("state") == "alive" for m in members):
+        no("%s head session %s is not running" % (label, head_id))
     agents = [{"sessionId": m.get("id")} for m in members
               if isinstance(m, dict) and m.get("state") == "alive"]
 else:
@@ -460,7 +471,7 @@ cmd="${CCFZF_CLAUDE_COMMAND:-claude} $(printf '%q ' "${args[@]}")"
 if [[ -n $agent ]]; then
   bus_dir=${CCFZF_BUS_DIR:-$HOME/.ccfzf/bus}
   mkdir -p -- "$bus_dir" || die "cannot create the bus directory: $bus_dir"
-  # The prompt file is the spawn's intro for codex (whose letters count as the
+  # The prompt file is the spawn's intro for codex/agy (whose letters count as the
   # user's, how to answer, then READY); physical, since claude-wt runs after cd.
   wt_args=(agent "$agent" --name "$name")
   if [[ $prompt_file != - ]]; then
@@ -468,11 +479,28 @@ if [[ -n $agent ]]; then
     wt_args+=(--prompt-file "$prompt_dir/$(basename -- "$prompt_file")")
   fi
   wt="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' "${wt_args[@]}" --)"
-  sandboxed="$wt$(printf '%q ' --sandbox workspace-write --add-dir "$bus_dir" -a never)"
-  full="$wt$(printf '%q ' --sandbox danger-full-access -a never)"
-  warn="echo $(printf '%q' "$me: the codex sandbox does not work here (codex sandbox -- true failed), starting codex with --sandbox danger-full-access") >&2"
-  probe='timeout 30 "${CODEX_BIN:-codex}" sandbox -- true </dev/null >/dev/null 2>&1'
-  cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && if $probe; then ${sandboxed% }; else $warn; ${full% }; fi"
+  if [[ $agent == agy ]]; then
+    # Доверие каталога для agy-ребёнка — только на сессию через --settings (глобальный settings.json не трогаем).
+    git_root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)
+    settings_json=$(python3 - "$cwd" "$git_root" <<'PY'
+import json, sys
+paths = [sys.argv[1]]
+if sys.argv[2] and sys.argv[2] not in paths:
+    paths.append(sys.argv[2])
+print(json.dumps({"trustedWorkspaces": paths}, ensure_ascii=False, separators=(",", ":")))
+PY
+    )
+    agy_flags=(--mode auto --settings "$settings_json")
+    [[ -z $model ]] || agy_flags+=(--model "$model")
+    [[ -z $effort ]] || agy_flags+=(--effort "$effort")
+    cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && $wt$(printf '%q ' "${agy_flags[@]}")"
+  else
+    sandboxed="$wt$(printf '%q ' --sandbox workspace-write --add-dir "$bus_dir" -a never)"
+    full="$wt$(printf '%q ' --sandbox danger-full-access -a never)"
+    warn="echo $(printf '%q' "$me: the codex sandbox does not work here (codex sandbox -- true failed), starting codex with --sandbox danger-full-access") >&2"
+    probe='timeout 30 "${CODEX_BIN:-codex}" sandbox -- true </dev/null >/dev/null 2>&1'
+    cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && if $probe; then ${sandboxed% }; else $warn; ${full% }; fi"
+  fi
 fi
 #
 # Not `exec`: the exit code is read first. A session closed by a signal — the

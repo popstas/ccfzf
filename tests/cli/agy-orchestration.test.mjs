@@ -2,9 +2,18 @@
 // session spawn/find/rename/close, claude-wt-new и wait set/clear/show.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { descendants } from '../../cli/lib/lineage.mjs';
-import { agyHead, codexHead, legacyWorld, run } from './legacy-world.mjs';
+import { agyHead, codexHead, legacyWorld, run, runAsync } from './legacy-world.mjs';
+import { mockManager } from './helpers.mjs';
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const WT_NEW = join(REPO, 'claude-wt-new');
 
 let e;
 beforeEach(() => { e = legacyWorld(); });
@@ -74,4 +83,152 @@ test('Task 3: descendants() для 3-уровневой цепочки agy head 
 
   const desc = descendants(H, childrenDir);
   assert.deepEqual([...desc].sort(), [C1, E1, S1, S2].sort());
+});
+
+test('Task 4: session spawn из agy head (dry-run): авто --agent agy, --model/--effort, запрет --fork, agyIntro и нет codex config', () => {
+  const env = agyHead(e);
+  symlinkSync(WT_NEW, join(e.home, 'bin', 'claude-wt-new'));
+  e.tracker('nb', { projects: ['/p/demo'] });
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+
+  // dry-run с --model и --effort none (без --agent — подставляется agy автоматически).
+  const r = run([
+    'session', 'spawn', '--task', 'smoke', '--cwd', '/p/demo',
+    '--model', 'gemini-4-neon-high', '--effort', 'none', '--dry-run',
+  ], [], env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.agent, 'agy');
+  assert.equal(r.json.body.name, 'smoke-agy');
+  assert.equal(r.json.model, 'gemini-4-neon-high');
+  assert.equal(r.json.effort, 'none');
+  assert.match(r.json.intro, new RegExp(`claude-wt msg send --to ${env.ANTIGRAVITY_CONVERSATION_ID} READY`));
+  assert.equal(r.json.trustWouldWrite, undefined);
+  assert.equal(r.json.busRuleWouldAdd, undefined);
+
+  // Запрещённые Claude-only флаги отклоняются.
+  for (const bad of [['--fork'], ['--no-advisor'], ['--permission-mode', 'auto']]) {
+    const rb = run(['session', 'spawn', '--task', 'bad', '--cwd', '/p/demo', ...bad, '--dry-run'], [], env);
+    assert.equal(rb.code, 1, `ожидался отказ для ${bad.join(' ')}`);
+  }
+});
+
+test('Task 4: session spawn из agy head в mock-менеджер пишет .agent/.model/.effort/.md/.task.md и не трогает .codex', async (t) => {
+  const env = agyHead(e);
+  symlinkSync(WT_NEW, join(e.home, 'bin', 'claude-wt-new'));
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+  const taskSrc = join(e.home, 'my-task.md');
+  writeFileSync(taskSrc, 'Проверь статус\n', 'utf8');
+
+  const mgr = await mockManager((path, body) => ({
+    status: 200,
+    body: { ok: true, sessionId: body.sessionId, name: body.name },
+  }));
+  t.after(() => mgr.close());
+
+  const r = await runAsync([
+    'session', 'spawn', '--agent', 'agy', '--name', 'co-smoke', '--cwd', '/p/demo',
+    '--model', 'gemini-4-neon-high', '--effort', 'high', '--prompt-file', taskSrc, '--url', mgr.url,
+  ], [], env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.ok, true);
+  assert.equal(r.json.agent, 'agy');
+  assert.equal(readFileSync(r.json.agentFile, 'utf8').trim(), 'agy');
+  assert.equal(readFileSync(r.json.modelFile, 'utf8').trim(), 'gemini-4-neon-high');
+  assert.equal(readFileSync(r.json.effortFile, 'utf8').trim(), 'high');
+  assert.match(readFileSync(r.json.promptFile, 'utf8'), /READY/);
+  assert.equal(readFileSync(r.json.taskFile, 'utf8'), 'Проверь статус\n');
+  assert.equal(existsSync(join(e.home, '.codex')), false);
+});
+
+test('Task 4: claude-wt-new запускает agy-ребёнка с --mode auto, --settings, --model/--effort и чистит ANTIGRAVITY_*', () => {
+  const headId = '11111111-2222-4333-8444-555555555555';
+  const childSid = '22222222-3333-4444-8555-666666666666';
+  const work = join(e.home, 'work');
+  const prompts = join(e.home, '.ccfzf', 'prompts');
+  mkdirSync(work, { recursive: true });
+  mkdirSync(prompts, { recursive: true });
+
+  e.write(`.ccfzf/heads/${headId}.json`, {
+    tool: 'agy', sessionId: headId, name: 'boss-agy', cwd: work, createdAt: 1,
+  });
+
+  const logFile = join(e.home, 'wt-calls.jsonl');
+  const fakeWt = join(e.home, 'bin', 'fake-claude-wt');
+  writeFileSync(fakeWt, `#!/usr/bin/env python3
+import json, os, sys
+if sys.argv[1:4] == ["msg", "members", "--json"]:
+    print(json.dumps({"members": [{"id": ${JSON.stringify(headId)}, "tool": "agy", "state": "alive"}]}))
+    sys.exit(0)
+with open(${JSON.stringify(logFile)}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({
+        "args": sys.argv[1:],
+        "cwd": os.getcwd(),
+        "spawn_id": os.environ.get("CLAUDE_WT_SPAWN_ID"),
+        "agy_conv": os.environ.get("ANTIGRAVITY_CONVERSATION_ID"),
+        "agy_app": os.environ.get("ANTIGRAVITY_APP_DATA_DIR"),
+    }) + "\\n")
+`, 'utf8');
+  chmodSync(fakeWt, 0o755);
+
+  const promptFile = join(prompts, `${childSid}.md`);
+  writeFileSync(promptFile, 'Вступление\n', 'utf8');
+  writeFileSync(join(prompts, `${childSid}.agent`), 'agy\n', 'utf8');
+  writeFileSync(join(prompts, `${childSid}.model`), 'gemini-4-neon-high\n', 'utf8');
+  writeFileSync(join(prompts, `${childSid}.effort`), 'xhigh\n', 'utf8');
+
+  // Запускаем без claude в PATH (проверка agy-only) и с унаследованным ANTIGRAVITY_CONVERSATION_ID.
+  const wtEnv = {
+    HOME: e.home,
+    SHELL: '/bin/bash',
+    PATH: `/usr/bin:/bin`,
+    CCFZF_CLAUDE_WT_COMMAND: fakeWt,
+    CCFZF_CHILDREN_DIR: join(e.home, '.ccfzf', 'children'),
+    CCFZF_HEADS_DIR: join(e.home, '.ccfzf', 'heads'),
+    CCFZF_BUS_DIR: join(e.home, '.ccfzf', 'bus'),
+    ANTIGRAVITY_CONVERSATION_ID: headId,
+    ANTIGRAVITY_APP_DATA_DIR: '/keep-dir',
+  };
+
+  const r = spawnSync(WT_NEW, [work, 'smoke-agy', childSid, promptFile, '-', 'boss-agy', headId], {
+    env: wtEnv, encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+
+  const childRec = e.read(`.ccfzf/children/${childSid}.json`);
+  assert.equal(childRec.agent, 'agy');
+  assert.equal(childRec.headId, headId);
+
+  const calls = readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].spawn_id, childSid);
+  assert.equal(calls[0].agy_conv, null);
+  assert.equal(calls[0].agy_app, '/keep-dir');
+  const args = calls[0].args;
+  assert.deepEqual(args.slice(0, 6), ['agent', 'agy', '--name', 'smoke-agy', '--prompt-file', promptFile]);
+  const sep = args.indexOf('--');
+  assert.ok(sep > 0);
+  const tail = args.slice(sep + 1);
+  assert.ok(tail.includes('--mode') && tail[tail.indexOf('--mode') + 1] === 'auto');
+  assert.ok(tail.includes('--model') && tail[tail.indexOf('--model') + 1] === 'gemini-4-neon-high');
+  assert.ok(tail.includes('--effort') && tail[tail.indexOf('--effort') + 1] === 'xhigh');
+  const settingsIdx = tail.indexOf('--settings');
+  assert.ok(settingsIdx >= 0);
+  const settings = JSON.parse(tail[settingsIdx + 1]);
+  assert.ok(settings.trustedWorkspaces.includes(work));
+
+  // Отказ, если agy head пытается запустить не-agy ребёнка (без .agent).
+  const badSid = '33333333-4444-4555-8666-777777777777';
+  const badPrompt = join(prompts, `${badSid}.md`);
+  writeFileSync(badPrompt, 'hi\n', 'utf8');
+  const rBadAgent = spawnSync(WT_NEW, [work, 'bad', badSid, badPrompt, '-', 'boss-agy', headId], {
+    env: wtEnv, encoding: 'utf8',
+  });
+  assert.equal(rBadAgent.status, 3, rBadAgent.stderr);
+
+  // Отказ при Claude-only side-файле (.fork) рядом с .agent = agy.
+  writeFileSync(join(prompts, `${childSid}.fork`), `${headId}\n`, 'utf8');
+  const rBadSide = spawnSync(WT_NEW, [work, 'smoke-agy', childSid, promptFile, '-', 'boss-agy', headId], {
+    env: wtEnv, encoding: 'utf8',
+  });
+  assert.equal(rBadSide.status, 2, rBadSide.stderr);
 });
