@@ -1,0 +1,220 @@
+"""Тесты хуков agy: agy_common, agy-progress.py и agy-title.py."""
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HOOKS = ROOT / "hooks"
+sys.path.insert(0, str(HOOKS))
+
+SID = "79f7a294-9a12-41cb-8a0c-cdf78582e273"
+SUB_SID = "11111111-2222-4333-8444-555555555555"
+
+
+def make_agy_dir(tmp: Path, rows=(), pbtxt=None):
+    agy = tmp / "agy"
+    (agy / "annotations").mkdir(parents=True)
+    (agy / "brain").mkdir(parents=True)
+    db = agy / "conversation_summaries.db"
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "CREATE TABLE conversation_summaries ("
+        "conversation_id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', "
+        "preview TEXT NOT NULL DEFAULT '', step_count INTEGER NOT NULL DEFAULT 0, "
+        "last_modified_time DATETIME NOT NULL, workspace_uris TEXT NOT NULL, "
+        "status TEXT NOT NULL DEFAULT '', parent_conversation_id TEXT NOT NULL DEFAULT '')"
+    )
+    for r in rows:
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                r["id"], r.get("title", ""), r.get("preview", ""), r.get("steps", 1),
+                r.get("mtime", "2026-12-13 16:00:00+00:00"),
+                json.dumps(r.get("uris", ["file:///home/user/proj"])),
+                r.get("status", "CASCADE_RUN_STATUS_IDLE"),
+                r.get("parent", ""),
+            ),
+        )
+    conn.commit()
+    conn.close()
+    for sid, content in (pbtxt or {}).items():
+        (agy / "annotations" / f"{sid}.pbtxt").write_text(content, encoding="utf-8")
+    return agy
+
+
+def run_hook(script: str, payload, env_extra=None):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("ANTIGRAVITY_") and not k.startswith("CCFZF_AGY")}
+    env.update(env_extra or {})
+    raw = payload if isinstance(payload, str) else json.dumps(payload)
+    return subprocess.run(
+        [sys.executable, str(HOOKS / script)],
+        input=raw, text=True, capture_output=True, env=env,
+    )
+
+
+def test_parse_pbtxt_title_and_resolve_title_priority():
+    import agy_common
+
+    assert agy_common.parse_pbtxt_title('title:"agy-adopt"\n') == "agy-adopt"
+    assert agy_common.parse_pbtxt_title('title:"fix \\"quoted\\"\\x07"\n') == 'fix "quoted"'
+    assert agy_common.parse_pbtxt_title("plan_execute:true") == ""
+
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        agy = make_agy_dir(
+            tmp,
+            rows=[
+                {"id": SID, "title": "db-title"},
+                {"id": SUB_SID, "title": ""},
+            ],
+            pbtxt={SID: 'title:"pbtxt-title"\n', SUB_SID: "plan_execute:true"},
+        )
+        # pbtxt главнее БД и payload
+        assert agy_common.resolve_title(SID, "/home/u/proj", agy, payload_title="payload-title") == "pbtxt-title"
+        # без title в pbtxt берётся payload_title, затем БД, затем fallback_name, затем <dir>-agy
+        assert agy_common.resolve_title(SUB_SID, "/home/u/proj", agy, payload_title="from-payload") == "from-payload"
+        assert agy_common.resolve_title(SID, "/home/u/proj", tmp / "missing", fallback_name="env-name") == "env-name"
+        assert agy_common.resolve_title(SUB_SID, "/home/u/my-proj", agy) == "my-proj-agy"
+        # только БД (pbtxt отсутствует)
+        agy_db_only = make_agy_dir(tmp / "d2", rows=[{"id": SID, "title": "db-only"}])
+        assert agy_common.resolve_title(SID, "/home/u/proj", agy_db_only) == "db-only"
+
+
+def test_agy_progress_lifecycle_and_transcript_summary():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        agy = make_agy_dir(tmp)
+        tr = tmp / "transcript.jsonl"
+        tr.write_text(
+            "\n".join([
+                json.dumps({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                            "content": "Сделай задачу"}),
+                json.dumps({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                            "model": "gemini-4-neon-high", "input_tokens": 10000,
+                            "cache_read_tokens": 200000, "output_tokens": 500,
+                            "content": "\n\nГотово: всё собрано и проверено.\nВторая строка."}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {
+            "conversationId": SID, "cwd": "/home/u/proj",
+            "transcriptPath": str(tr), "modelName": "gemini-4-neon-high",
+            "lastUserInput": "Сделай задачу",
+        }
+
+        # SessionStart -> idle + fresh
+        r = run_hook("agy-progress.py", {**base, "hookEventName": "SessionStart"}, env)
+        assert r.returncode == 0 and r.stdout.strip() == "{}"
+        st = json.loads((state_dir / f"{SID}.state.json").read_text())
+        assert st["state"] == "idle" and st["fresh"] is True and st["source"] == "agy"
+
+        # PreInvocation (invocationNum 0) -> active, turnAt и prompt поставлены
+        r = run_hook("agy-progress.py", {**base, "hookEventName": "PreInvocation", "invocationNum": 0}, env)
+        assert r.returncode == 0 and r.stdout.strip() == "{}"
+        st0 = json.loads((state_dir / f"{SID}.state.json").read_text())
+        assert st0["state"] == "active" and st0["fresh"] is False
+        assert st0["prompt"] == "Сделай задачу" and st0["turnAt"] > 0 and st0["summary"] == ""
+
+        # PreInvocation (invocationNum 2) -> сохраняет прежние turnAt и prompt
+        r = run_hook("agy-progress.py", {**base, "hookEventName": "PreInvocation",
+                                         "invocationNum": 2, "lastUserInput": ""}, env)
+        assert r.returncode == 0
+        st2 = json.loads((state_dir / f"{SID}.state.json").read_text())
+        assert st2["turnAt"] == st0["turnAt"] and st2["prompt"] == "Сделай задачу"
+
+        # PreToolUse сбрасывает question
+        st2["question"] = "Разрешить?"
+        (state_dir / f"{SID}.state.json").write_text(json.dumps(st2))
+        r = run_hook("agy-progress.py", {**base, "hookEventName": "PreToolUse"}, env)
+        assert r.returncode == 0
+        st3 = json.loads((state_dir / f"{SID}.state.json").read_text())
+        assert st3["state"] == "active" and st3["question"] == ""
+
+        # Stop -> review, summary из транскрипта, contextPct из токенов (210500 / 1048576 ≈ 20%)
+        r = run_hook("agy-progress.py", {**base, "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"}, env)
+        assert r.returncode == 0 and r.stdout.strip() == "{}"
+        st4 = json.loads((state_dir / f"{SID}.state.json").read_text())
+        assert st4["state"] == "review"
+        assert st4["summary"] == "Готово: всё собрано и проверено."
+        assert st4["lastSummary"] == st4["summary"]
+        assert st4["loudAt"] == st4["updated"]
+        assert st4["apiError"] is False
+        assert 19 <= st4["contextPct"] <= 21
+
+        # Stop с ERROR -> apiError: true
+        r = run_hook("agy-progress.py", {**base, "hookEventName": "Stop", "terminationReason": "ERROR"}, env)
+        assert r.returncode == 0
+        st5 = json.loads((state_dir / f"{SID}.state.json").read_text())
+        assert st5["apiError"] is True
+
+
+def test_agy_progress_ignores_subagents_and_fails_open():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        agy = make_agy_dir(tmp, rows=[{"id": SUB_SID, "parent": SID}])
+        env = {
+            "CLAUDE_WT_STATE_DIR": str(state_dir),
+            "CCFZF_AGY_DIR": str(agy),
+            "ANTIGRAVITY_ROOT_CONVERSATION_ID": SID,
+            "ANTIGRAVITY_CONVERSATION_ID": SUB_SID,
+        }
+        r = run_hook("agy-progress.py", {"conversationId": SUB_SID, "hookEventName": "Stop", "cwd": "/home/u/p"}, env)
+        assert r.returncode == 0 and r.stdout.strip() == "{}"
+        assert not (state_dir / f"{SUB_SID}.state.json").exists()
+
+        # Битый JSON на stdin не роняет хук
+        r_bad = run_hook("agy-progress.py", "{not json", env)
+        assert r_bad.returncode == 0 and r_bad.stdout.strip() == "{}"
+
+
+def test_agy_title_outputs_clean_title_writes_status_and_syncs_question():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        state_dir.mkdir()
+        agy = make_agy_dir(tmp, pbtxt={SID: 'title:"agy-adopt"\n'})
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+
+        # Сначала есть активное состояние от хука
+        (state_dir / f"{SID}.state.json").write_text(json.dumps({
+            "sessionId": SID, "state": "active", "source": "agy", "updated": 100,
+        }))
+
+        # tool_confirmation_pending: true -> question + запись status.json
+        payload = {
+            "conversation_id": SID,
+            "conversation_title": "Ignored By Pbtxt",
+            "cwd": "/home/u/proj",
+            "agent_state": "waiting",
+            "tool_confirmation_pending": True,
+            "model": {"id": "Gemini 4 Neon (High)"},
+            "context_window": {"used_percentage": 24.6, "context_window_size": 1048576},
+        }
+        r = run_hook("agy-title.py", payload, env)
+        assert r.returncode == 0
+        assert r.stdout.strip() == "agy-adopt"
+        st = json.loads((state_dir / f"{SID}.state.json").read_text())
+        assert st["state"] == "question" and st["turnAsked"] is True
+        status = json.loads((state_dir / f"{SID}.status.json").read_text())
+        assert status["contextPct"] == 25 and status["model"] == "Gemini 4 Neon (High)" and status["costUsd"] == 0
+
+        # tool_confirmation_pending: false при running -> возврат в active
+        payload["tool_confirmation_pending"] = False
+        payload["agent_state"] = "working"
+        r2 = run_hook("agy-title.py", payload, env)
+        assert r2.returncode == 0 and r2.stdout.strip() == "agy-adopt"
+        st2 = json.loads((state_dir / f"{SID}.state.json").read_text())
+        assert st2["state"] == "active"
+
+        # Свежая сессия без conversation_id -> берёт CCFZF_AGY_NAME или <dir>-agy
+        r3 = run_hook("agy-title.py", {"conversation_id": "", "cwd": "/home/u/vault"},
+                      {**env, "CCFZF_AGY_NAME": "vault-agy"})
+        assert r3.returncode == 0 and r3.stdout.strip() == "vault-agy"
