@@ -136,6 +136,15 @@ def test_session_with_a_codex_id_resumes_with_the_saved_flags(e):
 
 
 @with_env
+def test_codex_resume_preserves_model_and_effort_as_separate_arguments(e):
+    flags = FLAGS + ['--model', 'gpt-6.2-sol', '-c', 'model_reasoning_effort=high']
+    e.journal(X, flags=flags)
+    r = e.run('--session', X)
+    assert r.returncode == 0, r.stderr
+    assert [c['args'] for c in e.calls()] == [RESUME(X) + ['--'] + flags]
+
+
+@with_env
 def test_session_with_the_spawn_id_of_a_codex_child_finds_its_agent_id(e):
     e.journal(X, flags=FLAGS, spawn=SPAWN)
     e.child(SPAWN, X)

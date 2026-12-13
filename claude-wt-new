@@ -56,6 +56,8 @@
 #                         or a file that cannot be read is not passed on, the
 #                         reason goes to stderr, and the child starts on the
 #                         default model.
+#                         Для Codex: [a-z0-9][a-z0-9._-]{0,60}; неверный или
+#                         нечитаемый файл останавливает запуск без fallback.
 #   <sessionId>.effort    the effort level, passed on as `--effort <level>`:
 #                         exactly low, medium, high, xhigh or max; trailing
 #                         newlines are dropped, nothing else is corrected.
@@ -65,6 +67,11 @@
 #                         file that cannot be read, is a wrong argument. It
 #                         holds for this launch only: a session closed and
 #                         resumed later may be back on the default.
+#                         Для Codex: none, minimal, low, medium, high, xhigh,
+#                         max, ultra;
+#                         передаётся как -c model_reasoning_effort=<level>.
+#                         Оба флага независимы и сохраняются в журнале Codex
+#                         для resume, в обоих вариантах запуска.
 #   <sessionId>.no-advisor  the child starts without the advisor tool: claude
 #                         runs with CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1, exported
 #                         in the launch string after the rc file has run (the
@@ -107,10 +114,9 @@
 #                         (workspace-write: it writes only under its cwd and the
 #                         bus directory; full
 #                         access is never given to a child). Claude's side files
-#                         (.mcp.json, .channels, .fork, .model, .effort,
+#                         (.mcp.json, .channels, .fork,
 #                         .no-advisor, .env) next to
-#                         it are a wrong argument, even a model that Claude would
-#                         skip: codex would start without what was asked for.
+#                         it are a wrong argument.
 #                         Anything else in the file, or a file that cannot be
 #                         read, is a wrong argument too. The record gets
 #                         `"agent": "codex"`.
@@ -221,7 +227,7 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
       codex) agent=$line ;;
       *) die "bad agent in $f: '$line'" ;;
     esac
-    for ext in mcp.json channels fork model effort no-advisor env; do
+    for ext in mcp.json channels fork no-advisor env; do
       g=$side_dir/$sid.$ext
       [[ ! -e $g && ! -L $g ]] || die "agent $agent does not take Claude's side file: $g"
     done
@@ -246,14 +252,23 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
     fork=1
   fi
   if side model; then
-    # Not refused: a bad or unreadable model file starts on the default model.
-    model_re="^[$lc][]$lc.[-]{0,60}\$"
-    if ! [[ -f $f && -r $f ]]; then
-      echo "$me: cannot read model file, starting on the default model: $f" >&2
-    elif line=$(<"$f") && [[ $line =~ $model_re ]]; then
+    if [[ $agent == codex ]]; then
+      side_readable "model file"
+      line=$(<"$f") || die "cannot read model file: $f"
+      model_re="^[$lc][$lc._-]{0,60}\$"
+      [[ $line =~ $model_re ]] || die "bad model in $f: '$line'"
+      case $line in sonnet | opus | haiku) die "bad Codex model in $f: Claude alias '$line'" ;; esac
       model=$line
     else
-      echo "$me: bad model in $f, starting on the default model: '$line'" >&2
+      # Not refused: a bad or unreadable model file starts on the default model.
+      model_re="^[$lc][]$lc.[-]{0,60}\$"
+      if ! [[ -f $f && -r $f ]]; then
+        echo "$me: cannot read model file, starting on the default model: $f" >&2
+      elif line=$(<"$f") && [[ $line =~ $model_re ]]; then
+        model=$line
+      else
+        echo "$me: bad model in $f, starting on the default model: '$line'" >&2
+      fi
     fi
   fi
   if side effort; then
@@ -261,6 +276,7 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
     line=$(<"$f") || die "cannot read effort file: $f"
     case $line in
       low | medium | high | xhigh | max) effort=$line ;;
+      none | minimal | ultra) [[ $agent == codex ]] || die "bad effort in $f: '$line'"; effort=$line ;;
       *) die "bad effort in $f: '$line'" ;;
     esac
   fi
@@ -458,6 +474,10 @@ cmd="${CCFZF_CLAUDE_COMMAND:-claude} $(printf '%q ' "${args[@]}")"
 # gives (`codex sandbox -- true`); when it fails, codex starts with
 # danger-full-access instead, and the window says so (decision of 2026-12-02).
 if [[ -n $agent ]]; then
+  # CCFZF_CODEX_MODEL_EFFORT_V1: spawn проверяет поддержку обоих спутников для Codex.
+  codex_options=()
+  [[ -z $model ]] || codex_options+=(--model "$model")
+  [[ -z $effort ]] || codex_options+=(-c "model_reasoning_effort=$effort")
   bus_dir=${CCFZF_BUS_DIR:-$HOME/.ccfzf/bus}
   mkdir -p -- "$bus_dir" || die "cannot create the bus directory: $bus_dir"
   # The prompt file is the spawn's intro for codex (whose letters count as the
@@ -468,8 +488,8 @@ if [[ -n $agent ]]; then
     wt_args+=(--prompt-file "$prompt_dir/$(basename -- "$prompt_file")")
   fi
   wt="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' "${wt_args[@]}" --)"
-  sandboxed="$wt$(printf '%q ' --sandbox workspace-write --add-dir "$bus_dir" -a never)"
-  full="$wt$(printf '%q ' --sandbox danger-full-access -a never)"
+  sandboxed="$wt$(printf '%q ' --sandbox workspace-write --add-dir "$bus_dir" -a never "${codex_options[@]}")"
+  full="$wt$(printf '%q ' --sandbox danger-full-access -a never "${codex_options[@]}")"
   warn="echo $(printf '%q' "$me: the codex sandbox does not work here (codex sandbox -- true failed), starting codex with --sandbox danger-full-access") >&2"
   probe='timeout 30 "${CODEX_BIN:-codex}" sandbox -- true </dev/null >/dev/null 2>&1'
   cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && if $probe; then ${sandboxed% }; else $warn; ${full% }; fi"

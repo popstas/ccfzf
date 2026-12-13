@@ -28,7 +28,9 @@ import { codexSessions } from '../codex-sessions.mjs';
 //                 [--agent codex]                 ребёнок - codex, а не Claude: ~/.ccfzf/prompts/<sid>.agent, claude-wt-new
 //                                                 запускает claude-wt agent codex (--sandbox workspace-write -a never),
 //                                                 codex сам вступает в шину. Имя по умолчанию <slug>-codex, без точки.
-//                                                 Флаги Claude (--fork, --model, --effort, --no-advisor, --env, --mcp-config,
+//                                                 --model и --effort независимы; Codex передаются как --model и
+//                                                 -c model_reasoning_effort=..., сохраняются для resume.
+//                                                 Флаги Claude (--fork, --no-advisor, --env, --mcp-config,
 //                                                 --dev-channels, --permission-mode) с ним - отказ. --prompt-file необязателен: задачу
 //                                                 head шлёт письмом (claude-wt msg send), вступления Claude у codex нет.
 //                                                 Каталог (git-корень cwd) делается доверенным для codex: блок
@@ -68,8 +70,10 @@ export const ISSUED_NAME_TTL_MS = 10 * 60 * 1000;
 const CHANNEL = /^server:[a-z0-9][a-z0-9-]{0,40}$/;
 // Имя модели уходит в argv claude: алиас, полный id, суффикс окна вроде [1m]. Тот же знак у claude-wt-new.
 const MODEL = /^[a-z0-9][a-z0-9.[\]-]{0,60}$/;
+const CODEX_MODEL = /^[a-z0-9][a-z0-9._-]{0,60}$/;
 // Тот же список у claude-wt-new: другое слово он остановит (код 2).
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const CODEX_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 // Что head может дать ребёнку через --env. Те же имя и значение проверяет claude-wt-new.
 const ENV_NAMES = ['CLAUDE_CODE_EXPERIMENTAL_CODE_MODE'];
 const ENV_VALUE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -80,7 +84,7 @@ const NOT_HEAD = 'session-spawn только из head-сессии: вызов�
 // Агенты, которых claude-wt-new умеет запускать вместо claude (тот же список у него).
 const AGENTS = ['codex'];
 // Флаги Claude: codex их не поймёт, молча проглотить - открыть не того ребёнка, что просили.
-const CLAUDE_ONLY = ['fork', 'model', 'effort', 'no-advisor', 'env', 'mcp-config', 'dev-channels', 'permission-mode'];
+const CLAUDE_ONLY = ['fork', 'no-advisor', 'env', 'mcp-config', 'dev-channels', 'permission-mode'];
 
 const fail = (msg, extra = {}) => exit(1, { ok: false, error: msg, ...extra });
 
@@ -269,7 +273,11 @@ function sideArgs(args, positional) {
   let model;
   if (args.model !== undefined) {
     if (typeof args.model !== 'string') fail('--model <name> needs a model name, e.g. sonnet');
-    if (!MODEL.test(args.model)) fail(`--model: "${args.model}" does not match ${MODEL}`);
+    const pattern = agent === 'codex' ? CODEX_MODEL : MODEL;
+    if (!pattern.test(args.model)) fail(`--model: "${args.model}" does not match ${pattern}`);
+    if (agent === 'codex' && ['sonnet', 'opus', 'haiku'].includes(args.model)) {
+      fail(`--model: "${args.model}" is a Claude alias, not a Codex model slug`);
+    }
     model = args.model;
   }
   // --effort=x, -effort x или "--effort x" одним словом (zsh не делит $X без кавычек) разбор молча
@@ -280,13 +288,15 @@ function sideArgs(args, positional) {
     return [...Object.keys(args).filter((k) => k !== key).map((k) => `--${k}`), ...positional].find((w) => re.test(w));
   };
   if (strayWord('agent') !== undefined) fail('--agent and its value must be two separate words');
+  if (agent === 'codex' && strayWord('model') !== undefined) fail('--model and its name must be two separate words');
   const stray = strayWord('effort');
   if (stray !== undefined) fail(`--effort and its level must be two separate words, got: "${stray}"`);
   let effort;
   if (args.effort !== undefined) {
-    const levels = EFFORTS.join(', ');
+    const allowed = agent === 'codex' ? CODEX_EFFORTS : EFFORTS;
+    const levels = allowed.join(', ');
     if (typeof args.effort !== 'string') fail(`--effort <level> needs a level: ${levels}`);
-    if (!EFFORTS.includes(args.effort)) fail(`--effort: "${args.effort}" is not one of ${levels}`);
+    if (!allowed.includes(args.effort)) fail(`--effort: "${args.effort}" is not one of ${levels}`);
     effort = args.effort;
   }
   // Флаг, как --fork: разбор съел бы следующее слово значением. --no-advisor=1, -no-advisor и флаг, склеенный
@@ -376,6 +386,13 @@ function requireWrapperSupport(env, side) {
     w ??= wrapperText(env, `--${f.ext}`);
     if (w.missing) fail(f.missing);
     if (!readsSide(w.text, f.ext)) fail(f.old, { why: f.why(w.path) });
+  }
+  // Старые обёртки читают эти спутники для Claude, но с .agent отвергают их.
+  if (side.agent === 'codex' && (side.model || side.effort)
+      && !w.text.includes('CCFZF_CODEX_MODEL_EFFORT_V1')) {
+    fail('--model/--effort: this claude-wt-new does not support Codex model and effort', {
+      why: `${w.path}: update claude-wt-new from popstas/ccfzf`,
+    });
   }
 }
 

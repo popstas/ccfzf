@@ -1432,6 +1432,18 @@ test('journal: регистрация codex дописывает запись {i
   assert.deepEqual(readCodexSessions(w2.bus).get(X).flags, []);
 });
 
+test('Codex model/effort: agent сохраняет оба аргумента в журнале для resume', async (t) => {
+  const w = await world(t);
+  const a = agentWorld({ bus: w.bus.dir });
+  const flags = ['--sandbox', 'workspace-write', '-a', 'never', '--model', 'gpt-6.2-sol', '-c', 'model_reasoning_effort=high'];
+  const r = a.run(['codex', '--', ...flags]);
+  assert.equal(r.code, 0, r.err);
+  const launch = a.stub.calls().at(-1);
+  assert.deepEqual(launch.args, ['--no-daemon', ...NO_TITLE, ...flags, FIRST_PROMPT]);
+  await done(w.hook(startEv(X, 'startup'), { env: { [FLAGS_ENV]: launch.env[FLAGS_ENV] } }));
+  assert.deepEqual(readCodexSessions(w.bus).get(X).flags, flags);
+});
+
 test('journal: переменной нет или она битая - запись без поля flags (не [])', async (t) => {
   for (const env of [{}, { [FLAGS_ENV]: 'nope' }, { [FLAGS_ENV]: '[1]' }, { [FLAGS_ENV]: '{"a":1}' }]) {
     const w = await world(t);
