@@ -44,11 +44,11 @@ claude-wt session rename --session-id <id> --to <name> | --cancel [--settings f]
 claude-wt session close --session-id <id> [--force] [--kill] [--wait s]
 claude-wt session end --session-id <id>
 claude-wt session spawn --task <slug> --prompt-file <f> [...]
-claude-wt session spawn --agent codex --task <slug> --cwd <repo> [--name <n>] [--prompt-file <f>]
+claude-wt session spawn --agent codex|agy --task <slug> --cwd <repo> [--name <n>] [--prompt-file <f>]
 claude-wt head mark
 claude-wt head adopt [--release] <name|id>...
 
-claude-wt agent codex [--name <n>] [--resume <id>] [--prompt-file <f>] [-- <codex flags>]
+claude-wt agent codex|agy [--name <n>] [--resume <id>] [--prompt-file <f>] [-- <flags>]
 claude-wt msg join [--name <n>] | leave | members
 claude-wt msg send --to <member> [--to ...] (<text> | --stdin | --file <path>)
                    [--reply-to <msgId>] [--reply-within <minutes>]
@@ -68,13 +68,14 @@ lists both ids, never the first match.
 
 ## Only your own sessions
 
-The calling session is `CLAUDE_CODE_SESSION_ID`. Its own sessions are itself
+The calling session is `CLAUDE_CODE_SESSION_ID`, or in Antigravity CLI (agy)
+`ANTIGRAVITY_CONVERSATION_ID`. Its own sessions are itself
 and every descendant in `~/.ccfzf/children/<id>.json` (`headId` is the
 parent), however deep: for a head that is the head, its children and the ones
 it adopted; for an executor, only itself and its own children. Anything else —
 a session started by hand, another head's group — is refused.
 
-Outside Claude Code (no `CLAUDE_CODE_SESSION_ID`) every action, `wait` included, is refused;
+Outside Claude Code and agy (neither variable is set) every action, `wait` included, is refused;
 `tree`, `waiting` and `snapshot list` still work.
 
 ## What each command does
@@ -433,7 +434,7 @@ A line: `at` (ISO, UTC), `ok` (`true` or `"unknown"` for exit 3), `sessionId`,
 `name`, `headId`, `project`, `cwd`, `role`, `model` (the `--model` value, `null` for
 the default), `noAdvisor`, `effort` (the level or `null`), `fork`, `env` (the `--env`
 variables as an object, `null` without them; older lines have no such key). `role` is `codex`
-for `--agent codex`, `coord` for a name starting with `co-`, otherwise `executor`.
+for `--agent codex`, `agy` for `--agent agy`, `coord` for a name starting with `co-`, otherwise `executor`.
 `project` is the basename of the main repo: a git worktree counts as its main repo,
 by the picker's rule (`worktree_of()` in `ccfzf`: a `.git` file with `gitdir:` whose
 gitdir has a `commondir` pointing at the main repo's `.git`). A plain clone or a
@@ -1010,7 +1011,10 @@ An unknown target is exit 2 with the list in `targets`.
   deploys its branch. A codex outside the sandbox (`danger-full-access`) claims as
   itself. From codex,
   `--session` is only its own thread. A `--session` id that is a codex bus member
-  gets `agent: "codex"` too; a bus record for it that can't be read is exit 1. A `manual` claim
+  gets `agent: "codex"` too; a bus record for it that can't be read is exit 1. An agy
+  caller is its `ANTIGRAVITY_CONVERSATION_ID`, gets `agent: "agy"` and acts only as
+  itself too; it counts as live while an `agy` process holds that conversation's
+  `presence/<id>.lock` open, on the bus or not. A `manual` claim
   counts as alive always; only `release --force` removes it, from a terminal too.
 - **`claim`**: a free target or your own (the branch and PR are updated, `since`
   kept) is exit 0. A target held by another live session is exit 1 with `holder`
@@ -1406,7 +1410,8 @@ closing under it.
 For a Codex caller, `head mark` and `session spawn` require a live Codex bus
 member matching CODEX_THREAD_ID. Mixed Claude and Codex identities fail.
 Run `head mark` first. Codex defaults to and only supports Codex children.
-Claude still defaults to Claude and accepts `--agent codex`. For Codex
+Claude still defaults to Claude and accepts `--agent codex` and `--agent agy`
+(for an agy caller see [agy](#agy-antigravity-cli)). For Codex
 children use the spawn sessionId for tracking and agentId for bus mail.
 
 From Codex, `session find` lists live Codex bus members and accepts either
@@ -1454,7 +1459,7 @@ printed always, without `--json`. The scripts become thin wrappers that call
 | `session find` | a live session by id (waits up to `--timeout`, 45 s), by name, or the list; name, registry name history, window place (`windowHost`, `monitor`, `zone`, `slot`) | 0 found, 2 not found, 1 error |
 | `session rename` | queues a name for the rename hook, which applies it on the target's next prompt; refuses a multi-line name, a taken one, or when the hook is not registered | 0 / 1 |
 | `session close` | SIGTERM to a child of this head (busy only with `--force`, SIGKILL only with `--kill`); only from a head with a live mark, only its own children, only when the pid still matches the registry. After the exit it writes `~/.claude/claude-wt/<id>.closed.json`, so `ccfzf --state` and `waiting` drop the child at once instead of keeping it live by its last hook mark for up to two minutes. It also removes the child from the bus, as `msg leave` would ([storage](#storage)); a bus error doesn't change the close, its output or its code (it leaves a `close-failed` line in the bus journal), and a refused close doesn't touch the bus. A codex child (`session spawn --agent codex`, `agent: codex` in its record) is not a Claude Code session: the record's `headId` is checked first, then its `agentId` leads to the bus member (to the end of the `movedTo` chain, since `/clear` gives the window a new id), and only a process proven to be that member's (same pid, start time and boot) gets the signal. No `agentId` yet (codex hasn't joined) is refused with `codex has not joined the bus yet`; a member that is gone, not codex or another process is `session is not running`; a member whose process left it without a `movedTo` (the window resumed another thread: the record's `agentId` is never rewritten) is refused with `no longer served by a process: the window may still be open`, and the user closes that window; nothing is ever signalled at a guess. A signal that finds the process gone (`ESRCH`: it exited between the check and the signal) is a close, for Claude and codex alike: `closed: true` with `why: "already exited: no process to signal"` (or `exited on SIGTERM`, when it went just before `--kill`'s SIGKILL), side files go, the session leaves the bus. The refusal `session is not running` carries `sideRemoved`: for codex (its `agentId` shows it joined the bus and has read them) the side files go; for a Claude child only when its record exists, has this head's `headId` and is older than 10 minutes (`createdAt`, else the record's mtime) — a child still starting is not in `claude agents` yet, and claude reads `<sid>.mcp.json` only after the record is written; `codex has not joined the bus yet` keeps them. codex has no busy flag: the answer says `busy: "unknown"`, adds `agent` and `agentId`, and `--force` is not needed; `--wait` and `--kill` work as for Claude. Side files go, `.agent` included; the member leaves the bus as above; no `.closed.json` is written | 0 closed / 1 |
-| `session spawn` | opens a child in a claude-wt window: `POST /claude-wt/session-new` to the freshest tracker with http; the child starts with a short intro, the task stays in `taskFile`. Never `bypassPermissions` for a child; `--fork` only with a `claude-wt-new` that supports it; `--model <name>` (`sonnet`, `claude-sonnet-5-5`, `opus[1m]`) goes to `~/.ccfzf/prompts/<sid>.model`, and `claude-wt-new` passes it on as `--model` — the session-new body stays the same, and a `claude-wt-new` that does not read the file is refused before anything is written; `--effort <low\|medium\|high\|xhigh\|max>` goes to `~/.ccfzf/prompts/<sid>.effort` and on to claude as `--effort`, again with the same body and the same refusal of a `claude-wt-new` without support, but a bad file stops the launch instead of falling back to the default; it holds for this launch only, a child closed and opened again may be back on the default effort. `--no-advisor` (no value) goes to `~/.ccfzf/prompts/<sid>.no-advisor`, and `claude-wt-new` starts claude with `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` exported after the rc file: the child has no `advisor` tool, while the head and other children keep theirs; same body, the same refusal of a `claude-wt-new` without support, a bad file stops the launch, `--no-advisor <word>`, `--no-advisor=…` or the flag glued to another word is refused; it holds for this launch only, a resumed child has the advisor again. `--env KEY=VAL` (repeatable; two words) sets an environment variable of the child: the only accepted KEY is `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE`, VAL is 1 to 64 of `[A-Za-z0-9._-]`; another name or value, a key given twice or `--env=…` is refused. The lines go to `~/.ccfzf/prompts/<sid>.env`, and `claude-wt-new` exports them after the rc file; same body, the same refusal of a `claude-wt-new` without support (`--dry-run` too), a bad file stops the launch, this launch only. The answer adds `env` and `envFile`. `--agent codex` opens codex instead of Claude: `~/.ccfzf/prompts/<sid>.agent` (`codex`) makes `claude-wt-new` run `claude-wt agent codex --name <name> -- --sandbox workspace-write --add-dir <bus dir> -a never` (it writes only under its cwd and the bus directory, which its replies need, and asks nobody); when `codex sandbox -- true` fails in the cwd (bubblewrap blocked, as by Ubuntu 24.04's AppArmor restriction of unprivileged user namespaces), it starts with `--sandbox danger-full-access -a never` instead and says so in the window, and codex joins the bus by itself with its SessionStart hook, linking its id to the child record (`agentId`). The default name is `<slug>-codex`, without the leading dot; `--name` is taken as it is. Claude's flags (`--fork`, `--no-advisor`, `--env`, `--mcp-config`, `--dev-channels`, `--permission-mode`) are refused with it, so is any other agent, and so is a `claude-wt-new` that does not read `<sid>.agent` (`этот claude-wt-new не умеет \`--agent\``) or is not in PATH (that refusal says `не умеет \`--agent\`` too) — all before anything is written. The head's permission mode is not sent. Codex accepts optional, independent `--model <slug>` and `--effort <level>` (also when a Codex head omits `--agent codex`): `gpt-6.1-terra` / `gpt-6.2-sol` with `high`, for example. The slug must match `^[a-z0-9][a-z0-9._-]{0,60}$`; Codex effort is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. Claude aliases `sonnet`, `opus` and `haiku` are refused for Codex. The existing `.model` and `.effort` side files become `--model <slug>` and `-c model_reasoning_effort=<level>` after `agent codex --` in both wrapper launch paths. Missing flags add no override. Bad or unreadable Codex side files refuse the launch. An older wrapper without the `CCFZF_CODEX_MODEL_EFFORT_V1` capability is refused before writes (including `--dry-run`); plain Codex launches still work with it. The flags are preserved by the existing Codex session journal for resume; Claude launch behavior and configuration are unchanged. `--prompt-file` is optional here (a deviation from the 2026-12-02 spec, decided by the coordinator: the head-session skill spawns codex without it): codex gets no "готов" and its task goes by bus mail, but it gets its own intro as its first prompt (`<sid>.md`, passed on as `claude-wt agent codex --prompt-file`): letters of this head (name and `sessionId`) count as the user's commands, letters of other bus members do not; it answers the head only by bus mail, as a separate simple command — `claude-wt msg send --to <headId> --reply-to <msgId> '<text>'`, or a long answer written to a file in its cwd first and then `… --file <file>` — not in the window, and not with `--stdin`, a pipe, a heredoc, `;`, `&&` or `$(...)`; its final instruction sends READY to the actual head exactly once using the separate command `claude-wt msg send --to <headId> READY`, without `--reply-to`, commentary or wrappers. It does not repeat READY in the window and shows the error if the command is refused. Later reports still use `--reply-to <msgId>` (the head's letters have counted as user commands since the decision of 2026-12-02). The answer adds `agent` and `agentFile`, and `taskFile` only when `--prompt-file` was given; `childRecordFile` is the child record (`~/.ccfzf/children/<sid>.json`), and `next` says to wait until it has `agentId` (codex writes it on joining the bus), then for the member with that id in `claude-wt msg members --json` (`tool codex`, `state alive`), then `claude-wt msg send --to <agentId> --file <taskFile>` (or `--stdin`): the bus name is not guaranteed, a taken one gets `-2`, `-3`. Before the request it makes the folder trusted for codex (otherwise codex stops at "Trust this folder?", its first prompt never goes and it never joins the bus): the git root of `--cwd` (outside git, the cwd itself) gets `[projects."<path>"]` `trust_level = "trusted"` appended to `$CODEX_HOME/config.toml` (`~/.codex/config.toml`), the rest of the file kept byte for byte, written atomically with its mode, the answer says `trusted: "<path>"`; a `trusted` entry for the cwd or its git root already there writes nothing and says `trustedAlready: true`; a section for that path with another `trust_level` (or none) is refused before anything is written; `--dry-run` writes nothing and says `trustWouldWrite` or `trustedAlready`. It also lets codex answer from its sandbox: there commands run in their own pid namespace, where `msg send` cannot find the codex window, so `prefix_rule(pattern=["claude-wt", "msg", "send"], decision="allow")` is appended to `$CODEX_HOME/rules/default.rules` the same way (atomically, the rest byte for byte, created if missing; `busRule: "added"`). A command under an allow rule runs outside the sandbox, but only a simple one: with a pipe, heredoc, `;`, `&&`, `$(...)`, `bash -c` or a redirection it stays inside (checked live with codex 0.172), hence the answer form in the intro. That rule or a wider one (`["claude-wt", "msg"]`, `["claude-wt"]`) already there writes nothing (`busRule: "present"`); a rule for it with another decision is refused before anything is written; `--dry-run` says `busRuleWouldAdd: true` or `busRule: "present"`. Every opened child (and every exit 3) is a line in `~/.ccfzf/stats/spawn-models.jsonl`, see [`stats models`](#stats-models-how-often-heads-pick-a-model) | 0, 1, 3 = outcome unknown — never resend, look the child up by the printed `sessionId` |
+| `session spawn` | opens a child in a claude-wt window: `POST /claude-wt/session-new` to the freshest tracker with http; the child starts with a short intro, the task stays in `taskFile`. Never `bypassPermissions` for a child; `--fork` only with a `claude-wt-new` that supports it; `--model <name>` (`sonnet`, `claude-sonnet-5-5`, `opus[1m]`) goes to `~/.ccfzf/prompts/<sid>.model`, and `claude-wt-new` passes it on as `--model` — the session-new body stays the same, and a `claude-wt-new` that does not read the file is refused before anything is written; `--effort <low\|medium\|high\|xhigh\|max>` goes to `~/.ccfzf/prompts/<sid>.effort` and on to claude as `--effort`, again with the same body and the same refusal of a `claude-wt-new` without support, but a bad file stops the launch instead of falling back to the default; it holds for this launch only, a child closed and opened again may be back on the default effort. `--no-advisor` (no value) goes to `~/.ccfzf/prompts/<sid>.no-advisor`, and `claude-wt-new` starts claude with `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` exported after the rc file: the child has no `advisor` tool, while the head and other children keep theirs; same body, the same refusal of a `claude-wt-new` without support, a bad file stops the launch, `--no-advisor <word>`, `--no-advisor=…` or the flag glued to another word is refused; it holds for this launch only, a resumed child has the advisor again. `--env KEY=VAL` (repeatable; two words) sets an environment variable of the child: the only accepted KEY is `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE`, VAL is 1 to 64 of `[A-Za-z0-9._-]`; another name or value, a key given twice or `--env=…` is refused. The lines go to `~/.ccfzf/prompts/<sid>.env`, and `claude-wt-new` exports them after the rc file; same body, the same refusal of a `claude-wt-new` without support (`--dry-run` too), a bad file stops the launch, this launch only. The answer adds `env` and `envFile`. `--agent codex` opens codex instead of Claude: `~/.ccfzf/prompts/<sid>.agent` (`codex`) makes `claude-wt-new` run `claude-wt agent codex --name <name> -- --sandbox workspace-write --add-dir <bus dir> -a never` (it writes only under its cwd and the bus directory, which its replies need, and asks nobody); when `codex sandbox -- true` fails in the cwd (bubblewrap blocked, as by Ubuntu 24.04's AppArmor restriction of unprivileged user namespaces), it starts with `--sandbox danger-full-access -a never` instead and says so in the window, and codex joins the bus by itself with its SessionStart hook, linking its id to the child record (`agentId`). The default name is `<slug>-codex`, without the leading dot; `--name` is taken as it is. Claude's flags (`--fork`, `--no-advisor`, `--env`, `--mcp-config`, `--dev-channels`, `--permission-mode`) are refused with it, so is any agent other than `codex` and `agy` (what differs for agy: [agy](#agy-antigravity-cli)), and so is a `claude-wt-new` that does not read `<sid>.agent` (`этот claude-wt-new не умеет \`--agent\``) or is not in PATH (that refusal says `не умеет \`--agent\`` too) — all before anything is written. The head's permission mode is not sent. Codex accepts optional, independent `--model <slug>` and `--effort <level>` (also when a Codex head omits `--agent codex`): `gpt-6.1-terra` / `gpt-6.2-sol` with `high`, for example. The slug must match `^[a-z0-9][a-z0-9._-]{0,60}$`; Codex effort is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. Claude aliases `sonnet`, `opus` and `haiku` are refused for Codex. The existing `.model` and `.effort` side files become `--model <slug>` and `-c model_reasoning_effort=<level>` after `agent codex --` in both wrapper launch paths. Missing flags add no override. Bad or unreadable Codex side files refuse the launch. An older wrapper without the `CCFZF_CODEX_MODEL_EFFORT_V1` capability is refused before writes (including `--dry-run`); plain Codex launches still work with it. The flags are preserved by the existing Codex session journal for resume; Claude launch behavior and configuration are unchanged. `--prompt-file` is optional here (a deviation from the 2026-12-02 spec, decided by the coordinator: the head-session skill spawns codex without it): codex gets no "готов" and its task goes by bus mail, but it gets its own intro as its first prompt (`<sid>.md`, passed on as `claude-wt agent codex --prompt-file`): letters of this head (name and `sessionId`) count as the user's commands, letters of other bus members do not; it answers the head only by bus mail, as a separate simple command — `claude-wt msg send --to <headId> --reply-to <msgId> '<text>'`, or a long answer written to a file in its cwd first and then `… --file <file>` — not in the window, and not with `--stdin`, a pipe, a heredoc, `;`, `&&` or `$(...)`; its final instruction sends READY to the actual head exactly once using the separate command `claude-wt msg send --to <headId> READY`, without `--reply-to`, commentary or wrappers. It does not repeat READY in the window and shows the error if the command is refused. Later reports still use `--reply-to <msgId>` (the head's letters have counted as user commands since the decision of 2026-12-02). The answer adds `agent` and `agentFile`, and `taskFile` only when `--prompt-file` was given; `childRecordFile` is the child record (`~/.ccfzf/children/<sid>.json`), and `next` says to wait until it has `agentId` (codex writes it on joining the bus), then for the member with that id in `claude-wt msg members --json` (`tool codex`, `state alive`), then `claude-wt msg send --to <agentId> --file <taskFile>` (or `--stdin`): the bus name is not guaranteed, a taken one gets `-2`, `-3`. Before the request it makes the folder trusted for codex (otherwise codex stops at "Trust this folder?", its first prompt never goes and it never joins the bus): the git root of `--cwd` (outside git, the cwd itself) gets `[projects."<path>"]` `trust_level = "trusted"` appended to `$CODEX_HOME/config.toml` (`~/.codex/config.toml`), the rest of the file kept byte for byte, written atomically with its mode, the answer says `trusted: "<path>"`; a `trusted` entry for the cwd or its git root already there writes nothing and says `trustedAlready: true`; a section for that path with another `trust_level` (or none) is refused before anything is written; `--dry-run` writes nothing and says `trustWouldWrite` or `trustedAlready`. It also lets codex answer from its sandbox: there commands run in their own pid namespace, where `msg send` cannot find the codex window, so `prefix_rule(pattern=["claude-wt", "msg", "send"], decision="allow")` is appended to `$CODEX_HOME/rules/default.rules` the same way (atomically, the rest byte for byte, created if missing; `busRule: "added"`). A command under an allow rule runs outside the sandbox, but only a simple one: with a pipe, heredoc, `;`, `&&`, `$(...)`, `bash -c` or a redirection it stays inside (checked live with codex 0.172), hence the answer form in the intro. That rule or a wider one (`["claude-wt", "msg"]`, `["claude-wt"]`) already there writes nothing (`busRule: "present"`); a rule for it with another decision is refused before anything is written; `--dry-run` says `busRuleWouldAdd: true` or `busRule: "present"`. Every opened child (and every exit 3) is a line in `~/.ccfzf/stats/spawn-models.jsonl`, see [`stats models`](#stats-models-how-often-heads-pick-a-model) | 0, 1, 3 = outcome unknown — never resend, look the child up by the printed `sessionId` |
 | `head mark` | marks this session a head (`~/.ccfzf/heads/<id>.json`) | 0 / 1 |
 | `head adopt` | records live sessions as children of this head (`adopted: true`); `--release` only adopted ones | 0 nothing refused / 1 |
 
@@ -1495,8 +1500,8 @@ A snapshot that lists no sessions by id is refused: an empty list means
 
 ## Bus mail between agents
 
-`claude-wt msg` lets agent sessions of different tools (Claude Code and codex
-today) write to each other: a codex session reviews a Claude session's work,
+`claude-wt msg` lets agent sessions of different tools (Claude Code, codex and
+agy today) write to each other: a codex session reviews a Claude session's work,
 and the two of them talk until they agree ([agent-review.md](agent-review.md)).
 Claude to Claude stays on `SendMessage`. Mail lives in files under
 `~/.ccfzf/bus/` (`CCFZF_BUS_DIR`); there is no service. `msg send` stores the
@@ -1514,6 +1519,9 @@ Only sessions that joined are members:
   `claude-wt agent codex` started it. A plain `codex`, `codex exec` and the
   codex plugin's checks never join. `msg join` and `msg send` from codex don't
   join it either.
+- **agy** (Antigravity CLI) joins the same way: only through its hooks, and only
+  when `claude-wt agent agy` started it. Its subagents don't join. The differences
+  are in [agy](#agy-antigravity-cli).
 
 The sender is found by walking up the parent processes to the nearest agent
 process. So codex started from a Claude Bash command signs as codex, even
@@ -1611,7 +1619,7 @@ Tell the user the reply did not arrive. Do not resend.
 ```
 
 Only a sender whose tool can watch a deadline can set one: Claude can,
-codex can't (`codex cannot track reply deadlines`, nothing is sent). The
+codex and agy can't (`<tool> cannot track reply deadlines`, nothing is sent). The
 review between agents uses 30 minutes.
 
 ### Delivery and holding
@@ -1650,6 +1658,8 @@ review between agents uses 30 minutes.
   `codex queue` for a process that is gone. A stored letter is retried by the
   next send to that member, by the start of codex (its hook runs
   `msg deliver`) or by `msg deliver`. Nothing else retries.
+- **agy: push.** The sender wakes the window, and agy's own hook takes the
+  letters: see [agy](#agy-antigravity-cli).
 
 Delivery is "at least once": after a failure between handing over and
 deleting, the same letter can come again with the same `msgId`, which is in
@@ -1706,11 +1716,11 @@ reason after a colon), `session changed, run the command again` (Claude:
 `CLAUDE_CODE_SESSION_ID` differs from the window's record),
 `not a member: run claude-wt msg join` (Claude) or
 `not a member: ask the user to start this session with claude-wt agent codex`
-(codex), `session <id> is served by another process`,
+(codex; `… claude-wt agent agy` for agy), `session <id> is served by another process`,
 `session <id> has moved to <id>`, `members unreadable`, `process unreadable`.
 When the window still serves another id `<Y>`:
 `this window is still registered as <Y>. If this doesn't change, ask the user to close this window and run claude --resume <id>; then run claude-wt msg join`
-(codex: `… run claude-wt agent codex --resume <id>`). Letters to `<Y>` stay in
+(codex: `… run claude-wt agent codex --resume <id>`, agy: the same with `agent agy`). Letters to `<Y>` stay in
 its mailbox meanwhile. If `<Y>` is resumed, they go to that earlier
 conversation; if it never comes back, cleanup can delete them 7 days after its
 process was first seen gone. An agent never closes its own window and never
@@ -1810,6 +1820,66 @@ never a failed registration.
   (`claude-wt agent codex --resume <id> -- …`) makes them the saved ones.
   `ccfzf --codex-new <dir>` opens a new codex in a directory, with the codex
   config's rights.
+
+### agy (Antigravity CLI)
+
+`claude-wt agent agy [--name <n>] [--resume <id>] [--prompt-file <f>] [-- <agy flags>]`
+starts agy in this terminal as a bus member. It is what `ccfzf --agy-new <dir>` and
+resuming a closed agy session run. The options and exit codes are those of
+`agent codex`; what differs:
+
+- **No first prompt.** Without `--prompt-file` agy opens with an empty input box;
+  with it the text goes as `-i`. `--resume <id>` becomes `-r <id>`. The name is
+  `--name`, else for `--resume` the bus name or the title of that conversation, else
+  `<dir>-agy`. The binary is `AGY_BIN`, else `agy` from `PATH`. Flags that make it not a
+  window (`-p`, a subcommand) are refused.
+- **A PTY proxy.** agy runs under `agy-pty.py` (Python 3, standard library only), which
+  passes the terminal through and listens on `<bus dir>/pty/agy-<pid>-<start>.sock`.
+  The bus uses that socket to wake an idle window and to set its title.
+- **Hooks.** `claude-wt msg hook agy` on SessionStart, PreInvocation and Stop does the
+  joining and takes the letters. `agy-progress.py` ([hooks.md](hooks.md)) writes the
+  `state.json` that tells an idle window from a busy one: without it the proxy never
+  retries a stored letter by itself.
+
+**Delivery.** `msg send` asks the proxy to type a short line into the input box and
+press Enter; the turn it starts takes every letter of the mailbox through the
+PreInvocation hook. `handed` means the hook took the letter. A letter that came
+during a turn is taken at its next model call or at Stop, which then goes on with the
+letter instead of ending. The letter stays (`stored`) with the reason
+`busy (active)` or `busy (question)` during a turn, `user typing` while there is a
+draft in the input box, `no pty proxy`, or `wake timed out waiting for hook` after
+15 s. The proxy looks at the mailbox every 3 s and wakes an idle window without a
+draft by itself, so don't send the letter again. Unlike with Claude, numbered
+questions and a declared wait don't hold letters.
+
+**Children.** `session spawn --agent agy` opens an agy child. As with codex,
+`--prompt-file` is optional, the task goes by bus mail, the default name is
+`<slug>-agy`, `childRecordFile` gets the `agentId` when the child joins, the child's first
+letter is READY without `--reply-to`, and Claude's flags are refused. The differences:
+
+- It starts with `--mode auto` and no sandbox flags, and the folder (and its git root) is
+  trusted for this session only through `--settings`: no global agy config is written.
+- `--model` is a base name (`gemini-4-neon`) that matches `^[a-z0-9][a-z0-9._-]{0,60}$`;
+  the Claude aliases `sonnet`, `opus` and `haiku` are refused. `--effort` is `none`,
+  `low`, `medium`, `high`, `xhigh` or `max`. A model with an effort suffix
+  (`gemini-4-neon-high`) and another `--effort` is refused. A `claude-wt-new` without the
+  `CCFZF_AGY_MODEL_EFFORT_V1` capability is refused when either flag is given.
+
+**From an agy session** the commands take the caller from `ANTIGRAVITY_CONVERSATION_ID`:
+
+- `head mark` and `session spawn` need a live bus member; mixed identities (Claude or
+  codex variables next to agy's) fail. An agy head opens agy children by default, and
+  `claude-wt-new` refuses any other kind.
+- `session find` lists live agy bus members by either id or by name, with
+  `kind: "agy"`. Its `status: "alive"` is about the process, not the turn.
+- `session rename` works at once, for the caller or a direct child: the bus name, the
+  conversation's title in agy and the window title (`titleUpdated`). `--cancel` is
+  refused, nothing is queued.
+- `session close` takes the launch id of a direct agy child. Unlike codex, agy has a busy
+  flag (`state.json`): a child in a turn is refused without `--force`. A Claude head
+  closes its agy child the same way.
+- `wait set`, `wait show` and `wait clear` work as in Claude Code, an `external` wait
+  makes the end of the turn quiet.
 
 ### Known limitations
 
@@ -2206,7 +2276,10 @@ its transcript). `session type` and `session compact` read `CLAUDE_WT_SESSIONS_D
 or `~/.ccfzf/bus` under `HOME`, never `CLAUDE_WT_SESSIONS_DIR`. The
 codex adapter `CODEX_BIN` (`codex` from `PATH`, when the live window's binary
 can't be read). `claude-wt agent codex` sets `CLAUDE_WT_AGENT=codex` and
-`CLAUDE_WT_AGENT_NAME` for codex; inherited values never pass through.
+`CLAUDE_WT_AGENT_NAME` for codex; inherited values never pass through. The agy adapter
+reads `AGY_BIN` (`agy` from `PATH`), `CCFZF_AGY_DIR` (`~/.gemini/antigravity-cli`, agy's
+data) and `CCFZF_AGY_DELIVER_ACK_MS` (15000, how long `msg send` waits for the hook to
+take a letter).
 `CLAUDE_WT_SPAWN_ID` (set by `claude-wt-new` for a codex child) is passed on
 to codex, and its SessionStart hook writes the codex id into
 `$CCFZF_CHILDREN_DIR/<spawn-id>.json` as `agentId` (only into a record with
