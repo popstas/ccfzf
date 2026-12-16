@@ -67,6 +67,10 @@ children are all closed is). windows11-manager decides by it whether to draw the
 model letter on a card; the model itself is not in the dump, the manager reads
 `model`/`modelFamily` from `<id>.state.json`.
 
+The dump never carries `subagents` (the subagent rows of `--state`): they are
+for the picker only, and the dump's readers would turn them into buttons and
+counters.
+
 `projectCwd`, `worktree`, `headId`, `task` and `deploy` are present only when set, exactly as in
 [`--state`](state.md): `projectCwd` is the owning project when it is not `cwd`
 itself (a subdirectory of a project, or a git worktree — then the main

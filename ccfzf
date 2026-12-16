@@ -7232,7 +7232,10 @@ elif mode == "dump":
         deploys = read_deploy()
 
         cache = load_facts(FACTS_FILE)
-        facts = {}
+        # Памятка субагентов — только у --state (дамп поле не несёт), но файл
+        # фактов общий: без переноса каждый дамп обнулял бы её, и следующий
+        # --state заново читал бы транскрипты субагентов и родителя с начала.
+        facts = {k: cache[k] for k in ("subagents", "subagent-ends") if k in cache}
         rows = []
         for path, mtime, cwd, fresh_title in [(p, m, c, None) for p, m, c in picked] + extra:
             sid = sid_of(path)
@@ -7414,6 +7417,16 @@ elif mode == "state":
                          "cacheAt": f.get("agentCacheAt", 0),
                          "compactAt": f.get("agentCompactAt", 0)},
                         mtime)
+        # Субагенты текущего хода — вложенным полем, а не записями верхнего
+        # уровня: дамп, windows11-manager, HA, доска и snapshot-ы их видеть не
+        # должны (иначе кнопки, счётчики, окна). Только у живой сессии: у
+        # закрытой «работает» было бы вечным. Начало хода — humanAt (ответ
+        # субагента его не двигает), без хука — turnAt, без обоих — только
+        # работающие. Деньги в суммы родителя не входят: они уже там.
+        subagents = []
+        if sid in live and fresh_title is None:
+            anchor = (hook or {}).get("humanAt") or (hook or {}).get("turnAt") or 0
+            subagents = subagents_of(path, anchor, (hook or {}).get("model", ""), cache, facts)
         shell, shell_cmd = background_shell(procs.get(sid) if sid in live else None,
                                             (hook or {}).get("state", ""))
         task = pick_task(vault_tasks.get(f.get("title") or ""))
@@ -7507,6 +7520,7 @@ elif mode == "state":
             # (DUMP_KEEP) — читателям дампа поднимать сессию нечем.
             "disconnected": sid in disconnected,
             "agent": hook,
+            "subagents": subagents,
             # Ход закончен, а фоновая команда агента ещё идёт — то, что агент
             # сам пишет в реестр как `shell` (см. background_shell). Не часть
             # `agent`: тот — запись хука, а это ответ процесса. `shellCmd` —
