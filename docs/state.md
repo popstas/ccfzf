@@ -250,7 +250,7 @@ of their own: no reader but the picker should see them). Source:
 `{id, description, agentType, model, state, status, startedAt, endedAt, costUsd}`,
 empty values left out, ordered by `startedAt`:
 
-- visible: started (first record of its transcript) at or after
+- visible: started (its prompt, the first `user` record of its transcript) at or after
   `agent.humanAt`, else `agent.turnAt`; with neither, only the running ones;
 - `state` is `done` when the meta has `"finished": true`, when the parent
   transcript has a `<task-notification>` with its `<task-id>` (background

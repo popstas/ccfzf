@@ -2511,13 +2511,14 @@ def subagent_ends(parent_path, old, size):
 
 
 def _first_stamp(path):
-    """Время старта субагента (целые секунды) или 0 — пока не известно.
+    """(время старта субагента в целых секундах, надёжно ли оно); 0 — не известно.
 
     Это время его промпта — первой записи `user`. Первой строкой файла бывает
     не она: Claude Code кладёт туда и вложения родителя (`queued_command` с
     уведомлением прошлого хода, замечено 16.12), и их время — раньше старта:
     субагент выпал бы из текущего хода. Нет `user` среди первых строк — время
-    первой записи со временем. Недописанная строка ждёт следующего опроса.
+    первой записи со временем, но ненадёжное: его не запоминают, промпт может
+    быть ещё не дописан. Недописанная строка ждёт следующего опроса.
     """
     fallback = 0
     with open(path, "rb") as fh:
@@ -2531,9 +2532,9 @@ def _first_stamp(path):
                 continue
             at = int(stamp_of(rec))
             if at and isinstance(rec, dict) and rec.get("type") == "user":
-                return at
+                return at, True
             fallback = fallback or at
-    return fallback
+    return fallback, False
 
 
 def subagents_of(transcript, anchor, parent_model, cache, facts):
@@ -2583,11 +2584,14 @@ def subagents_of(transcript, anchor, parent_model, cache, facts):
                         if k in raw}
             jstat = os.stat(jpath)
             started = old.get("startedAt") if isinstance(old.get("startedAt"), int) else 0
+            sure = bool(started)
             if not started:
-                started = _first_stamp(jpath)
+                started, sure = _first_stamp(jpath)
             if not started:
                 continue  # пустой .jsonl или ещё без записей со временем
             rec = {"metaMtime": meta_mtime, "meta": meta, "startedAt": started}
+            if not sure:
+                rec.pop("startedAt")  # запасное время не запоминается
             if "micros" in old:
                 rec.update({k: old[k] for k in SUBAGENT_COST_KEYS if k in old})
             memo_all[jpath] = rec
@@ -2597,23 +2601,26 @@ def subagents_of(transcript, anchor, parent_model, cache, facts):
                 for k in SUBAGENT_COST_KEYS:
                     rec.pop(k, None)
                 continue
-            seen.append((aid, jpath, jstat, rec, old))
+            seen.append((aid, jpath, jstat, rec, old, started))
         except (OSError, ValueError, TypeError, AttributeError):
             continue
     if not seen:
         return []
+    # Концы — и для законченных по meta: статус (`failed`, `killed`) есть
+    # только в транскрипте родителя.
     ends = {}
-    if any(r["meta"].get("finished") is not True for _, _, _, r, _ in seen):
-        try:
-            e = subagent_ends(transcript, old_ends, os.path.getsize(transcript))
-            ends_all[transcript] = e
-            ends = e["ends"]
-        except OSError:
-            pass
+    try:
+        e = subagent_ends(transcript, old_ends, os.path.getsize(transcript))
+        ends_all[transcript] = e
+        ends = e["ends"]
+    except OSError:
+        pass
     out = []
-    for aid, jpath, jstat, rec, old in seen:
+    for aid, jpath, jstat, rec, old, started in seen:
         meta = rec["meta"]
         done = meta.get("finished") is True or aid in ends
+        if done and not anchor:
+            continue  # без начала хода — только работающие
         try:
             if done and "micros" in old and old.get("size") == jstat.st_size:
                 cost = {k: old[k] for k in SUBAGENT_COST_KEYS if k in old}
@@ -2634,7 +2641,7 @@ def subagents_of(transcript, anchor, parent_model, cache, facts):
                 "model": model if isinstance(model, str) else "",
                 "state": "done" if done else "active",
                 "status": status if status != "completed" else "",
-                "startedAt": rec["startedAt"],
+                "startedAt": started,
                 "endedAt": int(jstat.st_mtime) if done else 0,
                 "costUsd": round(micros / 1e6, 2) if micros and not cost.get("unknown") else 0}
         out.append({k: v for k, v in item.items() if not _empty(v)})

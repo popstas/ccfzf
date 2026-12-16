@@ -232,3 +232,37 @@ def test_started_at_is_the_first_user_record_not_an_inherited_attachment():
         got = subs(tr)
         assert [s["id"] for s in got] == ["a"]
         assert got[0]["startedAt"] == T + 30
+
+
+def test_a_meta_finished_subagent_still_gets_its_failed_status():
+    # Статус есть только в транскрипте родителя: концы читаются и тогда, когда
+    # все видимые законченны по meta.
+    parent = [{"type": "user", "message": {"role": "user", "content": notification("a1", "failed")}}]
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {"meta": {"finished": True}}, "a2": {"meta": {"finished": True}}}, parent)
+        got = {s["id"]: s for s in subs(tr)}
+        assert got["a1"]["status"] == "failed"
+        assert "status" not in got["a2"]
+
+
+def test_without_an_anchor_a_notified_subagent_is_hidden_too():
+    parent = [{"type": "user", "message": {"role": "user", "content": notification("a1")}}]
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {}, "a2": {}}, parent)
+        assert [s["id"] for s in subs(tr, anchor=0)] == ["a2"]
+
+
+def test_a_fallback_start_is_not_remembered():
+    # Промпт субагента ещё не дописан: время берётся с вложения, но в памятку
+    # не ложится — следующий опрос возьмёт настоящее.
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a": {"at": T + 30}})
+        path = os.path.join(d, "proj", SID, "subagents", "agent-a.jsonl")
+        harness.write_jsonl(path, [{"type": "attachment", "timestamp": harness.stamp(T + 5),
+                                    "attachment": {"type": "queued_command"}}])
+        facts = {}
+        assert subs(tr, facts=facts)[0]["startedAt"] == T + 5
+        assert "startedAt" not in facts["subagents"][path]
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(first(T + 30)) + "\n")
+        assert subs(tr, cache=facts)[0]["startedAt"] == T + 30
