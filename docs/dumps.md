@@ -97,23 +97,29 @@ windows11-manager draws the deploy mark in the context circle by it; it does
 not read the claims directory itself.
 
 A codex row (`vendor: "codex"`, a codex member of the claude-wt bus, see
-[codex in ccfzf](claude-wt.md#codex-in-ccfzf)) has every field above — `title`
-is its bus name, `activityAt` and `mtime` the mtime of its rollout file, `shell`
-always `false` — and two more: `vendor` and `agent: {state, summary, turnAt,
-contextPct, contextTokens, compactPct}`, since codex has no hook files the tracker could read its state
+[codex in ccfzf](claude-wt.md#codex-in-ccfzf)) and an Antigravity row
+(`vendor: "agy"`) have every field above — for codex, `title` is its bus name
+and `activityAt` and `mtime` are the mtime of its rollout file — plus two more:
+`vendor` and `agent: {state, summary, turnAt, contextPct, contextTokens,
+compactPct}`, since codex has no hook files the tracker could read its state
 from. Claude rows have neither key.
 
-`shell` is `true` while the session's turn is over but a background command it
-started — Bash with `run_in_background` (and, by the agent's code, a Monitor;
-not observed) — is still running: what
-Claude Code itself writes as `"status": "shell"` in `~/.claude/sessions/<pid>.json`.
-It replaces only `idle` there; mid-turn the record says `busy`, and a pending
-question says `waiting`, background command or not. An agent too old to write a
-status is judged by its processes instead: a child shell wrapped in
-`~/.claude/shell-snapshots/snapshot-…` while the hook says the turn is over. The
-command line itself stays out of this file — from here it travels on into MQTT
-and Home Assistant, and a command line can carry a token. It goes to
-[`--state`](state.md) only.
+`shell` is `true` while a live session's turn is over (`review` or `idle`) but
+a background command it started is still running. For Claude Code — Bash with
+`run_in_background` (and, by the agent's code, a Monitor; not observed) — this
+is what Claude Code itself writes as `"status": "shell"` in
+`~/.claude/sessions/<pid>.json`. It replaces only `idle` there; mid-turn the
+record says `busy`, and a pending question says `waiting`, background command
+or not. A Claude agent too old to write a status is judged by its processes
+instead: a child shell wrapped in `~/.claude/shell-snapshots/snapshot-…` while
+the hook says the turn is over. For `codex` and `agy`, `shell` is judged by the
+agent process's direct children while the turn is over (`review` or `idle`): a
+child shell started with `-c` (unwrapping Codex's `bwrap` / `linux-sandbox`
+prefix before `--`), or a child running in its own PTY after single-command
+`exec` optimization; MCP servers, `codex-code-mode-host`, and agent hooks are
+ignored. The command line itself stays out of this file — from here it travels
+on into MQTT and Home Assistant, and a command line can carry a token. It goes
+to [`--state`](state.md) only.
 
 ## `CCFZF_PROJECTS_FILE`
 
