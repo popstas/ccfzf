@@ -2462,6 +2462,180 @@ def subagent_cost(path, old, size):
     return memo
 
 
+# --- Субагенты Claude Code: список, статус, видимость ------------------------
+
+# Блок уведомления о конце фонового субагента в транскрипте родителя: id и
+# первый статус после него, не перескакивая через следующий id. Регулярка по
+# сырым байтам строки: запись user и вложение queued_command ловятся одинаково.
+_TASK_END_RE = re.compile(rb"<task-id>([A-Za-z0-9]+)</task-id>(?:(?!<task-id>).){0,4000}?"
+                          rb"<status>([a-z_]+)</status>", re.S)
+SUBAGENT_COST_KEYS = ("size", "offset", "micros", "pendingId", "pendingMicros",
+                      "pendingIters", "unknown", "model")
+
+
+def subagent_ends(parent_path, old, size):
+    """Памятка концов субагентов по транскрипту родителя, дочитанная до `size`.
+
+    {"size", "offset", "ends": {agentId: status}}. Фоновый кончается
+    `<task-notification>` с `<status>`; обычный — `tool_result` с
+    `toolUseResult.agentId`, статус которого не `async_launched`. Прочие строки
+    не разбираются. Дочитывание — как у subagent_cost.
+    """
+    if old and old.get("size") == size and isinstance(old.get("ends"), dict):
+        return old
+    if (not old or size < num(old.get("size")) or not isinstance(old.get("offset"), int)
+            or not isinstance(old.get("ends"), dict)):
+        memo = {"size": 0, "offset": 0, "ends": {}}
+    else:
+        memo = {"size": old["size"], "offset": old["offset"], "ends": dict(old["ends"])}
+    data = _read_span(parent_path, memo["offset"], size) if size > memo["offset"] else b""
+    end = data.rfind(b"\n") + 1
+    for line in data[:end].splitlines():
+        if b"<task-notification>" in line:
+            for aid, status in _TASK_END_RE.findall(line):
+                memo["ends"][aid.decode()] = status.decode()
+        if b'"toolUseResult"' in line and b'"agentId"' in line:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            res = rec.get("toolUseResult") if isinstance(rec, dict) else None
+            if not isinstance(res, dict):
+                continue
+            aid, status = res.get("agentId"), res.get("status")
+            if isinstance(aid, str) and aid and isinstance(status, str) and status != "async_launched":
+                memo["ends"][aid] = status or "completed"
+    memo["offset"] += end
+    memo["size"] = size
+    return memo
+
+
+def _first_stamp(path):
+    """Время первой записи транскрипта со временем (целые секунды) или 0.
+
+    Смотрит первые несколько дописанных строк: первая — промпт субагента, у
+    неё время есть; недописанная строка ждёт следующего опроса.
+    """
+    with open(path, "rb") as fh:
+        for _ in range(5):
+            line = fh.readline()
+            if not line.endswith(b"\n"):
+                return 0
+            try:
+                at = stamp_of(json.loads(line))
+            except ValueError:
+                continue
+            if at:
+                return int(at)
+    return 0
+
+
+def subagents_of(transcript, anchor, parent_model, cache, facts):
+    """Субагенты живой сессии Claude для ответа --state, по startedAt.
+
+    Виден субагент, начатый не раньше `anchor` (последний промпт человека или
+    head); без `anchor` — только работающие. Порядок шагов такой, чтобы
+    невидимые ничего не стоили: meta (перечитать при смене mtime) → startedAt
+    первой строки (навсегда) → отбор → концы по транскрипту родителя (один раз
+    на сессию) → деньги. Памятка — facts["subagents"][<путь .jsonl>] и
+    facts["subagent-ends"][transcript], как parent-ids у child_edges. Ошибка
+    одного субагента (битый meta, нет .jsonl, пустой .jsonl) — пропуск только
+    его.
+    """
+    if not transcript.endswith(".jsonl"):
+        return []
+    sub_dir = transcript[:-6] + "/subagents"
+    try:
+        names = os.listdir(sub_dir)
+    except OSError:
+        return []
+    cache = cache if isinstance(cache, dict) else {}
+    old_all = cache.get("subagents") if isinstance(cache.get("subagents"), dict) else {}
+    old_ends_all = cache.get("subagent-ends") if isinstance(cache.get("subagent-ends"), dict) else {}
+    memo_all = facts.setdefault("subagents", {})
+    ends_all = facts.setdefault("subagent-ends", {})
+    old_ends = old_ends_all.get(transcript) if isinstance(old_ends_all.get(transcript), dict) else {}
+    if old_ends:
+        ends_all[transcript] = old_ends
+    seen = []
+    for name in names:
+        if not (name.startswith("agent-") and name.endswith(".meta.json")):
+            continue
+        aid = name[len("agent-"):-len(".meta.json")]
+        jpath = sub_dir + "/agent-" + aid + ".jsonl"
+        try:
+            old = old_all.get(jpath) if isinstance(old_all.get(jpath), dict) else {}
+            meta_mtime = os.stat(sub_dir + "/" + name).st_mtime
+            if old.get("metaMtime") == meta_mtime and isinstance(old.get("meta"), dict):
+                meta = old["meta"]
+            else:
+                with open(sub_dir + "/" + name, encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                if not isinstance(raw, dict):
+                    raise ValueError("meta не словарь")
+                meta = {k: raw[k] for k in ("description", "agentType", "model", "finished")
+                        if k in raw}
+            jstat = os.stat(jpath)
+            started = old.get("startedAt") if isinstance(old.get("startedAt"), int) else 0
+            if not started:
+                started = _first_stamp(jpath)
+            if not started:
+                continue  # пустой .jsonl или ещё без записей со временем
+            rec = {"metaMtime": meta_mtime, "meta": meta, "startedAt": started}
+            if "micros" in old:
+                rec.update({k: old[k] for k in SUBAGENT_COST_KEYS if k in old})
+            memo_all[jpath] = rec
+            finished = meta.get("finished") is True
+            if (started < anchor) if anchor else finished:
+                rec.pop("micros", None)
+                for k in SUBAGENT_COST_KEYS:
+                    rec.pop(k, None)
+                continue
+            seen.append((aid, jpath, jstat, rec, old))
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    if not seen:
+        return []
+    ends = {}
+    if any(r["meta"].get("finished") is not True for _, _, _, r, _ in seen):
+        try:
+            e = subagent_ends(transcript, old_ends, os.path.getsize(transcript))
+            ends_all[transcript] = e
+            ends = e["ends"]
+        except OSError:
+            pass
+    out = []
+    for aid, jpath, jstat, rec, old in seen:
+        meta = rec["meta"]
+        done = meta.get("finished") is True or aid in ends
+        try:
+            if done and "micros" in old and old.get("size") == jstat.st_size:
+                cost = {k: old[k] for k in SUBAGENT_COST_KEYS if k in old}
+            else:
+                cost = subagent_cost(jpath, {k: old[k] for k in SUBAGENT_COST_KEYS if k in old}
+                                     if "micros" in old else {}, jstat.st_size)
+        except (OSError, ValueError, TypeError, KeyError):
+            cost = {}
+        rec.update(cost)
+        model = cost.get("model") or meta.get("model") or ""
+        if model == "inherit":
+            model = parent_model or ""
+        micros = num(cost.get("micros")) + num(cost.get("pendingMicros"))
+        status = ends.get(aid, "") if done else ""
+        item = {"id": aid,
+                "description": meta.get("description") if isinstance(meta.get("description"), str) else "",
+                "agentType": meta.get("agentType") if isinstance(meta.get("agentType"), str) else "",
+                "model": model if isinstance(model, str) else "",
+                "state": "done" if done else "active",
+                "status": status if status != "completed" else "",
+                "startedAt": rec["startedAt"],
+                "endedAt": int(jstat.st_mtime) if done else 0,
+                "costUsd": round(micros / 1e6, 2) if micros and not cost.get("unknown") else 0}
+        out.append({k: v for k, v in item.items() if not _empty(v)})
+    out.sort(key=lambda s: (s.get("startedAt", 0), s["id"]))
+    return out
+
+
 def deploy_dir():
     """Каталог захватов целей выкатки — тот же, что у `claude-wt deploy`.
 
