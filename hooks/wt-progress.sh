@@ -1496,6 +1496,21 @@ is_descendant() {
   return 1
 }
 
+# Ответ субагента, который turn_origin считает человеком: `[Subagent
+# hand-back] …` и обёртка «Another Claude session sent a message:» +
+# `<agent-message` (последняя — из SERVICE_PREFIXES в cli/lib/advisor-usage.mjs).
+# Голый `<agent-message …>…</agent-message>` и так `wrapper`. Письмо head
+# начинается с `<cross-session-message` и сюда не попадает.
+is_handback() {
+  local raw="$in_prompt"
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  case "$raw" in
+    '[Subagent hand-back]'*) return 0 ;;
+    $'Another Claude session sent a message:\n<agent-message'*) return 0 ;;
+  esac
+  return 1
+}
+
 # Откуда пришёл промпт этого UserPromptSubmit — значение поля `turnFrom`:
 #
 #   subagent — в stdin есть agent_id (промпт субагента);
@@ -1516,21 +1531,6 @@ is_descendant() {
 # транскрипт тут не помощник — записи с промптом в нём на этот момент ещё нет.
 # Человеку «[» или «<» в начале промпта по-прежнему можно: в notice попадают
 # только заголовки выше, в wrapper — только закрытый элемент.
-# Ответ субагента, который turn_origin считает человеком: `[Subagent
-# hand-back] …` и обёртка «Another Claude session sent a message:» +
-# `<agent-message` (последняя — из SERVICE_PREFIXES в cli/lib/advisor-usage.mjs).
-# Голый `<agent-message …>…</agent-message>` и так `wrapper`. Письмо head
-# начинается с `<cross-session-message` и сюда не попадает.
-is_handback() {
-  local raw="$in_prompt"
-  raw="${raw#"${raw%%[![:space:]]*}"}"
-  case "$raw" in
-    '[Subagent hand-back]'*) return 0 ;;
-    $'Another Claude session sent a message:\n<agent-message'*) return 0 ;;
-  esac
-  return 1
-}
-
 turn_origin() {
   local sid raw from pid peer parent tag
   local wrapper_re='^<([a-z][a-z0-9_-]*)[[:space:]>]'
