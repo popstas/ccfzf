@@ -340,6 +340,10 @@ const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { re
 test('close codex: SIGTERM процессу из записи участника, closed: true, спутники <sid>.* удалены, участник ушёл из шины', async () => {
   const c = codexChild();
   for (const ext of ['md', 'task.md', 'agent']) e.write(`.ccfzf/prompts/${c.sid}.${ext}`, 'x');
+  const sandboxFile = `.ccfzf/prompts/${c.sid}.sandbox`;
+  const otherSandbox = `${randomUUID()}.sandbox`;
+  e.write(sandboxFile, 'danger-full-access\n');
+  e.write(`.ccfzf/prompts/${otherSandbox}`, 'workspace-write\n');
   e.write('.ccfzf/prompts/other.md', 'x');
   const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '5'], e.env);
   assert.equal(r.code, 0, r.stdout);
@@ -350,7 +354,9 @@ test('close codex: SIGTERM процессу из записи участника
     signal: 'SIGTERM', why: 'exited on SIGTERM',
   });
   assert.equal(isAlive(proc.pid), false);
-  assert.deepEqual(readdirSync(join(e.home, '.ccfzf/prompts')), ['other.md']);
+  assert.equal(e.exists(sandboxFile), false);
+  assert.deepEqual(readdirSync(join(e.home, '.ccfzf/prompts')).sort(), [otherSandbox, 'other.md']);
+  assert.equal(readFileSync(join(e.home, '.ccfzf/prompts', otherSandbox), 'utf8'), 'workspace-write\n');
   assert.equal(existsSync(join(c.dir, 'members', `${c.agentId}.json`)), false);
   assert.ok(existsSync(join(e.home, `.ccfzf/children/${c.sid}.json`)), 'запись ребёнка остаётся истории');
 });

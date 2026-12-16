@@ -37,6 +37,8 @@ import { agySessions } from '../agy-sessions.mjs';
 //                                                 Каталог (git-корень cwd) делается доверенным для codex: блок
 //                                                 [projects."<путь>"] trust_level = "trusted" в конец
 //                                                 $CODEX_HOME/config.toml, иначе codex висит на «Trust this folder?»
+//                 [--sandbox workspace-write|danger-full-access]
+//                                                 только с явным --agent codex: <sid>.sandbox задаёт режим без пробы.
 // Только изнутри head-сессии (нужны CLAUDE_PID / CLAUDE_CODE_SESSION_ID). Ребёнок стартует с коротким
 // вступлением (кто его head, ответить ему «готов»); задача из --prompt-file лежит в taskFile, и head
 // шлёт её сообщением после «готов»: у первого промпта нет отправителя, и ребёнок с целой задачей
@@ -48,7 +50,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   readFileSync, writeFileSync, readdirSync, mkdirSync, chmodSync, rmSync, openSync, readSync, closeSync, fstatSync,
-  accessSync, constants as fsc, realpathSync, renameSync, statSync,
+  accessSync, constants as fsc, lstatSync, realpathSync, renameSync, statSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { readJson, readTrackers, UUID } from '../sources.mjs';
@@ -80,6 +82,7 @@ const AGY_MODEL = /^[a-z0-9][a-z0-9._-]{0,60}$/;
 const AGY_MODEL_EFFORT_SUFFIX = /-(none|low|medium|high|xhigh|max)$/;
 const CODEX_MODEL = /^[a-z0-9][a-z0-9._-]{0,60}$/;
 const CODEX_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const CODEX_SANDBOXES = ['workspace-write', 'danger-full-access'];
 // Что head может дать ребёнку через --env. Те же имя и значение проверяет claude-wt-new.
 const ENV_NAMES = ['CLAUDE_CODE_EXPERIMENTAL_CODE_MODE'];
 const ENV_VALUE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -255,13 +258,12 @@ function intro(me, cwd, fork) {
   ].join('\n');
 }
 
-// --agent / --session-id / --mcp-config / --dev-channels / --fork / --model / --effort / --no-advisor / --env: проверка
+// --agent / --session-id / --mcp-config / --dev-channels / --fork / --model / --effort / --no-advisor / --env / --sandbox: проверка
 // до всякой записи и запроса.
-function sideArgs(args, positional) {
-  let agent;
-  if (args.agent !== undefined) {
-    if (!AGENTS.includes(args.agent)) fail(`--agent: only ${AGENTS.join(', ')} is supported, got: ${args.agent === true ? '(no value)' : args.agent}`);
-    agent = args.agent;
+function sideArgs(args, positional, defaultAgent) {
+  const agent = args.agent ?? defaultAgent;
+  if (agent !== undefined) {
+    if (!AGENTS.includes(agent)) fail(`--agent: only ${AGENTS.join(', ')} is supported, got: ${agent === true ? '(no value)' : agent}`);
     const claude = CLAUDE_ONLY.find((k) => args[k] !== undefined);
     if (claude !== undefined) fail(`--${claude} is a Claude Code flag and does not go with --agent ${agent}`);
   }
@@ -302,11 +304,17 @@ function sideArgs(args, positional) {
   // --effort=x, -effort x или "--effort x" одним словом (zsh не делит $X без кавычек) разбор молча
   // пропустил бы, и ребёнок стартовал бы на умолчании. Значения других флагов не смотрим: там это текст.
   // Слово, где флаг key склеен с другим или с «=»: имена прочих флагов и позиционные слова.
-  const strayWord = (key) => {
-    const re = new RegExp(`(^|\\s)--?${key}\\b`);
+  const strayWord = (key, end = '\\b') => {
+    const re = new RegExp(`(^|\\s)--?${key}${end}`);
     return [...Object.keys(args).filter((k) => k !== key).map((k) => `--${k}`), ...positional].find((w) => re.test(w));
   };
   if (strayWord('agent') !== undefined) fail('--agent and its value must be two separate words');
+  if (strayWord('sandbox', '') !== undefined) fail('--sandbox and its mode must be two separate words');
+  const sandbox = args.sandbox;
+  if (sandbox !== undefined) {
+    if (args.agent !== 'codex') fail('--sandbox requires an explicit --agent codex');
+    if (!CODEX_SANDBOXES.includes(sandbox)) fail(`--sandbox must be one of ${CODEX_SANDBOXES.join(', ')}`);
+  }
   if ((agent === 'codex' || agent === 'agy') && strayWord('model') !== undefined) fail('--model and its name must be two separate words');
   const stray = strayWord('effort');
   if (stray !== undefined) fail(`--effort and its level must be two separate words, got: "${stray}"`);
@@ -344,7 +352,7 @@ function sideArgs(args, positional) {
     if (key in childEnv) fail(`--env: ${key} is given twice`);
     childEnv[key] = value;
   }
-  return { agent, sessionId, mcpText, channels, fork: args.fork === true, model, effort, noAdvisor: args['no-advisor'] === true, env: childEnv };
+  return { agent, sessionId, mcpText, channels, fork: args.fork === true, model, effort, noAdvisor: args['no-advisor'] === true, env: childEnv, sandbox };
 }
 
 // claude-wt-new работает на этой машине: менеджер запускает его сюда по ssh, и он читает файлы промпта,
@@ -400,6 +408,13 @@ const WRAPPER_FLAGS = [
     old: '--agent: этот claude-wt-new не умеет `--agent`, ребёнок стартовал бы обычным Claude',
     why: updateWhy('agent'),
   },
+  {
+    on: 'sandbox', ext: 'sandbox',
+    marker: /^[ \t]*#[ \t]*CCFZF_CODEX_SANDBOX_V1[ \t]*\r?$/m,
+    missing: '--sandbox: claude-wt-new is not in PATH, cannot check Codex sandbox support',
+    old: '--sandbox: this claude-wt-new does not support an explicit Codex sandbox',
+    why: (path) => `${path}: update claude-wt-new to a version that reads <sid>.sandbox and declares CCFZF_CODEX_SANDBOX_V1`,
+  },
 ];
 
 // Обёртка читает <sid>.<ext> старым литералом $sid.<ext> или хелпером `side <ext>` (с #95): принимаем обе формы.
@@ -412,7 +427,7 @@ function requireWrapperSupport(env, side) {
     if (!side[f.on]) continue;
     w ??= wrapperText(env, `--${f.ext}`);
     if (w.missing) fail(f.missing);
-    if (!readsSide(w.text, f.ext)) fail(f.old, { why: f.why(w.path) });
+    if (!readsSide(w.text, f.ext) || (f.marker && !f.marker.test(w.text))) fail(f.old, { why: f.why(w.path) });
   }
   // Старые обёртки читают эти спутники для Claude, но с .agent отвергают их.
   if (side.agent === 'codex' && (side.model || side.effort)
@@ -604,13 +619,18 @@ function agyIntro(me) {
   ].join('\n');
 }
 
+function sandboxCollision(path) {
+  fail(`--sandbox: ${path} already exists for this spawn ID`, {
+    why: 'use a fresh session ID for a new child',
+  });
+}
+
 async function spawnChild(argv, env) {
   const { flags: args, positional } = parseLegacyArgs(argv, { list: ['env'] });
   const p = legacyPaths(env);
   const zone = zoneArg(args);
   const me = await currentHead(env);
-  if ((me.tool === 'codex' || me.tool === 'agy') && args.agent === undefined) args.agent = me.tool;
-  const side = sideArgs(args, positional);
+  const side = sideArgs(args, positional, AGENTS.includes(me.tool) ? me.tool : undefined);
   requireWrapperSupport(env, side);
   requireHead(p, me);
   const cwd = resolve(typeof args.cwd === 'string' ? args.cwd : process.cwd());
@@ -633,6 +653,9 @@ async function spawnChild(argv, env) {
   const name = uniqueName(base, takenNames(p, env, me.tool));
 
   const sessionId = side.sessionId ?? randomUUID();
+  const sandboxPath = join(p.promptsDir, `${sessionId}.sandbox`);
+  // Спутник мог остаться для уже отправленного запуска с неизвестным исходом.
+  if (lstatSync(sandboxPath, { throwIfNoEntry: false })) sandboxCollision(sandboxPath);
   const promptFile = join(p.promptsDir, `${sessionId}.md`); // промпт запуска: вступление
   // вся задача, head шлёт её после «готов» (codex - когда вступит в шину)
   const taskFile = promptText !== undefined ? join(p.promptsDir, `${sessionId}.task.md`) : undefined;
@@ -645,8 +668,10 @@ async function spawnChild(argv, env) {
   const noAdvisorFile = side.noAdvisor ? join(p.promptsDir, `${sessionId}.no-advisor`) : undefined;
   const envFile = side.env ? join(p.promptsDir, `${sessionId}.env`) : undefined;
   const agentFile = side.agent ? join(p.promptsDir, `${sessionId}.agent`) : undefined;
+  const sandboxFile = side.sandbox ? sandboxPath : undefined;
   const sideOut = {
     ...(agentFile && { agent: side.agent, agentFile }),
+    ...(sandboxFile && { sandbox: side.sandbox, sandboxFile }),
     ...(mcpConfig && { mcpConfig }), ...(side.channels && { devChannels: side.channels }), ...(forkFile && { fork: true, forkFile }),
     ...(modelFile && { model: side.model, modelFile }), ...(effortFile && { effort: side.effort, effortFile }),
     ...(noAdvisorFile && { noAdvisor: true, noAdvisorFile }),
@@ -693,7 +718,7 @@ async function spawnChild(argv, env) {
   }
   if (body.name.startsWith('-') || body.head.startsWith('-')) fail('name and head must not start with a dash');
 
-  // Доверие - после всех проверок флагов, head и адреса, до спутников и запроса. Только для codex:
+  // Проверяем доверие после проверок флагов, head и адреса, до записи спутников и запроса. Только для codex:
   // agy получает доверие каталога через сессионный --settings в claude-wt-new (не трогая глобальные конфиги).
   const isCodexAgent = side.agent === 'codex';
   const trust = isCodexAgent ? codexTrust(cwd, env, p.home) : undefined;
@@ -701,7 +726,7 @@ async function spawnChild(argv, env) {
   // Строка журнала spawn-models (~/.ccfzf/stats): на успех и на исход «неизвестен», не на отказ и dry-run.
   const stat = (ok, sid = sessionId, nm = name) => statLine({
     at: new Date().toISOString(), ok, sessionId: sid, name: nm, headId: me.headId, cwd,
-    agent: side.agent, model: side.model, noAdvisor: side.noAdvisor, effort: side.effort, fork: side.fork, env: side.env,
+    agent: side.agent, model: side.model, noAdvisor: side.noAdvisor, effort: side.effort, fork: side.fork, env: side.env, sandbox: side.sandbox,
   });
   // Окно уже открыто (или могло открыться): сбой журнала не меняет ни код, ни ответ - только предупреждение.
   const record = (ok, sid, nm) => {
@@ -719,13 +744,6 @@ async function spawnChild(argv, env) {
     };
   }
 
-  const written = isCodexAgent ? await writeCodexConfig(cwd, env, p.home) : undefined;
-  const trustOut = written && {
-    ...(written.trust.trustedAlready ? { trustedAlready: true } : { trusted: written.trust.path }),
-    busRule: written.busRule.present ? 'present' : 'added',
-  };
-  mkdirSync(p.promptsDir, { recursive: true, mode: 0o700 });
-  chmodSync(p.promptsDir, 0o700);
   // Файлы промпта: какие пишем, в том же порядке и удаляем. Текст - функцией: файла может не быть.
   const copies = [
     [promptFile, () => introText],
@@ -741,8 +759,43 @@ async function spawnChild(argv, env) {
     [envFile, () => Object.entries(side.env).map(([k, v]) => `${k}=${v}\n`).join('')],
     [agentFile, () => `${side.agent}\n`],
   ].filter(([f]) => f);
-  for (const [f, text] of copies) writeFileSync(f, text(), { mode: 0o600 });
-  const dropCopies = () => { for (const [f] of copies) rmSync(f, { force: true }); };
+
+  let createdSandbox = false;
+  let written;
+  try {
+    if (sandboxFile) {
+      mkdirSync(p.promptsDir, { recursive: true, mode: 0o700 });
+      // Создаём .sandbox до конфига и остальных спутников: lstat не защищает от одновременного создания.
+      let fd;
+      try {
+        fd = openSync(sandboxFile, 'wx', 0o600);
+      } catch (e) {
+        if (e.code === 'EEXIST') sandboxCollision(sandboxFile);
+        throw e;
+      }
+      createdSandbox = true;
+      try {
+        writeFileSync(fd, `${side.sandbox}\n`);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    written = isCodexAgent ? await writeCodexConfig(cwd, env, p.home) : undefined;
+    mkdirSync(p.promptsDir, { recursive: true, mode: 0o700 });
+    chmodSync(p.promptsDir, 0o700);
+    for (const [f, text] of copies) writeFileSync(f, text(), { mode: 0o600 });
+  } catch (e) {
+    if (createdSandbox) rmSync(sandboxFile, { force: true });
+    throw e;
+  }
+  const trustOut = written && {
+    ...(written.trust.trustedAlready ? { trustedAlready: true } : { trusted: written.trust.path }),
+    busRule: written.busRule.present ? 'present' : 'added',
+  };
+  const dropCopies = () => {
+    for (const [f] of copies) rmSync(f, { force: true });
+    if (sandboxFile) rmSync(sandboxFile, { force: true });
+  };
   const unknown = (code) => {
     const statWarning = record('unknown');
     return {
