@@ -9,7 +9,7 @@ The sessions are the same set as in [the dump](dumps.md). Each record carries
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
 `todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
-`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
+`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
 empty value — `""`, `0`, `false`, `null`, `[]` — is left out rather than sent;
 the reader treats a missing key exactly as it treated the empty one. Two
@@ -162,6 +162,12 @@ or a limit not below the window gives `0`. Agy: the sum of `current_usage`
 (`current_usage: null`, `used_percentage: 0`) keeps the previous values.
 A reader that gets neither key shows `contextPct` as before.
 
+`agent.humanAt` is the time of the last prompt from the human or the session's
+own head (hook field `humanAt`, [hooks.md](hooks.md#turn-origin-and-quiet));
+unlike `agent.turnAt`, a subagent hand-back or a wrapper does not move it. It is
+the start of the current turn for `subagents` below. Hook only: absent = 0 =
+unknown.
+
 `agent.model` is the raw `model.id` from the status line input
 (`claude-sonnet-5-5`, `claude-opus-5-5[1m]`), and `agent.modelFamily` the word
 after `claude-` in lower case: `opus`, `sonnet`, `haiku`, `fable`, or any other
@@ -235,6 +241,36 @@ directory exists: agents check their work there, and none of it is a project.
 The same three reasons keep such a row, and its sessions are not touched. The
 rule looks only at the path (`/tmp`, or `/private/tmp`, where it points on
 macOS). `$TMPDIR` and the Windows temp folder do not count.
+
+`subagents` lists the Claude Code subagents of the current turn, only on a live
+Claude session (never on a closed one, a codex or agy row, and never as records
+of their own: no reader but the picker should see them). Source:
+`<sid>/subagents/agent-<agentId>.meta.json` next to the transcript, with
+`agent-<agentId>.jsonl` beside it. Each item is
+`{id, description, agentType, model, state, status, startedAt, endedAt, costUsd}`,
+empty values left out, ordered by `startedAt`:
+
+- visible: started (its prompt, the first `user` record of its transcript) at or after
+  `agent.humanAt`, else `agent.turnAt`; with neither, only the running ones;
+- `state` is `done` when the meta has `"finished": true`, when the parent
+  transcript has a `<task-notification>` with its `<task-id>` (background
+  subagent), or a `toolUseResult` with its `agentId` and a status other than
+  `async_launched` (foreground subagent); else `active`. `status` is that end
+  status when it is not `completed` (`failed`, `killed`…); `endedAt` is the
+  mtime of a done subagent's transcript;
+- `model` is the last reply's `message.model`, else the meta's `model`
+  (`inherit` takes the parent's `agent.model`);
+- `costUsd` is an estimate (±$1): the tokens of each unique `message.id` in the
+  subagent's transcript, advisor iterations included, times a built-in price
+  table (`SUBAGENT_PRICES`, derived from Loki on 2026-12-16). A model missing
+  from the table gives no `costUsd`. This money is already in the parent's
+  `agent.costUsd` and enters no sum: not `treeCostUsd`, not `--tree-cost`, not
+  `claude-wt stats cost`.
+
+No network: transcripts are read incrementally from the last offset and
+remembered in the facts file (`subagents` per subagent transcript,
+`subagent-ends` per parent transcript); a done subagent whose file has not
+grown is not read again. The field changes the `--if-changed` fingerprint.
 
 ## Hidden sessions
 

@@ -35,7 +35,7 @@ UNKNOWN = line(r"\u001b]9;4;3;0\u0007")
 IDLE = "Claude is waiting for your input"
 
 KEYS = ["sessionId", "state", "event", "message", "summary", "lastSummary", "summaryAt",
-        "turnAt", "turnFrom", "quiet", "loudAt", "turnAsked", "prompt", "question",
+        "turnAt", "humanAt", "turnFrom", "quiet", "loudAt", "turnAsked", "prompt", "question",
         "choices", "freeQuestion", "apiError", "fresh", "codeBlocks", "codeBlocksCommand", "turnCommand", "branch", "pr_url", "costUsd", "contextPct", "contextTokens", "compactPct", "transcript", "cwd",
         "updated"]
 
