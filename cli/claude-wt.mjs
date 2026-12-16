@@ -160,7 +160,9 @@ Inbox sessions (docs/claude-wt.md, "inbox open"; run by windows11-manager in a t
 
 Telegram bot @popstas_claude_wt_bot (docs/claude-wt.md, "Telegram bot"; config ~/.config/claude-wt-bot.env):
   notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [--when-away]
-                                         send a message to Stas through the bot; numbered questions get answer
+                                         send a message to Stas through the bot, from a Claude Code session or a
+                                         live Codex/agy bus member (the bot can't type an answer into those);
+                                         numbered questions get answer
                                          buttons, "ADR NNNN" on the first line a veto button, a head a /rc button.
                                          Idempotent by OP_ID: a repeat prints "replayed" and sends nothing;
                                          3 = outcome unknown: look in Telegram before sending again with a new OP_ID.

@@ -28,6 +28,7 @@ import { createBot, STALE_MS } from '../bot/core.mjs';
 import { isAway } from '../bot/away.mjs';
 import { sweepHeld } from '../bot/held.mjs';
 import { sendNotification } from '../bot/send.mjs';
+import { heldPeer } from '../bot/peer.mjs';
 import { alive } from './notify.mjs';
 import { sttLoader } from '../bot/stt.mjs';
 import { realSleep } from '../bus/adapters/common.mjs';
@@ -64,7 +65,8 @@ export function liveDeps(env, config) {
   };
 }
 
-// Зависимости обхода очереди: состояние сессии - файлы хука, живость - реестр Claude Code.
+// Зависимости обхода очереди: состояние сессии - файлы хука, живость - реестр Claude Code,
+// а у записи с tool (Codex, agy) - участник шины.
 export function heldDeps(env, { api, store, config }) {
   const p = paths(env);
   const registry = (id) => { const r = registryRecord(p.sessionsDir, id); return r && alive(Number(r.pid)) ? r : null; };
@@ -72,12 +74,12 @@ export function heldDeps(env, { api, store, config }) {
     read: {
       state: (id) => readJson(join(p.stateDir, `${id}.state.json`)),
       asked: (id) => existsSync(join(p.stateDir, `${id}.asked.json`)),
-      live: (id) => registry(id) !== null,
+      live: (id, rec) => (rec?.tool ? heldPeer(env, id).live : registry(id) !== null),
     },
     away: () => isAway(p.windowsDir, config.awayAfterSec, Math.floor(Date.now() / 1000)),
     // Отказ Telegram: op возвращает в `held` обход (sweepHeld), release не нужен.
     send: (rec) => {
-      const r = registry(rec.sessionId);
+      const r = rec.tool ? heldPeer(env, rec.sessionId) : registry(rec.sessionId);
       return sendNotification({
         api, store, config, env, op: rec.op, session: rec.sessionId, text: rec.text, cwd: r?.cwd,
         name: r?.name || rec.sessionId.slice(0, 8),

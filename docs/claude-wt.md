@@ -2022,8 +2022,21 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [-
   back (network, timeout), the result is exit 3: the message may have gone out.
   The same OP_ID then answers exit 3 again and sends nothing, so look in
   Telegram before you send it again with a new OP_ID.
+- **Claude Code, Codex and agy.** `--session` is looked up in the Claude Code
+  registry. An id that is not there is looked up among the live Codex and agy
+  [bus](#bus-mail-between-agents) members: the `CODEX_THREAD_ID` or the agy conversation
+  id, or the spawn id of a child from the children registry. The member gives
+  the name and the cwd, the head mark is `~/.ccfzf/heads/<thread or
+  conversation id>.json`, and that id is the `sessionId` of the result. A
+  member whose process is gone is refused like a dead Claude session.
+- **Answers reach Claude Code only.** The bot does not type into Codex or agy
+  windows yet. A button or a reply to such a message types nothing: the bot
+  answers `Не удалось отправить в <name>: session is not running (no registry
+  record)` and puts the buttons back. A text without a reply goes to the
+  session of the last notification, so after a Codex or agy one it gets the
+  same refusal. Answer in the session's window.
 - **Header.** The first line is `[<session name>]`, the name taken from the
-  Claude Code registry by `--session`. Stas sees where his answer will go. If
+  registry or the bus by `--session`. Stas sees where his answer will go. If
   the text already starts with the session name (`wt-bot-head: ...`), no
   header is added. Text over the Telegram limit is split by lines, and the
   buttons go on the last part.
@@ -2089,7 +2102,9 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [-
   `superseded`), whether the new one waits or goes at once. The bot sends or
   drops the queue: [Held questions](#held-questions).
 - `--session` must be a session id (UUID) with a live record in
-  `~/.claude/sessions`, otherwise the result is exit 2. Who calls `notify` is not
+  `~/.claude/sessions` or of a live Codex/agy bus member, otherwise the result
+  is exit 2 (exit 1 if the id is not in the registry and a bus member record
+  can't be read). Who calls `notify` is not
   checked, so scripts without a session of their own can use it too. The header
   makes a wrong addressee visible.
 
@@ -2156,7 +2171,10 @@ poll. For each record, in this order (`cli/lib/bot/held.mjs`):
 
 1. the op is not `held` any more (the bot died in the middle of sending, or
    `notify` took the question off) → the record is removed, nothing is sent;
-2. the session has no live record in `~/.claude/sessions` → drop, `closed`;
+2. the session has no live record in `~/.claude/sessions` → drop, `closed`.
+   For Codex and agy (the record carries `tool`) it is the bus member instead:
+   gone or moved to another id → drop, `closed`; a record or process that
+   can't be read → wait;
 3. a turn of Stas or of the session's head started after the question (the
    `turnAt` in `<id>.state.json` differs from the record's, `turnFrom` is
    `human` or `head`) → drop, `answered`. This holds even while the head is
@@ -2171,6 +2189,12 @@ poll. For each record, in this order (`cli/lib/bot/held.mjs`):
    wait;
 6. Stas is away (no input on any computer for `AWAY_AFTER_SEC`) → send, else
    wait.
+
+For agy the `question` state (a tool confirmation) counts as `active` in
+rules 4 and 5. Codex has no `active` state and no `turnFrom` (its state file
+appears only at the end of a turn), so rule 3 never fires: a Codex question
+with numbers is dropped by rule 4 at the end of a turn that does not repeat
+it, and one without numbers is sent even if Stas has answered in the window.
 
 A turn from outside (an idle notice, a letter from a child) after the question
 changes none of this: the question stays queued and goes out when Stas is away.
