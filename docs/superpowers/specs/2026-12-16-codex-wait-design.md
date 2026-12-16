@@ -26,9 +26,11 @@ The same thread ID must identify the wait file, sessionId, setBy and the Codex r
 
 ## Implementation boundaries
 
-Make wait target resolution asynchronous so it can validate Codex. Add an optional explicit callerId to picture(env, options), preserving its existing default. Only the validated Codex wait branch supplies it. Keep own.mjs, context(env), and unrelated actions unchanged.
+Make wait target resolution asynchronous so it can validate Codex. Add an optional explicit callerId to picture(env, options), preserving its existing default. Only the validated Codex wait branch supplies it. Keep own.mjs, context(env), and unrelated actions unchanged. Bind CODEX_THREAD_ID to the actual invoking interactive process using the existing bus identity machinery; live membership alone does not prove the caller owns that ID. Validate standing and execute the wait operation inside the existing asSelf members-lock callback.
 
 For implicit targets, use the validated thread ID directly. For explicit targets, build the picture with that caller and apply existing ownTarget checks. Store the same validated caller in setBy. Do not translate a thread ID into the spawn ID used for launching its window.
+
+For descendants whose threads moved after Codex /clear, follow the same existing codexSessions/movedTo history used by the session list. Keep that resolution local to wait; preserve ordinary tree and action ownership behavior. A foreign thread does not become a descendant because its state row claims a headId.
 
 ## Acceptance
 

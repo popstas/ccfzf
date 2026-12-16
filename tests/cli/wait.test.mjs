@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCli, world } from './helpers.mjs';
+import { procRoot, tail } from './bus-proc-world.mjs';
 import { codexHead, legacyWorld } from './legacy-world.mjs';
 import { show } from '../../cli/lib/commands/wait.mjs';
 
@@ -11,8 +12,14 @@ const ME = 'dddddddd-0000-4000-8000-000000000001';
 const KID = 'dddddddd-0000-4000-8000-000000000002';
 const STRANGER = 'dddddddd-0000-4000-8000-000000000003';
 const COORD = '019abb00-1000-7000-8000-123456789abd';
+const CURRENT_COORD = '019abb00-1000-7000-8000-123456789abe';
+const FOREIGN_OLD = '019abb00-1000-7000-8000-123456789abf';
+const FOREIGN_CURRENT = '019abb00-1000-7000-8000-123456789ac0';
 const HEAD_SPAWN = 'dddddddd-0000-4000-8000-000000000004';
 const COORD_SPAWN = 'dddddddd-0000-4000-8000-000000000005';
+const HEAD_PID = 2 ** 24;
+const COORD_PID = HEAD_PID + 1;
+const FOREIGN_PID = HEAD_PID + 2;
 
 function env(extra = {}) {
   const sessions = [ME, KID, STRANGER].map((id, i) => ({ id, title: `s${i}`, live: true, cwd: '/w', mtime: 1, kind: 'interactive' }));
@@ -101,13 +108,34 @@ test('Antigravity объявляет и снимает ожидание без C
 
 const memberPath = (id) => `.ccfzf/bus/members/${id}.json`;
 
+// CLI запускается из тестового процесса. В каждом корне над ним своё окно Codex,
+// а записи шины и остальные окна видны из обоих корней.
+function codexProcRoot(callerPid) {
+  const proc = procRoot();
+  for (const pid of [HEAD_PID, COORD_PID, FOREIGN_PID]) {
+    proc.add(pid, { comm: 'codex' });
+    writeFileSync(proc.at(pid, 'cmdline'), ['codex', '--no-daemon', ''].join('\0'));
+  }
+  proc.add(process.pid, { comm: 'bash' });
+  const stat = tail(process.pid).replace(/^S 1 /, `S ${callerPid} `);
+  writeFileSync(proc.at(process.pid, 'stat'), `${process.pid} (bash) ${stat}`);
+  return proc;
+}
+
 function codexWaitWorld(t) {
   const bus = legacyWorld();
   t.after(bus.cleanup);
-  const headEnv = codexHead(bus);
+  const headProc = codexProcRoot(HEAD_PID);
+  const coordProc = codexProcRoot(COORD_PID);
+  const processRecord = (pid) => {
+    const { started, boot } = headProc.of(pid);
+    return { pid, pidStarted: started, boot };
+  };
+  const headBus = { ...bus, env: { ...bus.env, CCFZF_PROC_DIR: headProc.root } };
+  const headEnv = codexHead(headBus, processRecord(HEAD_PID));
   const headId = headEnv.CODEX_THREAD_ID;
   const head = bus.read(memberPath(headId));
-  const coord = { ...head, id: COORD, name: 'codex-coord' };
+  const coord = { ...head, ...processRecord(COORD_PID), id: COORD, name: 'codex-coord' };
   bus.write(memberPath(COORD), coord);
   const sessions = [headId, COORD, STRANGER].map((id) => ({ id, live: true, cwd: '/w' }));
   const w = world({ state: { sessions }, children: [
@@ -118,7 +146,8 @@ function codexWaitWorld(t) {
   const stateDir = join(w.dir, 'claude-wt');
   mkdirSync(stateDir);
   const e = { ...w.env, ...headEnv, CLAUDE_WT_STATE_DIR: stateDir };
-  return { bus, headId, headEnv: e, coordEnv: { ...e, CODEX_THREAD_ID: COORD }, coord, stateDir };
+  const coordEnv = { ...e, CODEX_THREAD_ID: COORD, CCFZF_PROC_DIR: coordProc.root };
+  return { bus, headId, headEnv: e, coordEnv, coord, processRecord, stateDir, stateFile: join(w.dir, 'state.json') };
 }
 
 const runWait = (args, e) => runCli(['wait', ...args, '--json'], e);
@@ -198,6 +227,60 @@ test('Codex coord не может менять ожидание head; head и co
       assert.deepEqual(waitFiles(stateDir), before);
     }
   }
+});
+
+test('процесс coord не может читать или менять ожидание live head через чужой CODEX_THREAD_ID', (t) => {
+  const { headId, headEnv, coordEnv, stateDir } = codexWaitWorld(t);
+  seedWaits(stateDir, [headId, COORD]);
+  const before = waitFiles(stateDir);
+  assert.equal(json(runWait(['show'], headEnv)).id, headId);
+  assert.equal(json(runWait(['show'], coordEnv)).id, COORD);
+
+  const mismatchedEnv = { ...coordEnv, CODEX_THREAD_ID: headId };
+  for (const args of mutationsAndShow()) {
+    const r = runWait(args, mismatchedEnv);
+    assert.equal(r.status, 1, `${args[0]}: ${r.stderr || r.stdout}`);
+    const { error } = json(r);
+    assert.equal(typeof error, 'string');
+    assert.ok(error.trim());
+    assert.equal(r.stderr, `claude-wt: ${error}\n`);
+    assert.deepEqual(waitFiles(stateDir), before);
+  }
+});
+
+test('после /clear head может set/show/clear нового треда своего coord', (t) => {
+  const { bus, headId, headEnv, coord, processRecord, stateDir, stateFile } = codexWaitWorld(t);
+  bus.write(memberPath(COORD), { ...coord, pid: null, movedTo: CURRENT_COORD });
+  bus.write(memberPath(CURRENT_COORD), { ...coord, id: CURRENT_COORD });
+  const other = { ...coord, ...processRecord(FOREIGN_PID), id: FOREIGN_CURRENT, name: 'codex-foreign' };
+  bus.write(memberPath(FOREIGN_OLD), { ...other, id: FOREIGN_OLD, pid: null, movedTo: FOREIGN_CURRENT });
+  bus.write(memberPath(FOREIGN_CURRENT), other);
+  // В state есть концы цепочек, а запись ребёнка всё ещё хранит исходный agentId.
+  writeFileSync(stateFile, JSON.stringify({ sessions: [
+    { id: headId, vendor: 'codex', live: true, pid: HEAD_PID },
+    { id: CURRENT_COORD, vendor: 'codex', live: true, headId, pid: COORD_PID },
+    { id: FOREIGN_CURRENT, vendor: 'codex', live: true, pid: FOREIGN_PID },
+  ] }));
+  seedWaits(stateDir, [COORD, FOREIGN_CURRENT]);
+  const before = waitFiles(stateDir);
+
+  for (const args of mutationsAndShow(FOREIGN_CURRENT)) {
+    const r = runWait(args, headEnv);
+    assert.equal(r.status, 1, `${args[0]}: ${r.stderr || r.stdout}`);
+    assert.match(json(r).error, /^not your session:/);
+    assert.deepEqual(waitFiles(stateDir), before);
+  }
+
+  const set = runWait(['set', CURRENT_COORD, '--kind', 'review', '--ask', 'глянь PR'], headEnv);
+  assert.equal(set.status, 0, set.stderr);
+  const { id, wait } = json(set);
+  assert.equal(id, CURRENT_COORD);
+  const { [`${CURRENT_COORD}.wait.json`]: written, ...otherFiles } = waitFiles(stateDir);
+  assert.deepEqual(otherFiles, before);
+  assert.deepEqual(JSON.parse(written), { sessionId: CURRENT_COORD, ...wait, setBy: headId });
+  assert.deepEqual(json(runWait(['show', CURRENT_COORD], headEnv)), { code: 0, id: CURRENT_COORD, wait });
+  assert.deepEqual(json(runWait(['clear', CURRENT_COORD], headEnv)), { code: 0, id: CURRENT_COORD, cleared: true });
+  assert.deepEqual(waitFiles(stateDir), before);
 });
 
 const NO_LIVE_CODEX = 'current Codex thread is not a live bus member';

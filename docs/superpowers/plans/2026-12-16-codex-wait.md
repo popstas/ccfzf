@@ -4,7 +4,7 @@
 
 **Goal:** Make wait set/show/clear work for Codex head and coord using CODEX_THREAD_ID, with correct aggregation and unchanged permissions of unrelated actions.
 
-**Architecture:** Resolve Codex identities locally in wait through currentHead(env). Pass the validated caller to the existing picture/ownTarget machinery through an optional callerId argument; preserve all default callers and the existing file schema.
+**Architecture:** Resolve Codex identities locally in wait through currentHead(env), then bind the actual caller through the existing bus whoAmI/asSelf machinery. Pass the validated caller to picture/ownTarget, resolving moved descendants locally through codexSessions; authorization and file operations share the existing members lock. Preserve default callers and the wait schema.
 
 **Tech Stack:** Node ESM and node:test; Python pytest through .venv; no new dependencies.
 
@@ -49,7 +49,7 @@ Stas selected head-session ap: head owns the design, plan, project note and acce
 **Interfaces:**
 - Consumes currentHead(env): Promise<{tool, headId, name, cwd}> and existing ownTarget(arg, pic).
 - Extend picture(env, {callerId = callerSessionId(env)} = {}) without changing its result structure or default behavior.
-- Local target(args, env) becomes asynchronous and returns {id, callerId} or the existing fail result. set/clear/show await it; setBy is the validated callerId.
+- Local withTarget(args, env, run) invokes run(id, callerId) after validation or returns the existing refusal result. Codex validation and operation execute within asSelf's members-lock callback; setBy is the validated callerId. Local codexPicture follows moved descendant threads without changing default ownership.
 
 - [x] Write failing CLI tests using the live synthetic Codex member pattern in tests/cli/legacy-world.mjs::codexHead. Give head and coord distinct thread and spawn IDs. For each kind decision/review/external assert set/show/clear success without Claude env, correct wait file/sessionId/setBy, replacement, and idempotent clear. Explicit self and head→coord succeed; coord→head and strangers fail without changing files. Add missing, mixed, non-Codex member and dead-process refusals.
 - [x] Add regression assertions that picture(env) and context(env) retain their pre-change Codex behavior without an explicit callerId, and Claude/agy waits retain their existing behavior. Existing descendants tests already cover both child IDs; reuse those helpers.
@@ -92,3 +92,7 @@ Stas selected head-session ap: head owns the design, plan, project note and acce
 Head observed feature RED: 17 expected Node failures before production changes. GREEN: 52 focused Node tests, 74 Python tests, then full CLI suite 2146 passed. Head live checks passed all three wait kinds for self and for the real coord as a descendant target, including show, state aggregation, waiting tree hierarchy, clear and file isolation. No waits remain from acceptance.
 
 Coord self-check in its workspace-write environment is NOT verified: currentHead refused it as not a live bus member, while head can verify both processes as alive. This is an acceptance limitation, not a passing live check. Independent review is pending. No deployment or merge has occurred.
+
+## Independent review follow-up
+
+The first review found two actual defects: a live CODEX_THREAD_ID was not bound to the calling process, and a stale child agentId rejected the current descendant after Codex /clear. Head reproduced both with new regression tests: 24 wait tests, 22 passed and 2 expected failures. Implementation now reuses whoAmI/asSelf, keeps identity/ownership/file operations under the existing members lock, and resolves moved descendants locally with codexSessions. Scope also includes the CLI help text to distinguish Claude automatic clearing from explicit Codex clear, and documentation of process visibility. No general action permissions or sandbox configuration changed. Follow-up GREEN/review results are recorded separately when complete.

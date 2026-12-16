@@ -76,8 +76,10 @@ it adopted; for an executor, only itself and its own children. Anything else —
 a session started by hand, another head's group — is refused.
 
 Window and layout actions use the Claude Code or agy identity above. A live
-Codex bus member can use `wait` through `CODEX_THREAD_ID`. `tree`, `waiting`
-and `snapshot list` also work outside agent sessions.
+Codex bus member can use `wait` through `CODEX_THREAD_ID` when the command can
+see the Codex window process in its `/proc` and identify it as the process
+serving that thread. `tree`, `waiting` and `snapshot list` also work outside
+agent sessions.
 
 ## What each command does
 
@@ -137,9 +139,10 @@ and `snapshot list` also work outside agent sessions.
   to 500 characters); `--clear-by` says what ends it, when that is not just an
   answer in the chat. The session defaults to the caller; another one must be
   your own (itself or a descendant). For Codex, `CODEX_THREAD_ID` identifies
-  the caller and supplies `setBy`. Use thread IDs when targeting Codex
-  descendants. The target's thread ID supplies `sessionId` and names its
-  wait file. The record is
+  the caller and supplies `setBy`. A head can set, show and clear waits for
+  its Codex descendants by their current thread IDs, including after `/clear`.
+  The target's thread ID supplies `sessionId` and names its wait file. The
+  record is
   `~/.claude/claude-wt/<id>.wait.json` (`CLAUDE_WT_STATE_DIR`):
   `{sessionId, kind, ask, clearBy?, setAt, setBy}`; a second `set` replaces
   it. `ccfzf --state` passes it on as the session's `wait` (not into the
