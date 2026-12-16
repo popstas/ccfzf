@@ -216,3 +216,19 @@ def test_memo_goes_to_facts_and_invisible_ones_keep_only_meta():
         new = memo[os.path.join(sub_dir, "agent-new.jsonl")]
         assert "micros" not in old and old["startedAt"] == T - 100
         assert "micros" in new
+
+
+def test_started_at_is_the_first_user_record_not_an_inherited_attachment():
+    # Первой строкой бывает вложение родителя (queued_command прошлого хода)
+    # со временем раньше старта: по нему субагент выпал бы из текущего хода.
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a": {"at": T + 30}})
+        path = os.path.join(d, "proj", SID, "subagents", "agent-a.jsonl")
+        with open(path, encoding="utf-8") as fh:
+            body = fh.read()
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "attachment", "timestamp": harness.stamp(T - 300),
+                                 "attachment": {"type": "queued_command"}}) + "\n" + body)
+        got = subs(tr)
+        assert [s["id"] for s in got] == ["a"]
+        assert got[0]["startedAt"] == T + 30

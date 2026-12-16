@@ -2511,23 +2511,29 @@ def subagent_ends(parent_path, old, size):
 
 
 def _first_stamp(path):
-    """Время первой записи транскрипта со временем (целые секунды) или 0.
+    """Время старта субагента (целые секунды) или 0 — пока не известно.
 
-    Смотрит первые несколько дописанных строк: первая — промпт субагента, у
-    неё время есть; недописанная строка ждёт следующего опроса.
+    Это время его промпта — первой записи `user`. Первой строкой файла бывает
+    не она: Claude Code кладёт туда и вложения родителя (`queued_command` с
+    уведомлением прошлого хода, замечено 16.12), и их время — раньше старта:
+    субагент выпал бы из текущего хода. Нет `user` среди первых строк — время
+    первой записи со временем. Недописанная строка ждёт следующего опроса.
     """
+    fallback = 0
     with open(path, "rb") as fh:
-        for _ in range(5):
+        for _ in range(20):
             line = fh.readline()
             if not line.endswith(b"\n"):
-                return 0
+                break
             try:
-                at = stamp_of(json.loads(line))
+                rec = json.loads(line)
             except ValueError:
                 continue
-            if at:
-                return int(at)
-    return 0
+            at = int(stamp_of(rec))
+            if at and isinstance(rec, dict) and rec.get("type") == "user":
+                return at
+            fallback = fallback or at
+    return fallback
 
 
 def subagents_of(transcript, anchor, parent_model, cache, facts):
