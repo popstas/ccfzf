@@ -3125,7 +3125,7 @@ def codex_text_field(*vals):
 
 
 def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", limit=DUMP_SESSIONS,
-                   bus=None, started_of=None, journal_file=None):
+                   bus=None, started_of=None, journal_file=None, shells=None):
     """Строки codex-участников шины по форме строк Claude.
 
     Открытый codex — участник с живым процессом и концом цепочки movedTo
@@ -3189,6 +3189,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
                     todo.append(old)
         chains[sid] = seen
     by_agent = codex_heads_by_agent(children_dir, chains, cache, facts)
+    shell_fn = vendor_shells if shells is None else shells
     rows = []
     for sid in ids:
         rec, m = journal.get(sid) or {}, members.get(sid) or {}
@@ -3219,6 +3220,11 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
                 "source": "codex",
             }, now)
         owner = project_owner(cwd, projects, marks or {}) if cwd else ""
+        shell, shell_cmd = background_shell(
+            {"pid": m["pid"]} if sid in live and m.get("pid") else None,
+            (agent or {}).get("state", ""),
+            shells=shell_fn,
+        )
         rows.append({
             "id": sid, "cwd": cwd, "title": clean(title),
             "projects": sorted(owners_of(cwd, marks or {}, projects)) if cwd else [],
@@ -3228,7 +3234,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             **(heads.get(spawns[sid], {}) if sid in spawns else by_agent.get(sid, {})),
             "mtime": mtime, "age": ago(mtime, now) if mtime else "",
             "live": sid in live, "kind": "interactive", "parent": "", "vendor": "codex",
-            "activityAt": int(num(mtime)), "shell": False,
+            "activityAt": int(num(mtime)), "shell": shell, "shellCmd": shell_cmd,
             **({"pid": m["pid"]} if sid in live else {}),
             "agent": agent,
         })

@@ -7,6 +7,7 @@
 import datetime
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -710,3 +711,110 @@ def test_codex_facts_of_the_previous_cache_version_are_reread(w):
                                              "contextPct": 2, "cwd": "/w"}}}
     got = CC["codex_facts_for"](path, mtime, old)
     assert got["codex"]["contextTokens"] == 60000, got
+
+
+def _spawn_parent_with_shell(shell_argv, *, use_pty=False):
+    if use_pty:
+        code = (
+            "import fcntl, os, pty, signal, subprocess, termios, time\n"
+            "m, s = pty.openpty()\n"
+            "def ctty():\n"
+            "    os.setsid()\n"
+            "    fcntl.ioctl(s, termios.TIOCSCTTY, 0)\n"
+            f"p = subprocess.Popen({shell_argv!r}, stdin=s, stdout=s, stderr=s, preexec_fn=ctty)\n"
+            "os.close(s)\n"
+            "def stop(*_):\n"
+            "    p.kill(); p.wait(); os.close(m); os._exit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            "time.sleep(60)\n"
+        )
+    else:
+        code = (
+            "import os, signal, subprocess, time\n"
+            f"p = subprocess.Popen({shell_argv!r})\n"
+            "def stop(*_):\n"
+            "    p.kill(); p.wait(); os._exit(0)\n"
+            "signal.signal(signal.SIGTERM, stop)\n"
+            "time.sleep(60)\n"
+        )
+    proc = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+    for _ in range(100):
+        if CC["vendor_shells"](proc.pid):
+            break
+        time.sleep(0.02)
+    return proc
+
+
+def _kill_parent_and_kids(proc):
+    kids = [int(k) for k in CC["child_pids"](proc.pid) if k.isdigit()]
+    try:
+        proc.terminate()
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+    for kid in kids:
+        try:
+            os.kill(kid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+@with_world
+def test_codex_background_shell_in_state_and_dump(w):
+    if sys.platform != "linux":
+        return
+    shell_bin = "/bin/zsh" if os.path.exists("/bin/zsh") else "/bin/bash"
+    # X: одиночная команда в отдельном PTY (exec-оптимизация zsh/bash); N: составная команда.
+    proc_pty = _spawn_parent_with_shell([shell_bin, "-lc", "sleep 60"], use_pty=True)
+    proc_compound = _spawn_parent_with_shell([shell_bin, "-lc", "sleep 60; :"], use_pty=False)
+    try:
+        w.journal(X, name="bg-codex-pty", flags=[])
+        w.member(X, name="bg-codex-pty", pid=proc_pty.pid)
+        w.rollout(X, [started_ev(1000), complete_ev(at=1000)])
+
+        w.journal(N, name="bg-codex-compound", flags=[])
+        w.member(N, name="bg-codex-compound", pid=proc_compound.pid)
+        w.rollout(N, [started_ev(1000), complete_ev(at=1000)])
+
+        st = w.state()
+        assert st[X].get("shell") is True and st[X].get("shellCmd") == "sleep 60", st[X]
+        assert st[N].get("shell") is True and st[N].get("shellCmd") == "sleep 60; :", st[N]
+        for rows in (w.dump(), _dump_written_by_state(w)):
+            for sid in (X, N):
+                d = rows[sid]
+                assert d["shell"] is True, d
+                assert "shellCmd" not in d, d
+    finally:
+        _kill_parent_and_kids(proc_pty)
+        _kill_parent_and_kids(proc_compound)
+
+
+@with_world
+def test_codex_background_shell_suppressed_while_active_or_closed(w):
+    if sys.platform != "linux":
+        return
+    shell_bin = "/bin/zsh" if os.path.exists("/bin/zsh") else "/bin/bash"
+    proc = _spawn_parent_with_shell([shell_bin, "-lc", "sleep 60"], use_pty=True)
+    try:
+        w.journal(X, name="active-codex", flags=[])
+        w.member(X, name="active-codex", pid=proc.pid)
+        w.rollout(X, [started_ev(1000)])
+        s = w.state()[X]
+        assert "shell" not in s and "shellCmd" not in s, s
+        d = w.dump()[X]
+        assert d["shell"] is False and "shellCmd" not in d, d
+
+        # Закрытая сессия: alive=False при законченном ходе — shell всегда False.
+        w.journal(N, name="closed-codex", flags=[])
+        w.member(N, name="closed-codex", pid=proc.pid, alive=False)
+        w.rollout(N, [started_ev(1000), complete_ev(at=1000)])
+        s_closed = w.state()[N]
+        assert "shell" not in s_closed and "shellCmd" not in s_closed, s_closed
+        d_closed = w.dump()[N]
+        assert d_closed["shell"] is False and "shellCmd" not in d_closed, d_closed
+    finally:
+        _kill_parent_and_kids(proc)
