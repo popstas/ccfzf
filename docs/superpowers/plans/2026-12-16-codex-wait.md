@@ -32,6 +32,8 @@
 
 Stas selected head-session ap: head owns the design, plan, project note and acceptance. Coord gpt-6.1-terra/high uses head-session no-coord and delegates code/tests to one gpt-6.2-sol/high executor in this repository's worktree. Verify both models/efforts in turn_context before assignments. Do not merge, deploy, change live checkout branches or close windows without the applicable approval.
 
+**Approved exception, Stas 2026-12-16 `2a 3a`:** This plan is approved. Executor makes source/test/document edits and runs tests without Git mutations; coord reviews; head independently verifies and performs the plan's add/commit/push/PR steps with existing access, scoped to the named files. Interpret every commit/PR step below with this ownership. No sandbox/configuration changes are authorized. Merge and deployment still need separate approval.
+
 ### Task 1: Codex wait identity and authorization
 
 **Files:**
