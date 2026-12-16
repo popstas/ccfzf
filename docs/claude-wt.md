@@ -376,40 +376,67 @@ else, and `session type` keeps its children-only rule.
 
 ### `session end`: the picker's close key
 
-`session end --session-id <uuid>` ends a session at the human's request: the
-`w` key of the picker's answer frame calls it over ssh, like `session compact`
-(Stas's decision of 2026-12-09). The human asks, not an agent, so there is no
-caller, no head mark and no "own child" check; `session close` keeps those
-for agents.
+`session end --session-id <uuid>` ends a Claude Code, `agy` or `codex` session
+at the human's request: the `w` key of the picker's answer frame calls it over
+ssh, like `session compact` (Stas's decision of 2026-12-09; `agy` and `codex`
+added 2026-12-16). The human asks, not an agent, so there is no caller, no head
+mark and no "own child" check; `session close` keeps those for agents.
 
-- **Not while it works.** A session `busy` in `claude agents` is refused and
-  left alone; idle and `waiting` (an open question) ones are ended.
-- **The same guard as `session close`.** The pid must still be the session's
-  in `~/.claude/sessions` (pid and process start time), or nothing is
-  signalled. SIGINT, then up to 15 s for the exit; no SIGKILL. SIGINT and not
-  SIGTERM: claude exits with 0 on it and with 143 on SIGTERM, and a window
-  started without the `claude-wt-new` wrapper (a project hotkey, a resume)
-  stayed open with "didn't exit cleanly". A process gone
-  between the check and the signal counts as ended.
+- **Lookup order.** Live `agy` and `codex` sessions are resolved before
+  `claude agents` so they work even if `claude` is unavailable:
+  - **Bus member** (`~/.ccfzf/bus/members`, following `movedTo` after `/clear`
+    for `codex`): `processState` must be `alive` (same pid, start time and boot
+    id); `unknown` returns `pid-mismatch` without signalling; `gone` (including
+    a `codex` member whose window switched to another thread with `pid: null`)
+    returns `not-running` for `codex` and falls through to `/proc` for `agy`.
+  - **`/proc` fallback for `agy` outside the bus:** scans `/proc` for an
+    interactive `agy` process (`agy.matchProcess === 'interactive'`, ignoring
+    `agy -p` and subcommands) holding an open fd to `.../presence/<id>.lock`,
+    re-checking `(started, boot)` before signalling.
+  - **Claude Code:** `claude agents --json`, guarded by `~/.claude/sessions`
+    (pid and process start time), as before.
+- **Not while it works.**
+  - Claude Code: refused if `status === "busy"` in `claude agents`; `idle` and
+    `waiting` (an open question) are ended.
+  - `agy`: refused if `~/.claude/claude-wt/<id>.state.json` has
+    `state: "active"`; `review`, `idle` and `question` are ended.
+  - `codex`: refused if `<id>.state.json` has `state: "active"` or the tail
+    (last 512 KB) of `$CODEX_HOME/sessions/.../rollout-*-<id>.jsonl` ends with
+    `event_msg` `task_started` (without a later `task_complete` or
+    `turn_aborted`).
+- **Signal and wait.** Up to 15 s for the exit; no SIGKILL.
+  - Claude Code receives `SIGINT`: claude exits with 0 on it and with 143 on
+    `SIGTERM`, and a window started without `claude-wt-new` (a project hotkey,
+    a resume) stayed open with "didn't exit cleanly".
+  - `agy` and `codex` receive `SIGTERM`: both exit cleanly on it and their
+    launch wrappers (`ccfzf --kiosk`, `claude-wt-new`) map exit code 143 to 0.
+  - A process gone between the check and the signal (`ESRCH`) counts as ended.
 - **After the exit, as `session close`:** side files `~/.ccfzf/prompts/<id>.*`
-  go, `~/.claude/claude-wt/<id>.closed.json` is written (`by: "human"`) so
-  `ccfzf --state` drops the session at once, and it leaves the bus. The
-  `children` record stays.
-- A window started by `exec` (claude-wt windows) closes with claude; one
-  started from a shell stays at its prompt. Claude Code sessions only: a codex
-  window is not in `claude agents`.
+  (and for `agy`/`codex` children, the matching `<spawnId>.*` side files,
+  following `movedTo` chains) go, `~/.claude/claude-wt/<id>.closed.json` is
+  written (`by: "human"`) so `ccfzf --state` drops the session at once, and it
+  leaves the bus. The `children` record stays.
+- **Closed sessions (`not-running`).** When no live process is found, the
+  command checks closed history before returning `unknown-session`: Claude
+  transcripts (`~/.claude/projects/*/<id>.jsonl`), `agy` history
+  (`annotations/<id>.pbtxt`, `brain/<id>`, `conversations/<id>.pb`, or
+  `<id>.state.json` with `source: "agy"`), and `codex` history
+  (`codex-sessions.jsonl`, rollout files, or `<id>.state.json` with
+  `source: "codex"` / `"codex-choices"`).
+- A window started by `exec` (claude-wt windows, `--kiosk`) closes with the
+  agent; one started from a shell stays at its prompt.
 - **One JSON line, always.** `{ok: true, sessionId, pid, ended: true,
   waitedMs}` with code 0, or `{ok: false, error, why, ...}`:
 
   | `error` | code | meaning |
   |---|---|---|
   | `usage` | 1 | no `--session-id`, or not a UUID |
-  | `unavailable` | 1 | `claude agents` failed |
-  | `not-running` | 1 | no process, but a transcript exists: already closed (the picker takes it as ended) |
-  | `unknown-session` | 1 | no process and no transcript |
+  | `unavailable` | 1 | `claude agents` failed and no `agy`/`codex` target or fast history was found |
+  | `not-running` | 1 | no live process, but closed history exists: already closed (the picker takes it as ended) |
+  | `unknown-session` | 1 | no live process and no history |
   | `busy` | 1 | the session is working; nothing touched (`pid` given) |
-  | `pid-mismatch` | 1 | the pid is not the session's any more; nothing signalled |
-  | `timeout` | 3 | still running 15 s after SIGINT (`pid`, `waitedMs`) |
+  | `pid-mismatch` | 1 | the pid could not be verified as the session's process; nothing signalled |
+  | `timeout` | 3 | still running 15 s after `SIGINT` / `SIGTERM` (`pid`, `waitedMs`) |
 
 ### The period of the reports
 
