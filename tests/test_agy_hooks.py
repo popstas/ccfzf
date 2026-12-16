@@ -76,10 +76,10 @@ def test_parse_pbtxt_title_and_resolve_title_priority():
         )
         # pbtxt главнее БД и payload
         assert agy_common.resolve_title(SID, "/home/u/proj", agy, payload_title="payload-title") == "pbtxt-title"
-        # без title в pbtxt берётся payload_title, затем БД, затем fallback_name, затем <dir>-agy
+        # без title в pbtxt берётся payload_title, затем БД, затем fallback_name, затем <dir>
         assert agy_common.resolve_title(SUB_SID, "/home/u/proj", agy, payload_title="from-payload") == "from-payload"
         assert agy_common.resolve_title(SID, "/home/u/proj", tmp / "missing", fallback_name="env-name") == "env-name"
-        assert agy_common.resolve_title(SUB_SID, "/home/u/my-proj", agy) == "my-proj-agy"
+        assert agy_common.resolve_title(SUB_SID, "/home/u/my-proj", agy) == "my-proj"
         # только БД (pbtxt отсутствует)
         agy_db_only = make_agy_dir(tmp / "d2", rows=[{"id": SID, "title": "db-only"}])
         assert agy_common.resolve_title(SID, "/home/u/proj", agy_db_only) == "db-only"
@@ -216,10 +216,12 @@ def test_agy_title_outputs_clean_title_writes_status_and_syncs_question():
         st2 = json.loads((state_dir / f"{SID}.state.json").read_text())
         assert st2["state"] == "active"
 
-        # Свежая сессия без conversation_id -> берёт CCFZF_AGY_NAME или <dir>-agy
+        # Свежая сессия без conversation_id -> берёт CCFZF_AGY_NAME или <dir>
         r3 = run_hook("agy-title.py", {"conversation_id": "", "cwd": "/home/u/vault"},
-                      {**env, "CCFZF_AGY_NAME": "vault-agy"})
-        assert r3.returncode == 0 and r3.stdout.strip() == "vault-agy"
+                      {**env, "CCFZF_AGY_NAME": "vault-custom"})
+        assert r3.returncode == 0 and r3.stdout.strip() == "vault-custom"
+        r4 = run_hook("agy-title.py", {"conversation_id": "", "cwd": "/home/u/vault"}, env)
+        assert r4.returncode == 0 and r4.stdout.strip() == "vault"
 
 
 def test_agy_progress_wait_external_quiet_stop_and_prompt_clear():

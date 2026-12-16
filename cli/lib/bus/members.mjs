@@ -117,7 +117,7 @@ export function isAlive(bus, m) {
 
 // Может ли процесс участника быть жив: имя отдаёт только доказанно закрытый. Иначе из-за ошибки чтения
 // его занял бы другой, и письма на это имя ушли бы не туда.
-const mayBeAlive = (bus, m) => processState(m, bus.procOf) !== 'gone';
+export const mayBeAlive = (bus, m) => processState(m, bus.procOf) !== 'gone';
 
 // Тот же ли это процесс: tool, pid, момент запуска и загрузка совпали (пустая загрузка не доказывает ничего).
 // proc - {pid, started, boot}, как у procOf.
@@ -213,11 +213,15 @@ export function resolveMember(bus, arg) {
 }
 
 // Имя, которого нет у живых участников и у тех, чей процесс не узнали. Записи из `giving` (их
-// процесс отдаёт адрес в этом вызове) и сама запись `id` имя не занимают.
-function freeName(bus, base, id, giving) {
+// процесс отдаёт адрес в этом вызове) и сама запись `id` имя не занимают. extraTaken -
+// дополнительные занятые имена (например, живые интерактивные сессии других вендоров).
+function freeName(bus, base, id, giving, extraTaken = null) {
   const taken = new Set(listMembers(bus)
     .filter((m) => m.id !== id && !giving.has(m.id) && mayBeAlive(bus, m))
     .map((m) => visibleName(bus, m)));
+  if (extraTaken) {
+    for (const n of extraTaken) if (n) taken.add(n);
+  }
   if (!taken.has(base)) return base;
   for (let n = 2; ; n += 1) {
     const suffix = `-${n}`;
@@ -229,8 +233,8 @@ function freeName(bus, base, id, giving) {
 // Имя, которое получит регистрация с этим именем, если до неё ничего не изменится: без блокировки, только
 // чтение. Нужен тому, кто должен знать итоговое имя заранее (заголовок окна до запуска агента). id (может быть
 // null) - запись, которая своё имя не занимает. Бросает, если записи не прочитать.
-export function predictName(bus, base, id = null) {
-  return freeName(bus, base, id, new Set());
+export function predictName(bus, base, id = null, extraTaken = null) {
+  return freeName(bus, base, id, new Set(), extraTaken);
 }
 
 // Запоздалый compact: id уже ушёл по movedTo, а конец цепочки (запись без movedTo)

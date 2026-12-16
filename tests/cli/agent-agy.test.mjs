@@ -8,6 +8,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import agent from '../../cli/lib/commands/agent.mjs';
+import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { register } from '../../cli/lib/bus/members.mjs';
 import { tempDir } from './bus-guard.mjs';
 import { fakeBus, fakeProc, T0 } from './bus-fake.mjs';
@@ -63,6 +64,7 @@ test('agent agy запускает mock agy через PTY без -i, стави
     AGY_BIN: stub.bin,
     CCFZF_BUS_DIR: busDir,
     CCFZF_AGY_DIR: agyDir,
+    CLAUDE_WT_SESSIONS_DIR: join(dir, 'claude-sessions'),
     CLAUDE_WT_SPAWN_ID: SPAWN_ID,
     ANTIGRAVITY_CONVERSATION_ID: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
     ANTIGRAVITY_ROOT_CONVERSATION_ID: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
@@ -79,8 +81,8 @@ test('agent agy запускает mock agy через PTY без -i, стави
   assert.deepEqual(calls[0].args, []); // решение 4a: без -i при ручном запуске
   assert.equal(calls[0].isatty, true); // запущено внутри agy-pty.py
   assert.equal(calls[0].env.CLAUDE_WT_AGENT, 'agy');
-  assert.equal(calls[0].env.CLAUDE_WT_AGENT_NAME, 'my-proj-agy');
-  assert.equal(calls[0].env.CCFZF_AGY_NAME, 'my-proj-agy');
+  assert.equal(calls[0].env.CLAUDE_WT_AGENT_NAME, 'my-proj');
+  assert.equal(calls[0].env.CCFZF_AGY_NAME, 'my-proj');
   assert.equal(calls[0].env.CLAUDE_WT_SPAWN_ID, SPAWN_ID);
   assert.equal(calls[0].env.ANTIGRAVITY_CONVERSATION_ID, null);
   assert.equal(calls[0].env.ANTIGRAVITY_ROOT_CONVERSATION_ID, null);
@@ -101,6 +103,7 @@ test('agent agy с --prompt-file и --name передаёт -i <текст> и �
     AGY_BIN: stub.bin,
     CCFZF_BUS_DIR: join(dir, 'bus'),
     CCFZF_AGY_DIR: join(dir, 'agy'),
+    CLAUDE_WT_SESSIONS_DIR: join(dir, 'claude-sessions'),
   };
 
   const r = await agent(['agy', '--mode', 'auto', '--model', 'gemini-4-neon', '--effort', 'high'], {
@@ -129,6 +132,7 @@ test('agent agy с --resume передаёт -r <uuid> и берёт имя из
     AGY_BIN: stub.bin,
     CCFZF_BUS_DIR: f.bus.dir,
     CCFZF_AGY_DIR: agyDir,
+    CLAUDE_WT_SESSIONS_DIR: join(dir, 'claude-sessions'),
   };
 
   // Сначала без записи в шине -> берёт имя из annotations/<id>.pbtxt.
@@ -153,9 +157,87 @@ test('agent agy с --resume передаёт -r <uuid> и берёт имя из
 test('agent agy отказывает на неинтерактивных флагах (-p)', async () => {
   const dir = tempDir('agent-agy-refuse-');
   const stub = makeAgyStub(dir);
-  const env = { ...process.env, AGY_BIN: stub.bin, CCFZF_BUS_DIR: join(dir, 'bus') };
+  const env = {
+    ...process.env,
+    AGY_BIN: stub.bin,
+    CCFZF_BUS_DIR: join(dir, 'bus'),
+    CLAUDE_WT_SESSIONS_DIR: join(dir, 'claude-sessions'),
+  };
 
   const r = await agent(['agy', '-p', 'hi'], {}, env, { cwd: dir });
   assert.equal(r.code, 1);
   assert.match(r.error, /not join the bus/i);
+});
+
+test('agent agy учитывает живую Claude-сессию в sessionsDir (-> -2) и игнорирует мёртвую/фоновую', async () => {
+  const dir = tempDir('agent-agy-claude-collision-');
+  const work = join(dir, 'my-proj');
+  const busDir = join(dir, 'bus');
+  const agyDir = join(dir, 'agy');
+  const sessionsDir = join(dir, 'claude-sessions');
+  mkdirSync(work, { recursive: true });
+  mkdirSync(busDir, { recursive: true });
+  mkdirSync(agyDir, { recursive: true });
+  mkdirSync(sessionsDir, { recursive: true });
+  const stub = makeAgyStub(dir);
+  const env = {
+    ...process.env,
+    AGY_BIN: stub.bin,
+    CCFZF_BUS_DIR: busDir,
+    CCFZF_AGY_DIR: agyDir,
+    CLAUDE_WT_SESSIONS_DIR: sessionsDir,
+  };
+  const me = openBus(env).procOf(process.pid);
+
+  // Живая интерактивная Claude-сессия с именем my-proj -> my-proj-2.
+  writeFileSync(join(sessionsDir, `${process.pid}.json`), JSON.stringify({
+    pid: process.pid,
+    sessionId: SID,
+    kind: 'interactive',
+    name: 'my-proj',
+    cwd: work,
+    procStart: String(me.started),
+  }), 'utf8');
+  let r = await agent(['agy'], {}, env, { cwd: work });
+  assert.equal(r.code, 0, r.error);
+  let call = stub.calls().at(-1);
+  assert.equal(call.env.CLAUDE_WT_AGENT_NAME, 'my-proj-2');
+  assert.equal(call.env.CCFZF_AGY_NAME, 'my-proj-2');
+
+  // Мёртвая (чужой procStart) и несуществующий pid -> my-proj без номера.
+  writeFileSync(join(sessionsDir, `${process.pid}.json`), JSON.stringify({
+    pid: process.pid,
+    sessionId: SID,
+    kind: 'interactive',
+    name: 'my-proj',
+    cwd: work,
+    procStart: '1',
+  }), 'utf8');
+  writeFileSync(join(sessionsDir, '99999999.json'), JSON.stringify({
+    pid: 99999999,
+    sessionId: SPAWN_ID,
+    kind: 'interactive',
+    name: 'my-proj',
+    cwd: work,
+    procStart: '42',
+  }), 'utf8');
+  r = await agent(['agy'], {}, env, { cwd: work });
+  assert.equal(r.code, 0, r.error);
+  call = stub.calls().at(-1);
+  assert.equal(call.env.CLAUDE_WT_AGENT_NAME, 'my-proj');
+  assert.equal(call.env.CCFZF_AGY_NAME, 'my-proj');
+
+  // Живая, но фоновая (kind: 'background') -> не мешает, остаётся my-proj.
+  writeFileSync(join(sessionsDir, `${process.pid}.json`), JSON.stringify({
+    pid: process.pid,
+    sessionId: SID,
+    kind: 'background',
+    name: 'my-proj',
+    cwd: work,
+    procStart: String(me.started),
+  }), 'utf8');
+  r = await agent(['agy'], {}, env, { cwd: work });
+  assert.equal(r.code, 0, r.error);
+  call = stub.calls().at(-1);
+  assert.equal(call.env.CLAUDE_WT_AGENT_NAME, 'my-proj');
 });

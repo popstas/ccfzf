@@ -9,6 +9,7 @@ import { constants } from 'node:os';
 import { basename } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
+import { liveClaudeNames } from '../bus/adapters/claude.mjs';
 import {
   AGENT_ENV, cleanEnv, codex, codexBinary, FIRST_PROMPT, NAME_ENV, SPAWN_ENV,
 } from '../bus/adapters/codex.mjs';
@@ -30,11 +31,13 @@ const refused = (error) => ({ code: EXIT.REFUSED, error });
 // /clear; без него перебивает заголовок спиннером и темой разговора.
 export const NO_TITLE = ['-c', 'tui.terminal_title=[]'];
 
-// Итоговое имя в шине: если запрошенное занято живым участником, регистрация добавит номер. Заголовок ставится до
-// запуска, поэтому номер считаем здесь, тем же правилом. Шину не прочитать - имя как есть (хук решит сам).
+// Итоговое имя в шине: если запрошенное занято живым участником шины или живой сессией Claude,
+// добавится номер. Заголовок ставится до запуска, поэтому номер считаем здесь, тем же правилом.
+// Шину не прочитать - имя как есть (хук решит сам).
 function finalName(env, name, id) {
   try {
-    return predictName(openBus(env), name, id ?? null);
+    const bus = openBus(env);
+    return predictName(bus, name, id ?? null, liveClaudeNames(env, bus.procOf));
   } catch {
     return name;
   }
@@ -85,7 +88,7 @@ function runAgy(flags, opts, env, ctx) {
     if (prompt.trim() === '') return refused(`--prompt-file: ${opts['prompt-file']} is empty`);
   }
   const asked = cleanName(opts.name ?? (opts.resume === undefined ? null : resumedAgyName(env, opts.resume))
-    ?? `${basename(ctx.cwd ?? process.cwd()) || 'agy'}-agy`) || 'agy';
+    ?? (basename(ctx.cwd ?? process.cwd()) || 'agy')) || 'agy';
   const name = finalName(env, asked, opts.resume);
   const spawnId = typeof env[SPAWN_ENV] === 'string' && env[SPAWN_ENV] !== '' ? env[SPAWN_ENV] : null;
   const runEnv = {
@@ -133,7 +136,7 @@ export default async function agent(rest, opts, env, ctx = {}) {
     if (prompt.trim() === '') return refused(`--prompt-file: ${opts['prompt-file']} is empty`);
   }
   const asked = cleanName(opts.name ?? (opts.resume === undefined ? null : resumedName(env, opts.resume))
-    ?? `${basename(ctx.cwd ?? process.cwd()) || 'codex'}-codex`) || 'codex';
+    ?? (basename(ctx.cwd ?? process.cwd()) || 'codex')) || 'codex';
   const name = finalName(env, asked, opts.resume);
   // Имя и метка ставятся всегда: унаследованные от внешней сессии в codex не пройдут.
   // Без входных данных повтора хука (cleanEnv); бинарник - CODEX_BIN, иначе codex (процесса codex ещё нет).

@@ -276,10 +276,10 @@ if [[ -n $agy_new ]]; then
     printf 'cd %q && %s\n' "$agy_dir" "$agy_cmd"
     exit 0
   fi
-  # Заголовок окна `<dir>-agy` (без управляющих символов) и имя для `agy-title.py`.
+  # Заголовок окна `<dir>` (без управляющих символов) и имя для `agy-title.py`.
   agy_title=$(basename -- "$agy_dir" | tr -d '\000-\037\177')
   [[ -n $agy_title ]] || agy_title="agy"
-  export CCFZF_AGY_NAME="${agy_title}-agy"
+  export CCFZF_AGY_NAME="$agy_title"
   if [[ -w /dev/tty ]]; then
     printf '\033]0;%s\007' "$CCFZF_AGY_NAME" >/dev/tty 2>/dev/null || true
   fi
@@ -3249,7 +3249,7 @@ def agy_resolve_title(sid, db_title, cwd, adir):
     if dt:
         return dt
     base = clean(os.path.basename((cwd or "").rstrip("/\\")))
-    return f"{base}-agy" if base else "agy"
+    return base or "agy"
 
 
 def agy_heads_by_agent(children_dir, cache=None, facts=None):
@@ -3374,6 +3374,79 @@ def agy_rows_safe(*args, **kw):
         return agy_sessions(*args, **kw)
     except Exception:
         return []
+
+
+def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None, boot=None):
+    """Заголовки живых сессий других вендоров (codex и agy) для `newname`, fail-open.
+
+    Берёт имена живых участников шины (`tool` in `("codex", "agy")`, без `movedTo`) и
+    живых процессов `agy` из `/proc` (на случай `agy`, запущенного мимо шины).
+    """
+    taken = set()
+    # 1. Живые участники шины codex и agy.
+    try:
+        members_dir = os.path.join(bus or codex_bus_dir(), "members")
+        names = os.listdir(members_dir)
+    except OSError:
+        names = []
+    if names:
+        try:
+            cur_boot = boot_id() if boot is None else boot
+        except Exception:
+            cur_boot = ""
+        for fname in names:
+            if not fname.endswith(".json") or not CODEX_ID_RE.match(fname[:-5]):
+                continue
+            try:
+                with open(os.path.join(members_dir, fname), encoding="utf-8") as fh:
+                    rec = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(rec, dict) or rec.get("id") != fname[:-5]:
+                continue
+            if rec.get("tool") not in ("codex", "agy") or codex_id(rec.get("movedTo")):
+                continue
+            try:
+                alive = codex_member_alive(rec, started_of=started_of, boot=cur_boot)
+            except Exception:
+                alive = False
+            if alive:
+                title = clean(rec.get("name") or "").strip()
+                if title:
+                    taken.add(title)
+
+    # 2. Живые процессы agy (даже если сессия запущена напрямую, без шины).
+    try:
+        live_pids = agy_live_pids(proc_dir)
+    except Exception:
+        live_pids = {}
+    if live_pids:
+        root = agy_dir(adir)
+        by_sid = {}
+        sub_sids = set()
+        try:
+            for sid_raw, db_title, _preview, _steps, _mod_time, uris, _status, parent in agy_read_db_rows(root):
+                if not isinstance(sid_raw, str) or not UUID_RE.match(sid_raw):
+                    continue
+                sid = sid_raw.lower()
+                if parent:
+                    sub_sids.add(sid)
+                    continue
+                by_sid[sid] = (db_title or "", agy_cwd_from_uris(uris))
+        except Exception:
+            pass
+        for sid in live_pids:
+            if sid in sub_sids:
+                continue
+            db_title, cwd = by_sid.get(sid, ("", ""))
+            try:
+                title = clean(agy_resolve_title(sid, db_title, cwd, root)).strip()
+            except Exception:
+                title = ""
+            if title:
+                taken.add(title)
+
+    return taken
 
 
 def agy_target(arg, children_dir="", wait=None, sleep=time.sleep, adir=None, proc_dir=None):
@@ -7440,6 +7513,7 @@ elif mode == "newname":
             title = clean(tail_facts(path)[0])
             if title:
                 taken.add(title.strip())
+    taken.update(live_other_vendor_names())
 
     print(free_session_name(base, taken))
 PYEOF

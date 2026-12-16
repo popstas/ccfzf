@@ -61,7 +61,7 @@ def test_agy_new_opens_agy_in_the_directory():
         os.makedirs(sub)
         r, calls = run_ccfzf(tmp, "--agy-new", sub)
         assert r.returncode == 0, r.stderr
-        assert calls == [{"bin": "claude-wt", "args": ["agent", "agy"], "cwd": os.path.realpath(sub), "agy_name": "other dir-agy"}], calls
+        assert calls == [{"bin": "claude-wt", "args": ["agent", "agy"], "cwd": os.path.realpath(sub), "agy_name": "other dir"}], calls
 
 
 def test_agy_new_respects_custom_command_and_print():

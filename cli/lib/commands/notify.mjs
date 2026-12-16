@@ -7,8 +7,11 @@
 // нет (сеть) — метка остаётся с исходом unknown, код 3: сообщение могло уйти,
 // повтор того же OP_ID его не продублирует.
 //
-// Шапка `[имя сессии]` (по sessionId из реестра, агент её не задаёт): Стас
-// видит, куда уйдёт ответ. Пронумерованные вопросы (hooks/choices.py
+// Сессия - Claude Code из реестра, а для id, которого там нет, живой участник
+// шины Codex или agy (bot/peer.mjs): тогда дальше идёт его agentId.
+//
+// Шапка `[имя сессии]` (по sessionId из реестра или шины, агент её не задаёт):
+// Стас видит, куда уйдёт ответ. Пронумерованные вопросы (hooks/choices.py
 // --questions, по исходному тексту) — кнопки `1a`, `1b`…; первая строка с
 // `ADR NNNN` — «Вето». Remote Control head — командой боту `/rc [имя]`, кнопки
 // нет; метка head (~/.ccfzf/heads/<id>.json) пишется в запись для старых кнопок.
@@ -31,6 +34,7 @@ import { apiBase, createApi } from '../bot/api.mjs';
 import { botDir, createStore, OP_ID, SESSION_ID } from '../bot/store.mjs';
 import { isAway } from '../bot/away.mjs';
 import { questionsOf, sendNotification } from '../bot/send.mjs';
+import { findPeer } from '../bot/peer.mjs';
 
 const USAGE = 'usage: notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [--when-away]';
 const MAX_INPUT = 64 * 1024;
@@ -82,9 +86,17 @@ export default async function notify(args, opts, env) {
 
   const p = paths(env);
   const rec = registryRecord(p.sessionsDir, session);
-  if (!rec || !alive(Number(rec.pid))) return refuse(`no live session ${session} in the Claude Code registry`, EXIT.NOT_FOUND);
-  const name = rec.name || session.slice(0, 8);
-  const head = readJson(join(p.headsDir, `${session}.json`))?.sessionId === session;
+  let peer = null;
+  if (!rec) {
+    try { peer = findPeer(p, env, session); } catch (e) { return refuse(`cannot read the bus members: ${e.message}`); }
+  }
+  if (!peer && !(rec && alive(Number(rec.pid)))) {
+    return refuse(`no live session ${session} in the Claude Code registry or among Codex and agy bus members`, EXIT.NOT_FOUND);
+  }
+  // У Codex и agy состояние, метка head и очередь - по agentId, даже если передан id запуска.
+  const id = peer?.agentId ?? session;
+  const name = (peer ?? rec).name || id.slice(0, 8);
+  const head = readJson(join(p.headsDir, `${id}.json`))?.sessionId === id;
 
   const { config, error } = loadConfig(env);
   if (error) return refuse(error);
@@ -97,28 +109,29 @@ export default async function notify(args, opts, env) {
   const botUp = Number.isFinite(polledAt) && nowMs - polledAt <= BOT_ALIVE_MS;
   if (hold && !botUp) warnings.push('bot is not running (no poll for 3 minutes): sent now instead of waiting for Stas to step away');
 
-  if (opts['when-away'] === true) supersede(store, session, op);
+  if (opts['when-away'] === true) supersede(store, id, op);
 
   if (hold && botUp) {
-    if (!store.claimOp(op, { state: 'held', sessionId: session, at: nowMs })) {
+    if (!store.claimOp(op, { state: 'held', sessionId: id, at: nowMs })) {
       return refuse(`op ${op} is being sent by another call`, EXIT.UNKNOWN);
     }
     const q = questionsOf(text, env);
     if (q.error) warnings.push(`${q.error}; the answer buttons will be missing`);
-    const turnAt = readJson(join(p.stateDir, `${session}.state.json`))?.turnAt;
+    const turnAt = readJson(join(p.stateDir, `${id}.state.json`))?.turnAt;
     try {
-      store.putHeld({ op, sessionId: session, text, questions: q.questions?.length ?? 0, turnAt: Number.isInteger(turnAt) ? turnAt : null, heldAt: nowMs });
+      // turnAt у agy дробный; tool говорит боту, что сессию искать в шине, а не в реестре Claude.
+      store.putHeld({ op, sessionId: id, text, questions: q.questions?.length ?? 0, turnAt: Number.isFinite(turnAt) ? turnAt : null, heldAt: nowMs, ...(peer ? { tool: peer.kind } : {}) });
     } catch (e) {
       store.dropOp(op);
       return refuse(`cannot queue the message: ${e.code || e.message}`);
     }
-    return { code: EXIT.OK, result: 'held', op, sessionId: session, name, questions: q.questions?.length ?? 0, warnings, text: `held: queued until Stas steps away (op ${op})` };
+    return { code: EXIT.OK, result: 'held', op, sessionId: id, name, questions: q.questions?.length ?? 0, warnings, text: `held: queued until Stas steps away (op ${op})` };
   }
 
-  if (!store.claimOp(op, { state: 'sending', sessionId: session, at: nowMs })) {
+  if (!store.claimOp(op, { state: 'sending', sessionId: id, at: nowMs })) {
     return refuse(`op ${op} is being sent by another call`, EXIT.UNKNOWN);
   }
   const api = createApi({ token: config.token, base: apiBase(env) });
-  const r = await sendNotification({ api, store, config, env, op, session, name, head, text, cwd: rec.cwd });
+  const r = await sendNotification({ api, store, config, env, op, session: id, name, head, text, cwd: (peer ?? rec).cwd });
   return r.result === 'sent' ? { ...r, warnings: [...warnings, ...r.warnings] } : r;
 }
