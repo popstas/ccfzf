@@ -162,6 +162,12 @@ or a limit not below the window gives `0`. Agy: the sum of `current_usage`
 (`current_usage: null`, `used_percentage: 0`) keeps the previous values.
 A reader that gets neither key shows `contextPct` as before.
 
+`agent.humanAt` is the time of the last prompt from the human or the session's
+own head (hook field `humanAt`, [hooks.md](hooks.md#turn-origin-and-quiet));
+unlike `agent.turnAt`, a subagent hand-back or a wrapper does not move it. It is
+the start of the current turn for `subagents` below. Hook only: absent = 0 =
+unknown.
+
 `agent.model` is the raw `model.id` from the status line input
 (`claude-sonnet-5-5`, `claude-opus-5-5[1m]`), and `agent.modelFamily` the word
 after `claude-` in lower case: `opus`, `sonnet`, `haiku`, `fable`, or any other

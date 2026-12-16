@@ -1256,6 +1256,11 @@ def agent_of(sid, transcript="", turn_at=0, tail=None, mtime=0, now=None):
         # Статуслайн в этой развилке не участвует вовсе, как и у `updated`:
         # своего понятия о ходе у него нет.
         "turnAt": num(turn_at) or num(state.get("turnAt")),
+        # Последний промпт человека или своего head (хук, humanAt) — начало
+        # «текущего хода» для строк субагентов. В отличие от turnAt его не
+        # двигают ответ субагента и обёртки. Источник только хук: у записи из
+        # хвоста транскрипта ключа нет, ноль state_agent выбросит.
+        "humanAt": num(state.get("humanAt")),
         # Кто начал текущий ход (human, head, child, peer, notice, wrapper,
         # subagent) и тихий ли его конец — оба пишет хук (wt-progress.sh,
         # turn_origin / quiet_verdict). Менеджер читает их из state.json сам,

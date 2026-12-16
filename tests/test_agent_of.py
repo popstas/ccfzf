@@ -263,3 +263,14 @@ def test_a_spoiled_transcript_stamp_falls_back_to_the_hook():
                {"state": "active", "updated": NOW, "turnAt": TURN})
         assert _agent_of(d, UUID_A, turn_at="позавчера")["turnAt"] == TURN
         assert _agent_of(d, UUID_A, turn_at=-5)["turnAt"] == TURN
+
+
+def test_agent_of_reads_human_at():
+    # humanAt — начало хода для строк субагентов; источник только хук.
+    with tempfile.TemporaryDirectory() as d:
+        _write(d, UUID_A, ".state.json",
+               {"state": "active", "updated": NOW, "turnAt": TURN, "humanAt": 1797410000})
+        assert _agent_of(d, UUID_A)["humanAt"] == 1797410000
+    with tempfile.TemporaryDirectory() as d:
+        _write(d, UUID_A, ".state.json", {"state": "active", "updated": NOW, "turnAt": TURN})
+        assert _agent_of(d, UUID_A)["humanAt"] == 0
