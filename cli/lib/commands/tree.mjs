@@ -4,12 +4,11 @@ import { paths, readState, readChildren, readHeads } from '../sources.mjs';
 import { callerSessionId, ownSet } from '../own.mjs';
 
 // Общая сборка картины: её же используют команды действия.
-export function picture(env) {
+export function picture(env, { callerId = callerSessionId(env) } = {}) {
   const p = paths(env);
-  const caller = callerSessionId(env);
   const state = readState({ bin: p.ccfzfBin });
   const children = readChildren(p.childrenDir);
-  const own = ownSet(caller, p.childrenDir, children);
+  const own = ownSet(callerId, p.childrenDir, children);
   const heads = readHeads(p.headsDir);
   const parentOf = new Map(children.filter((c) => c.headId && c.headId !== c.sessionId).map((c) => [c.sessionId, c.headId]));
   for (const c of children) if (parentOf.has(c.sessionId)) heads.add(parentOf.get(c.sessionId));
@@ -28,7 +27,7 @@ export function picture(env) {
     const ids = (x.sessions ?? []).map((s) => s.id).filter(Boolean);
     return { id: x.id, created: x.created ?? null, host: x.host ?? null, sessions: ids, own: ids.length > 0 && ids.every((id) => own.has(id)) };
   });
-  return { p, caller, inAgy: Boolean(env?.ANTIGRAVITY_CONVERSATION_ID || env?.CLAUDE_WT_AGENT === 'agy'), state, children, own, sessions, snapshots };
+  return { p, caller: callerId, inAgy: Boolean(env?.ANTIGRAVITY_CONVERSATION_ID || env?.CLAUDE_WT_AGENT === 'agy'), state, children, own, sessions, snapshots };
 }
 
 // Для человека — только живые, свои и с окном: закрытых в --state сотни.

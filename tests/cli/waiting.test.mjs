@@ -146,6 +146,30 @@ test('--tree: ждущий ребёнок под неждущим head, head —
   assert.match(t.stdout, /^ {2}└kid {2}cccccccc {2}permission {2}1m {2}-> approve in its window$/m);
 });
 
+test('--tree: ожидания Codex head и coord сгруппированы по thread ID', () => {
+  const headId = ID(30);
+  const coordId = ID(31);
+  const sessions = [
+    sess(30, 'codex-head', null, { vendor: 'codex', wait: { kind: 'decision', ask: 'A или B?', setAt: T - 60 } }),
+    sess(31, 'codex-coord', null, { vendor: 'codex', headId, wait: { kind: 'review', ask: 'глянь PR', setAt: T - 120 } }),
+  ];
+  const children = [
+    { sessionId: ID(32), agent: 'codex', agentId: headId },
+    { sessionId: ID(33), agent: 'codex', agentId: coordId, headId },
+  ];
+  const r = run(['--tree', '--json'], { sessions, children });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.o.waiting.map((e) => [e.id, e.parent, e.kind, e.wait.kind]), [
+    [coordId, headId, 'declared', 'review'], [headId, null, 'declared', 'decision'],
+  ]);
+  assert.equal(r.o.tree.length, 1);
+  const [head] = r.o.tree;
+  assert.equal(head.id, headId);
+  assert.equal(head.waiting, true);
+  assert.equal(head.wait.kind, 'decision');
+  assert.deepEqual(head.children.map((n) => [n.id, n.waiting, n.wait.kind, n.children]), [[coordId, true, 'review', []]]);
+});
+
 test('без --json — сводка для человека; никого — так и сказано', () => {
   const r = run([]);
   assert.equal(r.status, 0, r.stderr);

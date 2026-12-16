@@ -1,13 +1,16 @@
 // claude-wt wait set|clear|show [<session>]: агент сам объявляет, чего ждёт.
 // Запись — `<id>.wait.json` в каталоге состояний хуков (рядом с state.json):
-// оттуда её отдаёт `ccfzf --state` полем `wait`, а снимает `wait clear` и хук
-// wt-progress.sh на промпте человека или сообщении своего head.
+// оттуда её отдаёт `ccfzf --state` полем `wait`. Снимает её `wait clear`,
+// а в Claude Code ещё и хук wt-progress.sh на промпте человека или сообщении своего head.
 // Цель — своя сессия: вызывающая по умолчанию, иначе она же или её потомок.
 import { mkdirSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { paths, readJson } from '../sources.mjs';
-import { NO_CALLER, callerSessionId, context, ownTarget } from '../act.mjs';
+import { NO_CALLER, callerSessionId, ownTarget } from '../act.mjs';
+import { currentHead } from '../current-head.mjs';
+import { LegacyExit } from '../legacy.mjs';
+import { picture } from './tree.mjs';
 
 export const WAIT_KINDS = ['decision', 'review', 'external'];
 const ASK_MAX = 500;
@@ -15,14 +18,25 @@ const ASK_MAX = 500;
 const fileOf = (env, id) => join(paths(env).stateDir, `${id}.wait.json`);
 
 // Цель: без аргумента — сама вызывающая сессия (без чтения картины), иначе своя по own/lineage.
-function target(args, env) {
-  const caller = callerSessionId(env);
-  if (!caller) return { fail: { code: EXIT.REFUSED, error: NO_CALLER } };
-  if (!args[0]) return { id: caller };
-  const ctx = context(env);
-  if (ctx.fail) return ctx;
-  const t = ownTarget(args[0], ctx.pic);
-  return t.fail ? t : { id: t.session.id };
+async function target(args, env = process.env) {
+  const isCodex = Boolean(env?.CODEX_THREAD_ID || env?.CLAUDE_WT_AGENT === 'codex');
+  let callerId;
+  if (isCodex) {
+    try {
+      const head = await currentHead(env);
+      callerId = head.headId;
+    } catch (e) {
+      if (!(e instanceof LegacyExit)) throw e;
+      return { fail: { code: e.code, error: e.out.error } };
+    }
+  } else {
+    callerId = callerSessionId(env);
+  }
+  if (!callerId) return { fail: { code: EXIT.REFUSED, error: NO_CALLER } };
+  if (!args[0]) return { id: callerId, callerId };
+  const pic = isCodex ? picture(env, { callerId }) : picture(env);
+  const t = ownTarget(args[0], pic);
+  return t.fail ? t : { id: t.session.id, callerId };
 }
 
 // Запись с диска в том виде, в каком её отдаёт ccfzf (waits_all): только известные поля.
@@ -41,14 +55,14 @@ export async function set(args, opts, env) {
   if (!ask) return { code: EXIT.REFUSED, error: '--ask "<what you wait for>" is required' };
   if (ask.length > ASK_MAX) return { code: EXIT.REFUSED, error: `--ask is longer than ${ASK_MAX} characters` };
   const clearBy = typeof opts['clear-by'] === 'string' ? opts['clear-by'].replace(/\s+/g, ' ').trim() : '';
-  const t = target(args, env);
+  const t = await target(args, env);
   if (t.fail) return t.fail;
   const file = fileOf(env, t.id);
   const wait = { kind, ask, ...(clearBy ? { clearBy } : {}), setAt: Math.floor(Date.now() / 1000) };
   try {
     mkdirSync(paths(env).stateDir, { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify({ sessionId: t.id, ...wait, setBy: callerSessionId(env) })}\n`);
+    writeFileSync(tmp, `${JSON.stringify({ sessionId: t.id, ...wait, setBy: t.callerId })}\n`);
     renameSync(tmp, file);
   } catch (e) {
     return { code: EXIT.REFUSED, error: `cannot write ${file}: ${e.message}` };
@@ -57,7 +71,7 @@ export async function set(args, opts, env) {
 }
 
 export async function clear(args, _opts, env) {
-  const t = target(args, env);
+  const t = await target(args, env);
   if (t.fail) return t.fail;
   const file = fileOf(env, t.id);
   const had = existsSync(file);
@@ -66,7 +80,7 @@ export async function clear(args, _opts, env) {
 }
 
 export async function show(args, _opts, env) {
-  const t = target(args, env);
+  const t = await target(args, env);
   if (t.fail) return t.fail;
   const wait = readWait(env, t.id);
   return { code: EXIT.OK, id: t.id, wait, text: wait ? describe(wait) : `nothing declared for ${t.id.slice(0, 8)}` };

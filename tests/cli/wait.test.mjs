@@ -1,13 +1,18 @@
 // wait set|clear|show: объявленное ожидание своей сессии в <id>.wait.json.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCli, world } from './helpers.mjs';
+import { codexHead, legacyWorld } from './legacy-world.mjs';
+import { show } from '../../cli/lib/commands/wait.mjs';
 
 const ME = 'dddddddd-0000-4000-8000-000000000001';
 const KID = 'dddddddd-0000-4000-8000-000000000002';
 const STRANGER = 'dddddddd-0000-4000-8000-000000000003';
+const COORD = '019abb00-1000-7000-8000-123456789abd';
+const HEAD_SPAWN = 'dddddddd-0000-4000-8000-000000000004';
+const COORD_SPAWN = 'dddddddd-0000-4000-8000-000000000005';
 
 function env(extra = {}) {
   const sessions = [ME, KID, STRANGER].map((id, i) => ({ id, title: `s${i}`, live: true, cwd: '/w', mtime: 1, kind: 'interactive' }));
@@ -75,4 +80,159 @@ test('без --json — строка для человека', () => {
     assert.equal(r.stdout.trim(), 'waiting set for dddddddd: external: ждём Сашу');
     assert.equal(runCli(['wait', 'show'], e).stdout.trim(), 'external: ждём Сашу');
   } finally { w.cleanup(); }
+});
+
+test('Antigravity объявляет и снимает ожидание без Claude ID или регистрации на шине', (t) => {
+  const { w, stateDir, env: e } = env();
+  t.after(w.cleanup);
+  delete e.CLAUDE_CODE_SESSION_ID;
+  e.ANTIGRAVITY_CONVERSATION_ID = ME.toUpperCase();
+  e.CLAUDE_WT_AGENT = 'agy';
+
+  const set = runCli(['wait', 'set', ME, '--kind', 'review', '--ask', 'глянь PR', '--json'], e);
+  assert.equal(set.status, 0, set.stderr);
+  const record = JSON.parse(readFileSync(join(stateDir, `${ME}.wait.json`), 'utf8'));
+  assert.equal(record.sessionId, ME);
+  assert.equal(record.setBy, ME);
+  assert.equal(json(runCli(['wait', 'show', '--json'], e)).wait.ask, 'глянь PR');
+  assert.equal(json(runCli(['wait', 'clear', ME, '--json'], e)).cleared, true);
+  assert.deepEqual(readdirSync(stateDir), []);
+});
+
+const memberPath = (id) => `.ccfzf/bus/members/${id}.json`;
+
+function codexWaitWorld(t) {
+  const bus = legacyWorld();
+  t.after(bus.cleanup);
+  const headEnv = codexHead(bus);
+  const headId = headEnv.CODEX_THREAD_ID;
+  const head = bus.read(memberPath(headId));
+  const coord = { ...head, id: COORD, name: 'codex-coord' };
+  bus.write(memberPath(COORD), coord);
+  const sessions = [headId, COORD, STRANGER].map((id) => ({ id, live: true, cwd: '/w' }));
+  const w = world({ state: { sessions }, children: [
+    { sessionId: HEAD_SPAWN, agent: 'codex', agentId: headId },
+    { sessionId: COORD_SPAWN, headId, agent: 'codex', agentId: COORD },
+  ] });
+  t.after(w.cleanup);
+  const stateDir = join(w.dir, 'claude-wt');
+  mkdirSync(stateDir);
+  const e = { ...w.env, ...headEnv, CLAUDE_WT_STATE_DIR: stateDir };
+  return { bus, headId, headEnv: e, coordEnv: { ...e, CODEX_THREAD_ID: COORD }, coord, stateDir };
+}
+
+const runWait = (args, e) => runCli(['wait', ...args, '--json'], e);
+const waitFile = (dir, id) => join(dir, `${id}.wait.json`);
+
+function seedWaits(dir, ids) {
+  for (const id of ids) {
+    const record = { sessionId: id, setBy: id, kind: 'review', ask: `ждём ${id}`, setAt: 10 };
+    writeFileSync(waitFile(dir, id), JSON.stringify(record));
+  }
+}
+
+function waitFiles(dir) {
+  return Object.fromEntries(readdirSync(dir).map((name) => [name, readFileSync(join(dir, name), 'utf8')]));
+}
+
+for (const role of ['head', 'coord']) {
+  for (const kind of ['decision', 'review', 'external']) {
+    test(`Codex ${role}: set/show/clear ожидания ${kind} по thread ID`, (t) => {
+      const { headEnv, coordEnv, stateDir } = codexWaitWorld(t);
+      const e = role === 'head' ? headEnv : coordEnv;
+      const id = e.CODEX_THREAD_ID;
+      const set = runWait(['set', '--kind', kind, '--ask', 'первое ожидание', '--clear-by', 'событие'], e);
+      assert.equal(set.status, 0, set.stderr);
+      const { id: actualId, wait } = json(set);
+      assert.equal(actualId, id);
+      assert.ok(wait.setAt > 0);
+      assert.deepEqual(wait, { kind, ask: 'первое ожидание', clearBy: 'событие', setAt: wait.setAt });
+      assert.deepEqual(readdirSync(stateDir), [`${id}.wait.json`]);
+      assert.deepEqual(JSON.parse(readFileSync(waitFile(stateDir, id), 'utf8')), { sessionId: id, ...wait, setBy: id });
+      assert.deepEqual(json(runWait(['show'], e)), { code: 0, id, wait });
+
+      const replace = runWait(['set', id, '--kind', kind, '--ask', 'новое ожидание'], e);
+      assert.equal(replace.status, 0, replace.stderr);
+      const next = json(replace).wait;
+      assert.deepEqual(next, { kind, ask: 'новое ожидание', setAt: next.setAt });
+      assert.deepEqual(json(runWait(['show', id], e)), { code: 0, id, wait: next });
+      assert.deepEqual(JSON.parse(readFileSync(waitFile(stateDir, id), 'utf8')), { sessionId: id, ...next, setBy: id });
+
+      assert.deepEqual(json(runWait(['clear', id], e)), { code: 0, id, cleared: true });
+      assert.deepEqual(json(runWait(['clear'], e)), { code: 0, id, cleared: false });
+      assert.deepEqual(json(runWait(['show'], e)), { code: 0, id, wait: null });
+      assert.deepEqual(readdirSync(stateDir), []);
+    });
+  }
+}
+
+test('Codex head объявляет ожидание coord по его thread ID и записывает свой thread ID в setBy', (t) => {
+  const { headId, headEnv, coordEnv, stateDir } = codexWaitWorld(t);
+  const set = runWait(['set', COORD, '--kind', 'review', '--ask', 'глянь PR'], headEnv);
+  assert.equal(set.status, 0, set.stderr);
+  const { id, wait } = json(set);
+  assert.equal(id, COORD);
+  assert.deepEqual(readdirSync(stateDir), [`${COORD}.wait.json`]);
+  assert.deepEqual(JSON.parse(readFileSync(waitFile(stateDir, COORD), 'utf8')),
+    { sessionId: COORD, ...wait, setBy: headId });
+  assert.deepEqual(json(runWait(['show', COORD], headEnv)), { code: 0, id: COORD, wait });
+  assert.deepEqual(json(runWait(['show'], coordEnv)), { code: 0, id: COORD, wait });
+  assert.deepEqual(json(runWait(['clear', COORD], headEnv)), { code: 0, id: COORD, cleared: true });
+  assert.deepEqual(readdirSync(stateDir), []);
+});
+
+function mutationsAndShow(id) {
+  const target = id ? [id] : [];
+  return [['set', ...target, '--kind', 'decision', '--ask', 'поменять?'], ['show', ...target], ['clear', ...target]];
+}
+
+test('Codex coord не может менять ожидание head; head и coord не могут обращаться к чужому', (t) => {
+  const { headId, headEnv, coordEnv, stateDir } = codexWaitWorld(t);
+  seedWaits(stateDir, [headId, COORD, STRANGER]);
+  const before = waitFiles(stateDir);
+  for (const [e, id] of [[coordEnv, headId], [coordEnv, STRANGER], [headEnv, STRANGER]]) {
+    for (const args of mutationsAndShow(id)) {
+      const r = runWait(args, e);
+      assert.equal(r.status, 1, r.stderr);
+      assert.match(json(r).error, /^not your session:/);
+      assert.deepEqual(waitFiles(stateDir), before);
+    }
+  }
+});
+
+const NO_LIVE_CODEX = 'current Codex thread is not a live bus member';
+const CODEX_CLAUDE_CONFLICT = 'conflicting Codex and Claude session identities';
+const refusedIdentities = [
+  ['без thread ID', { CLAUDE_WT_AGENT: 'codex' }, 'CODEX_THREAD_ID missing'],
+  ['без thread ID, но с унаследованным Claude ID', { CLAUDE_WT_AGENT: 'codex', CLAUDE_CODE_SESSION_ID: STRANGER }, CODEX_CLAUDE_CONFLICT],
+  ['с Claude ID', { CODEX_THREAD_ID: COORD, CLAUDE_CODE_SESSION_ID: STRANGER }, CODEX_CLAUDE_CONFLICT],
+  ['с Claude PID', { CODEX_THREAD_ID: COORD, CLAUDE_PID: '1' }, CODEX_CLAUDE_CONFLICT],
+  ['с Antigravity ID', { CODEX_THREAD_ID: COORD, ANTIGRAVITY_CONVERSATION_ID: STRANGER }, 'conflicting Codex and Antigravity session identities'],
+  ['с отсутствующей записью участника', { CODEX_THREAD_ID: STRANGER }, NO_LIVE_CODEX],
+  ['с живым участником другого инструмента', { CODEX_THREAD_ID: COORD }, NO_LIVE_CODEX, { tool: 'claude' }],
+  ['с завершившимся процессом', { CODEX_THREAD_ID: COORD }, NO_LIVE_CODEX, { pid: 2 ** 31 - 1 }],
+];
+
+for (const [label, envFields, error, memberFields] of refusedIdentities) {
+  test(`Codex ${label}: отказ с причиной и без изменений файлов`, (t) => {
+    const { bus, headId, headEnv, coord, stateDir } = codexWaitWorld(t);
+    if (memberFields) bus.write(memberPath(COORD), { ...coord, ...memberFields });
+    const { CODEX_THREAD_ID, ...base } = headEnv;
+    const e = { ...base, ...envFields };
+    seedWaits(stateDir, [headId, COORD, STRANGER]);
+    const before = waitFiles(stateDir);
+    for (const args of mutationsAndShow()) {
+      const r = runWait(args, e);
+      assert.equal(r.status, 1, r.stderr);
+      assert.deepEqual(json(r), { code: 1, error });
+      assert.equal(r.stderr, `claude-wt: ${error}\n`);
+      assert.deepEqual(waitFiles(stateDir), before);
+    }
+  });
+}
+
+test('wait пробрасывает неожиданную ошибку чтения участника шины', async (t) => {
+  const { bus, headId, headEnv } = codexWaitWorld(t);
+  bus.write(memberPath(headId), '{');
+  await assert.rejects(show([], {}, headEnv), { message: `member record unreadable: ${headId}: bad json` });
 });

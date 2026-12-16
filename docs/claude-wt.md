@@ -75,8 +75,9 @@ parent), however deep: for a head that is the head, its children and the ones
 it adopted; for an executor, only itself and its own children. Anything else —
 a session started by hand, another head's group — is refused.
 
-Outside Claude Code and agy (neither variable is set) every action, `wait` included, is refused;
-`tree`, `waiting` and `snapshot list` still work.
+Window and layout actions use the Claude Code or agy identity above. A live
+Codex bus member can use `wait` through `CODEX_THREAD_ID`. `tree`, `waiting`
+and `snapshot list` also work outside agent sessions.
 
 ## What each command does
 
@@ -135,13 +136,17 @@ Outside Claude Code and agy (neither variable is set) every action, `wait` inclu
   else has to act); `--ask` is the question or what is awaited (one line, up
   to 500 characters); `--clear-by` says what ends it, when that is not just an
   answer in the chat. The session defaults to the caller; another one must be
-  your own (itself or a descendant). The record is
+  your own (itself or a descendant). For Codex, `CODEX_THREAD_ID` identifies
+  the caller and supplies `setBy`. Use thread IDs when targeting Codex
+  descendants. The target's thread ID supplies `sessionId` and names its
+  wait file. The record is
   `~/.claude/claude-wt/<id>.wait.json` (`CLAUDE_WT_STATE_DIR`):
   `{sessionId, kind, ask, clearBy?, setAt, setBy}`; a second `set` replaces
   it. `ccfzf --state` passes it on as the session's `wait` (not into the
   dump). It goes away with `wait clear` (`cleared: false` when there was
-  nothing — not an error), or by itself on the next UserPromptSubmit that is
-  an answer: a prompt typed by the human, or a message from the session's own
+  nothing — not an error). Codex uses `wait clear` for explicit removal.
+  In Claude Code it also goes away on the next UserPromptSubmit that is an
+  answer: a prompt typed by the human, or a message from the session's own
   head (`headId` of its children record). A subagent report or prompt, a
   message from any other session, another harness wrapper or an empty prompt
   do not clear it; a loop or schedule wakeup is not measured yet and clears it
