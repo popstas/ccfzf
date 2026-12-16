@@ -4840,10 +4840,10 @@ def disconnected_ids(procs, proc_root="/proc", state_path=None, now=None):
     return {owner[k] for k in disc}
 
 
-def proc_args(pid):
-    if DARWIN:
+def proc_args(pid, proc_dir=None):
+    if DARWIN and proc_dir is None:
         return list(ps_field(pid, "args", []))
-    with open("/proc/%s/cmdline" % pid, "rb") as fh:
+    with open(os.path.join(proc_dir or "/proc", str(pid), "cmdline"), "rb") as fh:
         return [a for a in fh.read().decode("utf-8", "ignore").split("\0") if a]
 
 
@@ -5668,6 +5668,27 @@ def shell_command(args):
     return cmd if len(cmd) <= SHELL_CMD_MAX else cmd[:SHELL_CMD_MAX - 1] + "…"
 
 
+def child_pids(pid, proc_dir=None):
+    """Список строковых PID прямых дочерних процессов для `pid`.
+
+    На Windows детей спросить нечем, на macOS — из `ps_table()`, на Linux —
+    из `<proc_dir>/<pid>/task/*/children`.
+    """
+    if WINDOWS:
+        return []
+    if DARWIN and proc_dir is None:
+        return [k for k, row in ps_table().items() if row.get("ppid") == str(pid)]
+    root = proc_dir or "/proc"
+    kids = []
+    for path in glob.glob(os.path.join(root, str(pid), "task", "*", "children")):
+        try:
+            with open(path) as fh:
+                kids += fh.read().split()
+        except OSError:
+            continue
+    return kids
+
+
 def agent_shells(pid):
     """[текст команды] у оболочек, которые сейчас держит процесс агента.
 
@@ -5676,22 +5697,77 @@ def agent_shells(pid):
     сюда приходят единицы — сессии, о которых уже известно, что ход закончен.
     На Windows детей спросить нечем, и реестр там единственный ответ.
     """
-    if WINDOWS:
-        return []
-    if DARWIN:
-        kids = [k for k, row in ps_table().items() if row.get("ppid") == str(pid)]
-    else:
-        kids = []
-        for path in glob.glob("/proc/%s/task/*/children" % pid):
-            try:
-                with open(path) as fh:
-                    kids += fh.read().split()
-            except OSError:
-                continue
     out = []
-    for kid in kids:
+    for kid in child_pids(pid):
         try:
             cmd = shell_command(proc_args(kid))
+        except OSError:
+            continue
+        if cmd is not None:
+            out.append(cmd)
+    return out
+
+
+VENDOR_SHELL_BINS = frozenset({"sh", "bash", "zsh", "dash", "fish", "ash", "ksh"})
+VENDOR_SANDBOX_BINS = frozenset({"bwrap", "codex-linux-sandbox", "codex"})
+VENDOR_SHELL_FLAGS = frozenset("liefuxp")
+VENDOR_SHELL_IGNORE = (
+    "agy-progress.py", "agy-title.py", "codex-choices.py",
+    "claude-wt msg hook", "herdr-agent-state.sh", "rtk hook ",
+)
+
+
+def vendor_shell_command(args, darwin=None):
+    """Текст команды дочернего shell-процесса codex или agy; None — не фоновый шелл.
+
+    Разворачивает обёртку песочницы Codex (`bwrap ... --`, `codex linux-sandbox ... --`)
+    и принимает только запуск оболочки с флагом `-c` (или комбинированным вроде `-lc`).
+    MCP-серверы, `codex-code-mode-host`, скрипты без `-c` и хуки из `VENDOR_SHELL_IGNORE`
+    отбрасываются.
+    """
+    if not args:
+        return None
+    while args:
+        bin_name = os.path.basename(args[0])
+        if bin_name not in VENDOR_SANDBOX_BINS or "--" not in args:
+            break
+        sep = args.index("--")
+        if bin_name == "codex" and not any(a in ("sandbox", "linux-sandbox") for a in args[1:sep]):
+            break
+        args = args[sep + 1:]
+    if not args:
+        return None
+    if os.path.basename(args[0]).lstrip("-") not in VENDOR_SHELL_BINS:
+        return None
+    c_idx = None
+    for i in range(1, len(args)):
+        flag = args[i]
+        if not flag.startswith("-") or flag.startswith("--") or len(flag) < 2 or not flag[1:].isalpha():
+            return None
+        if "c" in flag[1:]:
+            c_idx = i
+            break
+        if not set(flag[1:]) <= VENDOR_SHELL_FLAGS:
+            return None
+    if c_idx is None:
+        return None
+    if c_idx + 1 >= len(args):
+        return ""
+    is_darwin = DARWIN if darwin is None else darwin
+    raw = " ".join(args[c_idx + 1:]) if is_darwin else args[c_idx + 1]
+    if any(mark in raw for mark in VENDOR_SHELL_IGNORE):
+        return None
+    cmd = " ".join(raw.split())
+    return cmd if len(cmd) <= SHELL_CMD_MAX else cmd[:SHELL_CMD_MAX - 1] + "…"
+
+
+def vendor_shells(pid, proc_dir=None):
+    """[текст команды] у дочерних shell-процессов `codex` или `agy`."""
+    out = []
+    for kid in child_pids(pid, proc_dir=proc_dir):
+        try:
+            args = proc_args(kid) if proc_dir is None else proc_args(kid, proc_dir=proc_dir)
+            cmd = vendor_shell_command(args)
         except OSError:
             continue
         if cmd is not None:
