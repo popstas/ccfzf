@@ -13,8 +13,8 @@ import {
   arrive, getMember, MEMBERS_UNREADABLE, sameServed,
 } from '../members.mjs';
 import { SESSION_CHANGED, UNKNOWN_SESSION } from '../identity.mjs';
-import { isFullProc } from '../proc.mjs';
-import { errorCode } from '../render.mjs';
+import { isFullProc, procOf } from '../proc.mjs';
+import { cleanName, errorCode } from '../render.mjs';
 import { runWaiter, worthWaiting } from '../waiter.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, text,
@@ -38,6 +38,31 @@ function sessionRecord(env, pid, started) {
   if ((typeof rec.procStart !== 'string' && typeof rec.procStart !== 'number') || String(rec.procStart) !== String(started)) return null;
   try { checkId(rec.sessionId); } catch { return null; }
   return rec;
+}
+
+// Имена живых интерактивных сессий Claude Code из реестра ~/.claude/sessions/*.json.
+// Ошибки чтения каталога или отдельных записей пропускаются (fail-open).
+export function liveClaudeNames(env = process.env, readProc = null) {
+  const out = new Set();
+  const dir = sessionsDir(env);
+  const of = readProc ?? (env?.CCFZF_PROC_DIR ? (pid) => procOf(pid, env.CCFZF_PROC_DIR) : procOf);
+  let files;
+  try { files = readdirSync(dir); } catch { return out; }
+  for (const f of files) {
+    if (!f.endsWith('.json')) continue;
+    const rec = readJson(join(dir, f));
+    if (!isObject(rec)) continue;
+    if (rec.kind !== undefined && rec.kind !== 'interactive') continue;
+    if (!Number.isInteger(rec.pid) || rec.pid <= 0) continue;
+    const started = rec.procStart;
+    if ((typeof started !== 'string' || started === '') && !(typeof started === 'number' && Number.isFinite(started))) continue;
+    let proc;
+    try { proc = of(rec.pid); } catch { continue; }
+    if (!proc || String(proc.started) !== String(started)) continue;
+    const name = cleanName(rec.name);
+    if (name) out.add(name);
+  }
+  return out;
 }
 
 const TOOL = 'claude';

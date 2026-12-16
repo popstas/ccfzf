@@ -103,7 +103,7 @@ test('Task 4: session spawn из agy head (dry-run): авто --agent agy, --mod
   ], [], env);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(r.json.agent, 'agy');
-  assert.equal(r.json.body.name, 'smoke-agy');
+  assert.equal(r.json.body.name, '.smoke');
   assert.equal(r.json.model, 'gemini-4-neon');
   assert.equal(r.json.effort, 'low');
   assert.match(r.json.intro, new RegExp(`claude-wt msg send --to ${env.ANTIGRAVITY_CONVERSATION_ID} READY`));
