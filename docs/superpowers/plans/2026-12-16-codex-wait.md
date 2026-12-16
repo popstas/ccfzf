@@ -1,0 +1,82 @@
+# Codex Wait Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Make wait set/show/clear work for Codex head and coord using CODEX_THREAD_ID, with correct aggregation and unchanged permissions of unrelated actions.
+
+**Architecture:** Resolve Codex identities locally in wait through currentHead(env). Pass the validated caller to the existing picture/ownTarget machinery through an optional callerId argument; preserve all default callers and the existing file schema.
+
+**Tech Stack:** Node ESM and node:test; Python pytest through .venv; no new dependencies.
+
+**Spec:** docs/superpowers/specs/2026-12-16-codex-wait-design.md
+
+## Global Constraints
+
+- Scope is wait set/show/clear; preserve the permissions and default caller resolution of other commands.
+- Validate Codex through the existing currentHead(env) live-bus identity check. Conflicting, missing, foreign or gone identities are refused before file changes.
+- Do not set or synthesize CLAUDE_CODE_SESSION_ID.
+- Preserve existing Claude Code and Antigravity behavior.
+- Keep the existing wait file format and aggregation format; add no dependencies.
+- Explicit clearing is in scope. Automatic clearing on UserPromptSubmit, quiet/bell behavior, notification CLI support and other Codex adaptations are out of scope.
+- Code changes happen in an isolated worktree; the main checkout is live. Python commands use .venv.
+
+## Review Focus
+
+- Conflicting Codex/Claude/agy env must never write or remove another session's wait: Task 1 refusal tests.
+- A coord's spawn ID differs from its thread ID: Task 1 file and setBy assertions, Task 2 aggregation tests.
+- Missing thread ID with CLAUDE_WT_AGENT=codex must not fall back to inherited Claude identity: Task 1 tests.
+- A pure Codex caller must gain no unrelated action permissions: Task 1 context/tree regression tests.
+- Setting/replacing/clearing waits must change the aggregate fingerprint: Task 2 tests.
+
+## Execution ownership
+
+Stas selected head-session ap: head owns the design, plan, project note and acceptance. Coord gpt-6.1-terra/high uses head-session no-coord and delegates code/tests to one gpt-6.2-sol/high executor in this repository's worktree. Verify both models/efforts in turn_context before assignments. Do not merge, deploy, change live checkout branches or close windows without the applicable approval.
+
+### Task 1: Codex wait identity and authorization
+
+**Files:**
+- Modify: cli/lib/commands/wait.mjs
+- Modify: cli/lib/commands/tree.mjs
+- Test: tests/cli/wait.test.mjs
+- Test: tests/cli/tree.test.mjs
+- Modify: docs/claude-wt.md
+- Leave unchanged: cli/lib/own.mjs and cli/lib/act.mjs
+
+**Interfaces:**
+- Consumes currentHead(env): Promise<{tool, headId, name, cwd}> and existing ownTarget(arg, pic).
+- Extend picture(env, {callerId = callerSessionId(env)} = {}) without changing its result structure or default behavior.
+- Local target(args, env) becomes asynchronous and returns {id, callerId} or the existing fail result. set/clear/show await it; setBy is the validated callerId.
+
+- [ ] Write failing CLI tests using the live synthetic Codex member pattern in tests/cli/legacy-world.mjs::codexHead. Give head and coord distinct thread and spawn IDs. For each kind decision/review/external assert set/show/clear success without Claude env, correct wait file/sessionId/setBy, replacement, and idempotent clear. Explicit self and head→coord succeed; coord→head and strangers fail without changing files. Add missing, mixed, non-Codex member and dead-process refusals.
+- [ ] Add regression assertions that picture(env) and context(env) retain their pre-change Codex behavior without an explicit callerId, and Claude/agy waits retain their existing behavior. Existing descendants tests already cover both child IDs; reuse those helpers.
+- [ ] Run `node --test tests/cli/wait.test.mjs tests/cli/tree.test.mjs`; new positive Codex tests must fail for the original missing-caller reason.
+- [ ] Implement the local Codex branch and optional picture callerId. Reuse currentHead validation and ownTarget; preserve non-Codex path and output/error conventions. Test that validation exceptions are handled by the CLI dispatcher rather than leaking a stack trace.
+- [ ] Run `node --test tests/cli/own.test.mjs tests/cli/tree.test.mjs tests/cli/wait.test.mjs tests/cli/waiting.test.mjs tests/cli/head-mark.test.mjs`; expect zero failures.
+- [ ] Update docs/claude-wt.md to distinguish Codex support in wait from unrelated commands, show CODEX_THREAD_ID ownership, and state that automatic clearing is not implemented for Codex. Commit only the named code/test/doc files with a Russian conventional commit message.
+
+### Task 2: Aggregate and lifecycle acceptance
+
+**Files:**
+- Test: tests/test_codex_sessions.py
+- Test if needed: tests/cli/waiting.test.mjs
+- No ccfzf production change expected: current extra_rows already attaches waits by row ID.
+
+**Interfaces:**
+- Consumes Task 1 wait files in the existing stateDir and the existing Codex World fixture.
+- Produces evidence that ccfzf --state carries the wait under the thread ID and waiting --tree places head/coord correctly.
+
+- [ ] Add tests to the existing Codex World fixture: head/coord waits appear under their thread IDs, are isolated, and adding/replacing/removing a wait updates the fingerprint. Assert clearing one leaves the other's wait intact. Add a waiting --tree fixture with Codex head/coord and distinct spawn IDs; assert correct hierarchy and kinds.
+- [ ] Run `.venv/bin/python -m pytest -n auto --dist loadfile tests/test_codex_sessions.py tests/test_wait.py tests/test_wait_hook.py tests/test_codex_choices.py`. Use a worktree .venv, created with venv if needed; do not install into system Python. Expect zero failures. Run focused waiting tests and commit only the named test files.
+- [ ] Run the full CLI suite once: `node --test 'tests/cli/**/*.test.mjs'`. Broaden further only for an observed failure or changed code. Include original baseline: 25 focused tests passed before changes.
+- [ ] Coord checks the diff and runs live lifecycle checks with head and coord thread IDs through the worktree CLI: set→show→ccfzf --state→waiting --tree→clear. Check all three kinds, no leftover waits, no writes under spawn IDs, and unchanged CLI from PATH. Ask head to exercise commands whose authorization does not allow coord to target head. Report exact commands/results and limitations.
+- [ ] Executor commits named files, pushes this feature branch and opens a PR. No merge/deploy. Report commits, tests, live checks, pending work and decision counts to head with correct reply-to. Head independently repeats visible acceptance before requesting deployment approval.
+
+### Task 3: Деплой на Windows / release acceptance
+
+**Files:** None expected on Windows; this change is ccfzf-only on pc-virt.
+
+**Interfaces:** Consumes a reviewed PR, green tests and explicit approval to deploy/merge.
+
+- [ ] After Stas's approval, coord follows the pc-virt:ccfzf deploy claim/check/release protocol and safe checkout rules in the claude-wt skill. Inspect foreign untracked files and active session cwd before switching the live checkout; do not remove or overwrite them. Deploy the branch before merge.
+- [ ] Verify `claude-wt` from PATH for real Codex head and coord: set/show/aggregate/tree/clear and file isolation. Record the live revision. No Windows binary is changed; aggregation consumers receive the existing wait field.
+- [ ] Run deploy check, merge the approved PR, return the live checkout to updated main, and release the target. Verify PATH again only if the revision changed. Report any unavailable visual board check as a limitation; do not claim a screenshot or physical observation that was not made.
