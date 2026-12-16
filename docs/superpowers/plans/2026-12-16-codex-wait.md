@@ -34,6 +34,8 @@ Stas selected head-session ap: head owns the design, plan, project note and acce
 
 **Approved exception, Stas 2026-12-16 `2a 3a`:** This plan is approved. Executor makes source/test/document edits and runs tests without Git mutations; coord reviews; head independently verifies and performs the plan's add/commit/push/PR steps with existing access, scoped to the named files. Interpret every commit/PR step below with this ownership. No sandbox/configuration changes are authorized. Merge and deployment still need separate approval.
 
+**Execution ruling after environment preflight:** The executor's unchanged baseline cannot run synchronous piped subprocesses (EPERM), and its pip cannot resolve DNS; neither is a feature RED. Head's prescribed independent checks on the same worktree pass (25 Node, 73 Python). Executor first authors regression tests using normal source-file writes; head runs those tests and returns actual RED evidence before authorizing production edits. Head then runs the required GREEN suites independently. Python head checks use the existing `/home/popstas/projects/shell/ccfzf/.venv/bin/python` with cwd set to this worktree (pytest rootdir must be the worktree). No harness edits, sandbox changes, new rights, or dependency installation are required. Ledger distinguishes executor environment failures from head's actual test evidence.
+
 ### Task 1: Codex wait identity and authorization
 
 **Files:**
@@ -49,12 +51,12 @@ Stas selected head-session ap: head owns the design, plan, project note and acce
 - Extend picture(env, {callerId = callerSessionId(env)} = {}) without changing its result structure or default behavior.
 - Local target(args, env) becomes asynchronous and returns {id, callerId} or the existing fail result. set/clear/show await it; setBy is the validated callerId.
 
-- [ ] Write failing CLI tests using the live synthetic Codex member pattern in tests/cli/legacy-world.mjs::codexHead. Give head and coord distinct thread and spawn IDs. For each kind decision/review/external assert set/show/clear success without Claude env, correct wait file/sessionId/setBy, replacement, and idempotent clear. Explicit self and head→coord succeed; coord→head and strangers fail without changing files. Add missing, mixed, non-Codex member and dead-process refusals.
-- [ ] Add regression assertions that picture(env) and context(env) retain their pre-change Codex behavior without an explicit callerId, and Claude/agy waits retain their existing behavior. Existing descendants tests already cover both child IDs; reuse those helpers.
-- [ ] Run `node --test tests/cli/wait.test.mjs tests/cli/tree.test.mjs`; new positive Codex tests must fail for the original missing-caller reason.
-- [ ] Implement the local Codex branch and optional picture callerId. Reuse currentHead validation and ownTarget; preserve non-Codex path and output/error conventions. currentHead throws LegacyExit, which has out.error instead of message: catch that type locally in wait and convert its code/out.error into the existing fail result; rethrow other exceptions. Do not change the shared dispatcher. For missing, mixed and dead identities assert exit 1, the specific nonempty reason in JSON error and stderr, and no stack trace or file mutation.
-- [ ] Run `node --test tests/cli/own.test.mjs tests/cli/tree.test.mjs tests/cli/wait.test.mjs tests/cli/waiting.test.mjs tests/cli/head-mark.test.mjs`; expect zero failures.
-- [ ] Update docs/claude-wt.md to distinguish Codex support in wait from unrelated commands, show CODEX_THREAD_ID ownership, and state that automatic clearing is not implemented for Codex. Commit only the named code/test/doc files with a Russian conventional commit message.
+- [x] Write failing CLI tests using the live synthetic Codex member pattern in tests/cli/legacy-world.mjs::codexHead. Give head and coord distinct thread and spawn IDs. For each kind decision/review/external assert set/show/clear success without Claude env, correct wait file/sessionId/setBy, replacement, and idempotent clear. Explicit self and head→coord succeed; coord→head and strangers fail without changing files. Add missing, mixed, non-Codex member and dead-process refusals.
+- [x] Add regression assertions that picture(env) and context(env) retain their pre-change Codex behavior without an explicit callerId, and Claude/agy waits retain their existing behavior. Existing descendants tests already cover both child IDs; reuse those helpers.
+- [x] Run `node --test tests/cli/wait.test.mjs tests/cli/tree.test.mjs`; new positive Codex tests must fail for the original missing-caller reason.
+- [x] Implement the local Codex branch and optional picture callerId. Reuse currentHead validation and ownTarget; preserve non-Codex path and output/error conventions. currentHead throws LegacyExit, which has out.error instead of message: catch that type locally in wait and convert its code/out.error into the existing fail result; rethrow other exceptions. Do not change the shared dispatcher. For missing, mixed and dead identities assert exit 1, the specific nonempty reason in JSON error and stderr, and no stack trace or file mutation.
+- [x] Run `node --test tests/cli/own.test.mjs tests/cli/tree.test.mjs tests/cli/wait.test.mjs tests/cli/waiting.test.mjs tests/cli/head-mark.test.mjs`; expect zero failures.
+- [x] Update docs/claude-wt.md to distinguish Codex support in wait from unrelated commands, show CODEX_THREAD_ID ownership, and state that automatic clearing is not implemented for Codex. Commit only the named code/test/doc files with a Russian conventional commit message.
 
 ### Task 2: Aggregate and lifecycle acceptance
 
@@ -67,9 +69,9 @@ Stas selected head-session ap: head owns the design, plan, project note and acce
 - Consumes Task 1 wait files in the existing stateDir and the existing Codex World fixture.
 - Produces evidence that ccfzf --state carries the wait under the thread ID and waiting --tree places head/coord correctly.
 
-- [ ] Add tests to the existing Codex World fixture: head/coord waits appear under their thread IDs, are isolated, and adding/replacing/removing a wait updates the fingerprint. Assert clearing one leaves the other's wait intact. Add a waiting --tree fixture with Codex head/coord and distinct spawn IDs; assert correct hierarchy and kinds.
-- [ ] Run `.venv/bin/python -m pytest -n auto --dist loadfile tests/test_codex_sessions.py tests/test_wait.py tests/test_wait_hook.py tests/test_codex_choices.py`. Use a worktree .venv, created with venv if needed; do not install into system Python. Expect zero failures. Run focused waiting tests and commit only the named test files.
-- [ ] Run the full CLI suite once: `node --test 'tests/cli/**/*.test.mjs'`. Broaden further only for an observed failure or changed code. Include original baseline: 25 focused tests passed before changes.
+- [x] Add tests to the existing Codex World fixture: head/coord waits appear under their thread IDs, are isolated, and adding/replacing/removing a wait updates the fingerprint. Assert clearing one leaves the other's wait intact. Add a waiting --tree fixture with Codex head/coord and distinct spawn IDs; assert correct hierarchy and kinds.
+- [x] Run `.venv/bin/python -m pytest -n auto --dist loadfile tests/test_codex_sessions.py tests/test_wait.py tests/test_wait_hook.py tests/test_codex_choices.py`. Use a worktree .venv, created with venv if needed; do not install into system Python. Expect zero failures. Run focused waiting tests and commit only the named test files.
+- [x] Run the full CLI suite once: `node --test 'tests/cli/**/*.test.mjs'`. Broaden further only for an observed failure or changed code. Include original baseline: 25 focused tests passed before changes.
 - [ ] Coord checks the diff and runs live lifecycle checks with head and coord thread IDs through the worktree CLI: set→show→ccfzf --state→waiting --tree→clear. Check all three kinds, no leftover waits, no writes under spawn IDs, and unchanged CLI from PATH. Ask head to exercise commands whose authorization does not allow coord to target head. Report exact commands/results and limitations.
 - [ ] Executor commits named files, pushes this feature branch and opens a PR. No merge/deploy. Report commits, tests, live checks, pending work and decision counts to head with correct reply-to. Head independently repeats visible acceptance before requesting deployment approval.
 
@@ -84,3 +86,9 @@ Stas selected head-session ap: head owns the design, plan, project note and acce
 - [ ] After Stas's approval, coord follows the pc-virt:ccfzf deploy claim/check/release protocol and safe checkout rules in the claude-wt skill. Inspect foreign untracked files and active session cwd before switching the live checkout; do not remove or overwrite them. Deploy the branch before merge.
 - [ ] Verify `claude-wt` from PATH for real Codex head and coord: set/show/aggregate/tree/clear and file isolation. Record the live revision. No Windows binary is changed; aggregation consumers receive the existing wait field.
 - [ ] Run deploy check, merge the approved PR, return the live checkout to updated main, and release the target. Verify PATH again only if the revision changed. Report any unavailable visual board check as a limitation; do not claim a screenshot or physical observation that was not made.
+
+## Recorded verification
+
+Head observed feature RED: 17 expected Node failures before production changes. GREEN: 52 focused Node tests, 74 Python tests, then full CLI suite 2146 passed. Head live checks passed all three wait kinds for self and for the real coord as a descendant target, including show, state aggregation, waiting tree hierarchy, clear and file isolation. No waits remain from acceptance.
+
+Coord self-check in its workspace-write environment is NOT verified: currentHead refused it as not a live bus member, while head can verify both processes as alive. This is an acceptance limitation, not a passing live check. Independent review is pending. No deployment or merge has occurred.
