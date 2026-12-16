@@ -171,7 +171,7 @@ def test_state_and_dump_include_agy_sessions_and_filter_noise():
 
         closed_row = by_id[SID_CLOSED]
         assert closed_row["vendor"] == "agy"
-        assert closed_row["title"] == "proj-agy"
+        assert closed_row["title"] == "proj"
         assert closed_row["live"] is False
         assert closed_row["agent"]["state"] == "review"
         assert closed_row["agent"]["summary"] == "Итог закрытой сессии"

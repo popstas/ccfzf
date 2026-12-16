@@ -6,7 +6,7 @@ import {
   chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { codexHead, legacyWorld, run, runAsync } from './legacy-world.mjs';
+import { agyHead, codexHead, legacyWorld, run, runAsync } from './legacy-world.mjs';
 import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { withLock } from '../../cli/lib/bus/store.mjs';
 import { gate, soon, until, lockWaiters } from './bus-fake.mjs';
@@ -1061,16 +1061,16 @@ function assertCodexNext(json) {
   assert.equal(json.childRecordFile, join(e.home, `.ccfzf/children/${SID}.json`));
   assert.match(json.next, NEXT_CODEX);
   assert.ok(json.next.includes(json.childRecordFile), json.next);
-  assert.ok(!json.next.includes('--to review-x-codex'), `имя не обещаем: ${json.next}`);
-  assert.match(json.next, /not guaranteed to be review-x-codex/, json.next);
+  assert.ok(!json.next.includes('--to .review-x'), `имя не обещаем: ${json.next}`);
+  assert.match(json.next, /not guaranteed to be \.review-x/, json.next);
 }
 
-test('agent codex: dry-run - имя "<slug>-codex" без точки, agent в выводе, без --prompt-file', () => {
+test('agent codex: dry-run - имя ".<slug>" как у Claude, agent в выводе, без --prompt-file', () => {
   wtNew();
   const r = run(SPAWN, ['--task', 'review-x', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env);
   assert.equal(r.code, 0, r.stdout);
-  assert.equal(r.json.nameRequested, 'review-x-codex');
-  assert.equal(r.json.body.name, 'review-x-codex');
+  assert.equal(r.json.nameRequested, '.review-x');
+  assert.equal(r.json.body.name, '.review-x');
   assert.equal(r.json.agent, 'codex');
   assert.equal(r.json.agentFile, join(e.home, `.ccfzf/prompts/${SID}.agent`));
   assert.ok(!('taskFile' in r.json), 'без --prompt-file задачи нет');
@@ -1143,7 +1143,7 @@ test('agent codex: успех с --prompt-file - спутник "codex\\n" 600, 
     assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.task.md`), 'utf8'), 'задание');
     assert.deepEqual(Object.keys(m.bodies[0]).sort(), ['cwd', 'head', 'headCwd', 'headId', 'name', 'promptFile', 'sessionId']);
     assert.equal(r.json.ok, true);
-    assert.equal(r.json.name, 'review-x-codex');
+    assert.equal(r.json.name, '.review-x');
     assert.equal(r.json.agent, 'codex');
     assert.equal(r.json.agentFile, join(e.home, `.ccfzf/prompts/${SID}.agent`));
     assert.equal(r.json.taskFile, join(e.home, `.ccfzf/prompts/${SID}.task.md`));
@@ -1659,4 +1659,65 @@ test('Codex coord finds its parent by thread and launches under its own ID', asy
   const r = await runAsync(SPAWN, ['--url', m.url, '--task', 'worker', '--cwd', e.home], env);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(m.bodies[0].headId, env.CODEX_THREAD_ID);
+});
+
+test('takenNames: Claude head учитывает живых участников шины (codex/agy) -> -2 и игнорирует мёртвых', () => {
+  wtNew();
+  const proc = openBus(e.env).procOf(process.pid);
+  const codexId = '019abb00-2000-7000-8000-123456789001';
+  const agyId = '33333333-4444-4555-8666-777777777771';
+  e.write(`.ccfzf/bus/members/${codexId}.json`, {
+    id: codexId, name: '.worker', tool: 'codex', cwd: '/p/demo',
+    pid: process.pid, boot: proc.boot, pidStarted: proc.started,
+  });
+  e.write(`.ccfzf/bus/members/${agyId}.json`, {
+    id: agyId, name: '.worker-2', tool: 'agy', cwd: '/p/demo',
+    pid: process.pid, boot: proc.boot, pidStarted: proc.started,
+  });
+
+  const r1 = run(SPAWN, ['--task', 'worker', '--agent', 'codex', '--dry-run'], e.env);
+  assert.equal(r1.code, 0, r1.stdout + r1.stderr);
+  assert.equal(r1.json.body.name, '.worker-3');
+
+  // Мёртвые участники шины (неверный pidStarted) не занимают имя.
+  e.write(`.ccfzf/bus/members/${codexId}.json`, {
+    id: codexId, name: '.worker', tool: 'codex', cwd: '/p/demo',
+    pid: process.pid, boot: proc.boot, pidStarted: 1,
+  });
+  const r2 = run(SPAWN, ['--task', 'worker', '--agent', 'codex', '--dry-run'], e.env);
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  assert.equal(r2.json.body.name, '.worker');
+});
+
+test('takenNames: codex и agy head учитывают живую Claude-сессию и шину без бинарника claude', () => {
+  wtNew();
+  const proc = openBus(e.env).procOf(process.pid);
+  const claudeSid = '44444444-5555-4666-8777-888888888881';
+  const otherBusId = '55555555-6666-4777-8888-999999999991';
+  e.write(`.claude/sessions/${process.pid}.json`, {
+    pid: process.pid, sessionId: claudeSid, kind: 'interactive', name: '.worker',
+    cwd: '/p/demo', procStart: String(proc.started),
+  });
+  e.write(`.ccfzf/bus/members/${otherBusId}.json`, {
+    id: otherBusId, name: '.worker-2', tool: 'codex', cwd: '/p/demo',
+    pid: process.pid, boot: proc.boot, pidStarted: proc.started,
+  });
+
+  for (const makeEnv of [codexHead, agyHead]) {
+    const env = { ...makeEnv(e), CLAUDE_BIN: '/nonexistent/claude' };
+    assert.equal(run(['head', 'mark'], [], env).code, 0);
+    const r = run(SPAWN, ['--task', 'worker', '--cwd', '/p/demo', '--dry-run'], env);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.json.body.name, '.worker-3');
+  }
+
+  // Мёртвая Claude-сессия (чужой procStart) не мешает.
+  e.write(`.claude/sessions/${process.pid}.json`, {
+    pid: process.pid, sessionId: claudeSid, kind: 'interactive', name: '.worker',
+    cwd: '/p/demo', procStart: '1',
+  });
+  const env = { ...agyHead(e), CLAUDE_BIN: '/nonexistent/claude' };
+  const rFree = run(SPAWN, ['--task', 'worker', '--cwd', '/p/demo', '--dry-run'], env);
+  assert.equal(rFree.code, 0, rFree.stdout + rFree.stderr);
+  assert.equal(rFree.json.body.name, '.worker');
 });

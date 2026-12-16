@@ -156,7 +156,7 @@ def read_db_row(sid: str, agy_dir: Path) -> dict | None:
 
 def default_title_for_cwd(cwd: str) -> str:
     base = clean_text(os.path.basename((cwd or "").rstrip("/\\")), 120)
-    return f"{base}-agy" if base else "agy"
+    return base or "agy"
 
 
 def resolve_title(
@@ -168,7 +168,7 @@ def resolve_title(
     fallback_name: str = "",
 ) -> str:
     """Единое правило заголовка для `agy-title.py` и `ccfzf`:
-    annotations/<id>.pbtxt -> payload_title -> SQLite title -> fallback_name -> <dir>-agy.
+    annotations/<id>.pbtxt -> payload_title -> SQLite title -> fallback_name -> <dir>.
     """
     pb = read_pbtxt_title(sid, agy_dir)
     if pb:

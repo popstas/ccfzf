@@ -26,7 +26,7 @@ in [hooks.md](hooks.md#bus-mail-hooks).
   `codex --help` 0.172), or with a full-access profile of your own.
   `--add-dir <bus dir>` with `workspace-write` might be enough; that is not
   verified.
-- `claude-wt msg members` shows the codex session as `<dir>-codex` (or the
+- `claude-wt msg members` shows the codex session as `<dir>` (or the
   `--name` it was started with) once codex has answered its first prompt. Use
   its full id in `--to` when names could repeat.
 

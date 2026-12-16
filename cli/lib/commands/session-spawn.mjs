@@ -26,9 +26,9 @@ import { agySessions } from '../agy-sessions.mjs';
 //                                                 (CLAUDE_CODE_EXPERIMENTAL_CODE_MODE), значение [A-Za-z0-9._-]{1,64}:
 //                                                 ~/.ccfzf/prompts/<sid>.env по строке, claude-wt-new экспортирует их
 //                                                 перед claude; неверный файл останавливает запуск. Только на этот запуск
-//                 [--agent codex]                 ребёнок - codex, а не Claude: ~/.ccfzf/prompts/<sid>.agent, claude-wt-new
-//                                                 запускает claude-wt agent codex (--sandbox workspace-write -a never),
-//                                                 codex сам вступает в шину. Имя по умолчанию <slug>-codex, без точки.
+//                 [--agent codex|agy]             ребёнок - codex или agy, а не Claude: ~/.ccfzf/prompts/<sid>.agent, claude-wt-new
+//                                                 запускает claude-wt agent codex (--sandbox workspace-write -a never) или agy,
+//                                                 агент сам вступает в шину. Имя по умолчанию .<slug>, как у Claude.
 //                                                 --model и --effort независимы; Codex передаются как --model и
 //                                                 -c model_reasoning_effort=..., сохраняются для resume.
 //                                                 Флаги Claude (--fork, --no-advisor, --env, --mcp-config,
@@ -60,6 +60,8 @@ import {
   exit, legacyPaths, LegacyExit, liveAgents,
 } from '../legacy.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
+import { liveClaudeNames } from '../bus/adapters/claude.mjs';
+import { listMembers, mayBeAlive, visibleName } from '../bus/members.mjs';
 import { withLock } from '../bus/store.mjs';
 import { appendStat, statLine } from '../stats.mjs';
 
@@ -160,11 +162,23 @@ export function createdAtMs(c) {
   return Number.isFinite(n) ? (n < 1e12 ? n * 1000 : n) : Date.parse(c?.createdAt ?? '') || 0;
 }
 
-// --- уникальное имя: живые сессии + недавно выданные, но, может, ещё не записанные ---
+// --- уникальное имя: живые сессии всех вендоров + недавно выданные, но, может, ещё не записанные ---
 function takenNames(p, env, tool = 'claude') {
   const taken = new Set();
-  const live = tool === 'agy' ? agySessions(p, env) : liveAgents(p, env);
-  for (const s of live) if (s.name) taken.add(s.name);
+  if (tool === 'claude') {
+    for (const s of liveAgents(p, env)) if (s.name) taken.add(s.name);
+  } else {
+    for (const n of liveClaudeNames(env)) taken.add(n);
+  }
+  try {
+    const bus = openBus(env);
+    for (const m of listMembers(bus)) {
+      if (mayBeAlive(bus, m)) {
+        const name = visibleName(bus, m);
+        if (name) taken.add(name);
+      }
+    }
+  } catch { /* шина нечитаема — fail-open */ }
   let files = [];
   try { files = readdirSync(p.childrenDir); } catch {}
   for (const f of files) {
@@ -346,7 +360,7 @@ function wrapperText(env, flag) {
 
 // Флаги, которые claude-wt-new должен уметь передать ребёнку через <sid>.<ext>, в порядке проверки.
 // Без файла ребёнок молча стартовал бы без флага: fork - пустым под вступлением форка, model и effort - на
-// умолчании, no-advisor - с advisor, env - без переменной, agent - обычным Claude под именем *-codex. Фразу «не умеет `--agent`»
+// умолчании, no-advisor - с advisor, env - без переменной, agent - обычным Claude вместо нужного агента. Фразу «не умеет `--agent`»
 // ждёт скилл head-session: по ней он говорит пользователю запустить codex самому.
 const updateWhy = (ext) => (path) => `${path} does not read <sid>.${ext}: update claude-wt-new from popstas/ccfzf`;
 const WRAPPER_FLAGS = [
@@ -614,8 +628,7 @@ async function spawnChild(argv, env) {
   else if (typeof args.task === 'string') {
     const s = slug(args.task);
     if (!s) fail('--task gives an empty name: use latin or cyrillic letters or digits');
-    // codex/agy - суффиксом, без точки (так в скилле head-session).
-    base = side.agent ? `${s}-${side.agent}` : `${CHILD_MARK}${s}`;
+    base = `${CHILD_MARK}${s}`;
   } else fail('--task <slug> or --name <full name> is required');
   const name = uniqueName(base, takenNames(p, env, me.tool));
 

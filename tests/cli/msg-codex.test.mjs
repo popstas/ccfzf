@@ -1051,10 +1051,10 @@ test('agent: точный argv и окружение для запуска, --na
   const a = agentWorld();
   const last = () => a.stub.calls().at(-1);
   let r = a.run(['codex']);
-  assert.deepEqual([r.code, r.out, r.err], [0, TITLE('proj-codex'), '']);
+  assert.deepEqual([r.code, r.out, r.err], [0, TITLE('proj'), '']);
   assert.deepEqual(last().args, ['--no-daemon', ...NO_TITLE, FIRST_PROMPT]);
   assert.deepEqual(last().env, {
-    CLAUDE_WT_AGENT: 'codex', CLAUDE_WT_AGENT_NAME: 'proj-codex', CLAUDE_WT_CODEX_RETRY: null, CLAUDE_WT_SPAWN_ID: null, CLAUDE_WT_AGENT_FLAGS: '[]',
+    CLAUDE_WT_AGENT: 'codex', CLAUDE_WT_AGENT_NAME: 'proj', CLAUDE_WT_CODEX_RETRY: null, CLAUDE_WT_SPAWN_ID: null, CLAUDE_WT_AGENT_FLAGS: '[]',
   });
   assert.equal(last().cwd, a.proj);
   r = a.run(['codex', '--name', 'reviewer', '--', '-m', 'o3', '--search']);
@@ -1062,40 +1062,40 @@ test('agent: точный argv и окружение для запуска, --na
   assert.deepEqual([last().args, last().env.CLAUDE_WT_AGENT_NAME], [['--no-daemon', ...NO_TITLE, '-m', 'o3', '--search', FIRST_PROMPT], 'reviewer']);
   r = a.run(['codex', '--resume', X, '--', '-c', 'a=b']);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual([last().args, last().env.CLAUDE_WT_AGENT_NAME], [['resume', X, '--no-daemon', ...NO_TITLE, '-c', 'a=b', FIRST_PROMPT], 'proj-codex']);
+  assert.deepEqual([last().args, last().env.CLAUDE_WT_AGENT_NAME], [['resume', X, '--no-daemon', ...NO_TITLE, '-c', 'a=b', FIRST_PROMPT], 'proj']);
   // Код выхода codex - код agent.
   a.stub.mode({ exit: 7 });
   assert.equal(a.run(['codex']).code, 7);
   assert.equal(a.stub.calls().length, 4);
 });
 
-test('agent: имя <каталог>-codex, занято живым - -2, занято закрытым - без номера; --resume возвращает прежнее', async (t) => {
+test('agent: имя <каталог>, занято живым - -2, занято закрытым - без номера; --resume возвращает прежнее', async (t) => {
   const w = await world(t);
   const a = agentWorld({ bus: w.bus.dir });
   const nameOf = (args) => { const r = a.run(args); assert.equal(r.code, 0, r.err); return a.stub.calls().at(-1).env.CLAUDE_WT_AGENT_NAME; };
-  // Живой тёзка: другое окно codex с именем proj-codex.
+  // Живой тёзка: другое окно codex с именем proj.
   w.procs.set(45, codexProc(45));
-  await w.enrol(U, 45, 'startup', 'proj-codex');
+  await w.enrol(U, 45, 'startup', 'proj');
   const name = nameOf(['codex']);
-  assert.equal(name, 'proj-codex');
+  assert.equal(name, 'proj');
   await done(w.hook(startEv(X, 'startup'), { env: { CLAUDE_WT_AGENT_NAME: name } }));
-  assert.equal(getMember(w.bus, X).name, 'proj-codex-2');
+  assert.equal(getMember(w.bus, X).name, 'proj-2');
   // Тёзка закрыт: имя без номера.
   w.procs.delete(45);
   w.procs.set(46, codexProc(46, WINDOW, { exe: w.stub.bin }));
   w.procs.set(47, fakeProc(47, { comm: 'sh', ppid: 46 }));
   await done(w.hook(startEv(Z, 'startup'), { env: { CLAUDE_WT_AGENT_NAME: nameOf(['codex']) }, startPid: 47 }));
-  assert.equal(getMember(w.bus, Z).name, 'proj-codex');
-  // --resume X: прежнее имя X, хотя proj-codex занят Z, а в окружении снаружи другое.
+  assert.equal(getMember(w.bus, Z).name, 'proj');
+  // --resume X: прежнее имя X, хотя proj занят Z, а в окружении снаружи другое.
   w.procs.delete(CX);
   w.procs.set(48, codexProc(48, ['resume', X, ...WINDOW], { exe: w.stub.bin }));
   w.procs.set(49, fakeProc(49, { comm: 'sh', ppid: 48 }));
   const resumed = nameOf(['codex', '--resume', X]);
-  assert.equal(resumed, 'proj-codex-2');
+  assert.equal(resumed, 'proj-2');
   await done(w.hook(startEv(X, 'resume'), { env: { CLAUDE_WT_AGENT_NAME: resumed }, startPid: 49 }));
-  assert.deepEqual([getMember(w.bus, X).name, getMember(w.bus, X).pid], ['proj-codex-2', 48]);
+  assert.deepEqual([getMember(w.bus, X).name, getMember(w.bus, X).pid], ['proj-2', 48]);
   // --resume id, которого нет в шине: имя по каталогу.
-  assert.equal(nameOf(['codex', '--resume', E]), 'proj-codex');
+  assert.equal(nameOf(['codex', '--resume', E]), 'proj');
 });
 
 test('agent: флаги, с которыми окно не вступило бы в шину, - отказ до запуска; значение флага в любом виде - не подкоманда', () => {
@@ -1551,15 +1551,43 @@ test('agent codex: имя занято живым участником - ном�
   // Живой тёзка - процесс самого теста (обёртка в подпроцессе читает настоящий /proc).
   const me = openBus(a.env).procOf(process.pid);
   await register(w.bus, {
-    id: U, tool: 'codex', name: 'proj-codex', cwd: '/w', reason: 'startup', proc: me,
+    id: U, tool: 'codex', name: 'proj', cwd: '/w', reason: 'startup', proc: me,
   });
   const r = a.run(['codex']);
   assert.equal(r.code, 0, r.err);
-  assert.equal(a.stub.calls().at(-1).env.CLAUDE_WT_AGENT_NAME, 'proj-codex-2');
-  assert.ok(r.out.startsWith(TITLE('proj-codex-2')), JSON.stringify(r.out));
+  assert.equal(a.stub.calls().at(-1).env.CLAUDE_WT_AGENT_NAME, 'proj-2');
+  assert.ok(r.out.startsWith(TITLE('proj-2')), JSON.stringify(r.out));
   // Хук с этим именем регистрирует его же (номер не растёт).
-  await done(w.hook(startEv(X, 'startup'), { env: { CLAUDE_WT_AGENT_NAME: 'proj-codex-2' } }));
-  assert.equal(getMember(w.bus, X).name, 'proj-codex-2');
+  await done(w.hook(startEv(X, 'startup'), { env: { CLAUDE_WT_AGENT_NAME: 'proj-2' } }));
+  assert.equal(getMember(w.bus, X).name, 'proj-2');
+});
+
+test('agent codex: коллизия с живой Claude-сессией в sessionsDir -> -2, мёртвая не мешает', () => {
+  const a = agentWorld();
+  const sessionsDir = join(a.dir, '.claude', 'sessions');
+  mkdirSync(sessionsDir, { recursive: true });
+  const me = openBus(a.env).procOf(process.pid);
+
+  // Живая интерактивная Claude-сессия с именем proj -> proj-2.
+  writeFileSync(join(sessionsDir, `${process.pid}.json`), JSON.stringify({
+    pid: process.pid, sessionId: X, kind: 'interactive', name: 'proj', cwd: a.proj, procStart: String(me.started),
+  }));
+  let r = a.run(['codex']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(a.stub.calls().at(-1).env.CLAUDE_WT_AGENT_NAME, 'proj-2');
+  assert.ok(r.out.startsWith(TITLE('proj-2')), JSON.stringify(r.out));
+
+  // Мёртвая (чужой procStart) и несуществующий pid -> proj без номера.
+  writeFileSync(join(sessionsDir, `${process.pid}.json`), JSON.stringify({
+    pid: process.pid, sessionId: X, kind: 'interactive', name: 'proj', cwd: a.proj, procStart: '1',
+  }));
+  writeFileSync(join(sessionsDir, '99999999.json'), JSON.stringify({
+    pid: 99999999, sessionId: Z, kind: 'interactive', name: 'proj', cwd: a.proj, procStart: '42',
+  }));
+  r = a.run(['codex']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(a.stub.calls().at(-1).env.CLAUDE_WT_AGENT_NAME, 'proj');
+  assert.ok(r.out.startsWith(TITLE('proj')), JSON.stringify(r.out));
 });
 
 test('agent codex: управляющие символы в имени не попадают в заголовок', () => {
