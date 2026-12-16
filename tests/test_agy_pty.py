@@ -8,12 +8,20 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 PROXY = REPO / "cli" / "lib" / "bus" / "adapters" / "agy-pty.py"
+
+
+@pytest.fixture
+def short_bus_dir():
+    """Короткий каталог в /tmp для Unix-сокета (под pytest-xdist tmp_path + popen-gwN превышает 108 байт AF_UNIX)."""
+    with tempfile.TemporaryDirectory(prefix="ap-") as d:
+        yield Path(d) / "b"
 
 
 def wait_for_sock(pty_dir: Path, timeout: float = 5.0) -> Path:
@@ -53,9 +61,9 @@ def wait_for_file_text(path: Path, needle: str, timeout: float = 5.0) -> str:
     raise AssertionError(f"Не дождались {needle!r} в {path}; последнее: {last!r}")
 
 
-def test_exit_code_forwarded_and_socket_cleaned(tmp_path):
+def test_exit_code_forwarded_and_socket_cleaned(short_bus_dir):
     """Прозрачный запуск в PTY возвращает код выхода ребёнка и удаляет сокет."""
-    bus_dir = tmp_path / "bus"
+    bus_dir = short_bus_dir
     r0 = subprocess.run(
         [sys.executable, str(PROXY), "--bus-dir", str(bus_dir), "--", sys.executable, "-c", "import sys; sys.exit(0)"],
         capture_output=True,
@@ -75,9 +83,9 @@ def test_exit_code_forwarded_and_socket_cleaned(tmp_path):
     assert not list((bus_dir / "pty").glob("agy-*.sock"))
 
 
-def test_socket_mode_0600_and_wake_delivers_text_with_cr(tmp_path):
+def test_socket_mode_0600_and_wake_delivers_text_with_cr(tmp_path, short_bus_dir):
     """Сокет создаётся с правами 0600; wake шлёт текст и \\r в stdin ребёнка."""
-    bus_dir = tmp_path / "bus"
+    bus_dir = short_bus_dir
     out_file = tmp_path / "child.log"
     child_code = (
         "import sys; "
@@ -109,9 +117,9 @@ def test_socket_mode_0600_and_wake_delivers_text_with_cr(tmp_path):
     assert not sock.exists()
 
 
-def test_draft_dirty_blocks_wake_until_cr_or_ctrl_c(tmp_path):
+def test_draft_dirty_blocks_wake_until_cr_or_ctrl_c(tmp_path, short_bus_dir):
     """Черновик пользователя блокирует wake до \\r, ^C или ^U."""
-    bus_dir = tmp_path / "bus"
+    bus_dir = short_bus_dir
     out_file = tmp_path / "child.log"
     child_code = (
         "import os, sys, tty\n"
@@ -127,7 +135,11 @@ def test_draft_dirty_blocks_wake_until_cr_or_ctrl_c(tmp_path):
         "  buf += ch\n"
         "  if b'STOP_NOW' in buf: break\n"
     )
-    env = {**os.environ, "CCFZF_AGY_PTY_TYPING_GRACE_MS": "100"}
+    env = {
+        **os.environ,
+        "CCFZF_AGY_PTY_TYPING_GRACE_MS": "100",
+        "CCFZF_AGY_PTY_STASH_RESTORE": "0",
+    }
     proc = subprocess.Popen(
         [sys.executable, str(PROXY), "--bus-dir", str(bus_dir), "--", sys.executable, "-c", child_code],
         stdin=subprocess.PIPE,
@@ -178,9 +190,9 @@ def test_draft_dirty_blocks_wake_until_cr_or_ctrl_c(tmp_path):
             proc.wait(timeout=5)
 
 
-def test_ansi_focus_and_mouse_do_not_set_draft_dirty(tmp_path):
+def test_ansi_focus_and_mouse_do_not_set_draft_dirty(tmp_path, short_bus_dir):
     """ANSI focus/mouse последовательности не считаются набором черновика."""
-    bus_dir = tmp_path / "bus"
+    bus_dir = short_bus_dir
     out_file = tmp_path / "child.log"
     child_code = (
         "import os, sys, tty\n"
@@ -220,9 +232,9 @@ def test_ansi_focus_and_mouse_do_not_set_draft_dirty(tmp_path):
             proc.wait(timeout=5)
 
 
-def test_standalone_esc_before_enter_does_not_wedge_draft_dirty(tmp_path):
+def test_standalone_esc_before_enter_does_not_wedge_draft_dirty(tmp_path, short_bus_dir):
     """Одиночный Esc перед Enter/^C не глотает сброс черновика."""
-    bus_dir = tmp_path / "bus"
+    bus_dir = short_bus_dir
     out_file = tmp_path / "child.log"
     child_code = (
         "import os, sys, tty\n"
@@ -238,7 +250,11 @@ def test_standalone_esc_before_enter_does_not_wedge_draft_dirty(tmp_path):
         "  buf += ch\n"
         "  if b'UNWEDGED' in buf: break\n"
     )
-    env = {**os.environ, "CCFZF_AGY_PTY_TYPING_GRACE_MS": "100"}
+    env = {
+        **os.environ,
+        "CCFZF_AGY_PTY_TYPING_GRACE_MS": "100",
+        "CCFZF_AGY_PTY_STASH_RESTORE": "0",
+    }
     proc = subprocess.Popen(
         [sys.executable, str(PROXY), "--bus-dir", str(bus_dir), "--", sys.executable, "-c", child_code],
         stdin=subprocess.PIPE,
@@ -266,9 +282,9 @@ def test_standalone_esc_before_enter_does_not_wedge_draft_dirty(tmp_path):
             proc.wait(timeout=5)
 
 
-def test_safety_net_sweep_wakes_idle_session_with_mail(tmp_path):
+def test_safety_net_sweep_wakes_idle_session_with_mail(tmp_path, short_bus_dir):
     """Фоновый sweep будит простаивающий процесс при непустом ящике."""
-    bus_dir = tmp_path / "bus"
+    bus_dir = short_bus_dir
     state_dir = tmp_path / "state"
     agy_dir = tmp_path / "agy"
     conv_id = "11111111-2222-4333-8444-555555555555"
@@ -384,14 +400,13 @@ def test_draft_tracker_ignores_dcs_apc_pm_sos_osc_and_private_csi():
         b"\x1b[1089::99;5u",  # Kitty Ctrl+С (русская раскладка, base=99)
         b"\x1b[117;5u",  # Kitty Ctrl+U
         b"\x1b[1075::117;5u",  # Kitty Ctrl+Г (русская раскладка, base=117)
-        b"\x1b[100;5u",  # Kitty Ctrl+D
         b"\x1b[27;1;13~",  # modifyOtherKeys Enter
         b"\x1b[27;5;99~",  # modifyOtherKeys Ctrl+C
         b"\x1b[27;5;117~",  # modifyOtherKeys Ctrl+U
     ],
 )
 def test_draft_tracker_kitty_and_modify_other_keys_reset_draft(seq):
-    """Enter, Ctrl+C, Ctrl+U, Ctrl+D в Kitty protocol и modifyOtherKeys сбрасывают draft_dirty."""
+    """Enter, Ctrl+C и Ctrl+U (в конце строки) в Kitty protocol и modifyOtherKeys сбрасывают draft_dirty."""
     mod = _load_proxy_module()
     tr = mod.DraftTracker(grace_sec=0.1)
     tr.feed(b"draft text", now=1.0)
@@ -413,9 +428,9 @@ def test_draft_tracker_kitty_shift_enter_and_release_keep_draft():
     assert tr.draft_dirty is True
 
 
-def test_draft_cleared_by_state_turn_at_and_keeps_newer_draft(tmp_path):
+def test_draft_cleared_by_state_turn_at_and_keeps_newer_draft(tmp_path, short_bus_dir):
     """Сдвиг turnAt в <id>.state.json позже last_printable_wall сбрасывает залипший draft_dirty."""
-    bus_dir = tmp_path / "bus"
+    bus_dir = short_bus_dir
     state_dir = tmp_path / "state"
     agy_dir = tmp_path / "agy"
     conv_id = "22222222-3333-4444-8555-666666666666"
@@ -442,7 +457,12 @@ def test_draft_cleared_by_state_turn_at_and_keeps_newer_draft(tmp_path):
         "  if b'TURN_WAKE' in buf: break\n"
         "lock_fh.close()\n"
     )
-    env = {**os.environ, "CCFZF_AGY_DIR": str(agy_dir), "CCFZF_AGY_PTY_TYPING_GRACE_MS": "100"}
+    env = {
+        **os.environ,
+        "CCFZF_AGY_DIR": str(agy_dir),
+        "CCFZF_AGY_PTY_TYPING_GRACE_MS": "100",
+        "CCFZF_AGY_PTY_STASH_RESTORE": "0",
+    }
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -500,9 +520,9 @@ def test_draft_tracker_keeps_draft_typed_after_turn_at():
     assert tr.draft_dirty is True
 
 
-def test_socket_title_action_writes_osc0_to_stdout(tmp_path):
+def test_socket_title_action_writes_osc0_to_stdout(tmp_path, short_bus_dir):
     """Запрос action=title по Unix-сокету пишет OSC 0 в stdout прокси."""
-    bus_dir = tmp_path / "bus"
+    bus_dir = short_bus_dir
     out_file = tmp_path / "child.log"
     child_code = (
         "import os, sys, tty\n"
@@ -538,6 +558,488 @@ def test_socket_title_action_writes_osc0_to_stdout(tmp_path):
         proc.stdin.flush()
         stdout, _ = proc.communicate(timeout=5)
         assert b"\x1b]0;co-cifra-done\x07" in stdout
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_draft_tracker_utf8_cyrillic_emoji_and_split_chunks():
+    """Кириллица, эмодзи и разрыв UTF-8 между feed() считаются по символам; Backspace до 0 очищает черновик."""
+    mod = _load_proxy_module()
+    tr = mod.DraftTracker(grace_sec=0.1)
+
+    # Разрываем 2-байтовую 'П' (\xd0\x9f) и 4-байтовый эмодзи '🔥' (\xf0\x9f\x94\xa5) между вызовами feed()
+    raw = "Привет🔥".encode("utf-8")
+    tr.feed(raw[:1], now=1.0)
+    assert tr.is_typing(1.02) is True
+    tr.feed(raw[1:5], now=1.02)
+    tr.feed(raw[5:13], now=1.04)  # разрыв внутри 🔥
+    tr.feed(raw[13:], now=1.06)
+
+    assert tr.draft_text == "Привет🔥"
+    assert len(tr.chars) == 7
+    assert tr.pos == 7
+    assert tr.draft_dirty is True
+
+    # 7 Backspace стирают все 7 символов ровно до пустого буфера
+    tr.feed(b"\x7f" * 7, now=1.10)
+    assert tr.chars == []
+    assert tr.pos == 0
+    assert tr.draft_dirty is False
+    assert tr.is_typing(1.15) is True  # ещё в пределах grace
+    assert tr.is_typing(1.25) is False  # после grace свободно
+
+
+def test_draft_tracker_kitty_printable_shifted_and_pua():
+    """Kitty printable вставляет символы с учётом shifted_key, игнорируя key release и PUA-спецклавиши."""
+    mod = _load_proxy_module()
+    tr = mod.DraftTracker(grace_sec=0.1)
+
+    tr.feed(b"\x1b[97;1u", now=1.0)            # 'a'
+    tr.feed(b"\x1b[97;1:3u", now=1.01)         # release 'a' — игнорируется
+    tr.feed(b"\x1b[97:65;2u", now=1.02)        # Shift+'a' -> 'A' (shifted_key=65)
+    tr.feed(b"\x1b[1087:1055;2u", now=1.03)    # Shift+'п' -> 'П'
+    tr.feed(b"\x1b[57358;1u", now=1.04)        # PUA CapsLock (0xE00E) — игнорируется
+    assert tr.draft_text == "aAП"
+    assert tr.pos == 3
+
+    tr.feed(b"\x1b[127;1u" * 3, now=1.05)      # Kitty Backspace x3
+    assert tr.draft_text == ""
+    assert tr.draft_dirty is False
+
+
+def test_draft_tracker_editing_and_navigation():
+    """Ctrl+W, Alt+Backspace, Delete, Ctrl+D (forward-delete), Ctrl+K, Ctrl+U и навигация."""
+    mod = _load_proxy_module()
+    tr = mod.DraftTracker(grace_sec=0.1)
+
+    tr.feed("один два три".encode("utf-8"), now=1.0)
+    assert tr.draft_text == "один два три"
+
+    # Ctrl+W удаляет "три"
+    tr.feed(b"\x17", now=1.01)
+    assert tr.draft_text == "один два "
+
+    # Alt+Backspace (ESC 0x7F) удаляет "два "
+    tr.feed(b"\x1b\x7f", now=1.02)
+    assert tr.draft_text == "один "
+
+    # Kitty Alt+Backspace (127;3u) удаляет "один " -> поле пустое!
+    tr.feed(b"\x1b[127;3u", now=1.03)
+    assert tr.draft_text == ""
+    assert tr.draft_dirty is False
+
+    # Навигация: Home/End/←/→/^A/^E + Delete + Ctrl+D + Ctrl+K
+    tr.feed(b"abcdef", now=2.0)
+    tr.feed(b"\x1b[H", now=2.01)        # Home -> pos 0
+    assert tr.pos == 0
+    tr.feed(b"\x1b[3~", now=2.02)       # Delete -> удаляет 'a' -> "bcdef"
+    assert tr.draft_text == "bcdef"
+    tr.feed(b"\x1b[C", now=2.03)        # → -> pos 1 (перед 'c')
+    tr.feed(b"\x04", now=2.04)          # Ctrl+D -> удаляет 'c' (НЕ сбрасывает буфер!) -> "bdef"
+    assert tr.draft_text == "bdef"
+    assert tr.draft_dirty is True
+    tr.feed(b"\x1b[100;5u", now=2.05)   # Kitty Ctrl+D -> удаляет 'd' -> "bef"
+    assert tr.draft_text == "bef"
+    tr.feed(b"\x1b[1074::100;5u", now=2.06)  # Kitty Ctrl+В (рус) -> удаляет 'e' -> "bf"
+    assert tr.draft_text == "bf"
+    tr.feed(b"\x01", now=2.07)          # ^A -> pos 0
+    tr.feed(b"\x05", now=2.08)          # ^E -> pos 2
+    assert tr.pos == 2
+    tr.feed(b"\x1b[D", now=2.09)        # ← -> pos 1 (перед 'f')
+    tr.feed(b"\x0b", now=2.10)          # ^K -> удаляет 'f' -> "b"
+    assert tr.draft_text == "b"
+
+    # Ctrl+U из середины строки удаляет только до курсора (как в agy 1.5.32)
+    tr.feed(b"1234", now=2.11)          # "b1234", pos=5
+    tr.feed(b"\x1b[D\x1b[D", now=2.12)  # pos=3 (перед "34")
+    tr.feed(b"\x15", now=2.13)          # ^U -> удаляет "b12", остаётся "34"
+    assert tr.draft_text == "34"
+    assert tr.pos == 0
+    assert tr.draft_dirty is True
+    tr.feed(b"\x1b[F\x15", now=2.14)    # End + ^U -> очищает целиком
+    assert tr.draft_text == ""
+    assert tr.draft_dirty is False
+
+    # SS3 навигация (ESC O H / F / C / D)
+    tr.feed(b"xy", now=3.0)
+    tr.feed(b"\x1bOH\x1bOC\x1b[3~", now=3.01)  # Home, Right, Delete -> "x"
+    assert tr.draft_text == "x"
+    tr.feed(b"\x1bOF\x1bOD\x04", now=3.02)     # End, Left, ^D -> ""
+    assert tr.draft_text == ""
+    assert tr.draft_dirty is False
+
+
+def test_draft_tracker_esc_esc_newlines_and_multiline_paste():
+    """Esc Esc сбрасывает черновик; Ctrl+J, Shift+Enter, Alt+Enter и многострочный paste сохраняют."""
+    mod = _load_proxy_module()
+    tr = mod.DraftTracker(grace_sec=0.1)
+
+    # Raw Esc Esc в пределах 500 мс сбрасывает
+    tr.feed(b"hello", now=1.0)
+    tr.feed(b"\x1b", now=1.05)
+    tr.feed(b"\x1b", now=1.30)  # 250 мс <= 500 мс
+    assert tr.draft_dirty is False
+    assert tr.draft_text == ""
+
+    # Kitty Esc Esc в пределах 500 мс сбрасывает
+    tr.feed(b"world", now=2.0)
+    tr.feed(b"\x1b[27u", now=2.05)
+    tr.feed(b"\x1b[27u", now=2.20)
+    assert tr.draft_dirty is False
+
+    # Ctrl+J, Shift+Enter, Alt+Enter вставляют '\n' и НЕ сбрасывают черновик
+    tr.feed(b"a", now=3.0)
+    tr.feed(b"\x0a", now=3.01)          # Ctrl+J
+    tr.feed(b"b", now=3.02)
+    tr.feed(b"\x1b[13;2u", now=3.03)    # Kitty Shift+Enter
+    tr.feed(b"c", now=3.04)
+    tr.feed(b"\x1b[13;3u", now=3.05)    # Kitty Alt+Enter
+    tr.feed(b"d", now=3.06)
+    tr.feed(b"\x1b[27;2;13~", now=3.07) # modifyOtherKeys Shift+Enter
+    tr.feed(b"e", now=3.08)
+    assert tr.draft_text == "a\nb\nc\nd\ne"
+    assert tr.draft_dirty is True
+    assert tr.can_stash_restore(4.0) is False  # многострока запрещает stash/restore
+
+    # Многострочный bracketed paste с \r\n и \r НЕ сбрасывает черновик
+    tr.feed(b"\r", now=4.1)  # сброс
+    assert tr.draft_dirty is False
+    tr.feed("\x1b[200~первая\r\nвторая\rтретья\x1b[201~".encode("utf-8"), now=5.0)
+    assert tr.draft_text == "первая\nвторая\nтретья"
+    assert tr.draft_dirty is True
+    assert tr.can_stash_restore(6.0) is False
+
+
+def test_draft_tracker_false_sticky_fixes():
+    """Alt+S, разрыв ESC+[I (100 мс < 250 мс), X10 mouse и standalone ESC+CR не вызывают ложных залипаний."""
+    mod = _load_proxy_module()
+    tr = mod.DraftTracker(grace_sec=0.1)
+
+    # Alt+S (ESC 's') проглатывается без вставки и без draft_dirty
+    tr.feed(b"\x1bs", now=1.0)
+    assert tr.draft_text == ""
+    assert tr.draft_dirty is False
+    assert tr.is_typing(1.01) is False
+
+    # Разрыв ESC и [I на 100 мс (SSH-джиттер < 250 мс) не роняет '[I' в normal
+    tr.feed(b"\x1b", now=2.0)
+    tr.feed(b"[I", now=2.10)
+    assert tr.draft_text == ""
+    assert tr.draft_dirty is False
+    assert tr.is_typing(2.11) is False
+
+    # Legacy X10 mouse: ESC [ M <cb> <cx> <cy> — 3 байта после M проглатываются
+    tr.feed(b"\x1b[M !#", now=3.0)
+    assert tr.draft_text == ""
+    assert tr.draft_dirty is False
+    assert tr.is_typing(3.01) is False
+
+    # Совместимость с standalone ESC перед Enter: b"draft\x1b\r" сбрасывает черновик
+    tr.feed(b"draft\x1b\r", now=4.0)
+    assert tr.draft_text == ""
+    assert tr.draft_dirty is False
+
+
+@pytest.mark.parametrize(
+    "seq",
+    [
+        b"\x1b[A",          # Up (CSI)
+        b"\x1b[B",          # Down (CSI)
+        b"\x1bOA",          # Up (SS3)
+        b"\x1bOB",          # Down (SS3)
+        b"\x09",            # Tab
+        b"\x1b[9u",         # Kitty Tab
+        b"\x16",            # Ctrl+V
+        b"\x1b[118;5u",     # Kitty Ctrl+V
+        b"\x07",            # Ctrl+G
+        b"\x1b[103;5u",     # Kitty Ctrl+G
+        b"\x1f",            # Ctrl+_
+        b"\x1b[122;6u",     # Kitty Ctrl+Shift+Z
+        b"\x1b[15~",        # F5
+    ],
+)
+def test_draft_tracker_opaque_triggers(seq):
+    """История, Tab, Ctrl+V, Ctrl+G, Ctrl+_, Ctrl+Shift+Z и F5 ставят opaque=True."""
+    mod = _load_proxy_module()
+    tr = mod.DraftTracker(grace_sec=0.1)
+    tr.feed(seq, now=1.0, wall_now=100.0)
+    assert tr.opaque is True
+    assert tr.draft_dirty is True
+    assert tr.can_stash_restore(2.0) is False
+    # turnAt позже ввода сбрасывает opaque
+    assert tr.clear_if_turn_started(101.0) is True
+    assert tr.opaque is False
+    assert tr.draft_dirty is False
+
+
+def test_draft_tracker_stash_eligibility_rules():
+    """Slash-команды, @-упоминания, многострока запрещают stash; Shift+Tab не ставит opaque."""
+    mod = _load_proxy_module()
+    tr = mod.DraftTracker(grace_sec=0.1)
+
+    # Shift+Tab (переключение режима agy) не ставит opaque и не делает буфер грязным
+    tr.feed(b"\x1b[Z\x1b[9;2u", now=1.0)
+    assert tr.opaque is False
+    assert tr.draft_dirty is False
+
+    # Чистый однострочный черновик разрешён после grace
+    tr.feed("привет мир".encode("utf-8"), now=2.0)
+    assert tr.can_stash_restore(2.05) is False  # внутри grace
+    assert tr.can_stash_restore(2.20) is True   # после grace
+
+    # Начинается с '/' — запрещён
+    tr.feed(b"\r/help", now=3.0)
+    assert tr.can_stash_restore(4.0) is False
+
+    # Содержит '@' — запрещён
+    tr.feed(b"\rcheck @file.py", now=5.0)
+    assert tr.can_stash_restore(6.0) is False
+
+
+def _start_raw_proxy(
+    tmp_path: Path,
+    bus_dir: Path,
+    conv_id: str,
+    stop_marker: bytes,
+    extra_env: dict[str, str] | None = None,
+    initial_state: dict | None = None,
+):
+    state_dir = tmp_path / "state"
+    agy_dir = tmp_path / "agy"
+    (agy_dir / "presence").mkdir(parents=True)
+    lock_file = agy_dir / "presence" / f"{conv_id}.lock"
+    lock_file.write_text("", encoding="utf-8")
+    state_dir.mkdir(parents=True)
+    state_path = state_dir / f"{conv_id}.state.json"
+    if initial_state is not None:
+        state_path.write_text(json.dumps(initial_state), encoding="utf-8")
+
+    out_file = tmp_path / "child.bin"
+    child_code = (
+        "import os, sys, tty\n"
+        f"lock_fh = open({str(lock_file)!r}, 'r+')\n"
+        "fd = sys.stdin.fileno()\n"
+        "tty.setraw(fd)\n"
+        f"fh = open({str(out_file)!r}, 'wb', buffering=0)\n"
+        "fh.write(b'RAW_READY\\n')\n"
+        "buf = b''\n"
+        "while True:\n"
+        "  ch = os.read(fd, 256)\n"
+        "  if not ch: break\n"
+        "  fh.write(ch)\n"
+        "  buf += ch\n"
+        f"  if {stop_marker!r} in buf: break\n"
+        "lock_fh.close()\n"
+    )
+    env = {
+        **os.environ,
+        "CCFZF_AGY_DIR": str(agy_dir),
+        "CCFZF_AGY_PTY_TYPING_GRACE_MS": "80",
+        "CCFZF_AGY_PTY_CR_DELAY_MS": "40",
+        **(extra_env or {}),
+    }
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(PROXY),
+            "--bus-dir",
+            str(bus_dir),
+            "--state-dir",
+            str(state_dir),
+            "--",
+            sys.executable,
+            "-c",
+            child_code,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    sock = wait_for_sock(bus_dir / "pty")
+    wait_for_file_text(out_file, "RAW_READY")
+    return proc, sock, out_file, state_path
+
+
+def wait_for_file_bytes(path: Path, needle: bytes, timeout: float = 5.0) -> bytes:
+    deadline = time.monotonic() + timeout
+    last = b""
+    while time.monotonic() < deadline:
+        if path.is_file():
+            last = path.read_bytes()
+            if needle in last:
+                return last
+        time.sleep(0.02)
+    raise AssertionError(f"Не дождались {needle!r} в {path}; последнее: {last!r}")
+
+
+def test_wake_tx_stash_restore_cursor_and_buffered_stdin(tmp_path, short_bus_dir):
+    """wake_tx чистит черновик (^E^U), шлёт wake+CR, ждёт turnAt, восстанавливает paste+курсор и проигрывает stdin."""
+    conv_id = "33333333-4444-4555-8666-777777777777"
+    base_turn = time.time() - 5.0
+    proc, sock, out_file, state_path = _start_raw_proxy(
+        tmp_path,
+        short_bus_dir,
+        conv_id,
+        stop_marker=b"TAIL_DONE",
+        extra_env={"CCFZF_AGY_PTY_RESTORE_WAIT_MS": "2000"},
+        initial_state={"sessionId": conv_id, "state": "review", "turnAt": base_turn, "updated": int(base_turn)},
+    )
+    try:
+        assert proc.stdin is not None
+        # Набираем кириллический черновик и сдвигаем курсор на 3 символа влево (перед " 42")
+        draft = "привет мир 42"
+        proc.stdin.write(draft.encode("utf-8") + b"\x1b[D\x1b[D\x1b[D")
+        proc.stdin.flush()
+        wait_for_file_bytes(out_file, draft.encode("utf-8") + b"\x1b[D\x1b[D\x1b[D")
+
+        # Ждём окончания typing_grace (80 мс)
+        time.sleep(0.14)
+
+        # Стартуем wake — ответ должен прийти сразу, не блокируя сокет
+        t0 = time.monotonic()
+        resp = send_wake(sock, {"action": "wake", "text": "WAKE_MAIL"})
+        elapsed = time.monotonic() - t0
+        assert resp == {"ok": True}
+        assert elapsed < 0.5
+
+        # Во время активной транзакции повторный wake возвращает "wake pending", а status показывает txActive=True
+        resp_dup = send_wake(sock, {"action": "wake", "text": "DUP"})
+        assert resp_dup == {"ok": False, "reason": "wake pending"}
+        st_active = send_wake(sock, {"action": "status"})
+        assert st_active["ok"] is True
+        assert st_active["txActive"] is True
+        assert st_active["stashRestore"] is True
+        assert st_active["draftLen"] == len(draft)
+        assert draft not in json.dumps(st_active, ensure_ascii=False)
+
+        # Ждём отправки ^E^U + WAKE_MAIL + \r в PTY
+        wait_for_file_bytes(out_file, b"\x05\x15WAKE_MAIL\r")
+
+        # Пользователь допечатывает текст во время ожидания PreInvocation — должен буферизоваться!
+        proc.stdin.write(b"BUF_KEY")
+        proc.stdin.flush()
+        time.sleep(0.06)
+        assert b"BUF_KEY" not in out_file.read_bytes()
+
+        # Симулируем PreInvocation: сдвигаем turnAt и state -> active
+        new_turn = time.time() + 0.1
+        state_path.write_text(
+            json.dumps({"sessionId": conv_id, "state": "active", "turnAt": new_turn, "updated": int(new_turn)}),
+            encoding="utf-8",
+        )
+
+        # Проверяем: восстановился bracketed paste + 3 стрелки влево, И ТОЛЬКО ПОТОМ проигрался BUF_KEY
+        expected_restore = b"\x1b[200~" + draft.encode("utf-8") + b"\x1b[201~\x1b[D\x1b[D\x1b[D"
+        raw = wait_for_file_bytes(out_file, expected_restore + b"BUF_KEY")
+        assert raw.index(b"\x05\x15WAKE_MAIL\r") < raw.index(expected_restore) < raw.index(b"BUF_KEY")
+
+        # Проверяем status после восстановления: txActive=False, длина = len(draft) + len("BUF_KEY"), текста нет
+        st_after = send_wake(sock, {"action": "status"})
+        assert st_after["txActive"] is False
+        assert st_after["opaque"] is False
+        assert st_after["draftLen"] == len(draft) + len("BUF_KEY")
+        assert "привет" not in json.dumps(st_after, ensure_ascii=False)
+        assert "BUF_KEY" not in json.dumps(st_after, ensure_ascii=False)
+
+        proc.stdin.write(b"TAIL_DONE")
+        proc.stdin.flush()
+        proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_wake_tx_timeout_aborts_without_duplicate_and_replays_stdin(tmp_path, short_bus_dir):
+    """Если turnAt не сдвинулся за RESTORE_WAIT_MS — paste не отправляется, stdin проигрывается, opaque=True."""
+    conv_id = "44444444-5555-4666-8777-888888888888"
+    base_turn = time.time() - 5.0
+    proc, sock, out_file, _ = _start_raw_proxy(
+        tmp_path,
+        short_bus_dir,
+        conv_id,
+        stop_marker=b"AFTER_TO",
+        extra_env={"CCFZF_AGY_PTY_RESTORE_WAIT_MS": "200"},
+        initial_state={"sessionId": conv_id, "state": "review", "turnAt": base_turn, "updated": int(base_turn)},
+    )
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write(b"my_saved_draft")
+        proc.stdin.flush()
+        wait_for_file_bytes(out_file, b"my_saved_draft")
+        time.sleep(0.14)
+
+        assert send_wake(sock, {"action": "wake", "text": "WAKE_TIMEOUT"}) == {"ok": True}
+        wait_for_file_bytes(out_file, b"\x05\x15WAKE_TIMEOUT\r")
+
+        # Печатаем во время ожидания — должно проиграться после таймаута
+        proc.stdin.write(b"TYPED_DURING_TX")
+        proc.stdin.flush()
+
+        raw = wait_for_file_bytes(out_file, b"TYPED_DURING_TX")
+        # Bracketed paste НЕ отправлялся (нет дублирования поверх неотправленного wake)
+        assert b"\x1b[200~my_saved_draft\x1b[201~" not in raw
+
+        st = send_wake(sock, {"action": "status"})
+        assert st["txActive"] is False
+        assert st["opaque"] is True
+        assert "my_saved_draft" not in json.dumps(st)
+
+        proc.stdin.write(b"AFTER_TO")
+        proc.stdin.flush()
+        proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_stash_restore_disabled_and_backspace_to_empty_allows_wake(tmp_path, short_bus_dir):
+    """CCFZF_AGY_PTY_STASH_RESTORE=0 блокирует непустой черновик, а стирание Backspace до 0 открывает wake."""
+    conv_id = "55555555-6666-4777-8888-999999999999"
+    proc, sock, out_file, _ = _start_raw_proxy(
+        tmp_path,
+        short_bus_dir,
+        conv_id,
+        stop_marker=b"OK_EMPTY\r",
+        extra_env={"CCFZF_AGY_PTY_STASH_RESTORE": "0"},
+    )
+    try:
+        assert proc.stdin is not None
+        proc.stdin.write("тест".encode("utf-8"))
+        proc.stdin.flush()
+        wait_for_file_bytes(out_file, "тест".encode("utf-8"))
+        time.sleep(0.14)
+
+        st = send_wake(sock, {"action": "status"})
+        assert st == {
+            "ok": True,
+            "draftLen": 4,
+            "opaque": False,
+            "typing": True,
+            "txActive": False,
+            "stashRestore": False,
+        }
+        # При STASH_RESTORE=0 даже после grace wake отклоняется
+        assert send_wake(sock, {"action": "wake", "text": "NO"}) == {"ok": False, "reason": "user typing"}
+
+        # Стираем все 4 кириллических символа Backspace-ом
+        proc.stdin.write(b"\x7f" * 4)
+        proc.stdin.flush()
+        wait_for_file_bytes(out_file, b"\x7f\x7f\x7f\x7f")
+        time.sleep(0.14)
+
+        st_empty = send_wake(sock, {"action": "status"})
+        assert st_empty["draftLen"] == 0
+        assert st_empty["typing"] is False
+
+        assert send_wake(sock, {"action": "wake", "text": "OK_EMPTY"}) == {"ok": True}
+        raw = wait_for_file_bytes(out_file, b"OK_EMPTY\r")
+        assert b"\x05\x15" not in raw  # обычный wake без stash/restore
+        proc.wait(timeout=5)
     finally:
         if proc.poll() is None:
             proc.kill()

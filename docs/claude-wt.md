@@ -1893,7 +1893,9 @@ resuming a closed agy session run. The options and exit codes are those of
   window (`-p`, a subcommand) are refused.
 - **A PTY proxy.** agy runs under `agy-pty.py` (Python 3, standard library only), which
   passes the terminal through and listens on `<bus dir>/pty/agy-<pid>-<start>.sock`.
-  The bus uses that socket to wake an idle window and to set its title.
+  The bus uses that socket to wake an idle window, to set its title, and to query
+  read-only draft status (`action: "status"`, returning metadata `draftLen`, `opaque`,
+  `typing`, `txActive`, `stashRestore` — never the draft text).
 - **Hooks.** `claude-wt msg hook agy` on SessionStart, PreInvocation and Stop does the
   joining and takes the letters. `agy-progress.py` ([hooks.md](hooks.md)) writes the
   `state.json` that tells an idle window from a busy one: without it the proxy never
@@ -1903,12 +1905,24 @@ resuming a closed agy session run. The options and exit codes are those of
 press Enter; the turn it starts takes every letter of the mailbox through the
 PreInvocation hook. `handed` means the hook took the letter. A letter that came
 during a turn is taken at its next model call or at Stop, which then goes on with the
-letter instead of ending. The letter stays (`stored`) with the reason
-`busy (active)` or `busy (question)` during a turn, `user typing` while there is a
-draft in the input box, `no pty proxy`, or `wake timed out waiting for hook` after
-15 s. The proxy looks at the mailbox every 3 s and wakes an idle window without a
-draft by itself, so don't send the letter again. Unlike with Claude, numbered
-questions and a declared wait don't hold letters.
+letter instead of ending. The proxy tracks the input box in a UTF-8 shadow buffer:
+erasing a draft back to empty (Backspace, Delete, Ctrl+W, Alt+Backspace, Ctrl+K,
+Ctrl+U or Esc Esc) lets auto-delivery fire again after the typing-grace pause. For a
+clean single-line draft (no newlines, not starting with `/`, no `@`, and not opaque
+from history, Tab, paste/editor or undo keys), the proxy stashes the draft
+(`Ctrl+E Ctrl+U`), sends the wake line while buffering incoming keystrokes, waits up
+to `CCFZF_AGY_PTY_RESTORE_WAIT_MS` (default 2500 ms) for `turnAt` or `active` in
+`state.json`, restores the draft via bracketed paste with the original cursor
+position, and replays any buffered input (`CCFZF_AGY_PTY_STASH_RESTORE=0` turns
+stash/restore off). If the wait times out, the transaction ends without pasting over
+the unsubmitted wake text and replays buffered input. The letter stays (`stored`) with
+the reason `busy (active)` or `busy (question)` during a turn, `user typing` while
+actively typing or with an opaque/non-stashable draft (or any draft when stash/restore
+is off), `wake pending` during an in-flight wake, `no pty proxy`, or
+`wake timed out waiting for hook` after 15 s. The proxy looks at the mailbox every 3 s
+and wakes an idle window by itself when the box is empty or holds a stashable draft,
+so don't send the letter again. Unlike with Claude, numbered questions and a declared
+wait don't hold letters.
 
 **Children.** `session spawn --agent agy` opens an agy child. As with codex,
 `--prompt-file` is optional, the task goes by bus mail, the default name is
