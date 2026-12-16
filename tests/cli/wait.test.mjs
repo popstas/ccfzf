@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { runCli, world } from './helpers.mjs';
+import { runCli, runCliAsync, world } from './helpers.mjs';
+import { until } from './bus-fake.mjs';
 import { procRoot, tail } from './bus-proc-world.mjs';
 import { codexHead, legacyWorld } from './legacy-world.mjs';
 import { show } from '../../cli/lib/commands/wait.mjs';
@@ -15,6 +16,7 @@ const COORD = '019abb00-1000-7000-8000-123456789abd';
 const CURRENT_COORD = '019abb00-1000-7000-8000-123456789abe';
 const FOREIGN_OLD = '019abb00-1000-7000-8000-123456789abf';
 const FOREIGN_CURRENT = '019abb00-1000-7000-8000-123456789ac0';
+const CURRENT_HEAD = '019abb00-1000-7000-8000-123456789ac1';
 const HEAD_SPAWN = 'dddddddd-0000-4000-8000-000000000004';
 const COORD_SPAWN = 'dddddddd-0000-4000-8000-000000000005';
 const HEAD_PID = 2 ** 24;
@@ -281,6 +283,54 @@ test('после /clear head может set/show/clear нового треда �
   assert.deepEqual(json(runWait(['show', CURRENT_COORD], headEnv)), { code: 0, id: CURRENT_COORD, wait });
   assert.deepEqual(json(runWait(['clear', CURRENT_COORD], headEnv)), { code: 0, id: CURRENT_COORD, cleared: true });
   assert.deepEqual(waitFiles(stateDir), before);
+});
+
+test('после /clear head управляет ожиданием coord, который ссылается на старый headId', (t) => {
+  const { bus, headId, headEnv, stateDir, stateFile } = codexWaitWorld(t);
+  const head = bus.read(memberPath(headId));
+  bus.write(memberPath(headId), { ...head, pid: null, movedTo: CURRENT_HEAD });
+  bus.write(memberPath(CURRENT_HEAD), { ...head, id: CURRENT_HEAD });
+  writeFileSync(stateFile, JSON.stringify({ sessions: [
+    { id: CURRENT_HEAD, vendor: 'codex', live: true, pid: HEAD_PID },
+    { id: COORD, vendor: 'codex', live: true, pid: COORD_PID, headId },
+  ] }));
+  const e = { ...headEnv, CODEX_THREAD_ID: CURRENT_HEAD };
+  const set = runWait(['set', COORD, '--kind', 'review', '--ask', 'глянь PR'], e);
+  assert.equal(set.status, 0, set.stderr);
+  const { id, wait } = json(set);
+  assert.equal(id, COORD);
+  assert.deepEqual(readdirSync(stateDir), [`${COORD}.wait.json`]);
+  assert.deepEqual(JSON.parse(readFileSync(waitFile(stateDir, COORD), 'utf8')),
+    { sessionId: COORD, ...wait, setBy: CURRENT_HEAD });
+  assert.deepEqual(json(runWait(['show', COORD], e)), { code: 0, id: COORD, wait });
+  assert.deepEqual(json(runWait(['clear', COORD], e)), { code: 0, id: COORD, cleared: true });
+  assert.deepEqual(readdirSync(stateDir), []);
+});
+
+test('медленный выбор цели wait не блокирует чтение почты другой сессией', async (t) => {
+  const { headEnv, coordEnv, stateDir, stateFile } = codexWaitWorld(t);
+  const entered = join(stateDir, 'selector-entered');
+  const release = join(stateDir, 'selector-release');
+  writeFileSync(headEnv.CCFZF_BIN, `#!/bin/sh
+: > "$WAIT_TEST_SELECTOR_ENTERED"
+while [ ! -e "$WAIT_TEST_SELECTOR_RELEASE" ]; do sleep 0.02; done
+cat "$WAIT_TEST_STATE_FILE"
+`);
+  const pending = runCliAsync(['wait', 'show', COORD, '--json'], {
+    ...headEnv, WAIT_TEST_SELECTOR_ENTERED: entered, WAIT_TEST_SELECTOR_RELEASE: release, WAIT_TEST_STATE_FILE: stateFile,
+  });
+  let waitResult;
+  try {
+    await until(() => existsSync(entered), 10000);
+    const read = runCli(['msg', 'read', '--ack', '--json'], { ...coordEnv, CCFZF_BUS_LOCK_WAIT_MS: '1000' });
+    assert.equal(read.status, 0, read.stderr || read.stdout);
+    assert.equal(json(read).remaining, 0);
+  } finally {
+    writeFileSync(release, '');
+    waitResult = await pending;
+  }
+  assert.equal(waitResult.status, 0, waitResult.stderr);
+  assert.deepEqual(json(waitResult), { code: 0, id: COORD, wait: null });
 });
 
 const NO_LIVE_CODEX = 'current Codex thread is not a live bus member';

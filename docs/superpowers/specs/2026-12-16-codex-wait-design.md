@@ -32,6 +32,10 @@ For implicit targets, use the validated thread ID directly. For explicit targets
 
 For descendants whose threads moved after Codex /clear, follow the same existing codexSessions/movedTo history used by the session list. Keep that resolution local to wait; preserve ordinary tree and action ownership behavior. A foreign thread does not become a descendant because its state row claims a headId.
 
+Normalize parent thread aliases as well as descendant thread aliases, so a head keeps its children after its own /clear. waiting --tree uses the same canonical parent information for display without changing ordinary action permissions. Resolve slow state/name selectors before taking the members lock; inside the lock re-read the bus/children, recheck caller, target identity and ownership, and immediately operate on the wait file. A delayed selector must not block unrelated bus operations. Codex default hints explain explicit wait clear; custom clearBy remains authoritative.
+
+The existing shared age-based cleanup policy is unchanged. Changing retention for live but inactive sessions is separate from this identity/lifecycle fix.
+
 ## Acceptance
 
 Automated tests cover head and coord, all three kinds, default and explicit self, descendant access, parent/stranger refusal, mixed/incomplete/stale identities, replacement/idempotent clearing, unchanged Claude/agy behavior, and unchanged permission boundaries for unrelated actions. Test aggregation and fingerprint updates for adding and clearing Codex waits.

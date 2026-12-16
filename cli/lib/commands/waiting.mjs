@@ -1,12 +1,15 @@
 // claude-wt waiting: живые сессии, которые чего-то ждут, и чем это снять.
-// Только из того, что уже знают хуки и агрегатор (`ccfzf --state`) плюс
-// состояние PR из gh. Правила — docs/claude-wt.md, раздел про waiting.
+// Ожидания из `ccfzf --state`, смены тредов из шины, состояние PR из gh.
+// Правила — docs/claude-wt.md, раздел про waiting.
 import { spawn } from 'node:child_process';
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { readJson } from '../sources.mjs';
+import { openBus } from '../bus/adapters/index.mjs';
+import { listMembers } from '../bus/members.mjs';
+import { codexThreadIds } from '../codex-lineage.mjs';
 import { picture } from './tree.mjs';
 
 // Порядок вывода: то, что держит сессию прямо сейчас, — первым.
@@ -18,9 +21,18 @@ const DECLARED_HINTS = {
   review: 'review and reply in its chat',
   external: 'waits for someone else; nudge them or reply in its chat',
 };
+const CODEX_DECLARED_HINTS = {
+  decision: 'decide and reply in its chat, then run wait clear',
+  review: 'review and reply in its chat, then run wait clear',
+  external: 'run wait clear when the external wait ends',
+};
 
 const HINTS = {
-  declared: (e) => e.wait.clearBy || DECLARED_HINTS[e.wait.kind] || 'reply in its chat',
+  declared: (e, vendor) => {
+    if (e.wait.clearBy) return e.wait.clearBy;
+    if (vendor === 'codex') return CODEX_DECLARED_HINTS[e.wait.kind] || 'run wait clear';
+    return DECLARED_HINTS[e.wait.kind] || 'reply in its chat';
+  },
   permission: () => 'approve in its window',
   question: () => 'answer in its window',
   attention: () => 'look at its window',
@@ -204,7 +216,7 @@ export function entryOf({ s, kind, prUrl, wait }, prs, now, rel) {
     own: rel.own.has(s.id),
     parent: rel.parent.get(s.id) ?? null,
   };
-  e.hint = HINTS[k](e);
+  e.hint = HINTS[k](e, s.vendor);
   if (k !== 'pr' && prWaits) e.hint += `; then merge PR ${pr.url}`;
   return e;
 }
@@ -267,7 +279,18 @@ export default async function waiting(_args, opts, env) {
   const { state, sessions: rows, own } = picture(env);
   const all = (state.sessions ?? []).filter((s) => !s.hidden);
   const now = Date.now() / 1000;
-  const rel = { own, parent: new Map(rows.filter((r) => r.parent).map((r) => [r.id, r.parent])) };
+  const parent = new Map(rows.filter((r) => r.parent).map((r) => [r.id, r.parent]));
+  if (parent.size && state.sessions?.some((s) => s.vendor === 'codex')) {
+    try {
+      const bus = openBus(env);
+      const currentId = codexThreadIds(bus, listMembers(bus));
+      for (const [id, headId] of parent) {
+        const currentHead = currentId(headId);
+        if (currentHead && currentHead !== id) parent.set(id, currentHead);
+      }
+    } catch { /* Если шина недоступна, показываем родство из картины. */ }
+  }
+  const rel = { own, parent };
   const titles = new Map(rows.map((r) => [r.id, r.title]));
   const cands = candidates(all);
   const prs = await prStates(cands.map((c) => c.prUrl).filter(Boolean), env, now);
