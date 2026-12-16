@@ -5717,6 +5717,31 @@ VENDOR_SHELL_IGNORE = (
 )
 
 
+def proc_tty_nr(pid, proc_dir=None):
+    """Идентификатор управляющего терминала процесса для сравнения PTY (из stat/ps).
+
+    В отличие от `proc_tty` (читает путь из `fd/0`), опирается на `tty_nr` из
+    `/proc/<pid>/stat` (7-е поле), который сохраняется даже при редиректе stdin.
+    """
+    if DARWIN and proc_dir is None:
+        tty = str(ps_field(pid, "tty", "") or "")
+        return "" if tty in ("", "?", "??", "-") else tty
+    try:
+        with open(os.path.join(proc_dir or "/proc", str(pid), "stat"), encoding="utf-8", errors="replace") as fh:
+            tty = fh.read().rsplit(")", 1)[1].split()[4]
+    except (OSError, IndexError):
+        return ""
+    return "" if tty in ("", "0") else tty
+
+
+def _clean_vendor_cmd(raw):
+    """Фильтрация хуков и обрезка текста фоновой команды до SHELL_CMD_MAX."""
+    if any(mark in raw for mark in VENDOR_SHELL_IGNORE):
+        return None
+    cmd = " ".join(raw.split())
+    return cmd if len(cmd) <= SHELL_CMD_MAX else cmd[:SHELL_CMD_MAX - 1] + "…"
+
+
 def vendor_shell_command(args, darwin=None):
     """Текст команды дочернего shell-процесса codex или agy; None — не фоновый шелл.
 
@@ -5755,21 +5780,33 @@ def vendor_shell_command(args, darwin=None):
         return ""
     is_darwin = DARWIN if darwin is None else darwin
     raw = " ".join(args[c_idx + 1:]) if is_darwin else args[c_idx + 1]
-    if any(mark in raw for mark in VENDOR_SHELL_IGNORE):
-        return None
-    cmd = " ".join(raw.split())
-    return cmd if len(cmd) <= SHELL_CMD_MAX else cmd[:SHELL_CMD_MAX - 1] + "…"
+    return _clean_vendor_cmd(raw)
 
 
 def vendor_shells(pid, proc_dir=None):
-    """[текст команды] у дочерних shell-процессов `codex` или `agy`."""
+    """[текст команды] у дочерних shell-процессов `codex` или `agy`.
+
+    Сначала разбирает явный запуск оболочки с `-c` (`vendor_shell_command`).
+    Если оболочка сделала `exec`-оптимизацию одиночной команды (`bash -c` / `zsh -lc`
+    заменили себя целевым бинарником), срабатывает запасной признак: у дочернего
+    процесса свой отдельный PTY (`kid_tty != parent_tty`), тогда как MCP-серверы и
+    `codex-code-mode-host` наследуют `tty` родителя или работают без PTY.
+    """
+    kids = child_pids(pid, proc_dir=proc_dir)
+    if not kids:
+        return []
+    parent_tty = proc_tty_nr(pid, proc_dir=proc_dir)
     out = []
-    for kid in child_pids(pid, proc_dir=proc_dir):
+    for kid in kids:
         try:
             args = proc_args(kid) if proc_dir is None else proc_args(kid, proc_dir=proc_dir)
-            cmd = vendor_shell_command(args)
         except OSError:
             continue
+        cmd = vendor_shell_command(args)
+        if cmd is None and args:
+            kid_tty = proc_tty_nr(kid, proc_dir=proc_dir)
+            if kid_tty and kid_tty != parent_tty:
+                cmd = _clean_vendor_cmd(" ".join(args))
         if cmd is not None:
             out.append(cmd)
     return out

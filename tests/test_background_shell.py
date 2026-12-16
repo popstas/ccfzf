@@ -1,9 +1,12 @@
 """Фоновая команда при законченном ходе — статус `shell` агента.
 """
+import fcntl
 import os
+import pty
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -188,18 +191,63 @@ def test_vendor_shell_command_darwin_joined_args():
 def test_vendor_shells_finds_real_child_on_linux():
     if sys.platform != "linux":
         return
-    child = subprocess.Popen(["bash", "-c", "sleep 30"])
+    # Составная команда: bash остаётся в cmdline.
+    compound = subprocess.Popen(["bash", "-c", "sleep 30; :"])
     try:
         got = []
         for _ in range(50):
             got = CC["vendor_shells"](os.getpid())
-            if "sleep 30" in got:
+            if "sleep 30; :" in got:
                 break
             time.sleep(0.02)
+        assert "sleep 30; :" in got, got
+    finally:
+        compound.kill()
+        compound.wait()
+
+    # Одиночная команда в отдельном PTY: bash exec-ает sleep, но новый tty_nr сохраняется.
+    master, slave = pty.openpty()
+
+    def _set_ctty():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    execed = subprocess.Popen(
+        ["bash", "-c", "sleep 30"],
+        stdin=slave, stdout=slave, stderr=slave,
+        preexec_fn=_set_ctty,
+    )
+    os.close(slave)
+    try:
+        for _ in range(100):
+            try:
+                if CC["proc_args"](execed.pid) == ["sleep", "30"]:
+                    break
+            except OSError:
+                pass
+            time.sleep(0.02)
+        assert CC["proc_args"](execed.pid) == ["sleep", "30"]
+        got = CC["vendor_shells"](os.getpid())
         assert "sleep 30" in got, got
     finally:
-        child.kill()
-        child.wait()
+        execed.kill()
+        execed.wait()
+        os.close(master)
+
+
+def _write_fake_proc(root, pid, *, comm="agent", tty_nr=0, cmdline=None, children=()):
+    pdir = os.path.join(root, str(pid))
+    os.makedirs(pdir, exist_ok=True)
+    with open(os.path.join(pdir, "stat"), "w", encoding="utf-8") as fh:
+        fh.write(f"{pid} ({comm}) S 1 {pid} {pid} {tty_nr} 0\n")
+    if cmdline is not None:
+        with open(os.path.join(pdir, "cmdline"), "wb") as fh:
+            fh.write(("\x00".join(cmdline) + "\x00").encode("utf-8"))
+    if children:
+        tdir = os.path.join(pdir, "task", str(pid))
+        os.makedirs(tdir, exist_ok=True)
+        with open(os.path.join(tdir, "children"), "w", encoding="utf-8") as fh:
+            fh.write(" ".join(str(c) for c in children) + "\n")
 
 
 def test_vendor_shells_reads_custom_proc_dir():
@@ -214,3 +262,46 @@ def test_vendor_shells_reads_custom_proc_dir():
         with open(os.path.join(kdir, "cmdline"), "wb") as fh:
             fh.write("bash\x00-c\x00# deploy:\n./deploy.sh\x00".encode("utf-8"))
         assert CC["vendor_shells"](pid, proc_dir=tmp) == ["# deploy: ./deploy.sh"]
+
+
+def test_vendor_shells_pty_fallback_in_custom_proc_dir():
+    with tempfile.TemporaryDirectory() as tmp:
+        pid = 4242
+        # (a) exec-нутая одиночная команда с отдельным tty_nr -> детектируется.
+        _write_fake_proc(tmp, pid, comm="codex", tty_nr=34823, children=(5001, 5002, 5003, 5004, 5005))
+        _write_fake_proc(tmp, 5001, comm="sleep", tty_nr=34845, cmdline=["sleep", "60"])
+        # (b) MCP-дети с тем же tty_nr -> игнорируются.
+        _write_fake_proc(tmp, 5002, comm="npm", tty_nr=34823, cmdline=["npm", "run", "mcp-server"])
+        _write_fake_proc(tmp, 5003, comm="node", tty_nr=34823, cmdline=["/usr/bin/node", "/x/mcp/server.mjs"])
+        # (c) не-шелл без PTY (tty_nr == 0) -> игнорируется.
+        _write_fake_proc(tmp, 5004, comm="python3", tty_nr=0, cmdline=["python3", "worker.py"])
+        # (d) хук из VENDOR_SHELL_IGNORE даже в отдельном PTY -> игнорируется.
+        _write_fake_proc(tmp, 5005, comm="python3", tty_nr=34846,
+                         cmdline=["python3", "/home/u/projects/shell/ccfzf/hooks/agy-progress.py"])
+        assert CC["vendor_shells"](pid, proc_dir=tmp) == ["sleep 60"]
+
+
+def test_vendor_shells_pty_fallback_respects_empty_dash_c():
+    with tempfile.TemporaryDirectory() as tmp:
+        pid = 4242
+        _write_fake_proc(tmp, pid, comm="agy", tty_nr=34840, children=(5001,))
+        _write_fake_proc(tmp, 5001, comm="bash", tty_nr=34845, cmdline=["/bin/bash", "-c"])
+        assert CC["vendor_shells"](pid, proc_dir=tmp) == [""]
+
+
+def test_proc_tty_nr_on_darwin():
+    saved = CC["DARWIN"], CC["ps_table"]
+    try:
+        CC["DARWIN"] = True
+        CC["ps_table"] = lambda: {
+            "1": {"tty": "ttys005"},
+            "2": {"tty": "??"},
+            "3": {"tty": "-"},
+            "4": {"tty": "?"},
+            "5": {"tty": ""},
+        }
+        assert CC["proc_tty_nr"](1) == "ttys005"
+        for p in (2, 3, 4, 5, 6):
+            assert CC["proc_tty_nr"](p) == "", p
+    finally:
+        CC["DARWIN"], CC["ps_table"] = saved
