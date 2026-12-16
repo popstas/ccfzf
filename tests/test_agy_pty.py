@@ -1044,3 +1044,119 @@ def test_stash_restore_disabled_and_backspace_to_empty_allows_wake(tmp_path, sho
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "seq",
+    [
+        b"\x1bb",            # raw Alt+b
+        b"\x1bB",            # raw Alt+B
+        b"\x1bf",            # raw Alt+f
+        b"\x1bF",            # raw Alt+F
+        b"\x1bd",            # raw Alt+d
+        b"\x1bD",            # raw Alt+D
+        b"\x1b[98;3u",       # Kitty Alt+b
+        b"\x1b[66;3u",       # Kitty Alt+B
+        b"\x1b[102;3u",      # Kitty Alt+f
+        b"\x1b[70;3u",       # Kitty Alt+F
+        b"\x1b[100;3u",      # Kitty Alt+d
+        b"\x1b[68;3u",       # Kitty Alt+D
+        b"\x1b[1080::98;3u", # Kitty Alt+и (русская раскладка, base=b)
+        b"\x1b[27;3;98~",    # modifyOtherKeys Alt+b
+    ],
+)
+def test_draft_tracker_alt_word_keys_opaque_only_when_non_empty(seq):
+    """Alt+b/f/d на пустом поле — no-op, а при непустом черновике ставят opaque=True."""
+    mod = _load_proxy_module()
+    tr = mod.DraftTracker(grace_sec=0.1)
+
+    # На пустом буфере — no-op
+    tr.feed(seq, now=1.0, wall_now=100.0)
+    assert tr.opaque is False
+    assert tr.draft_dirty is False
+    assert tr.is_typing(1.01) is False
+
+    # На непустом буфере — opaque=True (защита от рассинхрона pos)
+    tr.feed(b"one two", now=2.0, wall_now=102.0)
+    assert tr.opaque is False
+    tr.feed(seq, now=2.05, wall_now=102.5)
+    assert tr.opaque is True
+    assert tr.can_stash_restore(3.0) is False
+    assert tr.last_printable_wall == 102.5
+
+
+def test_wake_tx_buffered_stdin_survives_sync_draft_and_second_stash(tmp_path, short_bus_dir):
+    """Регрессия: ts_wall буферизованного ввода до PreInvocation не позволяет sync_draft стереть черновик."""
+    conv_id = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+    base_turn = time.time() - 5.0
+    proc, sock, out_file, state_path = _start_raw_proxy(
+        tmp_path,
+        short_bus_dir,
+        conv_id,
+        stop_marker=b"REG_DONE",
+        extra_env={"CCFZF_AGY_PTY_RESTORE_WAIT_MS": "2000"},
+        initial_state={"sessionId": conv_id, "state": "review", "turnAt": base_turn, "updated": int(base_turn)},
+    )
+    try:
+        assert proc.stdin is not None
+        draft = "привет мир 42"
+        proc.stdin.write(draft.encode("utf-8") + b"\x1b[D\x1b[D\x1b[D")
+        proc.stdin.flush()
+        wait_for_file_bytes(out_file, draft.encode("utf-8") + b"\x1b[D\x1b[D\x1b[D")
+        time.sleep(0.14)
+
+        assert send_wake(sock, {"action": "wake", "text": "WAKE_1"}) == {"ok": True}
+        wait_for_file_bytes(out_file, b"\x05\x15WAKE_1\r")
+
+        # Ввод во время wake_tx получает ts_wall < new_turn_1
+        proc.stdin.write(b"BUF_KEY")
+        proc.stdin.flush()
+        time.sleep(0.05)
+
+        # PreInvocation 1 с turnAt строго позже ts_wall буферизованного BUF_KEY
+        new_turn_1 = time.time() + 1.0
+        state_path.write_text(
+            json.dumps({"sessionId": conv_id, "state": "active", "turnAt": new_turn_1, "updated": int(new_turn_1)}),
+            encoding="utf-8",
+        )
+        expected_1 = b"\x1b[200~" + draft.encode("utf-8") + b"\x1b[201~\x1b[D\x1b[D\x1b[D"
+        wait_for_file_bytes(out_file, expected_1 + b"BUF_KEY")
+
+        # Ждём окончания grace после проигрывания BUF_KEY; state возвращается в review с тем же new_turn_1
+        state_path.write_text(
+            json.dumps({"sessionId": conv_id, "state": "review", "turnAt": new_turn_1, "updated": int(new_turn_1)}),
+            encoding="utf-8",
+        )
+        time.sleep(0.14)
+
+        # Повторный wake вызывает sync_draft(): черновик НЕ должен обнулиться, а должен пройти stash/restore целиком!
+        combined = "привет мирBUF_KEY 42"
+        st_before = send_wake(sock, {"action": "status"})
+        assert st_before["draftLen"] == len(combined)
+        assert send_wake(sock, {"action": "wake", "text": "WAKE_2"}) == {"ok": True}
+        wait_for_file_bytes(out_file, b"\x05\x15WAKE_2\r")
+
+        # Подтверждаем, что во время WAKE_2 запущен именно stash/restore (txActive=True, draftLen=len(combined))
+        st_tx2 = send_wake(sock, {"action": "status"})
+        assert st_tx2["txActive"] is True
+        assert st_tx2["draftLen"] == len(combined)
+
+        new_turn_2 = new_turn_1 + 1.0
+        state_path.write_text(
+            json.dumps({"sessionId": conv_id, "state": "active", "turnAt": new_turn_2, "updated": int(new_turn_2)}),
+            encoding="utf-8",
+        )
+        expected_2 = b"\x1b[200~" + combined.encode("utf-8") + b"\x1b[201~\x1b[D\x1b[D\x1b[D"
+        wait_for_file_bytes(out_file, expected_2)
+
+        st_final = send_wake(sock, {"action": "status"})
+        assert st_final["txActive"] is False
+        assert st_final["draftLen"] == len(combined)
+
+        proc.stdin.write(b"REG_DONE")
+        proc.stdin.flush()
+        proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)

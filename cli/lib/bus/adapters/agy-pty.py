@@ -49,6 +49,13 @@ _KEY_V = frozenset({118, 86, 1084, 1052})     # v / V / м / М
 _KEY_G = frozenset({103, 71, 1087, 1055})     # g / G / п / П
 _KEY_Z = frozenset({122, 90, 1103, 1071})     # z / Z / я / Я
 _KEY_UNDERSCORE = frozenset({95, 45, 47})     # _ / - / /
+# Alt+b / Alt+f / Alt+d (слово влево/вправо, удалить слово вперёд — латиница + русская раскладка).
+_KEY_ALT_WORD = frozenset({
+    98, 66, 1080, 1048,   # b / B / и / И
+    102, 70, 1072, 1040,  # f / F / а / А
+    100, 68, 1074, 1042,  # d / D / в / В
+})
+_RAW_ALT_WORD = frozenset({0x62, 0x42, 0x66, 0x46, 0x64, 0x44})  # b / B / f / F / d / D
 
 
 def _env_sec(name: str, default_ms: float) -> float:
@@ -451,6 +458,11 @@ class DraftTracker:
             keys = {keycode}
             if base_key is not None:
                 keys.add(base_key)
+            if eff == 2:  # Alt
+                if (keys & _KEY_ALT_WORD) and self.chars:
+                    self.opaque = True
+                    self._touch(now, wall_now)
+                return
             if eff == 4:  # Ctrl
                 self._handle_ctrl_key(keys, now, wall_now)
                 return
@@ -499,6 +511,9 @@ class DraftTracker:
                         self._reset_draft()
                     elif eff in (1, 2):
                         self._insert_text("\n", now, wall_now)
+                elif eff == 2 and keycode in _KEY_ALT_WORD and self.chars:
+                    self.opaque = True
+                    self._touch(now, wall_now)
                 elif eff == 4:
                     self._handle_ctrl_key({keycode}, now, wall_now)
                 elif eff == 5 and keycode in _KEY_Z:
@@ -694,6 +709,9 @@ class DraftTracker:
                     if 0x20 <= b <= 0x7E:  # Alt+<printable> (напр. Alt+S) — глотаем без вставки
                         self._esc_state = "normal"
                         self._last_esc_key_at = 0.0
+                        if b in _RAW_ALT_WORD and self.chars:
+                            self.opaque = True
+                            self._touch(now, wnow)
                         continue
                 # Одиночный Esc перед управляющим байтом (\r, ^C, ^U) или после таймаута:
                 # сбрасываем состояние и обрабатываем байт как обычный.
@@ -986,9 +1004,13 @@ def main() -> int:
                 "stashRestore": bool(stash_restore_enabled),
             }
 
-        def replay_stdin_buf(buf: list[tuple[bytes, float, float]]) -> None:
+        def replay_stdin_buf(
+            buf: list[tuple[bytes, float, float]],
+            min_mono: float,
+            min_wall: float,
+        ) -> None:
             for chunk, ts_mono, ts_wall in buf:
-                tracker.feed(chunk, ts_mono, ts_wall)
+                tracker.feed(chunk, max(ts_mono, min_mono), max(ts_wall, min_wall))
                 _write_all(master_fd, chunk)
 
         def finish_wake_tx(restored: bool, cur_turn_at: float | None, now: float) -> None:
@@ -997,6 +1019,7 @@ def main() -> int:
             wake_tx = None
             if tx is None:
                 return
+            wall_mark = max(time.time(), cur_turn_at or 0.0)
             if restored:
                 saved_text: str = tx["saved_text"]
                 saved_pos: int = tx["saved_pos"]
@@ -1005,12 +1028,11 @@ def main() -> int:
                 if move_left > 0:
                     payload += b"\x1b[D" * move_left
                 _write_all(master_fd, payload)
-                wall_mark = max(time.time(), cur_turn_at or 0.0)
                 tracker.restore_draft(saved_text, saved_pos, wall_now=wall_mark)
             else:
                 # Безопасный выход по таймауту: не дублируем черновик поверх неотправленного wake.
-                tracker.mark_opaque(now, time.time())
-            replay_stdin_buf(tx["stdin_buf"])
+                tracker.mark_opaque(now, wall_mark)
+            replay_stdin_buf(tx["stdin_buf"], min_mono=now, min_wall=wall_mark)
 
         def trigger_wake(text: str, now: float) -> tuple[bool, str]:
             nonlocal pending_cr_at, wake_tx, last_wake_at
