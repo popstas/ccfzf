@@ -179,10 +179,10 @@ codes are compatible with the skill scripts: one JSON line on stdout, always):
                                          queue a new name; it applies on the target's next prompt
   session close --session-id <id> [--force] [--kill] [--wait s]
                                          close a child of this head (SIGTERM, wait)
-  session end --session-id <id>          end a session that is not working, at the human's request (picker w):
-                                         no head mark or kinship check; refused if busy; SIGTERM, wait 15 s;
-                                         JSON {ok, error: usage|not-running|unknown-session|busy|pid-mismatch|
-                                         unavailable|timeout}
+  session end --session-id <id>          end a Claude Code, agy or codex session that is not working, at the human's
+                                         request (picker w): no head mark or kinship check; refused if busy;
+                                         SIGINT (Claude) / SIGTERM (agy, codex), wait 15 s; JSON {ok, error:
+                                         usage|not-running|unknown-session|busy|pid-mismatch|unavailable|timeout}
   session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
                                          Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
