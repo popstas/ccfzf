@@ -467,10 +467,13 @@ CODE_MODE = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\n"
 
 
 def side(e, sid=SID, mcp=None, channels=None, fork=None, model=None, effort=None,
-         no_advisor=None, where=None, env=None):
+         no_advisor=None, where=None, env=None, sandbox=None):
     d = pathlib.Path(where or e.prompt.parent)
     d.mkdir(parents=True, exist_ok=True)
     paths = {}
+    if sandbox is not None:
+        paths["sandbox"] = d / (sid + ".sandbox")
+        paths["sandbox"].write_text(sandbox, encoding="utf-8")
     if env is not None:
         paths["env"] = d / (sid + ".env")
         paths["env"].write_text(env, encoding="utf-8")
@@ -1240,12 +1243,102 @@ def test_agent_codex_without_a_working_sandbox_gets_full_access_with_a_warning()
     agent_file(e)
     r = e.run(*e.good(name="t-codex"), extra_env=extra)
     assert r.returncode == 0, r.stderr
+    assert codex_calls(e) == [{"argv": ["sandbox", "--", "true"], "cwd": str(e.proj.resolve())}]
     c = wt_called(out)
     assert c["argv"] == ["agent", "codex", "--name", "t-codex", "--prompt-file", str(e.prompt.resolve()),
                          "--", "--sandbox", "danger-full-access", "-a", "never"], c
     assert c["spawnId"] == SID
     assert "sandbox" in r.stderr and "danger-full-access" in r.stderr, r.stderr
     assert e.record()["agent"] == "codex"
+
+
+@pytest.mark.parametrize("sandbox", ["workspace-write", "danger-full-access"])
+@pytest.mark.parametrize("sandbox_ok", [True, False])
+def test_explicit_codex_sandbox_uses_exact_argv_without_probing(sandbox, sandbox_ok):
+    e = Env()
+    out, extra = codex_env(e, sandbox_ok=sandbox_ok)
+    agent_file(e)
+    side(e, sandbox=sandbox + "\n")
+    bus = e.root / "explicit bus"
+    r = e.run(*e.good(name="t-codex"), extra_env=dict(extra, CCFZF_BUS_DIR=str(bus)))
+    assert r.returncode == 0, r.stderr
+    expected = codex_argv(e, bus) if sandbox == "workspace-write" else [
+        "agent", "codex", "--name", "t-codex", "--prompt-file", str(e.prompt.resolve()),
+        "--", "--sandbox", "danger-full-access", "-a", "never",
+    ]
+    assert wt_called(out)["argv"] == expected
+    assert codex_calls(e) == []
+    assert "sandbox -- true failed" not in r.stderr, r.stderr
+    assert wt_called(out)["spawnId"] == SID
+    assert e.record()["agent"] == "codex"
+
+
+def test_explicit_codex_sandbox_without_prompt_uses_the_prompts_directory():
+    e = Env()
+    out, extra = codex_env(e, sandbox_ok=False)
+    where = e.root / ".ccfzf" / "prompts"
+    agent_file(e, where=where)
+    side(e, sandbox="workspace-write\n", where=where)
+    r = e.run(*e.good(name="t-codex", prompt="-"), extra_env=extra)
+    assert r.returncode == 0, r.stderr
+    assert wt_called(out)["argv"] == codex_argv(e, prompt=False)
+    assert codex_calls(e) == []
+
+
+@pytest.mark.parametrize("text", [
+    "", "\n", "auto\n", "read-only\n", "Workspace-write\n", "workspace-write \n",
+    " workspace-write\n", "workspace-write\ndanger-full-access\n", "workspace-write\n\n",
+    "$(printf workspace-write)\n",
+])
+def test_invalid_codex_sandbox_file_prevents_start(text):
+    e = Env()
+    out, extra = codex_env(e, sandbox_ok=False)
+    agent_file(e)
+    side(e, sandbox=text)
+    r = e.run(*e.good(name="t-codex"), extra_env=extra)
+    assert r.returncode == 2, r.stderr
+    assert "sandbox" in r.stderr, r.stderr
+    assert wt_called(out) is None
+    assert codex_calls(e) == []
+    e.nothing_happened(repr(text))
+
+
+@pytest.mark.parametrize("kind", ["directory", "dangling", "unreadable"])
+def test_non_readable_codex_sandbox_file_prevents_start(kind):
+    if kind == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root can read a file with no read bits")
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e)
+    f = e.prompt.parent / (SID + ".sandbox")
+    if kind == "directory":
+        f.mkdir()
+    elif kind == "dangling":
+        f.symlink_to(e.root / "missing")
+    else:
+        f.write_text("workspace-write\n", encoding="utf-8")
+        f.chmod(0)
+    r = e.run(*e.good(name="t-codex"), extra_env=extra)
+    assert r.returncode == 2, r.stderr
+    assert "sandbox" in r.stderr, r.stderr
+    assert wt_called(out) is None
+    assert codex_calls(e) == []
+    e.nothing_happened(kind)
+
+
+@pytest.mark.parametrize("agent", [None, "agy"], ids=["claude", "agy"])
+def test_sandbox_file_refuses_a_non_codex_child(agent):
+    e = Env()
+    out, extra = codex_env(e)
+    if agent is not None:
+        agent_file(e, agent + "\n")
+    side(e, sandbox="workspace-write\n")
+    r = e.run(*e.good(), extra_env=extra)
+    assert r.returncode == 2, r.stderr
+    assert "sandbox" in r.stderr, r.stderr
+    assert wt_called(out) is None
+    assert codex_calls(e) == []
+    e.nothing_happened(agent or "claude")
 
 
 def test_agent_codex_relative_prompt_path_becomes_physical():

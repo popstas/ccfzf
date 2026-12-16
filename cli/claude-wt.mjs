@@ -189,6 +189,8 @@ codes are compatible with the skill scripts: one JSON line on stdout, always):
                                          open a child session; 3 = outcome unknown, never resend
                                          Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
                                          independently or together; launch flags are saved for resume
+                                         --agent codex [--sandbox workspace-write|danger-full-access]
+                                         use the selected sandbox directly. Omit it for the usual probe and fallback.
   head mark                              mark this session as a head
   head adopt [--release] <name|id>...    take live sessions in as children (or let them go)
 
