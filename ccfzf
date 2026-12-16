@@ -2327,6 +2327,141 @@ def put_tree_cost(sessions, edges):
             s["treeCostLowerBound"] = True
 
 
+# --- Субагенты Claude Code: деньги по таблице цен ---------------------------
+#
+# Деньги субагента — оценка по токенам его транскрипта, без сети: --state зовут
+# раз в секунду, Loki в этом пути нет. Точность ±$1 (Стас 16.12) — хватает.
+# Эти деньги не входят ни в одну сумму: они уже сидят в costUsd родителя.
+#
+# Цены — доллары за миллион токенов, то есть микродоллары за токен:
+# (input, output, запись кеша 5m, запись кеша 1h, чтение кеша). Выведены
+# 16.12.2026 из Loki (события api_request: токены и cost_usd за 72 часа),
+# совпадение с cost_usd до 1% у 99,4% запросов opus и sonnet. У haiku кеш 1h не
+# встречался, у fable цены кеша — допущение по образцу остальных (×1.25, ×2,
+# ×0.05 от input). Ключ — полный id модели без хвоста `[1m]`.
+SUBAGENT_PRICES = {
+    "claude-opus-5-5": (4, 20, 5, 8, 0.20),
+    "claude-sonnet-5-5": (2, 10, 2.5, 4, 0.10),
+    "claude-haiku-5-5": (0.1, 0.5, 0.125, 0.2, 0.01),
+    "claude-fable-5-2": (8, 40, 10, 16, 0.40),
+}
+# Haiku с контекстом (input + запись кеша + чтение кеша) больше этого — ×5.
+SUBAGENT_HAIKU_LONG = 100_000
+SUBAGENT_WEB_SEARCH_MICROS = 10_000  # $0.01 за запрос веб-поиска
+
+
+def usage_micros(usage, model):
+    """Микродоллары одного `usage` по модели; None — модели нет в таблице.
+
+    Без разбивки `cache_creation` вся запись кеша идёт по цене 5m. Мусор в
+    полях — 0 (num): файл пишет Claude Code, ронять ответ он не должен.
+    """
+    model = model.split("[", 1)[0] if isinstance(model, str) else ""
+    price = SUBAGENT_PRICES.get(model)
+    if price is None:
+        return None
+    if not isinstance(usage, dict):
+        return 0
+    inp = num(usage.get("input_tokens"))
+    out = num(usage.get("output_tokens"))
+    read = num(usage.get("cache_read_input_tokens"))
+    total_write = num(usage.get("cache_creation_input_tokens"))
+    split = usage.get("cache_creation")
+    if isinstance(split, dict):
+        w5 = num(split.get("ephemeral_5m_input_tokens"))
+        w1 = num(split.get("ephemeral_1h_input_tokens"))
+    else:
+        w5, w1 = total_write, 0
+    p_in, p_out, p_5m, p_1h, p_read = price
+    micros = inp * p_in + out * p_out + w5 * p_5m + w1 * p_1h + read * p_read
+    if model.startswith("claude-haiku-") and inp + w5 + w1 + read > SUBAGENT_HAIKU_LONG:
+        micros *= 5
+    tools = usage.get("server_tool_use")
+    if isinstance(tools, dict):
+        micros += num(tools.get("web_search_requests")) * SUBAGENT_WEB_SEARCH_MICROS
+    return int(round(micros))
+
+
+def message_micros(message):
+    """Микродоллары одного ответа: верхний `usage` по `message.model` плюс
+    итерации не `message` (advisor) по их `model` — в верхний `usage` они не
+    входят, но оплачены. None — хоть одна часть без цены."""
+    usage = message.get("usage") if isinstance(message, dict) else None
+    total = usage_micros(usage, message.get("model") if isinstance(message, dict) else "")
+    if total is None:
+        return None
+    iters = usage.get("iterations") if isinstance(usage, dict) else None
+    for it in iters if isinstance(iters, list) else ():
+        if not isinstance(it, dict) or it.get("type") == "message":
+            continue
+        m = usage_micros(it, it.get("model"))
+        if m is None:
+            return None
+        total += m
+    return total
+
+
+def _read_span(path, offset, size):
+    """Байты файла [offset, size). Отдельно — чтобы тест видел, что читалось."""
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        return fh.read(size - offset)
+
+
+def subagent_cost(path, old, size):
+    """Памятка денег транскрипта субагента, дочитанная до `size`.
+
+    {"size", "offset", "micros", "pendingId", "pendingMicros", "pendingIters",
+    "unknown", "model"}; итог — micros + pendingMicros. Ответ с одним
+    message.id лежит в транскрипте несколькими строками подряд (по строке на
+    блок): считается одна, последняя из тех, где итераций не меньше. Строка без
+    перевода строки ещё дописывается — ждёт следующего опроса. Файл стал короче
+    (подменён целиком) — разбор с начала.
+    """
+    if old and old.get("size") == size:
+        return old
+    if not old or size < num(old.get("size")) or not isinstance(old.get("offset"), int):
+        memo = {"size": 0, "offset": 0, "micros": 0, "pendingId": "", "pendingMicros": 0,
+                "pendingIters": 0, "unknown": False, "model": ""}
+    else:
+        memo = dict(old)
+    data = _read_span(path, memo["offset"], size) if size > memo["offset"] else b""
+    end = data.rfind(b"\n") + 1
+    for line in data[:end].splitlines():
+        if b'"assistant"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        msg = rec.get("message") if isinstance(rec, dict) else None
+        if not isinstance(msg, dict) or rec.get("type") != "assistant":
+            continue
+        # `<synthetic>` — ответ, который Claude Code пишет сам (ошибка API,
+        # прерывание): запроса не было, денег нет, «неизвестной модели» тоже.
+        if str(msg.get("model", "")).startswith("<"):
+            continue
+        mid = msg.get("id") if isinstance(msg.get("id"), str) else ""
+        m = message_micros(msg)
+        if m is None:
+            memo["unknown"] = True
+            m = 0
+        usage = msg.get("usage")
+        iters = usage.get("iterations") if isinstance(usage, dict) else None
+        n = len(iters) if isinstance(iters, list) else 0
+        if mid and mid == memo["pendingId"]:
+            if n >= memo["pendingIters"]:
+                memo["pendingMicros"], memo["pendingIters"] = m, n
+        else:
+            memo["micros"] += memo["pendingMicros"]
+            memo["pendingId"], memo["pendingMicros"], memo["pendingIters"] = mid, m, n
+        if isinstance(msg.get("model"), str) and msg["model"]:
+            memo["model"] = msg["model"]
+    memo["offset"] += end
+    memo["size"] = size
+    return memo
+
+
 def deploy_dir():
     """Каталог захватов целей выкатки — тот же, что у `claude-wt deploy`.
 
