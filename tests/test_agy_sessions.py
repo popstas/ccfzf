@@ -26,7 +26,8 @@ with open(os.environ["STUB_LOG"], "a") as fh:
 """
 
 
-def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=None, transcripts=None, children=None, corrupt_db=False):
+def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=None, transcripts=None,
+                children=None, proc_children=None, proc_ttys=None, corrupt_db=False):
     home = tmp / "home"
     proj = tmp / "proj"
     agy_dir = tmp / "agy"
@@ -80,6 +81,29 @@ def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=Non
         lock = agy_dir / "presence" / f"{sid}.lock"
         lock.write_text("", encoding="utf-8")
         os.symlink(lock, fd_dir / "19")
+
+    for pid, tty_nr in (proc_ttys or {}).items():
+        pdir = proc_dir / str(pid)
+        pdir.mkdir(parents=True, exist_ok=True)
+        (pdir / "stat").write_text(f"{pid} (agy) S 1 {pid} {pid} {tty_nr} 0\n", encoding="utf-8")
+
+    for pid, kids in (proc_children or {}).items():
+        tdir = proc_dir / str(pid) / "task" / str(pid)
+        tdir.mkdir(parents=True, exist_ok=True)
+        kid_ids = []
+        for entry in kids:
+            if len(entry) == 3:
+                kid, argv, kid_tty = entry
+            else:
+                kid, argv = entry
+                kid_tty = None
+            kid_ids.append(str(kid))
+            kdir = proc_dir / str(kid)
+            kdir.mkdir(parents=True, exist_ok=True)
+            (kdir / "cmdline").write_bytes(("\x00".join(argv) + "\x00").encode("utf-8"))
+            if kid_tty is not None:
+                (kdir / "stat").write_text(f"{kid} (cmd) S {pid} {kid} {kid} {kid_tty} 0\n", encoding="utf-8")
+        (tdir / "children").write_text(" ".join(kid_ids) + "\n", encoding="utf-8")
 
     for sid, obj in (state_files or {}).items():
         (state_dir / f"{sid}.state.json").write_text(json.dumps(obj), encoding="utf-8")
@@ -376,3 +400,107 @@ def test_agy_state_sets_agent_asks_when_choices_present():
         assert r.returncode == 0, r.stderr
         by_id = {s["id"]: s for s in json.loads(r.stdout)["sessions"]}
         assert by_id[SID_LIVE]["agent"]["asks"] is True
+
+
+def test_agy_background_shell_in_state_and_dump():
+    sid_exec = "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj = tmp / "proj"
+        proj.mkdir()
+        now = int(__import__("time").time())
+        w = setup_world(
+            tmp,
+            rows=[
+                {"id": SID_LIVE, "title": "agy-bg-sh", "uris": [f"file://{proj}"]},
+                {"id": sid_exec, "title": "agy-bg-exec", "uris": [f"file://{proj}"]},
+            ],
+            live_locks={4242: SID_LIVE, 4243: sid_exec},
+            state_files={
+                SID_LIVE: {"sessionId": SID_LIVE, "source": "agy", "state": "review", "updated": now},
+                sid_exec: {"sessionId": sid_exec, "source": "agy", "state": "review", "updated": now},
+            },
+            proc_ttys={4242: 34840, 4243: 34841},
+            proc_children={
+                4242: [(5001, ["bash", "-c", "# выкатить пикер:\nBRANCH=feat ./deploy-win.sh"])],
+                4243: [(5002, ["sleep", "25"], 34845)],
+            },
+        )
+        r = w["run"]("--state")
+        assert r.returncode == 0, r.stderr
+        state_data = json.loads(r.stdout)
+        by_id = {s["id"]: s for s in state_data["sessions"]}
+        assert by_id[SID_LIVE].get("shell") is True, by_id[SID_LIVE]
+        assert by_id[SID_LIVE].get("shellCmd") == "# выкатить пикер: BRANCH=feat ./deploy-win.sh", by_id[SID_LIVE]
+        assert by_id[sid_exec].get("shell") is True, by_id[sid_exec]
+        assert by_id[sid_exec].get("shellCmd") == "sleep 25", by_id[sid_exec]
+
+        # Дамп, записанный самим --state, несёт shell: true, но никогда shellCmd.
+        dumped_from_state = {s["id"]: s for s in json.loads(w["dump"].read_text())["sessions"]}
+        for sid in (SID_LIVE, sid_exec):
+            assert dumped_from_state[sid]["shell"] is True, dumped_from_state[sid]
+            assert "shellCmd" not in dumped_from_state[sid], dumped_from_state[sid]
+
+        # Отдельный --dump — то же самое.
+        rd = w["run"]("--dump")
+        assert rd.returncode == 0, rd.stderr
+        dumped = {s["id"]: s for s in json.loads(w["dump"].read_text())["sessions"]}
+        for sid in (SID_LIVE, sid_exec):
+            assert dumped[sid]["shell"] is True, dumped[sid]
+            assert "shellCmd" not in dumped[sid], dumped[sid]
+
+        # Изменение фонового шелла меняет отпечаток --if-changed.
+        fp_with_shell = state_data["fingerprint"]
+        (tmp / "proc" / "4242" / "task" / "4242" / "children").write_text("", encoding="utf-8")
+        r2 = w["run"]("--state", "--if-changed", fp_with_shell)
+        assert r2.returncode == 0, r2.stderr
+        state2 = json.loads(r2.stdout)
+        assert "unchanged" not in state2 and state2["fingerprint"] != fp_with_shell
+
+
+def test_agy_background_shell_suppressed_while_active_or_hook_or_closed():
+    sid_hook = "55555555-6666-4777-8888-999999999999"
+    sid_fallback = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj = tmp / "proj"
+        proj.mkdir()
+        now = int(__import__("time").time())
+        w = setup_world(
+            tmp,
+            rows=[
+                {"id": SID_LIVE, "title": "agy-active", "uris": [f"file://{proj}"]},
+                {"id": sid_hook, "title": "agy-hook", "uris": [f"file://{proj}"]},
+                {"id": SID_CLOSED, "title": "agy-closed", "steps": 3, "status": "CASCADE_RUN_STATUS_IDLE", "uris": [f"file://{proj}"]},
+                {"id": sid_fallback, "title": "agy-sqlite", "steps": 3, "status": "CASCADE_RUN_STATUS_IDLE", "uris": [f"file://{proj}"]},
+            ],
+            live_locks={4242: SID_LIVE, 4243: sid_hook, 4244: sid_fallback},
+            state_files={
+                SID_LIVE: {"sessionId": SID_LIVE, "source": "agy", "state": "active", "updated": now},
+                sid_hook: {"sessionId": sid_hook, "source": "agy", "state": "review", "updated": now},
+            },
+            proc_ttys={4242: 34840, 4243: 34841, 4244: 34842},
+            proc_children={
+                4242: [(5001, ["bash", "-c", "sleep 60"], 34845)],
+                4243: [(5002, ["sh", "-c", "python3 /home/u/projects/shell/ccfzf/hooks/agy-progress.py"], 34846)],
+                4244: [(5003, ["bash", "-c", "sleep 60"])],
+            },
+        )
+        r = w["run"]("--state")
+        assert r.returncode == 0, r.stderr
+        by_id = {s["id"]: s for s in json.loads(r.stdout)["sessions"]}
+
+        # active, hook и closed не дают shell.
+        for sid in (SID_LIVE, sid_hook, SID_CLOSED):
+            assert "shell" not in by_id[sid] and "shellCmd" not in by_id[sid], (sid, by_id[sid])
+
+        # Fallback без .state.json (SQLite IDLE, steps=3 -> review) детектирует фоновый шелл.
+        assert by_id[sid_fallback].get("shell") is True, by_id[sid_fallback]
+        assert by_id[sid_fallback].get("shellCmd") == "sleep 60", by_id[sid_fallback]
+
+        rd = w["run"]("--dump")
+        assert rd.returncode == 0, rd.stderr
+        dumped = {s["id"]: s for s in json.loads(w["dump"].read_text())["sessions"]}
+        for sid in (SID_LIVE, sid_hook, SID_CLOSED):
+            assert dumped[sid]["shell"] is False and "shellCmd" not in dumped[sid], (sid, dumped[sid])
+        assert dumped[sid_fallback]["shell"] is True and "shellCmd" not in dumped[sid_fallback], dumped[sid_fallback]

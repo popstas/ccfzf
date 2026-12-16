@@ -47,11 +47,13 @@ flag does not mean that its answer buttons are shown: those also need an open
 window, which only windows11-manager checks. ccfzf-picker shows its `?` only
 for a live session, with or without a window.
 
-`shell` is `true` on a live session whose turn is over while a background
-command still runs — the same flag as in [the dump](dumps.md), where its rules
-are. `shellCmd` is the start of that command, whitespace collapsed, cut to 80
-characters, for the card; empty, and so absent, when the command line could not
-be read (always on Windows, where the registry answers but no process list does).
+`shell` is `true` on a live session (Claude, `codex`, or `agy`) whose turn is
+over (`review` or `idle`) while a background command still runs — the same flag
+as in [the dump](dumps.md), where its rules are. `shellCmd` is the start of
+that command, whitespace collapsed, cut to 80 characters, for the card; empty,
+and so absent, when the command line could not be read (always on Windows,
+where the registry answers for Claude but no process list does). `shellCmd` is
+sent only in `--state`, never in the dump.
 
 `disconnected` is `true` on a live session whose ssh link is gone while the
 agent lives on: the client side slept or lost the network, sshd still moves

@@ -3628,7 +3628,8 @@ def agy_spawn_agent(arg, children_dir):
     return aid.lower() if isinstance(aid, str) and UUID_RE.match(aid) else ""
 
 
-def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS, adir=None, proc_dir=None, children_dir=""):
+def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS, adir=None, proc_dir=None, children_dir="",
+                 shells=None):
     """Интерактивные сессии Antigravity CLI (`vendor: "agy"`) из SQLite + `/proc` + `.state.json`."""
     root = agy_dir(adir)
     db_rows = agy_read_db_rows(root)
@@ -3636,6 +3637,8 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
         return []
     live_pids = agy_live_pids(proc_dir)
     by_agent = agy_heads_by_agent(children_dir, cache, facts)
+    proc_root = proc_dir or os.environ.get("CCFZF_PROC_DIR") or None
+    shell_fn = (lambda p: vendor_shells(p, proc_dir=proc_root)) if shells is None else shells
     rows = []
     for sid_raw, db_title, preview, steps, mod_time, uris, status, parent in db_rows:
         if not isinstance(sid_raw, str) or not UUID_RE.match(sid_raw):
@@ -3683,6 +3686,11 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
         owner = project_owner(cwd, projects, marks or {}) if cwd else ""
         is_live = sid in live_pids
         head_info = by_agent.get(sid) or {}
+        shell, shell_cmd = background_shell(
+            {"pid": live_pids[sid]} if is_live else None,
+            (agent or {}).get("state", ""),
+            shells=shell_fn,
+        )
         rows.append({
             "id": sid, "cwd": cwd, "title": title,
             "projects": sorted(owners_of(cwd, marks or {}, projects)) if cwd else [],
@@ -3691,7 +3699,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
             "worktree": worktree_field(cwd) if cwd else {},
             "mtime": mtime, "age": ago(mtime, now) if mtime else "",
             "live": is_live, "kind": "interactive", "parent": "", "vendor": "agy",
-            "activityAt": int(num(mtime)), "shell": False,
+            "activityAt": int(num(mtime)), "shell": shell, "shellCmd": shell_cmd,
             **({"pid": live_pids[sid]} if is_live else {}),
             **head_info,
             "agent": agent,
