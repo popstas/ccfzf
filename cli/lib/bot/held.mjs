@@ -18,12 +18,14 @@ export const RETRY_AFTER_MS = 60 * 1000;
 const OWN = new Set(['human', 'head']);
 
 // -> { action: 'send' | 'wait' | 'drop', reason? }. asked - есть ли <id>.asked.json,
-// live - жива ли сессия, away - Стас отошёл. state - <id>.state.json или null.
+// live - жива ли сессия ('unknown' - узнать не удалось: ждать), away - Стас отошёл. state - <id>.state.json или null.
 export function heldVerdict({ rec, state, asked, live, away }) {
   if (!live) return { action: 'drop', reason: 'closed' };
+  if (live === 'unknown') return { action: 'wait' };
   // Без файла состояния (нет хуков) судить о ходах нечем: решают только live и away.
   if (state) {
-    const active = state.state === 'active';
+    // У agy `question` - подтверждение инструмента посреди хода (hooks/agy-title.py), ход не кончен.
+    const active = state.state === 'active' || (rec.tool === 'agy' && state.state === 'question');
     // Новый ход от Стаса или head - вопрос получил ответ, даже если head ещё работает над ним.
     if (state.turnAt !== rec.turnAt && OWN.has(state.turnFrom)) return { action: 'drop', reason: 'answered' };
     // notify зовут до конца хода, asked.json появляется после него.
@@ -33,7 +35,7 @@ export function heldVerdict({ rec, state, asked, live, away }) {
   return { action: away ? 'send' : 'wait' };
 }
 
-// Один обход. read: {state(id), asked(id), live(id)}; away() - лениво, раз за обход;
+// Один обход. read: {state(id), asked(id), live(id, rec)}; away() - лениво, раз за обход;
 // send(rec) -> результат sendNotification; retryAt - Map op → время (мс) следующей попытки.
 export async function sweepHeld({ store, read, away, send, log, now = Date.now, retryAt = new Map(), stopping = () => false }) {
   const recs = store.listHeld();
@@ -53,7 +55,7 @@ export async function sweepHeld({ store, read, away, send, log, now = Date.now, 
     }
     isAway ??= away();
     const v = heldVerdict({
-      rec, state: read.state(rec.sessionId), asked: read.asked(rec.sessionId), live: read.live(rec.sessionId), away: isAway,
+      rec, state: read.state(rec.sessionId), asked: read.asked(rec.sessionId), live: read.live(rec.sessionId, rec), away: isAway,
     });
     if (v.action === 'drop') { drop(rec, v.reason, true); continue; }
     if (v.action === 'wait' || (retryAt.get(rec.op) ?? 0) > now()) continue;

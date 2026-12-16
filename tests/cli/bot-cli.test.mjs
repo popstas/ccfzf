@@ -9,6 +9,7 @@ import { runCliAsync, world, now } from './helpers.mjs';
 import { loadState, trackers, CHILDREN, HEADS, HEAD, CHILD1 } from './fixtures.mjs';
 import { fakeTelegram, msgUpdate, cbUpdate, TOKEN, USER, STRANGER } from './tg-fake.mjs';
 import { renderParts } from '../../cli/lib/bot/format.mjs';
+import { procOf } from '../../cli/lib/bus/proc.mjs';
 
 const RULE = '─'.repeat(60);
 const screen = (box) => ['● Done.', '', `${RULE} .child-one ─`, `❯ ${box}`, RULE, ''].join('\r\n');
@@ -584,4 +585,151 @@ test('bot --once: сессия закрыта - вопрос снят closed', (
   await s.run(['bot', '--once']);
   assert.equal(s.tg.of('sendMessage').length, 0);
   assert.equal(readOp(s, 'op-h').reason, 'closed');
+}));
+
+// --- notify из Codex и agy: сессии нет в реестре Claude, есть участник шины ---
+
+const CODEX = '01a00000-0000-7000-8000-00000000c0de';
+const AGY = 'a9a9a9a9-1111-4222-8333-444444444444';
+const SPAWN = 'b7b7b7b7-1111-4222-8333-555555555555';
+
+// Участник шины с настоящим процессом (этот тест), чтобы /proc признал его живым.
+function member(s, id, tool, name, over = {}) {
+  const p = procOf(process.pid);
+  const dir = join(s.dir, '.ccfzf', 'bus', 'members');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify({
+    id, tool, name, cwd: s.dir, pid: p.pid, pidStarted: p.started, boot: p.boot, joinedAt: Date.now(), updatedAt: Date.now(), ...over,
+  }));
+}
+const gone = { pidStarted: 1 };
+const headMark = (s, id) => writeFileSync(join(s.env.CCFZF_HEADS_DIR, `${id}.json`), JSON.stringify({ sessionId: id }));
+const readMsg = (s, id) => JSON.parse(readFileSync(join(s.botDir, 'msg', `${id}.json`), 'utf8'));
+const readHeld = (s, op) => JSON.parse(readFileSync(join(s.botDir, 'held', `${op}.json`), 'utf8'));
+const stepAway = (s) => {
+  const f = join(s.dir, 'windows', 'box-a.json');
+  writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), lastInputAt: now() - 500 }));
+};
+const stateOf = (s, id, o) => writeFileSync(join(s.stateDir, `${id}.state.json`), JSON.stringify(o));
+
+test('notify: codex - участник шины: имя в шапке, метка head, сессия в записи', () => withSetup({}, async (s) => {
+  member(s, CODEX, 'codex', 'co-codex');
+  headMark(s, CODEX);
+  const r = await s.notify(Q, 'op-c', CODEX);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.o.result, 'sent');
+  assert.equal(r.o.name, 'co-codex');
+  assert.equal(r.o.head, true);
+  assert.match(s.tg.of('sendMessage')[0].body.text, /^\[co-codex\]\n\n/);
+  assert.equal(readMsg(s, r.o.messageId).sessionId, CODEX);
+  assert.equal(readOp(s, 'op-c').state, 'sent');
+}));
+
+test('notify: agy по id запуска из реестра детей - сессия записана под agentId', () => withSetup({}, async (s) => {
+  member(s, AGY, 'agy', 'exec-agy');
+  writeFileSync(join(s.env.CCFZF_CHILDREN_DIR, `${SPAWN}.json`), JSON.stringify({ sessionId: SPAWN, agent: 'agy', agentId: AGY }));
+  const r = await s.notify('Готово.', 'op-a', SPAWN);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.o.sessionId, AGY);
+  assert.equal(r.o.name, 'exec-agy');
+  assert.equal(r.o.head, false);
+  assert.match(s.tg.of('sendMessage')[0].body.text, /^\[exec-agy\]/);
+}));
+
+test('notify: codex и agy, чей процесс закрыт, и переехавший id - отказ, в Telegram пусто', () => withSetup({}, async (s) => {
+  member(s, CODEX, 'codex', 'co-codex', gone);
+  member(s, AGY, 'agy', 'exec-agy', { movedTo: SPAWN });
+  for (const [id, op] of [[CODEX, 'op-c'], [AGY, 'op-a']]) {
+    const r = await s.notify('текст', op, id);
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /no live session/);
+    assert.equal(existsSync(join(s.botDir, 'ops', `${op}.json`)), false, 'OP_ID не занят');
+  }
+  assert.equal(s.tg.of('sendMessage').length, 0);
+}));
+
+test('notify: запись участника шины не читается - codex отказ, Claude шлётся как раньше', () => withSetup({}, async (s) => {
+  member(s, CODEX, 'codex', 'co-codex');
+  writeFileSync(join(s.dir, '.ccfzf', 'bus', 'members', `${AGY}.json`), '{');
+  const r = await s.notify('текст', 'op-c', CODEX);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /member record unreadable/);
+  assert.equal((await s.notify('текст', 'op-1')).o.result, 'sent');
+}));
+
+test('notify --when-away: вопрос agy с дробным turnAt не снимается посреди хода, уходит, когда Стас отошёл', () => withSetup({ input: 10, polled: true }, async (s) => {
+  member(s, AGY, 'agy', 'exec-agy');
+  stateOf(s, AGY, { state: 'active', turnAt: 1796911277.25, turnFrom: 'human' });
+  assert.equal((await s.notify(Q, 'op-a', AGY, AWAY)).o.result, 'held');
+  assert.deepEqual([readHeld(s, 'op-a').turnAt, readHeld(s, 'op-a').tool], [1796911277.25, 'agy']);
+  assert.equal((await s.run(['bot', '--once'])).status, 0);
+  assert.equal(readOp(s, 'op-a').state, 'held', 'за компом - ждёт');
+  stepAway(s);
+  // Подтверждение инструмента посреди того же хода - вопрос всё ещё ждёт конца хода.
+  stateOf(s, AGY, { state: 'question', turnAt: 1796911277.25, turnFrom: 'human' });
+  await s.run(['bot', '--once']);
+  assert.equal(readOp(s, 'op-a').state, 'held');
+  // Ход кончился с тем же вопросом (asked.json) - уходит.
+  stateOf(s, AGY, { state: 'review', turnAt: 1796911277.25, turnFrom: 'human' });
+  writeFileSync(join(s.stateDir, `${AGY}.asked.json`), '{}');
+  await s.run(['bot', '--once']);
+  assert.equal(readOp(s, 'op-a').state, 'sent');
+  assert.match(s.tg.of('sendMessage')[0].body.text, /^\[exec-agy\]/);
+}));
+
+test('notify --when-away: новый ход Стаса у agy снимает вопрос (answered)', () => withSetup({ input: 10, polled: true }, async (s) => {
+  member(s, AGY, 'agy', 'exec-agy');
+  stateOf(s, AGY, { state: 'active', turnAt: 1796911277.25, turnFrom: 'human' });
+  await s.notify(Q, 'op-a', AGY, AWAY);
+  stateOf(s, AGY, { state: 'active', turnAt: 1796911300.5, turnFrom: 'human' });
+  await s.run(['bot', '--once']);
+  assert.equal(readOp(s, 'op-a').reason, 'answered');
+  assert.equal(s.tg.of('sendMessage').length, 0);
+}));
+
+test('notify --when-away: codex без файла состояния ждёт, живой уходит, закрытый снят (closed)', () => withSetup({ input: 10, polled: true }, async (s) => {
+  member(s, CODEX, 'codex', 'co-codex');
+  headMark(s, CODEX);
+  await s.notify(Q, 'op-c', CODEX, AWAY);
+  await s.run(['bot', '--once']);
+  assert.equal(readOp(s, 'op-c').state, 'held');
+  stepAway(s);
+  await s.run(['bot', '--once']);
+  assert.equal(readOp(s, 'op-c').state, 'sent');
+  assert.match(s.tg.of('sendMessage')[0].body.text, /^\[co-codex\]/);
+
+  const inputNow = join(s.dir, 'windows', 'box-a.json');
+  writeFileSync(inputNow, JSON.stringify({ ...JSON.parse(readFileSync(inputNow, 'utf8')), lastInputAt: now() }));
+  await s.notify(Q, 'op-d', CODEX, AWAY);
+  member(s, CODEX, 'codex', 'co-codex', gone);
+  stepAway(s);
+  await s.run(['bot', '--once']);
+  assert.equal(readOp(s, 'op-d').reason, 'closed');
+  assert.equal(s.tg.of('sendMessage').length, 1);
+}));
+
+test('notify --when-away: запись codex в шине не читается - вопрос остаётся в очереди', () => withSetup({ input: 10, polled: true }, async (s) => {
+  member(s, CODEX, 'codex', 'co-codex');
+  await s.notify(Q, 'op-c', CODEX, AWAY);
+  writeFileSync(join(s.dir, '.ccfzf', 'bus', 'members', `${CODEX}.json`), '{');
+  stepAway(s);
+  await s.run(['bot', '--once']);
+  assert.equal(readOp(s, 'op-c').state, 'held');
+  assert.deepEqual(heldFiles(s), ['op-c.json']);
+  assert.equal(s.tg.of('sendMessage').length, 0);
+}));
+
+// Ответ в окно codex/agy - отдельная задача: сейчас бот отказывает и ничего не печатает.
+test('bot --once: кнопка под уведомлением codex - ничего не напечатано, отказ в чат', () => withSetup({ polled: true }, async (s) => {
+  member(s, CODEX, 'codex', 'co-codex');
+  const stateFile = join(s.dir, 'state.json');
+  const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+  state.sessions.push({ id: CODEX, title: 'co-codex', window: { host: 'box-a', title: 'co-codex' } });
+  writeFileSync(stateFile, JSON.stringify(state));
+  const n = await s.notify(Q, 'op-c', CODEX);
+  s.tg.updates.push(cbUpdate({ data: 'p:1a', messageId: n.o.messageId }));
+  const r = await s.run(['bot', '--once']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(s.calls(), [], 'ssh к окну не звали');
+  assert.equal(s.tg.of('sendMessage').at(-1).body.text, 'Не удалось отправить в co-codex: session is not running (no registry record)');
 }));
