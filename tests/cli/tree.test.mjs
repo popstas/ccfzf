@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runCli, world, now } from './helpers.mjs';
 import { loadState, trackers, CHILDREN, HEADS, HEAD, CHILD1, CHILD2, GRAND, OTHER, CLOSED } from './fixtures.mjs';
+import { context, NO_CALLER } from '../../cli/lib/act.mjs';
+import { picture } from '../../cli/lib/commands/tree.mjs';
 
 const tree = (caller) => {
   const w = world({ state: loadState(), trackers: trackers(now()), children: CHILDREN, heads: HEADS, caller });
@@ -23,6 +25,29 @@ test('без CLAUDE_CODE_SESSION_ID tree работает, own везде false'
   assert.equal(r.o.sessions.length, 6);
   assert.ok(r.o.sessions.every((s) => s.own === false));
   assert.ok(r.o.snapshots.every((s) => s.own === false));
+});
+
+test('Codex thread ID сам по себе не даёт ownership в tree и права на действия с окнами', (t) => {
+  const state = { sessions: [{ id: HEAD, title: 'codex-head', vendor: 'codex', live: true }] };
+  const w = world({ state, children: CHILDREN });
+  t.after(w.cleanup);
+  const e = { ...w.env, CODEX_THREAD_ID: HEAD, CLAUDE_WT_AGENT: 'codex' };
+
+  const pic = picture(e);
+  assert.equal(pic.caller, null);
+  assert.equal(pic.own.size, 0);
+  assert.equal(pic.sessions[0].own, false);
+  assert.deepEqual(context(e), { fail: { code: 1, error: NO_CALLER } });
+
+  const treeResult = runCli(['tree', '--json'], e);
+  assert.equal(treeResult.status, 0, treeResult.stderr);
+  const treeJson = JSON.parse(treeResult.stdout);
+  assert.equal(treeJson.caller, null);
+  assert.equal(treeJson.sessions[0].own, false);
+
+  const focus = runCli(['window', 'focus', HEAD, '--json'], e);
+  assert.equal(focus.status, 1, focus.stderr);
+  assert.deepEqual(JSON.parse(focus.stdout), { code: 1, error: NO_CALLER });
 });
 
 test('tree помечает своих и head', () => {

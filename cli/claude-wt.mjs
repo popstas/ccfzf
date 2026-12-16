@@ -11,7 +11,8 @@ Commands:
   tree [--json]                          sessions, windows, heads and children, snapshots; marks your own
   waiting [--tree] [--json]              live sessions waiting for something (declared, permission, question, reply, PR) and how to clear it
   wait set --kind decision|review|external --ask "..." [--clear-by "..."] [<session>]
-                                         declare what your session waits for; cleared by the next human prompt or your head's message
+                                         declare what your session waits for
+                                         Claude Code clears on a human prompt or your head's message. In Codex, use wait clear.
   wait clear [<session>]                 drop the declared wait
   wait show [<session>]                  the declared wait, if any
   window focus <session>                 raise the existing window of your session (never opens one)

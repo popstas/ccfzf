@@ -1,9 +1,10 @@
 // waiting: кто из живых сессий чего ждёт — разрешения, ответа на вопрос, ответа в чате, мержа PR.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { writeFileSync, chmodSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCli, world, now } from './helpers.mjs';
+import { procRoot } from './bus-proc-world.mjs';
 import { asksHuman, promptKind } from '../../cli/lib/commands/waiting.mjs';
 
 const ID = (n) => `cccccccc-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -36,9 +37,14 @@ function ghStub(w, body) {
 }
 const GH_OK = 'case "$3" in *pull/1) echo \'{"state":"OPEN"}\';; *pull/2) echo \'{"state":"MERGED"}\';; *) exit 1;; esac';
 
-function run(args, { sessions = SESSIONS, children = [], gh = GH_OK, env = {} } = {}) {
+function run(args, { sessions = SESSIONS, children = [], members = [], gh = GH_OK, env = {} } = {}) {
   const w = world({ state: { sessions, snapshots: [] }, children });
   try {
+    if (members.length) {
+      const dir = join(w.dir, '.ccfzf', 'bus', 'members');
+      mkdirSync(dir, { recursive: true });
+      for (const member of members) writeFileSync(join(dir, `${member.id}.json`), JSON.stringify(member));
+    }
     const ghBin = gh === null ? join(w.dir, 'no-such-gh') : ghStub(w, gh);
     const e = { ...w.env, GH_BIN: ghBin, CLAUDE_WT_CACHE_DIR: join(w.dir, 'cache'), ...env };
     const r = runCli(['waiting', ...args], e);
@@ -144,6 +150,75 @@ test('--tree: ждущий ребёнок под неждущим head, head —
   const t = run(['--tree'], { sessions, children });
   assert.match(t.stdout, /^head {2}cccccccc {2}\(not waiting\)$/m);
   assert.match(t.stdout, /^ {2}└kid {2}cccccccc {2}permission {2}1m {2}-> approve in its window$/m);
+});
+
+test('--tree: ожидания Codex head и coord сгруппированы по thread ID', () => {
+  const headId = ID(30);
+  const coordId = ID(31);
+  const sessions = [
+    sess(30, 'codex-head', null, { vendor: 'codex', wait: { kind: 'decision', ask: 'A или B?', setAt: T - 60 } }),
+    sess(31, 'codex-coord', null, { vendor: 'codex', headId, wait: { kind: 'review', ask: 'глянь PR', setAt: T - 120 } }),
+  ];
+  const children = [
+    { sessionId: ID(32), agent: 'codex', agentId: headId },
+    { sessionId: ID(33), agent: 'codex', agentId: coordId, headId },
+  ];
+  const r = run(['--tree', '--json'], { sessions, children });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.o.waiting.map((e) => [e.id, e.parent, e.kind, e.wait.kind]), [
+    [coordId, headId, 'declared', 'review'], [headId, null, 'declared', 'decision'],
+  ]);
+  assert.equal(r.o.tree.length, 1);
+  const [head] = r.o.tree;
+  assert.equal(head.id, headId);
+  assert.equal(head.waiting, true);
+  assert.equal(head.wait.kind, 'decision');
+  assert.deepEqual(head.children.map((n) => [n.id, n.waiting, n.wait.kind, n.children]), [[coordId, true, 'review', []]]);
+});
+
+test('--tree: после /clear ожидание ребёнка находится под текущим тредом head', () => {
+  const oldHead = ID(40);
+  const headId = ID(41);
+  const coordId = ID(42);
+  const headPid = 4100;
+  const coordPid = 4200;
+  const proc = procRoot(headPid, coordPid);
+  const member = (id, pid) => {
+    const { started, boot } = proc.of(pid);
+    return { id, pid, pidStarted: started, boot, tool: 'codex', cwd: '/w' };
+  };
+  const sessions = [
+    sess(41, 'codex-head', null, { vendor: 'codex', pid: headPid }),
+    sess(42, 'codex-coord', null, { vendor: 'codex', pid: coordPid, headId: oldHead,
+      wait: { kind: 'review', ask: 'глянь PR', setAt: T - 120 } }),
+  ];
+  const children = [{ sessionId: ID(43), agent: 'codex', agentId: coordId, headId: oldHead }];
+  const members = [
+    { id: oldHead, pid: null, tool: 'codex', movedTo: headId }, member(headId, headPid), member(coordId, coordPid),
+  ];
+  const r = run(['--tree', '--json'], { sessions, children, members, env: { CCFZF_PROC_DIR: proc.root } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.o.waiting.map((e) => [e.id, e.parent]), [[coordId, headId]]);
+  assert.equal(r.o.tree.length, 1);
+  const [head] = r.o.tree;
+  assert.equal(head.id, headId);
+  assert.equal(head.name, 'codex-head');
+  assert.equal(head.waiting, false);
+  assert.deepEqual(head.children.map((n) => [n.id, n.waiting, n.children]), [[coordId, true, []]]);
+});
+
+test('ожидания Codex подсказывают wait clear по умолчанию и сохраняют clearBy', () => {
+  const sessions = ['decision', 'review', 'external'].map((kind, i) =>
+    sess(50 + i, kind, null, { vendor: 'codex', wait: { kind, ask: 'ждём', setAt: T - 60 } }));
+  sessions.push(sess(53, 'custom', null, { vendor: 'codex',
+    wait: { kind: 'external', ask: 'ждём ответа', clearBy: 'получить номер заявки', setAt: T - 60 } }));
+  const r = run(['--json'], { sessions });
+  assert.equal(r.status, 0, r.stderr);
+  const waits = byName(r.o);
+  assert.equal(waits.custom.hint, 'получить номер заявки');
+  for (const kind of ['decision', 'review', 'external']) {
+    assert.match(waits[kind].hint, /\bwait clear\b/, kind);
+  }
 });
 
 test('без --json — сводка для человека; никого — так и сказано', () => {

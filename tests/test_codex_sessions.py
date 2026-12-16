@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from uuid import uuid4
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
@@ -111,9 +112,11 @@ class World:
             os.utime(path, (mtime, mtime))
         return path
 
+    def state_answer(self, **env):
+        return run_state(self.tmp, os.path.join(self.tmp, "dump.json"), env_extra={**self.env(), **env})
+
     def state(self, **env):
-        return {s["id"]: s for s in run_state(self.tmp, os.path.join(self.tmp, "dump.json"),
-                                              env_extra={**self.env(), **env})["sessions"]}
+        return {s["id"]: s for s in self.state_answer(**env)["sessions"]}
 
     def dump(self):
         path = os.path.join(self.tmp, "dump-only.json")
@@ -306,6 +309,67 @@ def test_a_child_record_gives_head_and_head_id(w):
     s = w.state()[N]
     assert s["head"] == "boss" and s["headId"] == HEAD_ID, s
     assert w.dump()[N]["headId"] == HEAD_ID
+
+
+@with_world
+def test_codex_waits_are_isolated_by_thread_id_and_change_the_state_fingerprint(w):
+    head_id = v7(NOW_MS, uuid4().hex[-12:])
+    coord_id = v7(NOW_MS, uuid4().hex[-12:])
+    head_spawn, coord_spawn = str(uuid4()), str(uuid4())
+    for sid, name, spawn in [(head_id, "wait-head", head_spawn), (coord_id, "wait-coord", coord_spawn)]:
+        w.journal(sid, name=name, spawn=spawn, flags=[])
+        w.member(sid, name=name)
+    os.makedirs(w.children, exist_ok=True)
+    with open(os.path.join(w.children, coord_spawn + ".json"), "w", encoding="utf-8") as fh:
+        json.dump({"sessionId": coord_spawn, "name": "wait-coord", "head": "wait-head", "headId": head_id,
+                   "agent": "codex", "agentId": coord_id}, fh)
+
+    hooks = os.path.join(w.tmp, ".claude", "claude-wt")
+    os.makedirs(hooks, exist_ok=True)
+    head_path = os.path.join(hooks, head_id + ".wait.json")
+    coord_path = os.path.join(hooks, coord_id + ".wait.json")
+    head_wait = {"kind": "decision", "ask": "A или B?", "setAt": 5}
+    next_head_wait = {"kind": "external", "ask": "ждём ответа Саши", "setAt": 5}
+    coord_wait = {"kind": "review", "ask": "глянь PR", "clearBy": "ответ в чате", "setAt": 4}
+
+    def write_wait(path, sid, wait):
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"sessionId": sid, "setBy": sid, **wait}, fh)
+
+    def read_waits():
+        answer = w.state_answer()
+        rows = {s["id"]: s for s in answer["sessions"]}
+        assert rows[head_id]["vendor"] == rows[coord_id]["vendor"] == "codex"
+        assert rows[coord_id]["headId"] == head_id
+        assert head_spawn not in rows and coord_spawn not in rows
+        return answer["fingerprint"], {sid: row["wait"] for sid, row in rows.items() if "wait" in row}
+
+    before, waits = read_waits()
+    assert waits == {}
+    write_wait(head_path, head_id, head_wait)
+    added, waits = read_waits()
+    assert added != before
+    assert waits == {head_id: head_wait}
+
+    write_wait(coord_path, coord_id, coord_wait)
+    both, waits = read_waits()
+    assert both != added
+    assert waits == {head_id: head_wait, coord_id: coord_wait}
+
+    write_wait(head_path, head_id, next_head_wait)
+    replaced, waits = read_waits()
+    assert replaced != both
+    assert waits == {head_id: next_head_wait, coord_id: coord_wait}
+
+    os.unlink(head_path)
+    cleared, waits = read_waits()
+    assert cleared != replaced
+    assert waits == {coord_id: coord_wait}
+
+    os.unlink(coord_path)
+    after, waits = read_waits()
+    assert after == before
+    assert waits == {}
 
 
 @with_world
