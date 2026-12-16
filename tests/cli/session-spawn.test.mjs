@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { agyHead, codexHead, legacyWorld, run, runAsync } from './legacy-world.mjs';
@@ -276,15 +276,19 @@ test('no new flags: no side files, body unchanged', async () => {
 
 // --- --fork: ребёнок стартует копией разговора head (Стас 2026-11-21) ---
 
-// claude-wt-new в подставном PATH раньше настоящего: с поддержкой форка, модели, effort, агента и
-// запуска без advisor или без.
+// claude-wt-new в подставном PATH раньше настоящего. Для spawn важны строки
+// чтения спутников и маркеры возможностей.
+function wrapperWith(lines) {
+  e.write('bin/claude-wt-new', ['#!/bin/sh', ...lines, 'exit 0', ''].join('\n'));
+  chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
+}
+
 const wtNew = (fork = true, model = true, effort = true, agent = true, noAdvisor = true, envFile = true, codexOptions = true) => {
   const lines = [fork && 'f=$side_dir/$sid.fork', model && 'f=$side_dir/$sid.model',
     effort && 'f=$side_dir/$sid.effort', agent && 'f=$side_dir/$sid.agent',
     noAdvisor && 'f=$side_dir/$sid.no-advisor', envFile && 'f=$side_dir/$sid.env',
-    codexOptions && '# CCFZF_CODEX_MODEL_EFFORT_V1'].filter(Boolean).map((l) => `${l}\n`).join('');
-  e.write('bin/claude-wt-new', `#!/bin/sh\n${lines}exit 0\n`);
-  chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
+    codexOptions && '# CCFZF_CODEX_MODEL_EFFORT_V1'].filter(Boolean);
+  wrapperWith(lines);
 };
 
 // Настоящая обёртка из корня репо: рефакторинг claude-wt-new не должен тихо сломать проверку (#95 сломал).
@@ -934,6 +938,258 @@ test('вступление ребёнку зовёт CLI: claude-wt session find
 const codexArgs = (url, ...extra) => ['--task', 'review-x', '--agent', 'codex', '--url', url, '--session-id', SID, ...extra];
 // Имя в шине не гарантировано (freeName даёт -2, -3): ждать по agentId из записи ребёнка, писать по нему же.
 const NEXT_CODEX = /agentId.*claude-wt msg members --json.*id.*tool codex.*state alive.*claude-wt msg send --to <agentId>/;
+
+const SANDBOX_MARKER = '# CCFZF_CODEX_SANDBOX_V1';
+const SANDBOX_READ = 'f=$side_dir/$sid.sandbox';
+const sandboxWrapper = (...lines) => wrapperWith(['f=$side_dir/$sid.agent', ...lines]);
+
+function assertNoSandboxSpawn(m, existingPrompts = []) {
+  assert.deepEqual(m.bodies, []);
+  assert.deepEqual(prompts(), existingPrompts);
+  assert.deepEqual(readdirSync(join(e.home, '.ccfzf/children')), []);
+  assert.equal(existsSync(e.env.CODEX_HOME), false);
+  assert.equal(existsSync(join(e.home, '.ccfzf/stats')), false);
+}
+
+for (const sandbox of ['workspace-write', 'danger-full-access']) {
+  test(`Codex sandbox: ${sandbox} передаётся через спутник и журнал запуска`, async t => {
+    // Проверяем, что настоящий launcher распознаётся по обеим частям capability.
+    e.write('bin/claude-wt-new', readFileSync(join(import.meta.dirname, '../../claude-wt-new'), 'utf8'));
+    chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
+    const env = codexHead(e);
+    assert.equal(run(['head', 'mark'], [], env).code, 0);
+    const m = await mockManager();
+    t.after(() => m.close());
+    const base = codexArgs(m.url, '--cwd', e.home);
+    const args = [...base, '--sandbox', sandbox];
+    const rel = `.ccfzf/prompts/${SID}.sandbox`;
+    const sandboxFile = join(e.home, rel);
+
+    const baseline = run(SPAWN, [...base, '--dry-run'], env);
+    assert.equal(baseline.code, 0, baseline.stdout + baseline.stderr);
+    const dry = run(SPAWN, [...args, '--dry-run'], env);
+    assert.equal(dry.code, 0, dry.stdout + dry.stderr);
+    assert.equal(dry.json.sandbox, sandbox);
+    assert.equal(dry.json.sandboxFile, sandboxFile);
+    assert.equal(dry.json.statLine.sandbox, sandbox);
+    assert.deepEqual(dry.json.body, baseline.json.body);
+    assertNoSandboxSpawn(m);
+
+    const config = `sandbox_mode = "workspace-write"\n\n[projects."${e.home}"]\ntrust_level = "trusted"\n`;
+    const rules = 'prefix_rule(pattern=["claude-wt", "msg", "send"], decision="allow")\n';
+    e.write('.codex/config.toml', config);
+    e.write('.codex/rules/default.rules', rules);
+    const opened = await runAsync(SPAWN, args, env);
+    assert.equal(opened.code, 0, opened.stdout + opened.stderr);
+    assert.equal(opened.json.sandbox, sandbox);
+    assert.equal(opened.json.sandboxFile, sandboxFile);
+    assert.equal(readFileSync(sandboxFile, 'utf8'), `${sandbox}\n`);
+    assert.equal(mode(rel), 0o600);
+    assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`, `${SID}.sandbox`]);
+    assert.deepEqual(m.bodies, [baseline.json.body]);
+    assert.deepEqual(statLines().map((s) => [s.ok, s.sessionId, s.sandbox]), [[true, SID, sandbox]]);
+    assert.equal(readFileSync(join(e.home, '.codex/config.toml'), 'utf8'), config);
+    assert.equal(readFileSync(join(e.home, '.codex/rules/default.rules'), 'utf8'), rules);
+  });
+}
+
+test('Codex sandbox: без флага старый launcher работает без спутника и поля в журнале', async t => {
+  sandboxWrapper();
+  const m = await mockManager();
+  t.after(() => m.close());
+  const args = codexArgs(m.url, '--cwd', e.home);
+  const dry = run(SPAWN, [...args, '--dry-run'], e.env);
+  assert.equal(dry.code, 0, dry.stdout + dry.stderr);
+  assert.ok(!Object.hasOwn(dry.json, 'sandbox'));
+  assert.ok(!Object.hasOwn(dry.json, 'sandboxFile'));
+  assert.ok(!Object.hasOwn(dry.json.statLine, 'sandbox'));
+  assertNoSandboxSpawn(m);
+  const r = await runAsync(SPAWN, args, e.env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(!Object.hasOwn(r.json, 'sandbox'));
+  assert.ok(!Object.hasOwn(r.json, 'sandboxFile'));
+  assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`]);
+  assert.deepEqual(m.bodies, [dry.json.body]);
+  assert.ok(!Object.hasOwn(m.bodies[0], 'sandbox'));
+  assert.ok(!Object.hasOwn(m.bodies[0], 'sandboxFile'));
+  const stats = statLines();
+  assert.equal(stats.length, 1);
+  assert.ok(!Object.hasOwn(stats[0], 'sandbox'));
+});
+
+test('Codex sandbox: повторный spawn ID без флага отказывает при оставшемся .sandbox', async t => {
+  sandboxWrapper(SANDBOX_READ, SANDBOX_MARKER);
+  const file = `${SID}.sandbox`;
+  const rel = `.ccfzf/prompts/${file}`;
+  const path = join(e.home, rel);
+  const oldSandbox = 'danger-full-access\n';
+  e.write(rel, oldSandbox);
+  chmodSync(path, 0o600);
+  const m = await mockManager();
+  t.after(() => m.close());
+
+  const r = await runAsync(SPAWN, codexArgs(m.url, '--cwd', e.home), e.env);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.json.error, /sandbox/);
+  assertNoSandboxSpawn(m, [file]);
+  assert.equal(readFileSync(path, 'utf8'), oldSandbox);
+  assert.equal(mode(rel), 0o600);
+});
+
+test('Codex sandbox: повторный spawn ID без флага отказывает при висячем .sandbox', async t => {
+  sandboxWrapper(SANDBOX_READ, SANDBOX_MARKER);
+  const file = `${SID}.sandbox`;
+  const link = join(e.home, '.ccfzf/prompts', file);
+  const target = join(e.home, 'missing-sandbox');
+  symlinkSync(target, link);
+  const m = await mockManager();
+  t.after(() => m.close());
+
+  const r = await runAsync(SPAWN, codexArgs(m.url, '--cwd', e.home), e.env);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.json.error, /sandbox/);
+  assertNoSandboxSpawn(m, [file]);
+  assert.equal(readlinkSync(link), target);
+  assert.equal(existsSync(target), false);
+});
+
+for (const sandbox of ['workspace-write', 'danger-full-access']) {
+  for (const kind of ['regular', 'symlink', 'dangling', 'directory']) {
+    test(`Codex sandbox: ${sandbox} отказывает при повторном ID с .sandbox типа ${kind}`, async t => {
+      sandboxWrapper(SANDBOX_READ, SANDBOX_MARKER);
+      const file = `${SID}.sandbox`;
+      const rel = `.ccfzf/prompts/${file}`;
+      const sidePath = join(e.home, rel);
+      const sentinel = join(e.home, 'sandbox-sentinel.txt');
+      const sentinelContents = 'sandbox sentinel\n';
+      const oldSandbox = sandbox === 'workspace-write' ? 'danger-full-access\n' : 'workspace-write\n';
+
+      if (kind === 'regular') {
+        e.write(rel, oldSandbox);
+        chmodSync(sidePath, 0o644);
+      } else if (kind === 'directory') {
+        e.write(`${rel}/sentinel.txt`, sentinelContents);
+      } else {
+        if (kind === 'symlink') {
+          e.write('sandbox-sentinel.txt', sentinelContents);
+          chmodSync(sentinel, 0o640);
+        }
+        symlinkSync(sentinel, sidePath);
+      }
+      const originalMode = lstatSync(sidePath).mode;
+      const m = await mockManager();
+      t.after(() => m.close());
+
+      const r = await runAsync(SPAWN, codexArgs(m.url, '--cwd', e.home, '--sandbox', sandbox), e.env);
+      assert.equal(r.code, 1, r.stdout + r.stderr);
+      assert.match(r.json.error, /sandbox/);
+      assertNoSandboxSpawn(m, [file]);
+      assert.equal(lstatSync(sidePath).mode, originalMode);
+
+      if (kind === 'regular') {
+        assert.equal(readFileSync(sidePath, 'utf8'), oldSandbox);
+      } else if (kind === 'directory') {
+        assert.deepEqual(readdirSync(sidePath), ['sentinel.txt']);
+        assert.equal(readFileSync(join(sidePath, 'sentinel.txt'), 'utf8'), sentinelContents);
+      } else {
+        assert.equal(readlinkSync(sidePath), sentinel);
+        if (kind === 'symlink') {
+          assert.equal(readFileSync(sentinel, 'utf8'), sentinelContents);
+          assert.equal(mode('sandbox-sentinel.txt'), 0o640);
+        } else {
+          assert.equal(existsSync(sentinel), false);
+        }
+      }
+    });
+  }
+}
+
+test('Codex sandbox: неверные значения, формы флага и неявный агент отказывают до побочных эффектов', async t => {
+  sandboxWrapper(SANDBOX_READ, SANDBOX_MARKER);
+  const m = await mockManager();
+  t.after(() => m.close());
+  const bad = [
+    ['--sandbox'], ['--sandbox', ''], ['--sandbox', 'auto'], ['--sandbox', 'read-only'],
+    ['--sandbox', 'Workspace-write'], ['--sandbox', 'workspace-write '],
+    ['--sandbox=danger-full-access'], ['--sandbox workspace-write'], ['--sandboxworkspace-write'],
+    ['-sandbox', 'workspace-write'],
+  ];
+  for (const flags of bad) {
+    const r = await runAsync(SPAWN, codexArgs(m.url, '--cwd', e.home, ...flags), e.env);
+    assert.equal(r.code, 1, `${JSON.stringify(flags)}: ${r.stdout + r.stderr}`);
+    assert.match(r.json.error, /sandbox/);
+    assertNoSandboxSpawn(m);
+  }
+
+  const base = ['--task', 't', '--prompt-file', promptFile, '--url', m.url, '--cwd', e.home,
+    '--session-id', SID, '--sandbox', 'workspace-write'];
+  const codex = codexHead(e);
+  assert.equal(run(['head', 'mark'], [], codex).code, 0);
+  for (const [env, agent] of [[e.env, []], [e.env, ['--agent', 'agy']], [codex, []]]) {
+    const r = await runAsync(SPAWN, [...base, ...agent], env);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.json.error, /sandbox/);
+    assertNoSandboxSpawn(m);
+  }
+});
+
+test('Codex sandbox: launcher должен читать спутник и объявлять точный marker', async t => {
+  const m = await mockManager();
+  t.after(() => m.close());
+  const args = codexArgs(m.url, '--cwd', e.home, '--sandbox', 'danger-full-access');
+  for (const lines of [[], [SANDBOX_READ], [SANDBOX_MARKER], [SANDBOX_READ, `${SANDBOX_MARKER}_extra`]]) {
+    sandboxWrapper(...lines);
+    const dry = run(SPAWN, [...args, '--dry-run'], e.env);
+    const r = await runAsync(SPAWN, args, e.env);
+    for (const result of [dry, r]) {
+      assert.equal(result.code, 1, `${lines}: ${result.stdout + result.stderr}`);
+      assert.match(result.json.error, /sandbox/);
+    }
+    assertNoSandboxSpawn(m);
+  }
+  rmSync(join(e.home, 'bin/claude-wt-new'));
+  const env = { ...e.env, PATH: `${join(e.home, 'bin')}:/usr/bin:/bin` };
+  const missing = await runAsync(SPAWN, args, env);
+  assert.equal(missing.code, 1, missing.stdout + missing.stderr);
+  assert.match(missing.json.error, /claude-wt-new.*PATH/);
+  assertNoSandboxSpawn(m);
+});
+
+test('Codex sandbox: отказ удаляет спутник, неизвестный результат сохраняет его и журнал', async t => {
+  sandboxWrapper(SANDBOX_READ, SANDBOX_MARKER);
+  const m = await mockManager(403);
+  t.after(() => m.close());
+  const sandbox = 'danger-full-access';
+  const extra = ['--cwd', e.home, '--sandbox', sandbox];
+  const refused = await runAsync(SPAWN, codexArgs(m.url, ...extra), e.env);
+  assert.equal(refused.code, 1, refused.stdout + refused.stderr);
+  assert.equal(refused.json.status, 403);
+  assert.equal(m.bodies.length, 1);
+  assert.deepEqual(prompts(), []);
+  assert.deepEqual(statLines(), []);
+
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '200' });
+      res.write('{"ok":tr');
+      setTimeout(() => req.socket.destroy(), 50);
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const unknown = await runAsync(SPAWN, codexArgs(url, ...extra), e.env);
+  assert.equal(unknown.code, 3, unknown.stdout + unknown.stderr);
+  assert.equal(unknown.json.ok, 'unknown');
+  assert.equal(unknown.json.sandbox, sandbox);
+  assert.equal(unknown.json.sandboxFile, join(e.home, `.ccfzf/prompts/${SID}.sandbox`));
+  assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`, `${SID}.sandbox`]);
+  assert.equal(readFileSync(unknown.json.sandboxFile, 'utf8'), `${sandbox}\n`);
+  assert.equal(mode(`.ccfzf/prompts/${SID}.sandbox`), 0o600);
+  assert.deepEqual(statLines().map((s) => [s.ok, s.sessionId, s.sandbox]), [['unknown', SID, sandbox]]);
+});
+
 for (const explicit of [true, false]) for (const [model, effort] of [
   ['gpt-6.1-terra', undefined], [undefined, 'high'], ['gpt-6.2-sol', 'high'],
 ]) test(`Codex model/effort: explicit=${explicit}, model=${model}, effort=${effort}`, async t => {

@@ -63,7 +63,7 @@ export function roleOf({ name, agent }) {
   return 'executor';
 }
 
-export function statLine({ at, ok, sessionId, name, headId, project, cwd, agent, model, noAdvisor, effort, fork, env }) {
+export function statLine({ at, ok, sessionId, name, headId, project, cwd, agent, model, noAdvisor, effort, fork, env, sandbox }) {
   return {
     at,
     ok,
@@ -78,6 +78,7 @@ export function statLine({ at, ok, sessionId, name, headId, project, cwd, agent,
     effort: effort ?? null,
     fork: Boolean(fork),
     env: env ?? null,
+    ...(sandbox === undefined ? {} : { sandbox }),
   };
 }
 

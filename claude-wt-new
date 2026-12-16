@@ -101,7 +101,7 @@
 #                         only; a grandchild does not inherit it.
 #   <sessionId>.agent     the child is another agent instead of Claude Code:
 #                         exactly `codex` (trailing newlines dropped). The
-#                         wrapper then runs `claude-wt agent codex --name <name>
+#                         wrapper normally runs `claude-wt agent codex --name <name>
 #                         -- --sandbox workspace-write --add-dir <bus dir> -a
 #                         never` (bus dir: CCFZF_BUS_DIR or ~/.ccfzf/bus,
 #                         created if missing: codex replies by writing it), or
@@ -115,16 +115,15 @@
 #                         on as `--prompt-file <physical path>` (codex's first
 #                         prompt: the spawn's intro); without one claude-wt
 #                         agent sets the first prompt. The permission mode is
-#                         not passed: codex's rights are its sandbox
-#                         (workspace-write: it writes only under its cwd and the
-#                         bus directory; full
-#                         access is never given to a child). Claude's side files
-#                         (.mcp.json, .channels, .fork,
-#                         .no-advisor, .env) next to
-#                         it are a wrong argument.
+#                         not passed. The sandbox determines Codex permissions.
+#                         Claude's side files (.mcp.json, .channels, .fork,
+#                         .no-advisor, .env) next to it are a wrong argument.
 #                         Anything else in the file, or a file that cannot be
 #                         read, is a wrong argument too. The record gets
 #                         `"agent": "codex"`.
+#   <sessionId>.sandbox   Codex only. One line with workspace-write or
+#                         danger-full-access. The wrapper uses this mode
+#                         directly. Omit the file to use the probe above.
 # This is how a child gets a channel server, a fork, a model, an effort, no
 # advisor, a variable or another agent: the caller writes the files, the window manager that sends the
 # launch over ssh does not have to know about them.
@@ -213,6 +212,7 @@ effort=""
 no_advisor=""
 env_vars=()
 agent=""
+sandbox=""
 # Physical, because claude starts after `cd` into the child's cwd, where a
 # relative path would point elsewhere. No directory means no files.
 # side EXT: f gets the side file's path; true when it is there (a dangling
@@ -236,6 +236,20 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
       g=$side_dir/$sid.$ext
       [[ ! -e $g && ! -L $g ]] || die "agent $agent does not take Claude's side file: $g"
     done
+  fi
+  # CCFZF_CODEX_SANDBOX_V1
+  if side sandbox; then
+    [[ $agent == codex ]] || die "sandbox file requires a Codex child: $f"
+    side_readable "sandbox file"
+    # Считываем до EOF. Найденный NUL — ошибка. Убираем ровно один конечный перевод строки.
+    if IFS= read -r -d '' sandbox <"$f"; then
+      die "bad sandbox file: $f"
+    fi
+    sandbox=${sandbox%$'\n'}
+    case $sandbox in
+      workspace-write | danger-full-access) ;;
+      *) die "bad sandbox in $f: expected workspace-write or danger-full-access" ;;
+    esac
   fi
   if side mcp.json; then
     side_readable "MCP config"
@@ -525,7 +539,12 @@ PY
     full="$wt$(printf '%q ' --sandbox danger-full-access -a never "${codex_options[@]}")"
     warn="echo $(printf '%q' "$me: the codex sandbox does not work here (codex sandbox -- true failed), starting codex with --sandbox danger-full-access") >&2"
     probe='timeout 30 "${CODEX_BIN:-codex}" sandbox -- true </dev/null >/dev/null 2>&1'
-    cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && if $probe; then ${sandboxed% }; else $warn; ${full% }; fi"
+    case $sandbox in
+      workspace-write) cmd=${sandboxed% } ;;
+      danger-full-access) cmd=${full% } ;;
+      *) cmd="if $probe; then ${sandboxed% }; else $warn; ${full% }; fi" ;;
+    esac
+    cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && $cmd"
   fi
 fi
 #

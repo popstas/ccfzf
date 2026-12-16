@@ -378,6 +378,12 @@ test('agy: ESRCH на SIGTERM - уже вышла, ok', async () => {
 // --- codex ---
 
 test('codex: живой на шине (без rollout, task_complete, turn_aborted и после /clear movedTo) - SIGTERM и уборка', async () => {
+  const otherSpawn = randomUUID();
+  const otherSandbox = `.ccfzf/prompts/${otherSpawn}.sandbox`;
+  e.write(otherSandbox, 'workspace-write\n');
+  e.write(`.ccfzf/children/${otherSpawn}.json`, {
+    sessionId: otherSpawn, headId: 'other', agent: 'codex', agentId: uuidV7(), name: 'kid-other',
+  });
   // 1. без rollout + 2. task_complete + 3. turn_aborted
   for (const lastEvent of [null, 'task_complete', 'turn_aborted']) {
     const p = liveProcess();
@@ -394,6 +400,7 @@ test('codex: живой на шине (без rollout, task_complete, turn_abort
     }
     e.write(`.ccfzf/prompts/${spawnId}.md`, 'prompt');
     e.write(`.ccfzf/prompts/${spawnId}.agent`, 'codex\n');
+    e.write(`.ccfzf/prompts/${spawnId}.sandbox`, 'danger-full-access\n');
     e.write(`.ccfzf/children/${spawnId}.json`, {
       sessionId: spawnId, headId: 'other', agent: 'codex', agentId: id, name: 'kid-codex',
     });
@@ -408,6 +415,8 @@ test('codex: живой на шине (без rollout, task_complete, turn_abort
     assert.equal(e.exists(`.ccfzf/bus/members/${id}.json`), false);
     assert.equal(e.exists(`.ccfzf/prompts/${spawnId}.md`), false);
     assert.equal(e.exists(`.ccfzf/prompts/${spawnId}.agent`), false);
+    assert.equal(e.exists(`.ccfzf/prompts/${spawnId}.sandbox`), false);
+    assert.equal(readFileSync(join(e.home, otherSandbox), 'utf8'), 'workspace-write\n');
     assert.equal(e.exists(`.ccfzf/children/${spawnId}.json`), true);
   }
 
@@ -420,6 +429,7 @@ test('codex: живой на шине (без rollout, task_complete, turn_abort
   writeBusMember('codex', oldId, null, { movedTo: newId });
   writeBusMember('codex', newId, pMoved);
   e.write(`.ccfzf/prompts/${spawnId}.md`, 'prompt-moved');
+  e.write(`.ccfzf/prompts/${spawnId}.sandbox`, 'danger-full-access\n');
   e.write(`.ccfzf/children/${spawnId}.json`, {
     sessionId: spawnId, headId: 'other', agent: 'codex', agentId: oldId, name: 'kid-moved',
   });
@@ -428,6 +438,8 @@ test('codex: живой на шине (без rollout, task_complete, turn_abort
   assert.equal(rMoved.code, 0, rMoved.stdout + rMoved.stderr);
   await pMoved.exited;
   assert.equal(e.exists(`.ccfzf/prompts/${spawnId}.md`), false, 'спутники spawnId через movedTo удалены');
+  assert.equal(e.exists(`.ccfzf/prompts/${spawnId}.sandbox`), false);
+  assert.equal(readFileSync(join(e.home, otherSandbox), 'utf8'), 'workspace-write\n');
   assert.equal(e.exists(`.ccfzf/children/${spawnId}.json`), true);
   assert.equal(e.read(`.claude/claude-wt/${newId}.closed.json`).by, 'human');
   assert.equal(e.exists(`.ccfzf/bus/members/${newId}.json`), false);

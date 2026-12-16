@@ -605,6 +605,7 @@ save_state() {
       s_prompt r '.prompt // empty' '' \
       s_question r '.question // empty' '' \
       s_turn_at r '.turnAt // 0' 0 \
+      s_human_at r '.humanAt // 0' 0 \
       s_branch r '.branch // empty' '' \
       s_pr_url r '.pr_url // empty' '' \
       s_turn_from r '.turnFrom // empty' '' \
@@ -760,6 +761,23 @@ save_state() {
   elif [ "$snap" = 1 ]; then
     turn_at="$s_turn_at"
     case "$turn_at" in '' | *[!0-9]*) turn_at=0 ;; esac
+  fi
+
+  # humanAt — последний промпт человека или своего head: от него ccfzf считает
+  # «текущий ход» для строк субагентов. turnAt для этого не годится: его
+  # сдвигает и ответ субагента (`[Subagent hand-back]`, turnFrom у него human).
+  # Происхождение — сырое (`turn_origin`), а не turn_from, пониженный до
+  # прошлого хода. turnFrom и turnAt этим не меняются.
+  local human_at=0 origin=""
+  if [ "$event" = "start" ] && [ -n "$raw_prompt" ]; then
+    origin="${TURN_ORIGIN:-$(turn_origin)}"
+  fi
+  case "$origin" in
+    human | head) is_handback || human_at="$now" ;;
+  esac
+  if [ "$human_at" = 0 ] && [ "$snap" = 1 ]; then
+    human_at="$s_human_at"
+    case "$human_at" in '' | *[!0-9]*) human_at=0 ;; esac
   fi
 
   # Ветка и PR стоят столько же, сколько чтение хвоста, поэтому считаются ровно
@@ -1117,6 +1135,7 @@ save_state() {
       --arg model "$model" \
       --argjson summary_at "$summary_at" \
       --argjson turn_at "$turn_at" \
+      --argjson human_at "$human_at" \
       --argjson updated "$stamp" \
       --arg turn_from "$turn_from" \
       --argjson quiet "$quiet" \
@@ -1136,7 +1155,7 @@ save_state() {
         | if type == "array" then . else [] end) as $code_blocks
        | {sessionId: $id, state: $state, event: $event, message: $message,
         summary: $summary, lastSummary: $last_summary, summaryAt: $summary_at,
-        turnAt: $turn_at, turnFrom: $turn_from, quiet: $quiet,
+        turnAt: $turn_at, humanAt: $human_at, turnFrom: $turn_from, quiet: $quiet,
         loudAt: $loud_at, turnAsked: $turn_asked,
         prompt: $prompt, question: $question, choices: $choices,
         freeQuestion: $free_question, apiError: $api_error, fresh: $fresh,
@@ -1474,6 +1493,21 @@ is_descendant() {
     [ "$cur" = "$root" ] && return 0
     depth=$((depth + 1))
   done
+  return 1
+}
+
+# Ответ субагента, который turn_origin считает человеком: `[Subagent
+# hand-back] …` и обёртка «Another Claude session sent a message:» +
+# `<agent-message` (последняя — из SERVICE_PREFIXES в cli/lib/advisor-usage.mjs).
+# Голый `<agent-message …>…</agent-message>` и так `wrapper`. Письмо head
+# начинается с `<cross-session-message` и сюда не попадает.
+is_handback() {
+  local raw="$in_prompt"
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  case "$raw" in
+    '[Subagent hand-back]'*) return 0 ;;
+    $'Another Claude session sent a message:\n<agent-message'*) return 0 ;;
+  esac
   return 1
 }
 

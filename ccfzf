@@ -1256,6 +1256,11 @@ def agent_of(sid, transcript="", turn_at=0, tail=None, mtime=0, now=None):
         # Статуслайн в этой развилке не участвует вовсе, как и у `updated`:
         # своего понятия о ходе у него нет.
         "turnAt": num(turn_at) or num(state.get("turnAt")),
+        # Последний промпт человека или своего head (хук, humanAt) — начало
+        # «текущего хода» для строк субагентов. В отличие от turnAt его не
+        # двигают ответ субагента и обёртки. Источник только хук: у записи из
+        # хвоста транскрипта ключа нет, ноль state_agent выбросит.
+        "humanAt": num(state.get("humanAt")),
         # Кто начал текущий ход (human, head, child, peer, notice, wrapper,
         # subagent) и тихий ли его конец — оба пишет хук (wt-progress.sh,
         # turn_origin / quiet_verdict). Менеджер читает их из state.json сам,
@@ -2320,6 +2325,328 @@ def put_tree_cost(sessions, edges):
             s["treeCostUsd"] = t["totalUsd"]
         if t["lowerBound"]:
             s["treeCostLowerBound"] = True
+
+
+# --- Субагенты Claude Code: деньги по таблице цен ---------------------------
+#
+# Деньги субагента — оценка по токенам его транскрипта, без сети: --state зовут
+# раз в секунду, Loki в этом пути нет. Точность ±$1 (Стас 16.12) — хватает.
+# Эти деньги не входят ни в одну сумму: они уже сидят в costUsd родителя.
+#
+# Цены — доллары за миллион токенов, то есть микродоллары за токен:
+# (input, output, запись кеша 5m, запись кеша 1h, чтение кеша). Выведены
+# 16.12.2026 из Loki (события api_request: токены и cost_usd за 72 часа),
+# совпадение с cost_usd до 1% у 99,4% запросов opus и sonnet. У haiku кеш 1h не
+# встречался, у fable цены кеша — допущение по образцу остальных (×1.25, ×2,
+# ×0.05 от input). Ключ — полный id модели без хвоста `[1m]`.
+SUBAGENT_PRICES = {
+    "claude-opus-5-5": (4, 20, 5, 8, 0.20),
+    "claude-sonnet-5-5": (2, 10, 2.5, 4, 0.10),
+    "claude-haiku-5-5": (0.1, 0.5, 0.125, 0.2, 0.01),
+    "claude-fable-5-2": (8, 40, 10, 16, 0.40),
+}
+# Haiku с контекстом (input + запись кеша + чтение кеша) больше этого — ×5.
+SUBAGENT_HAIKU_LONG = 100_000
+SUBAGENT_WEB_SEARCH_MICROS = 10_000  # $0.01 за запрос веб-поиска
+
+
+def usage_micros(usage, model):
+    """Микродоллары одного `usage` по модели; None — модели нет в таблице.
+
+    Без разбивки `cache_creation` вся запись кеша идёт по цене 5m. Мусор в
+    полях — 0 (num): файл пишет Claude Code, ронять ответ он не должен.
+    """
+    model = model.split("[", 1)[0] if isinstance(model, str) else ""
+    price = SUBAGENT_PRICES.get(model)
+    if price is None:
+        return None
+    if not isinstance(usage, dict):
+        return 0
+    inp = num(usage.get("input_tokens"))
+    out = num(usage.get("output_tokens"))
+    read = num(usage.get("cache_read_input_tokens"))
+    total_write = num(usage.get("cache_creation_input_tokens"))
+    split = usage.get("cache_creation")
+    if isinstance(split, dict):
+        w5 = num(split.get("ephemeral_5m_input_tokens"))
+        w1 = num(split.get("ephemeral_1h_input_tokens"))
+    else:
+        w5, w1 = total_write, 0
+    p_in, p_out, p_5m, p_1h, p_read = price
+    micros = inp * p_in + out * p_out + w5 * p_5m + w1 * p_1h + read * p_read
+    if model.startswith("claude-haiku-") and inp + w5 + w1 + read > SUBAGENT_HAIKU_LONG:
+        micros *= 5
+    tools = usage.get("server_tool_use")
+    if isinstance(tools, dict):
+        micros += num(tools.get("web_search_requests")) * SUBAGENT_WEB_SEARCH_MICROS
+    return int(round(micros))
+
+
+def message_micros(message):
+    """Микродоллары одного ответа: верхний `usage` по `message.model` плюс
+    итерации не `message` (advisor) по их `model` — в верхний `usage` они не
+    входят, но оплачены. None — хоть одна часть без цены."""
+    usage = message.get("usage") if isinstance(message, dict) else None
+    total = usage_micros(usage, message.get("model") if isinstance(message, dict) else "")
+    if total is None:
+        return None
+    iters = usage.get("iterations") if isinstance(usage, dict) else None
+    for it in iters if isinstance(iters, list) else ():
+        if not isinstance(it, dict) or it.get("type") == "message":
+            continue
+        m = usage_micros(it, it.get("model"))
+        if m is None:
+            return None
+        total += m
+    return total
+
+
+def _read_span(path, offset, size):
+    """Байты файла [offset, size). Отдельно — чтобы тест видел, что читалось."""
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        return fh.read(size - offset)
+
+
+def subagent_cost(path, old, size):
+    """Памятка денег транскрипта субагента, дочитанная до `size`.
+
+    {"size", "offset", "micros", "pendingId", "pendingMicros", "pendingIters",
+    "unknown", "model"}; итог — micros + pendingMicros. Ответ с одним
+    message.id лежит в транскрипте несколькими строками подряд (по строке на
+    блок): считается одна, последняя из тех, где итераций не меньше. Строка без
+    перевода строки ещё дописывается — ждёт следующего опроса. Файл стал короче
+    (подменён целиком) — разбор с начала.
+    """
+    if old and old.get("size") == size:
+        return old
+    if not old or size < num(old.get("size")) or not isinstance(old.get("offset"), int):
+        memo = {"size": 0, "offset": 0, "micros": 0, "pendingId": "", "pendingMicros": 0,
+                "pendingIters": 0, "unknown": False, "model": ""}
+    else:
+        memo = dict(old)
+    data = _read_span(path, memo["offset"], size) if size > memo["offset"] else b""
+    end = data.rfind(b"\n") + 1
+    for line in data[:end].splitlines():
+        if b'"assistant"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        msg = rec.get("message") if isinstance(rec, dict) else None
+        if not isinstance(msg, dict) or rec.get("type") != "assistant":
+            continue
+        # `<synthetic>` — ответ, который Claude Code пишет сам (ошибка API,
+        # прерывание): запроса не было, денег нет, «неизвестной модели» тоже.
+        if str(msg.get("model", "")).startswith("<"):
+            continue
+        mid = msg.get("id") if isinstance(msg.get("id"), str) else ""
+        m = message_micros(msg)
+        if m is None:
+            memo["unknown"] = True
+            m = 0
+        usage = msg.get("usage")
+        iters = usage.get("iterations") if isinstance(usage, dict) else None
+        n = len(iters) if isinstance(iters, list) else 0
+        if mid and mid == memo["pendingId"]:
+            if n >= memo["pendingIters"]:
+                memo["pendingMicros"], memo["pendingIters"] = m, n
+        else:
+            memo["micros"] += memo["pendingMicros"]
+            memo["pendingId"], memo["pendingMicros"], memo["pendingIters"] = mid, m, n
+        if isinstance(msg.get("model"), str) and msg["model"]:
+            memo["model"] = msg["model"]
+    memo["offset"] += end
+    memo["size"] = size
+    return memo
+
+
+# --- Субагенты Claude Code: список, статус, видимость ------------------------
+
+# Блок уведомления о конце фонового субагента в транскрипте родителя: id и
+# первый статус после него, не перескакивая через следующий id. Регулярка по
+# сырым байтам строки: запись user и вложение queued_command ловятся одинаково.
+_TASK_END_RE = re.compile(rb"<task-id>([A-Za-z0-9]+)</task-id>(?:(?!<task-id>).){0,4000}?"
+                          rb"<status>([a-z_]+)</status>", re.S)
+SUBAGENT_COST_KEYS = ("size", "offset", "micros", "pendingId", "pendingMicros",
+                      "pendingIters", "unknown", "model")
+
+
+def subagent_ends(parent_path, old, size):
+    """Памятка концов субагентов по транскрипту родителя, дочитанная до `size`.
+
+    {"size", "offset", "ends": {agentId: status}}. Фоновый кончается
+    `<task-notification>` с `<status>`; обычный — `tool_result` с
+    `toolUseResult.agentId`, статус которого не `async_launched`. Прочие строки
+    не разбираются. Дочитывание — как у subagent_cost.
+    """
+    if old and old.get("size") == size and isinstance(old.get("ends"), dict):
+        return old
+    if (not old or size < num(old.get("size")) or not isinstance(old.get("offset"), int)
+            or not isinstance(old.get("ends"), dict)):
+        memo = {"size": 0, "offset": 0, "ends": {}}
+    else:
+        memo = {"size": old["size"], "offset": old["offset"], "ends": dict(old["ends"])}
+    data = _read_span(parent_path, memo["offset"], size) if size > memo["offset"] else b""
+    end = data.rfind(b"\n") + 1
+    for line in data[:end].splitlines():
+        if b"<task-notification>" in line:
+            for aid, status in _TASK_END_RE.findall(line):
+                memo["ends"][aid.decode()] = status.decode()
+        if b'"toolUseResult"' in line and b'"agentId"' in line:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            res = rec.get("toolUseResult") if isinstance(rec, dict) else None
+            if not isinstance(res, dict):
+                continue
+            aid, status = res.get("agentId"), res.get("status")
+            if isinstance(aid, str) and aid and isinstance(status, str) and status != "async_launched":
+                memo["ends"][aid] = status or "completed"
+    memo["offset"] += end
+    memo["size"] = size
+    return memo
+
+
+def _first_stamp(path):
+    """(время старта субагента в целых секундах, надёжно ли оно); 0 — не известно.
+
+    Это время его промпта — первой записи `user`. Первой строкой файла бывает
+    не она: Claude Code кладёт туда и вложения родителя (`queued_command` с
+    уведомлением прошлого хода, замечено 16.12), и их время — раньше старта:
+    субагент выпал бы из текущего хода. Нет `user` среди первых строк — время
+    первой записи со временем, но ненадёжное: его не запоминают, промпт может
+    быть ещё не дописан. Недописанная строка ждёт следующего опроса.
+    """
+    fallback = 0
+    with open(path, "rb") as fh:
+        for _ in range(20):
+            line = fh.readline()
+            if not line.endswith(b"\n"):
+                break
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            at = int(stamp_of(rec))
+            if at and isinstance(rec, dict) and rec.get("type") == "user":
+                return at, True
+            fallback = fallback or at
+    return fallback, False
+
+
+def subagents_of(transcript, anchor, parent_model, cache, facts):
+    """Субагенты живой сессии Claude для ответа --state, по startedAt.
+
+    Виден субагент, начатый не раньше `anchor` (последний промпт человека или
+    head); без `anchor` — только работающие. Порядок шагов такой, чтобы
+    невидимые ничего не стоили: meta (перечитать при смене mtime) → startedAt
+    первой строки (навсегда) → отбор → концы по транскрипту родителя (один раз
+    на сессию) → деньги. Памятка — facts["subagents"][<путь .jsonl>] и
+    facts["subagent-ends"][transcript], как parent-ids у child_edges. Ошибка
+    одного субагента (битый meta, нет .jsonl, пустой .jsonl) — пропуск только
+    его.
+    """
+    if not transcript.endswith(".jsonl"):
+        return []
+    sub_dir = transcript[:-6] + "/subagents"
+    try:
+        names = os.listdir(sub_dir)
+    except OSError:
+        return []
+    cache = cache if isinstance(cache, dict) else {}
+    old_all = cache.get("subagents") if isinstance(cache.get("subagents"), dict) else {}
+    old_ends_all = cache.get("subagent-ends") if isinstance(cache.get("subagent-ends"), dict) else {}
+    memo_all = facts.setdefault("subagents", {})
+    ends_all = facts.setdefault("subagent-ends", {})
+    old_ends = old_ends_all.get(transcript) if isinstance(old_ends_all.get(transcript), dict) else {}
+    if old_ends:
+        ends_all[transcript] = old_ends
+    seen = []
+    for name in names:
+        if not (name.startswith("agent-") and name.endswith(".meta.json")):
+            continue
+        aid = name[len("agent-"):-len(".meta.json")]
+        jpath = sub_dir + "/agent-" + aid + ".jsonl"
+        try:
+            old = old_all.get(jpath) if isinstance(old_all.get(jpath), dict) else {}
+            meta_mtime = os.stat(sub_dir + "/" + name).st_mtime
+            if old.get("metaMtime") == meta_mtime and isinstance(old.get("meta"), dict):
+                meta = old["meta"]
+            else:
+                with open(sub_dir + "/" + name, encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                if not isinstance(raw, dict):
+                    raise ValueError("meta не словарь")
+                meta = {k: raw[k] for k in ("description", "agentType", "model", "finished")
+                        if k in raw}
+            jstat = os.stat(jpath)
+            started = old.get("startedAt") if isinstance(old.get("startedAt"), int) else 0
+            sure = bool(started)
+            if not started:
+                started, sure = _first_stamp(jpath)
+            if not started:
+                continue  # пустой .jsonl или ещё без записей со временем
+            rec = {"metaMtime": meta_mtime, "meta": meta, "startedAt": started}
+            if not sure:
+                rec.pop("startedAt")  # запасное время не запоминается
+            if "micros" in old:
+                rec.update({k: old[k] for k in SUBAGENT_COST_KEYS if k in old})
+            memo_all[jpath] = rec
+            finished = meta.get("finished") is True
+            if (started < anchor) if anchor else finished:
+                rec.pop("micros", None)
+                for k in SUBAGENT_COST_KEYS:
+                    rec.pop(k, None)
+                continue
+            seen.append((aid, jpath, jstat, rec, old, started))
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    if not seen:
+        return []
+    # Концы — и для законченных по meta: статус (`failed`, `killed`) есть
+    # только в транскрипте родителя.
+    ends = {}
+    try:
+        e = subagent_ends(transcript, old_ends, os.path.getsize(transcript))
+        ends_all[transcript] = e
+        ends = e["ends"]
+    except OSError:
+        pass
+    out = []
+    for aid, jpath, jstat, rec, old, started in seen:
+        meta = rec["meta"]
+        done = meta.get("finished") is True or aid in ends
+        if done and not anchor:
+            continue  # без начала хода — только работающие
+        try:
+            if done and "micros" in old and old.get("size") == jstat.st_size:
+                cost = {k: old[k] for k in SUBAGENT_COST_KEYS if k in old}
+            else:
+                cost = subagent_cost(jpath, {k: old[k] for k in SUBAGENT_COST_KEYS if k in old}
+                                     if "micros" in old else {}, jstat.st_size)
+        except (OSError, ValueError, TypeError, KeyError):
+            cost = {}
+        rec.update(cost)
+        model = cost.get("model") or meta.get("model") or ""
+        if model == "inherit":
+            model = parent_model or ""
+        micros = num(cost.get("micros")) + num(cost.get("pendingMicros"))
+        status = ends.get(aid, "") if done else ""
+        item = {"id": aid,
+                "description": meta.get("description") if isinstance(meta.get("description"), str) else "",
+                "agentType": meta.get("agentType") if isinstance(meta.get("agentType"), str) else "",
+                "model": model if isinstance(model, str) else "",
+                "state": "done" if done else "active",
+                "status": status if status != "completed" else "",
+                "startedAt": started,
+                "endedAt": int(jstat.st_mtime) if done else 0,
+                "costUsd": round(micros / 1e6, 2) if micros and not cost.get("unknown") else 0}
+        out.append({k: v for k, v in item.items() if not _empty(v)})
+    out.sort(key=lambda s: (s.get("startedAt", 0), s["id"]))
+    return out
 
 
 def deploy_dir():
@@ -6918,7 +7245,10 @@ elif mode == "dump":
         deploys = read_deploy()
 
         cache = load_facts(FACTS_FILE)
-        facts = {}
+        # Памятка субагентов — только у --state (дамп поле не несёт), но файл
+        # фактов общий: без переноса каждый дамп обнулял бы её, и следующий
+        # --state заново читал бы транскрипты субагентов и родителя с начала.
+        facts = {k: cache[k] for k in ("subagents", "subagent-ends") if k in cache}
         rows = []
         for path, mtime, cwd, fresh_title in [(p, m, c, None) for p, m, c in picked] + extra:
             sid = sid_of(path)
@@ -7100,6 +7430,16 @@ elif mode == "state":
                          "cacheAt": f.get("agentCacheAt", 0),
                          "compactAt": f.get("agentCompactAt", 0)},
                         mtime)
+        # Субагенты текущего хода — вложенным полем, а не записями верхнего
+        # уровня: дамп, windows11-manager, HA, доска и snapshot-ы их видеть не
+        # должны (иначе кнопки, счётчики, окна). Только у живой сессии: у
+        # закрытой «работает» было бы вечным. Начало хода — humanAt (ответ
+        # субагента его не двигает), без хука — turnAt, без обоих — только
+        # работающие. Деньги в суммы родителя не входят: они уже там.
+        subagents = []
+        if sid in live and fresh_title is None:
+            anchor = (hook or {}).get("humanAt") or (hook or {}).get("turnAt") or 0
+            subagents = subagents_of(path, anchor, (hook or {}).get("model", ""), cache, facts)
         shell, shell_cmd = background_shell(procs.get(sid) if sid in live else None,
                                             (hook or {}).get("state", ""))
         task = pick_task(vault_tasks.get(f.get("title") or ""))
@@ -7193,6 +7533,7 @@ elif mode == "state":
             # (DUMP_KEEP) — читателям дампа поднимать сессию нечем.
             "disconnected": sid in disconnected,
             "agent": hook,
+            "subagents": subagents,
             # Ход закончен, а фоновая команда агента ещё идёт — то, что агент
             # сам пишет в реестр как `shell` (см. background_shell). Не часть
             # `agent`: тот — запись хука, а это ответ процесса. `shellCmd` —

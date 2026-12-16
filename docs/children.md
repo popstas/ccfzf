@@ -160,10 +160,10 @@ have to know about them. The files are looked up in the directory of
   window. A refused command must show its error. Later reports still use
   `--reply-to <msgId>`. With `-`,
   `claude-wt agent` sets its own. The permission mode is not passed
-  (`bypassPermissions` is still a wrong argument): codex's rights
-  are its sandbox — it writes only under `cwd` and the bus directory (its
-  replies are `claude-wt msg send`). The sandbox is tried first: when
-  `codex sandbox -- true` fails in `cwd` (bubblewrap blocked, as by Ubuntu
+  (`bypassPermissions` is still a wrong argument). In `workspace-write`, the
+  child can write under `cwd` and the bus directory, where `claude-wt msg send`
+  writes its replies. With no `.sandbox` file, the wrapper first runs the
+  probe. When `codex sandbox -- true` fails in `cwd` (bubblewrap blocked, as by Ubuntu
   24.04's `kernel.apparmor_restrict_unprivileged_userns=1`: every command
   codex runs would fail, `msg send` included), codex starts with
   `--sandbox danger-full-access -a never` instead and the window says so on
@@ -171,6 +171,18 @@ have to know about them. The files are looked up in the directory of
   `.fork`, `.no-advisor`, `.env`) is a wrong argument by its mere presence.
   `.model` and `.effort` are supported independently as described above. A
   file with anything else, or one that cannot be read, is exit 2 too.
+- `<sessionId>.sandbox` selects an explicit mode for a Codex child. The file
+  holds one line containing exactly `workspace-write` or `danger-full-access`.
+  The wrapper passes that mode after `agent codex --` and skips the probe.
+  `workspace-write` also passes `--add-dir <bus dir>` for replies.
+  `danger-full-access` lets Codex access files outside `cwd` with the host
+  account's permissions. An invalid `.sandbox` file, or any `.sandbox` file
+  for a Claude Code or agy child, is exit 2 before the child record is written.
+  `session close` and `session end` remove the closed child's `.sandbox` with
+  its other launch files. `session spawn` refuses any existing `.sandbox`
+  entry for the chosen spawn ID, including a dangling symlink, and leaves it
+  in place. An explicit sandbox file is created exclusively before the other
+  launch files.
 
 A line of another shape, or a side file that is not a readable regular file, is
 a wrong argument: exit 2, and nothing written or started. The Claude model file is the
