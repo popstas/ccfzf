@@ -2476,19 +2476,23 @@ SUBAGENT_COST_KEYS = ("size", "offset", "micros", "pendingId", "pendingMicros",
 def subagent_ends(parent_path, old, size):
     """Памятка концов субагентов по транскрипту родителя, дочитанная до `size`.
 
-    {"size", "offset", "ends": {agentId: status}}. Фоновый кончается
-    `<task-notification>` с `<status>`; обычный — `tool_result` с
+    {"size", "offset", "ends": {agentId: status}, "resumed": {agentId: время}}.
+    Фоновый кончается `<task-notification>` с `<status>`; обычный — `tool_result` с
     `toolUseResult.agentId`, статус которого не `async_launched`.
     `toolUseResult.resumedAgentId` (SendMessage продолжил законченного) конец
-    снимает. Прочие строки не разбираются. Дочитывание — как у subagent_cost.
+    снимает и запоминает время продолжения — с него субагент снова виден.
+    Прочие строки не разбираются. Дочитывание — как у subagent_cost; памятка
+    без `resumed` (версия до продолжений) читается заново.
     """
-    if old and old.get("size") == size and isinstance(old.get("ends"), dict):
+    valid = (old and isinstance(old.get("offset"), int) and isinstance(old.get("ends"), dict)
+             and isinstance(old.get("resumed"), dict))
+    if valid and old.get("size") == size:
         return old
-    if (not old or size < num(old.get("size")) or not isinstance(old.get("offset"), int)
-            or not isinstance(old.get("ends"), dict)):
-        memo = {"size": 0, "offset": 0, "ends": {}}
+    if not valid or size < num(old.get("size")):
+        memo = {"size": 0, "offset": 0, "ends": {}, "resumed": {}}
     else:
-        memo = {"size": old["size"], "offset": old["offset"], "ends": dict(old["ends"])}
+        memo = {"size": old["size"], "offset": old["offset"], "ends": dict(old["ends"]),
+                "resumed": dict(old["resumed"])}
     data = _read_span(parent_path, memo["offset"], size) if size > memo["offset"] else b""
     end = data.rfind(b"\n") + 1
     for line in data[:end].splitlines():
@@ -2508,6 +2512,7 @@ def subagent_ends(parent_path, old, size):
             resumed = res.get("resumedAgentId")
             if isinstance(resumed, str) and resumed:
                 memo["ends"].pop(resumed, None)
+                memo["resumed"][resumed] = int(stamp_of(rec))
             aid, status = res.get("agentId"), res.get("status")
             if isinstance(aid, str) and aid and isinstance(status, str) and status != "async_launched":
                 memo["ends"][aid] = status or "completed"
@@ -2547,7 +2552,11 @@ def subagents_of(transcript, anchor, parent_model, cache, facts):
     """Субагенты живой сессии Claude для ответа --state, по startedAt.
 
     Виден субагент, начатый не раньше `anchor` (последний промпт человека или
-    head); без `anchor` — только работающие. Порядок шагов такой, чтобы
+    head); без `anchor` — только работающие. Продолжение через SendMessage —
+    новый запуск (head 17.12): начало — время продолжения, деньги — по всему
+    транскрипту. Продолжение переписывает meta, поэтому кандидат в видимые —
+    и начатый раньше `anchor`, если meta менялась после него; время
+    продолжения — из транскрипта родителя. Порядок шагов такой, чтобы
     невидимые ничего не стоили: meta (перечитать при смене mtime) → startedAt
     первой строки (навсегда) → отбор → концы по транскрипту родителя (один раз
     на сессию) → деньги. Памятка — facts["subagents"][<путь .jsonl>] и
@@ -2602,7 +2611,7 @@ def subagents_of(transcript, anchor, parent_model, cache, facts):
                 rec.update({k: old[k] for k in SUBAGENT_COST_KEYS if k in old})
             memo_all[jpath] = rec
             finished = meta.get("finished") is True
-            if (started < anchor) if anchor else finished:
+            if (started < anchor and meta_mtime < anchor) if anchor else finished:
                 rec.pop("micros", None)
                 for k in SUBAGENT_COST_KEYS:
                     rec.pop(k, None)
@@ -2614,15 +2623,18 @@ def subagents_of(transcript, anchor, parent_model, cache, facts):
         return []
     # Концы — и для законченных по meta: статус (`failed`, `killed`) есть
     # только в транскрипте родителя.
-    ends = {}
+    ends, resumes = {}, {}
     try:
         e = subagent_ends(transcript, old_ends, os.path.getsize(transcript))
         ends_all[transcript] = e
-        ends = e["ends"]
+        ends, resumes = e["ends"], e["resumed"]
     except OSError:
         pass
     out = []
     for aid, jpath, jstat, rec, old, started in seen:
+        started = max(started, num(resumes.get(aid)))
+        if started < anchor:
+            continue  # meta менялась в этом ходе, но не продолжением
         meta = rec["meta"]
         done = meta.get("finished") is True or aid in ends
         if done and not anchor:

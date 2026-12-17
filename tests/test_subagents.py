@@ -304,3 +304,37 @@ def test_a_resumed_subagent_ends_again_on_its_next_notification():
                                  "content": notification("a1", "failed")}) + "\n")
         got = subs(tr, cache=facts)[0]
         assert got["state"] == "done" and got["status"] == "failed"
+
+
+def test_a_subagent_resumed_in_this_turn_is_visible_from_its_resume():
+    # Продолжение = новый запуск (head 17.12, 1a): начат в прошлом ходе,
+    # продолжен после промпта — виден, startedAt — время продолжения.
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {"at": T - 500, "replies": [reply("m1", 10 ** 6)]}},
+                          [{"type": "user", "message": {"role": "user", "content": notification("a1")}},
+                           resumed("a1", T + 60)])
+        facts = {}
+        got = subs(tr, facts=facts)
+        assert [(s["id"], s["state"], s["startedAt"]) for s in got] == [("a1", "active", T + 60)]
+        assert got[0]["costUsd"] > 0  # деньги — по всему транскрипту
+        with open(tr, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "user", "message": {"role": "user", "content": notification("a1")}}) + "\n")
+        got = subs(tr, cache=facts)
+        assert [(s["id"], s["state"], s["startedAt"]) for s in got] == [("a1", "done", T + 60)]
+
+
+def test_a_subagent_resumed_in_a_past_turn_stays_hidden():
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {"at": T - 500}, "b": {"at": T + 5}},
+                          [resumed("a1", T - 100),
+                           {"type": "user", "message": {"role": "user", "content": notification("a1")}}])
+        assert [s["id"] for s in subs(tr)] == ["b"]
+
+
+def test_an_old_ends_memo_without_resumes_is_read_again():
+    # Памятка концов прошлой версии не знает о продолжениях: читается заново.
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {"at": T - 500}}, [resumed("a1", T + 60)])
+        old = {"subagent-ends": {tr: {"size": os.path.getsize(tr), "offset": os.path.getsize(tr),
+                                      "ends": {"a1": "completed"}}}}
+        assert [(s["id"], s["state"]) for s in subs(tr, cache=old)] == [("a1", "active")]
