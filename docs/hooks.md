@@ -917,7 +917,8 @@ Sending a key still requires the manager to recognize the terminal prompt.
 
 The existing choices hook uses Codex's `turn_id` on `UserPromptSubmit`.
 It verifies the position and shape of the mail attempt marker and sends a
-SHA-256 hash of the exact prompt bytes. A manager activates mute only
+SHA-256 hash of the exact prompt bytes through the [Codex mail adapter
+helper](../cli/lib/bus/adapters/codex-bell-mail.mjs). A manager activates mute only
 for a matching pending delivery. A human prompt or an ordinary letter
 delivered without the marker clears active mute and every pending attempt
 the manager has already prepared for that session. Those queued letters

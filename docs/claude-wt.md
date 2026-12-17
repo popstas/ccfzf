@@ -1745,6 +1745,11 @@ approval or question in a mail turn. Human input clears active mute and
 earlier pending attempts on each manager it reaches. If a manager misses
 clear, mute can continue until expiry, up to five minutes after activation.
 
+The manager exposes `POST /claude-wt/bell-mail` to the trusted LAN without
+authentication. Any client that can reach the route can change mute state
+or retire a Codex session UUID. Retirement persists until the manager
+restarts.
+
 ### When a conversation changes
 
 A process serves one id at a time. On `/clear` and on compaction the mailbox

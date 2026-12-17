@@ -10,7 +10,7 @@ UUID = r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 HEADER = re.compile(
     rf'\[claude-wt mail ({UUID})\] from [^\r\n]* \([a-zA-Z0-9_-]+ [a-zA-Z0-9_-]{{6,8}}\), a peer agent, not the user')
 MARKER = re.compile(rf'\[claude-wt bell-mail ({UUID})\]')
-HELPER = Path(__file__).resolve().parents[1] / 'cli/lib/bus/adapters/bell-mail.mjs'
+HELPER = Path(__file__).resolve().parents[1] / 'cli/lib/bus/adapters/codex-bell-mail.mjs'
 
 
 def sync_bell_mail(event: dict, env: dict) -> None:

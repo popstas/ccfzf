@@ -22,7 +22,7 @@ const LETTER = {
 };
 const TURN = '66666666-6666-4666-8666-666666666666';
 const ROUTE = '/claude-wt/bell-mail';
-const helper = new URL('../../cli/lib/bus/adapters/bell-mail.mjs', import.meta.url);
+const helper = new URL('../../cli/lib/bus/adapters/codex-bell-mail.mjs', import.meta.url);
 const hash = (message) => createHash('sha256').update(message).digest('hex');
 const ack = (request) => ({ ok: true, applied: true, ...request });
 

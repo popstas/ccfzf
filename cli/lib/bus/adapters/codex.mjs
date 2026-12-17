@@ -19,7 +19,7 @@ import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
 import {
   bellMailRecipientCurrent, cancelMailMute, prepareMailMute, retireMovedBellMail,
-} from './bell-mail.mjs';
+} from './codex-bell-mail.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, SOURCES, text,
 } from './common.mjs';

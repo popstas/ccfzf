@@ -1,4 +1,4 @@
-// Служебный HTTP-протокол для одного получателя Codex. Этим же модулем
+// Служебный HTTP-протокол для получателя Codex. Этим же модулем
 // пользуется UserPromptSubmit из codex-choices.py, без новой команды CLI.
 import { createHash, randomUUID } from 'node:crypto';
 import {
