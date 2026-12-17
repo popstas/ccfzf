@@ -96,6 +96,18 @@ modes write it, reading `CCFZF_DEPLOY_DIR` (default `~/.ccfzf/deploy`).
 windows11-manager draws the deploy mark in the context circle by it; it does
 not read the claims directory itself.
 
+`cacheAt` is the time, in whole epoch seconds, of the last response that touched
+the prompt cache of a live Claude session — the same value as `agent.cacheAt` in
+[`--state`](state.md), taken from the session's own transcript, never from a
+background descendant. The key is absent, never `0`: on a closed session, on a
+session whose transcript tail has no such response (a turn that has only just
+started, a compacted session not continued yet), and on every codex and agy row.
+Both modes write it from the facts memo, so it costs no extra read of the
+transcript. windows11-manager marks by it the cards whose cache is about to go
+cold. A new mark alone does not force a rewrite: `--state` replaces the file
+only once it is older than `CCFZF_STATE_DUMP_MAX_AGE` (30 s), and when nothing
+calls `--state` or `--dump`, the mark in the file does not move.
+
 A codex row (`vendor: "codex"`, a codex member of the claude-wt bus, see
 [codex in ccfzf](claude-wt.md#codex-in-ccfzf)) and an Antigravity row
 (`vendor: "agy"`) have every field above — for codex, `title` is its bus name
