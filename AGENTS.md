@@ -7,7 +7,7 @@
 - Тесты (README, раздел Tests):
   - `.venv/bin/python -m pytest -n auto --dist loadfile tests` - Python, ~70 с; один файл - та же команда с его путём;
   - `node --test 'tests/cli/**/*.test.mjs'` - CLI, ~95 с.
-- Линтера нет. Известных падений на `main` нет (2026-12-11: pytest 1143, node 2023).
+- Линтера нет. Известных падений на `main` нет (2026-12-17: pytest 1381, node 2196).
 
 ## Где что описано
 
