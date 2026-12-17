@@ -253,11 +253,19 @@ of their own: no reader but the picker should see them). Source:
 empty values left out, ordered by `startedAt`:
 
 - visible: started (its prompt, the first `user` record of its transcript) at or after
-  `agent.humanAt`, else `agent.turnAt`; with neither, only the running ones;
+  `agent.humanAt`, else `agent.turnAt`; with neither, only the running ones. A
+  resume by `SendMessage` is a new start: `startedAt` is the time of the
+  resuming `toolUseResult` in the parent transcript, so a subagent from an
+  earlier turn resumed in this one is visible, while `costUsd` still covers its
+  whole transcript;
 - `state` is `done` when the meta has `"finished": true`, when the parent
   transcript has a `<task-notification>` with its `<task-id>` (background
   subagent), or a `toolUseResult` with its `agentId` and a status other than
-  `async_launched` (foreground subagent); else `active`. `status` is that end
+  `async_launched` (foreground subagent); else `active`. A subagent resumed by
+  `SendMessage` (a `toolUseResult` with its `resumedAgentId` in the parent
+  transcript; Claude Code rewrites its meta without `finished`) is `active`
+  again until its next end: a notification with the `<tool-use-id>` of that
+  resume (late copies of the earlier notification do not count). `status` is that end
   status when it is not `completed` (`failed`, `killed`…); `endedAt` is the
   mtime of a done subagent's transcript;
 - `model` is the last reply's `message.model`, else the meta's `model`
@@ -271,7 +279,7 @@ empty values left out, ordered by `startedAt`:
 
 No network: transcripts are read incrementally from the last offset and
 remembered in the facts file (`subagents` per subagent transcript,
-`subagent-ends` per parent transcript); a done subagent whose file has not
+`subagent-ends` per parent transcript, with ends and resume times); a done subagent whose file has not
 grown is not read again. The field changes the `--if-changed` fingerprint.
 
 ## Hidden sessions

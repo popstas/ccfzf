@@ -60,10 +60,10 @@ def subs(transcript, anchor=T, parent_model=OPUS, cache=None, facts=None):
     return CC["subagents_of"](transcript, anchor, parent_model, cache or {}, facts)
 
 
-def notification(aid, status="completed"):
-    return ("<task-notification>\n<task-id>%s</task-id>\n<tool-use-id>toolu_x</tool-use-id>\n"
+def notification(aid, status="completed", tool="toolu_x"):
+    return ("<task-notification>\n<task-id>%s</task-id>\n<tool-use-id>%s</tool-use-id>\n"
             "<output-file>/tmp/x</output-file>\n<status>%s</status>\n<summary>s</summary>\n"
-            "</task-notification>" % (aid, status))
+            "</task-notification>" % (aid, tool, status))
 
 
 def test_meta_finished_means_done():
@@ -266,3 +266,103 @@ def test_a_fallback_start_is_not_remembered():
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(first(T + 30)) + "\n")
         assert subs(tr, cache=facts)[0]["startedAt"] == T + 30
+
+
+def resumed(aid, at=None, tool="toolu_r"):
+    """Ответ SendMessage субагенту, у которого не было задачи: Claude Code
+    продолжает его из транскрипта (`toolUseResult.resumedAgentId`, живой
+    случай 17.12). meta переписывается без `finished`, транскрипт дописывается."""
+    r = {"type": "user", "toolUseResult": {"success": True, "message": "Resuming agent " + aid,
+                                           "resumedAgentId": aid},
+         "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool,
+                                                  "content": "{}"}]}}
+    if at:
+        r["timestamp"] = harness.stamp(at)
+    return r
+
+
+def test_a_subagent_resumed_by_send_message_is_active_again():
+    parent = [{"type": "user", "message": {"role": "user", "content": notification("a1")}},
+              resumed("a1", T + 60)]
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {}}, parent)
+        got = subs(tr)[0]
+        assert got["state"] == "active"
+        assert "endedAt" not in got
+
+
+def test_a_resumed_subagent_ends_again_on_its_next_notification():
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {}}, [{"type": "user", "message": {"role": "user", "content": notification("a1")}}])
+        facts = {}
+        assert subs(tr, facts=facts)[0]["state"] == "done"
+        with open(tr, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(resumed("a1", T + 60)) + "\n")
+        facts = {"subagent-ends": facts["subagent-ends"], "subagents": facts["subagents"]}
+        assert subs(tr, cache=facts, facts=facts)[0]["state"] == "active"
+        with open(tr, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "queue-operation", "operation": "enqueue",
+                                 "content": notification("a1", "failed", "toolu_r")}) + "\n")
+        got = subs(tr, cache=facts)[0]
+        assert got["state"] == "done" and got["status"] == "failed"
+
+
+def test_a_subagent_resumed_in_this_turn_is_visible_from_its_resume():
+    # Продолжение = новый запуск (head 17.12, 1a): начат в прошлом ходе,
+    # продолжен после промпта — виден, startedAt — время продолжения.
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {"at": T - 500, "replies": [reply("m1", 10 ** 6)]}},
+                          [{"type": "user", "message": {"role": "user", "content": notification("a1")}},
+                           resumed("a1", T + 60)])
+        facts = {}
+        got = subs(tr, facts=facts)
+        assert [(s["id"], s["state"], s["startedAt"]) for s in got] == [("a1", "active", T + 60)]
+        assert got[0]["costUsd"] > 0  # деньги — по всему транскрипту
+        with open(tr, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "user", "message": {"role": "user",
+                                                             "content": notification("a1", tool="toolu_r")}}) + "\n")
+        got = subs(tr, cache=facts)
+        assert [(s["id"], s["state"], s["startedAt"]) for s in got] == [("a1", "done", T + 60)]
+
+
+def test_a_subagent_resumed_in_a_past_turn_stays_hidden():
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {"at": T - 500}, "b": {"at": T + 5}},
+                          [resumed("a1", T - 100),
+                           {"type": "user", "message": {"role": "user", "content": notification("a1")}}])
+        assert [s["id"] for s in subs(tr)] == ["b"]
+
+
+def test_an_old_ends_memo_without_resumes_is_read_again():
+    # Памятка концов прошлой версии не знает о продолжениях: читается заново.
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {"at": T - 500}}, [resumed("a1", T + 60)])
+        old = {"subagent-ends": {tr: {"size": os.path.getsize(tr), "offset": os.path.getsize(tr),
+                                      "ends": {"a1": "completed"}}}}
+        assert [(s["id"], s["state"]) for s in subs(tr, cache=old)] == [("a1", "active")]
+
+
+def test_a_late_copy_of_the_previous_notification_does_not_end_a_resumed_subagent():
+    # Уведомление о первом конце лежит в транскрипте родителя несколькими
+    # копиями (queue-operation, вложение queued_command, user), и поздние
+    # пишутся, когда родитель разбирает очередь, — бывает и после продолжения.
+    # Конец продолженного — только уведомление с tool-use-id продолжения.
+    parent = [{"type": "queue-operation", "operation": "enqueue", "content": notification("a1")},
+              resumed("a1", T + 60),
+              {"type": "attachment", "attachment": {"type": "queued_command", "prompt": notification("a1")}},
+              {"type": "user", "message": {"role": "user", "content": notification("a1")}}]
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {}}, parent)
+        assert subs(tr)[0]["state"] == "active"
+
+
+def test_a_subagent_untouched_since_an_earlier_turn_skips_the_parent_transcript():
+    # Ворота первого отбора: начат и с meta, не менявшейся с прошлого хода, —
+    # невидим, и транскрипт родителя ради него не читается.
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"old": {"at": T - 500}})
+        meta = os.path.join(d, "proj", SID, "subagents", "agent-old.meta.json")
+        os.utime(meta, (T - 400, T - 400))
+        facts = {}
+        assert subs(tr, facts=facts) == []
+        assert tr not in facts.get("subagent-ends", {})
