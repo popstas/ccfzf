@@ -2478,8 +2478,9 @@ def subagent_ends(parent_path, old, size):
 
     {"size", "offset", "ends": {agentId: status}}. Фоновый кончается
     `<task-notification>` с `<status>`; обычный — `tool_result` с
-    `toolUseResult.agentId`, статус которого не `async_launched`. Прочие строки
-    не разбираются. Дочитывание — как у subagent_cost.
+    `toolUseResult.agentId`, статус которого не `async_launched`.
+    `toolUseResult.resumedAgentId` (SendMessage продолжил законченного) конец
+    снимает. Прочие строки не разбираются. Дочитывание — как у subagent_cost.
     """
     if old and old.get("size") == size and isinstance(old.get("ends"), dict):
         return old
@@ -2494,7 +2495,7 @@ def subagent_ends(parent_path, old, size):
         if b"<task-notification>" in line:
             for aid, status in _TASK_END_RE.findall(line):
                 memo["ends"][aid.decode()] = status.decode()
-        if b'"toolUseResult"' in line and b'"agentId"' in line:
+        if b'"toolUseResult"' in line and (b'"agentId"' in line or b'"resumedAgentId"' in line):
             try:
                 rec = json.loads(line)
             except ValueError:
@@ -2502,6 +2503,11 @@ def subagent_ends(parent_path, old, size):
             res = rec.get("toolUseResult") if isinstance(rec, dict) else None
             if not isinstance(res, dict):
                 continue
+            # SendMessage законченному субагенту продолжает его из транскрипта:
+            # прежний конец снят, следующий даст новое уведомление.
+            resumed = res.get("resumedAgentId")
+            if isinstance(resumed, str) and resumed:
+                memo["ends"].pop(resumed, None)
             aid, status = res.get("agentId"), res.get("status")
             if isinstance(aid, str) and aid and isinstance(status, str) and status != "async_launched":
                 memo["ends"][aid] = status or "completed"

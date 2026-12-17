@@ -266,3 +266,41 @@ def test_a_fallback_start_is_not_remembered():
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(first(T + 30)) + "\n")
         assert subs(tr, cache=facts)[0]["startedAt"] == T + 30
+
+
+def resumed(aid, at=None):
+    """Ответ SendMessage субагенту, у которого не было задачи: Claude Code
+    продолжает его из транскрипта (`toolUseResult.resumedAgentId`, живой
+    случай 17.12). meta переписывается без `finished`, транскрипт дописывается."""
+    r = {"type": "user", "toolUseResult": {"success": True, "message": "Resuming agent " + aid,
+                                           "resumedAgentId": aid},
+         "message": {"role": "user", "content": [{"type": "tool_result", "content": "{}"}]}}
+    if at:
+        r["timestamp"] = harness.stamp(at)
+    return r
+
+
+def test_a_subagent_resumed_by_send_message_is_active_again():
+    parent = [{"type": "user", "message": {"role": "user", "content": notification("a1")}},
+              resumed("a1", T + 60)]
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {}}, parent)
+        got = subs(tr)[0]
+        assert got["state"] == "active"
+        assert "endedAt" not in got
+
+
+def test_a_resumed_subagent_ends_again_on_its_next_notification():
+    with tempfile.TemporaryDirectory() as d:
+        tr = make_session(d, {"a1": {}}, [{"type": "user", "message": {"role": "user", "content": notification("a1")}}])
+        facts = {}
+        assert subs(tr, facts=facts)[0]["state"] == "done"
+        with open(tr, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(resumed("a1", T + 60)) + "\n")
+        facts = {"subagent-ends": facts["subagent-ends"], "subagents": facts["subagents"]}
+        assert subs(tr, cache=facts, facts=facts)[0]["state"] == "active"
+        with open(tr, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "queue-operation", "operation": "enqueue",
+                                 "content": notification("a1", "failed")}) + "\n")
+        got = subs(tr, cache=facts)[0]
+        assert got["state"] == "done" and got["status"] == "failed"

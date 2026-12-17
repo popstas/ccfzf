@@ -257,7 +257,10 @@ empty values left out, ordered by `startedAt`:
 - `state` is `done` when the meta has `"finished": true`, when the parent
   transcript has a `<task-notification>` with its `<task-id>` (background
   subagent), or a `toolUseResult` with its `agentId` and a status other than
-  `async_launched` (foreground subagent); else `active`. `status` is that end
+  `async_launched` (foreground subagent); else `active`. A subagent resumed by
+  `SendMessage` (a `toolUseResult` with its `resumedAgentId` in the parent
+  transcript; Claude Code rewrites its meta without `finished`) is `active`
+  again until its next end. `status` is that end
   status when it is not `completed` (`failed`, `killed`…); `endedAt` is the
   mtime of a done subagent's transcript;
 - `model` is the last reply's `message.model`, else the meta's `model`
