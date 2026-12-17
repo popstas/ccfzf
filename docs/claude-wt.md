@@ -1730,9 +1730,11 @@ It looks up the recipient's Codex thread in fresh window trackers and
 adds an attempt marker on the second line only when every target manager
 acknowledges preparation within one second. Missing targets, invalid
 responses and prompts outside the safe argument size use the original
-delivery text. Bus notices use their original delivery text. Each delivery
-still calls `codex queue` once. After a queue timeout the bus can retry a
-stored letter on a later drain, even if the first call reached Codex.
+delivery text. Bus notices use their original delivery text. The sender
+makes at most one `codex queue` call per delivery attempt. If the recipient
+registration changes during preparation, the normal bus drain handles
+the moved letter. After a queue timeout the bus can retry a stored letter
+on a later drain, even if the first call reached Codex.
 
 The [submit hook](hooks.md#codex-mail-bell-muting) activates a prepared
 attempt when Codex processes the prompt. WezTerm uses the manager's

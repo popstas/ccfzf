@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from time import monotonic_ns
 
 UUID = r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 HEADER = re.compile(
@@ -13,6 +14,7 @@ HELPER = Path(__file__).resolve().parents[1] / 'cli/lib/bus/adapters/bell-mail.m
 
 
 def sync_bell_mail(event: dict, env: dict) -> None:
+    deadline = monotonic_ns() + 1_000_000_000
     turn_id = event.get('turn_id')
     if not isinstance(turn_id, str) or not turn_id.strip() or len(turn_id) > 128:
         return
@@ -34,6 +36,8 @@ def sync_bell_mail(event: dict, env: dict) -> None:
                 else:
                     request.update(operation='activate', letterId=letter[1],
                                    attemptId=attempt[1], promptHash=digest)
-    subprocess.run(['node', str(HELPER)], input=json.dumps(request), text=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   env=env, timeout=1)
+    left = (deadline - monotonic_ns()) / 1_000_000_000
+    if left > 0:
+        subprocess.run(['node', str(HELPER), str(deadline)], input=json.dumps(request),
+                       text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       env=env, timeout=left)

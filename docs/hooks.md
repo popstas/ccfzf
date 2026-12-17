@@ -929,12 +929,13 @@ The sender saves the prepared targets in
 `~/.claude/claude-wt/`) before contacting their managers. The hook sends
 human clear to the current targets and to recorded targets that can still
 have pending or active mute, for up to 35 minutes after preparation.
-When the Codex ID changes, the bus registration and the submit hook use
-Codex session lineage to retire the earlier ID. This also handles a
-window that keeps its PID and title across `/clear`.
+When the bus moves a conversation to a new Codex ID, registration and
+the submit hook use session lineage to retire the earlier ID. This also
+handles a window that keeps its PID and title across `/clear`.
 
-The submit helper has one second for synchronization. A failed clear or
-retire can leave a manager's existing mute in effect until expiry, up to
+Prompt classification, helper startup and synchronization share one
+second. A failed clear or retire can leave a manager's existing mute in
+effect until expiry, up to
 300 seconds after the last activation. Each manager applies the clear
 independently. If an activation is unconfirmed, the hook uses the time
 remaining to clear the current and recorded managers. Acknowledged

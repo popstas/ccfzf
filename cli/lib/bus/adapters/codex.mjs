@@ -17,7 +17,9 @@ import { currentMember, listMembers, register } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
-import { cancelMailMute, prepareMailMute, retireMovedBellMail } from './bell-mail.mjs';
+import {
+  bellMailRecipientCurrent, cancelMailMute, prepareMailMute, retireMovedBellMail,
+} from './bell-mail.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, SOURCES, text,
 } from './common.mjs';
@@ -407,6 +409,11 @@ async function deliver(member, letterText, { env = process.env, proc, letter } =
   try {
     prepared = await prepareMailMute(member, letter, original, { env, argv: [binary, ...args], queueEnv });
   } catch { /* сбой подготовки не задерживает исходное письмо */ }
+  if (prepared.recheck && !bellMailRecipientCurrent(member, env)) {
+    // /clear мог уже переместить письмо. Обычный drain нового id его увидит.
+    await cancelMailMute(prepared, { env });
+    return { ok: false, reason: 'codex recipient changed before queue' };
+  }
   let r;
   try {
     r = spawnSync(binary, [...args, prepared.queueText], {
@@ -416,9 +423,7 @@ async function deliver(member, letterText, { env = process.env, proc, letter } =
     return { ok: false, reason: `cannot run codex: ${codeOf(e)}` };
   }
   if (r.error) {
-    if (EXEC_FAILED.has(r.error.code)) {
-      try { await cancelMailMute(prepared, { env }); } catch { /* очередь уже вернула отказ */ }
-    }
+    if (EXEC_FAILED.has(r.error.code)) await cancelMailMute(prepared, { env });
     return { ok: false, reason: r.error.code === 'ETIMEDOUT' ? `codex queue timed out after ${ms} ms` : `cannot run codex: ${codeOf(r.error)}` };
   }
   if (r.signal) return { ok: false, reason: `codex queue ended by ${r.signal}` };

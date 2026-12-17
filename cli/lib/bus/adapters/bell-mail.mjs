@@ -25,6 +25,19 @@ const newDeadline = () => performance.now() + BUDGET_MS;
 const remaining = (deadline) => Math.floor(deadline - performance.now());
 const busFor = (env) => ({ env, dir: paths(env).busDir, now: Date.now });
 
+export function bellMailRecipientCurrent(member, env) {
+  try {
+    const registered = getMember(busFor(env), member.id);
+    return registered?.tool === 'codex' && Number.isInteger(registered.pid) &&
+      registered.pid > 0 && registered.movedTo == null &&
+      ['pid', 'pidStarted', 'boot', 'registeredAt'].every(
+        (field) => member[field] === undefined || member[field] === registered[field],
+      );
+  } catch {
+    return false;
+  }
+}
+
 function note(bus, operation, sessionId, reason) {
   journal(bus, { ev: 'bell-mail', operation, id: sessionId, reason });
 }
@@ -147,11 +160,9 @@ async function registry(bus, sessionId, deadline, update) {
       // После /clear запись старого участника уже movedTo или исчезла.
       // Проверка внутри того же lock, под которым retire читает endpoints:
       // пересекающийся sender либо попадёт в этот снимок, либо не даст prepare.
-      const member = getMember(bus, sessionId);
-      if (member?.tool !== 'codex' || !Number.isInteger(member.pid) ||
-          member.pid <= 0 || member.movedTo != null) throw new Error('bell-mail recipient moved');
+      if (!bellMailRecipientCurrent(update.member, bus.env)) throw new Error('bell-mail recipient moved');
       const until = now + ENDPOINT_TTL_MS + remaining(deadline);
-      for (const url of update) urls.set(url, Math.max(urls.get(url) || 0, until));
+      for (const url of update.urls) urls.set(url, Math.max(urls.get(url) || 0, until));
       writeJson(file, Object.fromEntries(urls), { fsync: true });
       const fd = openSync(dir, 'r');
       try { fsyncSync(fd); } finally { closeSync(fd); }
@@ -193,27 +204,28 @@ export async function prepareMailMute(member, letter, queueText, { env, argv, qu
     return fallback;
   }
   try {
-    await registry(bus, member.id, deadline, urls);
+    await registry(bus, member.id, deadline, { member, urls });
   } catch {
     note(bus, 'prepare', member.id, 'registry unavailable');
-    return fallback;
+    return { ...fallback, recheck: true };
   }
   const request = {
     operation: 'prepare', sessionId: member.id, letterId: letter.id, attemptId,
     promptHash: createHash('sha256').update(candidate).digest('hex'),
   };
-  if (await requestAll(urls, request, deadline)) return { queueText: candidate, attemptId, urls, request };
-  note(bus, 'prepare', member.id, 'unconfirmed');
-  return fallback;
+  const confirmed = await requestAll(urls, request, deadline);
+  if (!confirmed) note(bus, 'prepare', member.id, 'unconfirmed');
+  return { queueText: confirmed ? candidate : queueText, attemptId, urls, request, recheck: true };
 }
 
 export async function cancelMailMute(prepared, { env }) {
   if (!prepared.attemptId) return;
   const { sessionId, letterId, attemptId } = prepared.request;
   const request = { operation: 'cancel', sessionId, letterId, attemptId };
-  if (!await requestAll(prepared.urls, request, newDeadline())) {
-    note(busFor(env), 'cancel', sessionId, 'unconfirmed');
-  }
+  try {
+    if (await requestAll(prepared.urls, request, newDeadline())) return;
+  } catch { /* письмо остаётся в шине */ }
+  note(busFor(env), 'cancel', sessionId, 'unconfirmed');
 }
 
 function lineage(bus, sessionId) {
@@ -305,20 +317,21 @@ export async function retireMovedBellMail(sessionId, from, env) {
   await retire(bus, previous, deadline);
 }
 
-async function syncBellMail(request, env) {
+const lookupDeadline = (deadline) => deadline - Math.min(CLEAR_RESERVE_MS / 2, Math.max(0, remaining(deadline)) / 2);
+
+async function syncBellMail(request, env, deadline) {
   const { sessionId, turnId } = request;
   if (!validId(sessionId) || typeof turnId !== 'string' || !turnId.trim() || turnId.length > 128) return false;
   const bus = busFor(env);
-  const deadline = newDeadline();
-  const current = knownTargets(bus, sessionId, deadline - BUDGET_MS / 2);
   let lineageOk = false;
   try {
     // Даже зависший retire должен оставить время для human текущего UUID.
-    lineageOk = await retire(bus, lineage(bus, sessionId), deadline - BUDGET_MS / 2);
+    lineageOk = await retire(bus, lineage(bus, sessionId), deadline - Math.max(0, remaining(deadline)) / 2);
   } catch {
     note(bus, 'hook', sessionId, 'lineage unavailable');
   }
-  const { urls, complete, registered, registryOk } = await current;
+  // PREPARE мог зарегистрировать новый адрес, пока мы ждали retire.
+  const { urls, complete, registered, registryOk } = await knownTargets(bus, sessionId, lookupDeadline(deadline));
   const activate = lineageOk && complete && registryOk && urls.size > 0 &&
       [...urls].every((url) => registered.has(url)) && request.operation === 'activate' &&
       validId(request.letterId) && validId(request.attemptId) &&
@@ -330,7 +343,7 @@ async function syncBellMail(request, env) {
     // неизвестном исходе оставляем время снять mute и на прежних хостах.
     if (await requestAll(urls, request, deadline - CLEAR_RESERVE_MS)) return true;
     note(bus, 'activate', sessionId, 'unconfirmed');
-    const latest = await knownTargets(bus, sessionId, deadline - CLEAR_RESERVE_MS / 2);
+    const latest = await knownTargets(bus, sessionId, lookupDeadline(deadline));
     for (const url of [...latest.urls, ...latest.registered]) all.add(url);
     clearComplete &&= latest.complete && latest.registryOk;
   }
@@ -342,7 +355,10 @@ async function syncBellMail(request, env) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let ok = false;
   try {
-    ok = await syncBellMail(JSON.parse(readFileSync(0, 'utf8')), process.env);
+    // В Linux hrtime и Python monotonic_ns читают CLOCK_MONOTONIC.
+    const ms = Math.min(BUDGET_MS, Number(BigInt(process.argv[2]) - process.hrtime.bigint()) / 1e6);
+    const deadline = performance.now() + ms;
+    if (ms > 0) ok = await syncBellMail(JSON.parse(readFileSync(0, 'utf8')), process.env, deadline);
   } catch { /* вывод hook не нужен Codex */ }
   process.stdout.write(JSON.stringify({ ok }));
 }

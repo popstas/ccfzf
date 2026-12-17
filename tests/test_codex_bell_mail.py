@@ -4,10 +4,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 from threading import Thread
-from time import time
+from time import sleep, time
 
 import pytest
 
@@ -16,6 +18,7 @@ SID = '11111111-1111-4111-8111-111111111111'
 LETTER = '44444444-4444-4444-8444-444444444444'
 ATTEMPT = '55555555-5555-4555-8555-555555555555'
 TURN = 'turn-from-codex'
+SLOW_ACT_TURN = 'turn-with-lost-activation-ack'
 HEADER = f'[claude-wt mail {LETTER}] from Worker (codex 66666666), a peer agent, not the user'
 MARKER = f'[claude-wt bell-mail {ATTEMPT}]'
 MESSAGE = f'{HEADER}\n{MARKER}\n\nПривет 😊\r\nс NUL\0\n'
@@ -29,6 +32,9 @@ def receiver(tmp_path):
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             requests.append((self.path, data))
+            if data['operation'] == 'activate' and data['turnId'] == SLOW_ACT_TURN:
+                sleep(1.25)
+                return
             self.send_response(200)
             self.end_headers()
             self.wfile.write(json.dumps(dict(data, ok=True, applied=True)).encode())
@@ -62,8 +68,8 @@ def receiver(tmp_path):
         thread.join()
 
 
-def run(env, prompt, **fields):
-    event = dict(session_id=SID, turn_id=TURN, hook_event_name='UserPromptSubmit',
+def run(env, prompt, *, turn_id=TURN, **fields):
+    event = dict(session_id=SID, turn_id=turn_id, hook_event_name='UserPromptSubmit',
                  prompt=prompt, **fields)
     r = subprocess.run([sys.executable, '-I', '-B', str(HOOK)], env=env,
                        input=json.dumps(event), text=True, capture_output=True)
@@ -82,6 +88,23 @@ def test_activate_exact_prompt_hash(receiver):
         operation='activate', sessionId=SID, turnId=TURN, letterId=LETTER,
         attemptId=ATTEMPT, promptHash=sha256(MESSAGE.replace('\0', '\ufffd').encode()).hexdigest(),
     ))]
+
+
+def test_slow_node_start_leaves_time_for_clear_after_lost_act_ack(tmp_path, receiver):
+    root, env, requests, port = receiver
+    (root / (SID + '.bell-mail.json')).write_text(json.dumps({
+        f'http://127.0.0.1:{port}': int(time() * 1000) + 2100000,
+    }))
+    node = shutil.which('node', path=env['PATH'])
+    wrapper = tmp_path / 'node'
+    wrapper.write_text(f'#!/bin/sh\nsleep 0.35\nexec {shlex.quote(node)} "$@"\n')
+    wrapper.chmod(0o700)
+    run(dict(env, PATH=f'{tmp_path}:{env["PATH"]}'), MESSAGE.replace('\0', '\ufffd'),
+        turn_id=SLOW_ACT_TURN)
+    # При медленном старте helper может сразу перейти к human, если
+    # на ACT уже нет времени. В обоих случаях clear должен дойти.
+    assert [body['operation'] for _, body in requests] in (['human'], ['activate', 'human'])
+    assert requests[-1][1]['turnId'] == SLOW_ACT_TURN
 
 
 @pytest.mark.parametrize('prompt', [
