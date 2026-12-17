@@ -6261,8 +6261,12 @@ DUMP_KEEP = ("id", "title", "cwd", "live", "mtime", "kind", "parent", "activityA
 # `deploy` — цели выкатки, которые держит живая сессия (read_deploy, то же
 # значение, что в `--state`): менеджер рисует по нему метку выкатки в круге
 # контекста. Список `[{target, branch, pr, since}]`, по `target`.
+# `cacheAt` — метка кеша промпта, unix sec (`cache_stamp`, та же, что в
+# `agent.cacheAt` у `--state`): менеджер по ней красит карточки, у которых кеш
+# скоро остынет. Только у живой Claude-сессии и по её собственному
+# транскрипту — см. dump_cache_at.
 # Ключа нет, когда значения нет: у почти всех сессий все поля пусты.
-DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task", "deploy")
+DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task", "deploy", "cacheAt")
 # Строка codex (codex_sessions) несёт ещё `vendor` и компактное `agent`: файлов
 # хуков состояния у codex нет, и менеджеру показать его состояние больше нечем.
 # Только у строк codex — у Claude дамп прежний, байт в байт.
@@ -6297,6 +6301,15 @@ def dump_record(s):
     return out
 
 
+def dump_cache_at(f, is_live):
+    """Поле `cacheAt` строки для дампа из записи памятки, 0 — ключа не будет.
+
+    У закрытой сессии метки нет: остывающий кеш ждать некому. Берётся из того
+    же хвоста, что уже прочла памятка фактов, — отдельного чтения нет.
+    """
+    return int(num(f.get("agentCacheAt"))) if is_live else 0
+
+
 def worktree_field(cwd):
     """Поле `worktree` сессии: `{path, branch}`, или пустое — не из worktree."""
     wt = worktree_of(cwd)
@@ -6308,13 +6321,14 @@ def worktree_field(cwd):
 # `projects` (каталоги-владельцы; проекты пикер берёт из верхнего `projects`),
 # `doing`, `age` (возраст пикер считает сам, его fingerprint в poller.rs этот
 # ключ и так выбрасывал), `activityAt` (он для дампа и уезжает туда через
-# DUMP_KEEP). `gist` buildSessionList переписывает в строку, но дальше его не
+# DUMP_KEEP), `cacheAt` верхнего уровня (тоже для дампа; пикер берёт метку из
+# `agent`). `gist` buildSessionList переписывает в строку, но дальше его не
 # читает никто. Вместе с пустыми ключами ниже это больше половины ответа: при
 # --limit 300 он весил 644 КБ, и пикер тянул его по ssh раз в секунду.
 #
 # Срез — только на выводе, а не при сборке: те же `sessions` уходят в
-# dump_record, и `activityAt` с `parent` там обязательны.
-STATE_DROP = ("file", "projects", "doing", "gist", "age", "activityAt")
+# dump_record, и `activityAt`, `cacheAt` с `parent` там нужны.
+STATE_DROP = ("file", "projects", "doing", "gist", "age", "activityAt", "cacheAt")
 
 # Ключи, которые читатель обязан получить всегда, даже пустыми: validateState
 # в пикере (frontend-src/state-shape.js) отбрасывает весь опрос, если у
@@ -7444,6 +7458,7 @@ elif mode == "dump":
                 "worktree": worktree_field(cwd),
                 "headId": heads.get(sid, {}).get("headId", ""),
                 "task": pick_task(vault_tasks.get(f.get("title") or "")) or "",
+                "cacheAt": dump_cache_at(f, sid in live),
                 "leaf": True,  # ниже, когда известны и строки codex
             })
         # Codex-участники шины и интерактивные сессии agy - после Claude.
@@ -7672,6 +7687,9 @@ elif mode == "state":
             "mtime": mtime, "age": ago(mtime, now),
             "live": sid in live, "frozen": sid in frozen,
             "activityAt": int(stamps.get(sid, 0)),
+            # Для дампа (DUMP_OPTIONAL); из ответа уходит по STATE_DROP —
+            # пикер читает `agent.cacheAt`.
+            "cacheAt": dump_cache_at(f, sid in live),
             "kind": agent.get("kind", "interactive"),
             "parent": agent.get("parent", ""),
             # Клиент, которым сессию открывали в последний раз: `cli` у
