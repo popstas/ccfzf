@@ -29,7 +29,7 @@ import { withLock } from '../../cli/lib/bus/store.mjs';
 import {
   tempDir, spawnChild, procStat, hasEnded,
 } from './bus-guard.mjs';
-import { CLI } from './helpers.mjs';
+import { CLI, mockManager, now } from './helpers.mjs';
 import {
   fakeBus, fakeProc, gate, soon, until, treeOf, journalLines, breakFile, lockWaiters, T0, memberPath, ls,
 } from './bus-fake.mjs';
@@ -1468,6 +1468,39 @@ test('journal: /clear (новая регистрация того же окна)
   assert.deepEqual([...map.keys()].sort(), [X, N].sort());
   assert.equal(map.get(X).name, getMember(w.bus, X).name);
   assert.equal(map.get(X).name, 'renamed');
+});
+
+test('bell-mail: /clear отзывает старый UUID до detached deliver при прежних PID и title', async (t) => {
+  const w = await world(t);
+  const windows = join(w.stub.dir, 'windows');
+  w.bus.env.CCFZF_WINDOWS_DIR = windows;
+  const detachCounts = [];
+  const manager = await mockManager((_path, req) => {
+    detachCounts.push(w.delivers().length);
+    return { body: { ...req, ok: true, applied: true } };
+  });
+  t.after(manager.close);
+  mkdirSync(windows);
+  const dump = (at) => writeFileSync(join(windows, 'box.json'), JSON.stringify({
+    host: 'box', generated: at, http: { host: '127.0.0.1', port: manager.port },
+    windows: { [X]: { pid: CX, title: 'proj-codex' } },
+  }));
+  dump(now());
+  await done(w.hook(startEv(X, 'startup')));
+  await w.put(mid(1), X);
+  await w.flush();
+  assert.match(w.stub.calls()[0].args.at(-1).split('\n')[1], /^\[claude-wt bell-mail /);
+  dump(now() - 901);
+  await done(w.hook(startEv(N, 'clear')));
+  assert.equal(getMember(w.bus, N).pid, CX);
+  assert.deepEqual(manager.requests.map((r) => r.body.operation), ['prepare', 'retire']);
+  assert.deepEqual(manager.requests[1].body, { operation: 'retire', sessionId: X, movedTo: N });
+  assert.deepEqual(detachCounts, [0, 0]);
+  assert.ok(w.delivers().includes(N));
+  dump(now());
+  const delayed = letter(mid(2), X);
+  await codex.deliver({ id: X }, renderLetter(delayed), { env: w.bus.env, letter: delayed });
+  assert.equal(manager.requests.length, 2, 'старый отправитель не возобновил prepare');
 });
 
 test('journal: сбой записи - строка журнала шины codex-session-failed, регистрация успешна', async (t) => {

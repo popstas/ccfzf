@@ -1723,6 +1723,26 @@ Delivery is "at least once": after a failure between handing over and
 deleting, the same letter can come again with the same `msgId`, which is in
 its header.
 
+### Quiet Codex mail
+
+On Linux x64, the sender can prepare an ordinary letter for quiet handling.
+It looks up the recipient's Codex thread in fresh window trackers and
+adds an attempt marker on the second line only when every target manager
+acknowledges preparation within one second. Missing targets, invalid
+responses and prompts outside the safe argument size use the original
+delivery text. Bus notices use their original delivery text. Each delivery
+still calls `codex queue` once. After a queue timeout the bus can retry a
+stored letter on a later drain, even if the first call reached Codex.
+
+The [submit hook](hooks.md#codex-mail-bell-muting) activates a prepared
+attempt when Codex processes the prompt. WezTerm uses the manager's
+confirmed GUI PID and title to mute a single-window, single-tab,
+single-pane GUI. Unknown or ambiguous window mappings remain audible.
+Mute applies to every bell for the session while active, including an
+approval or question in a mail turn. Human input clears active mute and
+earlier pending attempts on each manager it reaches. If a manager misses
+clear, mute can continue until expiry, up to five minutes after activation.
+
 ### When a conversation changes
 
 A process serves one id at a time. On `/clear` and on compaction the mailbox
