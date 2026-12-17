@@ -2469,6 +2469,7 @@ def subagent_cost(path, old, size):
 # сырым байтам строки: запись user и вложение queued_command ловятся одинаково.
 _TASK_END_RE = re.compile(rb"<task-id>([A-Za-z0-9]+)</task-id>(?:(?!<task-id>).){0,4000}?"
                           rb"<status>([a-z_]+)</status>", re.S)
+_TASK_TOOL_RE = re.compile(rb"<tool-use-id>([A-Za-z0-9_]+)</tool-use-id>")
 SUBAGENT_COST_KEYS = ("size", "offset", "micros", "pendingId", "pendingMicros",
                       "pendingIters", "unknown", "model")
 
@@ -2476,29 +2477,38 @@ SUBAGENT_COST_KEYS = ("size", "offset", "micros", "pendingId", "pendingMicros",
 def subagent_ends(parent_path, old, size):
     """Памятка концов субагентов по транскрипту родителя, дочитанная до `size`.
 
-    {"size", "offset", "ends": {agentId: status}, "resumed": {agentId: время}}.
+    {"size", "offset", "ends": {agentId: status}, "resumed": {agentId: время},
+    "resumeTool": {agentId: tool_use_id продолжения}}.
     Фоновый кончается `<task-notification>` с `<status>`; обычный — `tool_result` с
     `toolUseResult.agentId`, статус которого не `async_launched`.
     `toolUseResult.resumedAgentId` (SendMessage продолжил законченного) конец
     снимает и запоминает время продолжения — с него субагент снова виден.
-    Прочие строки не разбираются. Дочитывание — как у subagent_cost; памятка
+    Уведомление о прежнем конце лежит несколькими копиями (очередь, вложение,
+    запись user), поздние бывают и после продолжения: продолженного кончает
+    только уведомление с `<tool-use-id>` продолжения. Прочие строки не
+    разбираются. Дочитывание — как у subagent_cost; памятка
     без `resumed` (версия до продолжений) читается заново.
     """
     valid = (old and isinstance(old.get("offset"), int) and isinstance(old.get("ends"), dict)
-             and isinstance(old.get("resumed"), dict))
+             and isinstance(old.get("resumed"), dict) and isinstance(old.get("resumeTool"), dict))
     if valid and old.get("size") == size:
         return old
     if not valid or size < num(old.get("size")):
-        memo = {"size": 0, "offset": 0, "ends": {}, "resumed": {}}
+        memo = {"size": 0, "offset": 0, "ends": {}, "resumed": {}, "resumeTool": {}}
     else:
         memo = {"size": old["size"], "offset": old["offset"], "ends": dict(old["ends"]),
-                "resumed": dict(old["resumed"])}
+                "resumed": dict(old["resumed"]), "resumeTool": dict(old["resumeTool"])}
     data = _read_span(parent_path, memo["offset"], size) if size > memo["offset"] else b""
     end = data.rfind(b"\n") + 1
     for line in data[:end].splitlines():
         if b"<task-notification>" in line:
-            for aid, status in _TASK_END_RE.findall(line):
-                memo["ends"][aid.decode()] = status.decode()
+            for m in _TASK_END_RE.finditer(line):
+                aid = m.group(1).decode()
+                tool = _TASK_TOOL_RE.search(m.group(0))
+                want = memo["resumeTool"].get(aid)
+                if want and (not tool or tool.group(1).decode() != want):
+                    continue  # копия конца до продолжения
+                memo["ends"][aid] = m.group(2).decode()
         if b'"toolUseResult"' in line and (b'"agentId"' in line or b'"resumedAgentId"' in line):
             try:
                 rec = json.loads(line)
@@ -2513,6 +2523,11 @@ def subagent_ends(parent_path, old, size):
             if isinstance(resumed, str) and resumed:
                 memo["ends"].pop(resumed, None)
                 memo["resumed"][resumed] = int(stamp_of(rec))
+                msg = rec.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else None
+                tool = next((b.get("tool_use_id") for b in content if isinstance(b, dict)
+                             and b.get("type") == "tool_result"), "") if isinstance(content, list) else ""
+                memo["resumeTool"][resumed] = tool if isinstance(tool, str) else ""
             aid, status = res.get("agentId"), res.get("status")
             if isinstance(aid, str) and aid and isinstance(status, str) and status != "async_launched":
                 memo["ends"][aid] = status or "completed"

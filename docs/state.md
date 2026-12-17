@@ -264,7 +264,8 @@ empty values left out, ordered by `startedAt`:
   `async_launched` (foreground subagent); else `active`. A subagent resumed by
   `SendMessage` (a `toolUseResult` with its `resumedAgentId` in the parent
   transcript; Claude Code rewrites its meta without `finished`) is `active`
-  again until its next end. `status` is that end
+  again until its next end: a notification with the `<tool-use-id>` of that
+  resume (late copies of the earlier notification do not count). `status` is that end
   status when it is not `completed` (`failed`, `killed`…); `endedAt` is the
   mtime of a done subagent's transcript;
 - `model` is the last reply's `message.model`, else the meta's `model`
