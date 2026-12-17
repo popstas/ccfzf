@@ -126,3 +126,29 @@ def test_the_python_block_alone_answers_with_subagents(monkeypatch):
         monkeypatch.setenv("CCFZF_WINDOWS_DIR", wdir)
         got = run_block(tmp, os.path.join(tmp, "dump.json"), "--state")
         assert [s["id"] for s in row(got, LIVE)["subagents"]] == ["anew"]
+
+
+def test_a_resumed_subagent_flips_its_state_and_the_fingerprint():
+    # Конец, потом SendMessage продолжает его (`resumedAgentId`): active → done
+    # → active, и каждая смена видна `--if-changed`.
+    with tempfile.TemporaryDirectory() as tmp:
+        d, wdir = build(tmp)
+        parent = os.path.join(d, LIVE + ".jsonl")
+
+        def append(rec):
+            with open(parent, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec) + "\n")
+
+        first = state(tmp, wdir)
+        assert row(first, LIVE)["subagents"][0]["state"] == "active"
+        append({"type": "user", "message": {"role": "user", "content":
+                "<task-notification>\n<task-id>anew</task-id>\n<status>completed</status>\n</task-notification>"}})
+        ended = state(tmp, wdir, "--if-changed", first["fingerprint"])
+        assert ended.get("unchanged") is not True
+        assert row(ended, LIVE)["subagents"][0]["state"] == "done"
+        append({"type": "user", "timestamp": harness.stamp(int(time.time())),
+                "toolUseResult": {"success": True, "resumedAgentId": "anew"},
+                "message": {"role": "user", "content": [{"type": "tool_result", "content": "{}"}]}})
+        again = state(tmp, wdir, "--if-changed", ended["fingerprint"])
+        assert again.get("unchanged") is not True
+        assert row(again, LIVE)["subagents"][0]["state"] == "active"
