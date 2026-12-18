@@ -114,7 +114,19 @@ A codex row (`vendor: "codex"`, a codex member of the claude-wt bus, see
 and `activityAt` and `mtime` are the mtime of its rollout file — plus two more:
 `vendor` and `agent: {state, summary, turnAt, contextPct, contextTokens,
 compactPct}`, since codex has no hook files the tracker could read its state
-from. Claude rows have neither key.
+from. Claude rows never carry `vendor`.
+
+A live Claude row carries `agent: {contextPct, contextTokens, compactPct,
+compactAt}` — the same values as in `agent` of [`--state`](state.md): context
+from the status line over `state.json`, and `compactAt` (whole epoch seconds)
+only while the session is compacted and not continued since. A key is absent
+when its value is missing or zero, and `agent` is absent when all four are; a
+closed Claude row never has it. There is no `state`, `summary` or `updated`
+here: windows11-manager reads those from the hook files itself, and takes from
+the dump the context that `state.json` stops updating after a compaction, and
+the mark to dim the compacted session by. Both modes write it; like `cacheAt`,
+it reaches the file only as often as the file is rewritten (`--state` at most
+once per `CCFZF_STATE_DUMP_MAX_AGE`).
 
 `shell` is `true` while a live session's turn is over (`review` or `idle`) but
 a background command it started is still running. For Claude Code — Bash with
