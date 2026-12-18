@@ -1277,20 +1277,20 @@ exit 2 without starting codex.
 - `--ignore-limit` - run without the quota check below (no request).
 
 Quota check: codex is not started on an almost spent account. After the arguments are checked and
-the diff (or the plan) is found, `review` (branch and `--plan`) reads
-`https://files.popstas.ru/llm-usage/codex-usage.json` (`CCFZF_CODEX_USAGE_URL`; an empty value turns the
-check off; 5 s timeout): `fiveHour` and `weekly`, each with `remainingPercent` and `resetsAtUnix`, and
-`updated_at`. Less than 10% of the week or less than 15% of the 5-hour window left is a refusal: exit 2,
+the diff (or the plan) is found, `review` (branch and `--plan`) runs `llm-usage codex --json` (from
+`PATH`, 5 s timeout) and reads `fiveHourLeft`, `weeklyLeft` (the percent left, a window whose reset is
+past already counted as full), `fiveHourResetMin`, `weeklyResetMin` and `ageMin` (the age of the data).
+Less than 10% of the week or less than 15% of the 5-hour window left is a refusal: exit 2,
 `reason: "limit"`, a line in the journal, and on stderr (in `error` with `--json`)
 
 ```
 claude-wt review: codex limit: осталось 5h 12%, неделя 40%; сброс 5h через 1ч20м - ревью не запущено (--ignore-limit, чтобы обойти)
 ```
 
-A window whose reset is already past counts as full; a window without `remainingPercent` does not block.
-The check never stops a review on missing data: a failed request (network, HTTP, not JSON), no window with
-a percentage, a missing or unreadable `updated_at` or one older than 60 minutes is a warning, and the review
-runs as usual.
+A window with a `null` percentage does not block. The check never stops a review on missing data: no
+`llm-usage` in `PATH`, a non-zero exit, a timeout, output that is not JSON, both windows `null`, or
+`ageMin` above 60 (or `null`) is a warning (printed with the other warnings at the end of the run), and
+the review runs as usual.
 
 Output: codex's stdout as it is, and a summary on stderr (verdict, counts, time,
 the file with codex's stderr). `--json` gives one line `{verdict, code, counts:

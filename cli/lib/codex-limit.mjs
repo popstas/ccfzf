@@ -1,7 +1,8 @@
 // Квота codex перед claude-wt review: при малом остатке недели или 5h ревью не запускается (решение Стаса 18.12).
-// Источник - codex-usage.json (тот же, что у llm-usage). Нет данных или они старые - только предупреждение: сбой
-// чужого источника не должен останавливать ревью.
-export const USAGE_URL = 'https://files.popstas.ru/llm-usage/codex-usage.json';
+// Источник - команда `llm-usage codex --json` из PATH. Нет данных или они старые - только предупреждение: сбой
+// чужой команды не должен останавливать ревью.
+import { execFile } from 'node:child_process';
+
 const MIN_WEEK = 10;
 const MIN_5H = 15;
 const STALE_MIN = 60;
@@ -9,50 +10,52 @@ const TIMEOUT_MS = 5000;
 
 const skip = (why) => ({ warning: `codex limit: ${why} - ревью идёт без проверки лимита` });
 
-// Остаток окна и время до сброса. Окно, чей сброс прошёл, - полное; без remainingPercent - null (не блокирует).
-function windowOf(w, now) {
-  if (!Number.isFinite(w?.remainingPercent)) return { left: null, resetMs: null };
-  const at = Number.isFinite(w.resetsAtUnix) ? w.resetsAtUnix * 1000 : null;
-  if (at !== null && at <= now) return { left: 100, resetMs: null };
-  return { left: w.remainingPercent, resetMs: at === null ? null : at - now };
-}
-
-function duration(ms) {
-  const m = Math.ceil(ms / 60000);
-  const d = Math.floor(m / 1440);
-  const h = Math.floor((m % 1440) / 60);
+function duration(minutes) {
+  const d = Math.floor(minutes / 1440);
+  const h = Math.floor((minutes % 1440) / 60);
   if (d) return `${d}д${h}ч`;
-  return h ? `${h}ч${String(m % 60).padStart(2, '0')}м` : `${m}м`;
+  return h ? `${h}ч${String(minutes % 60).padStart(2, '0')}м` : `${minutes}м`;
 }
 
-// Решение по ответу и времени: {refuse: текст} | {warning: текст} | {} - пускать.
-export function limitVerdict(data, now) {
-  const updatedAt = Date.parse(data?.updated_at);
-  if (!Number.isFinite(updatedAt)) return skip('нет данных (нет updated_at)');
-  if (now - updatedAt > STALE_MIN * 60000) return skip(`данные старше ${STALE_MIN} мин (${data.updated_at})`);
-  const five = windowOf(data.fiveHour, now);
-  const week = windowOf(data.weekly, now);
-  if (five.left === null && week.left === null) return skip('нет данных (нет остатка ни по одному окну)');
-  const low = [[five, MIN_5H, '5h'], [week, MIN_WEEK, 'недели']].filter(([w, min]) => w.left !== null && w.left < min);
+// Решение по разобранному выводу llm-usage: {refuse: текст} | {warning: текст} | {} - пускать. Остаток там уже с
+// учётом прошедшего сброса; null у окна - нет данных, оно не блокирует.
+export function limitVerdict(usage) {
+  const five = { left: usage?.fiveHourLeft, reset: usage?.fiveHourResetMin, min: MIN_5H, name: '5h' };
+  const week = { left: usage?.weeklyLeft, reset: usage?.weeklyResetMin, min: MIN_WEEK, name: 'недели' };
+  const known = [five, week].filter((w) => Number.isFinite(w.left));
+  if (!known.length) return skip('нет данных (нет остатка ни по одному окну)');
+  if (!Number.isFinite(usage.ageMin)) return skip('возраст данных неизвестен');
+  if (usage.ageMin > STALE_MIN) return skip(`данные старше ${STALE_MIN} мин (${duration(usage.ageMin)})`);
+  const low = known.filter((w) => w.left < w.min);
   if (!low.length) return {};
-  const pct = (w) => (w.left === null ? 'н/д' : `${w.left}%`);
-  const resets = low.filter(([w]) => w.resetMs !== null).map(([w, , name]) => `${name} через ${duration(w.resetMs)}`);
+  const pct = (w) => (Number.isFinite(w.left) ? `${w.left}%` : 'н/д');
+  const resets = low.filter((w) => Number.isFinite(w.reset)).map((w) => `${w.name} через ${duration(w.reset)}`);
   return {
     refuse: `codex limit: осталось 5h ${pct(five)}, неделя ${pct(week)}${resets.length ? `; сброс ${resets.join(', ')}` : ''} - ревью не запущено (--ignore-limit, чтобы обойти)`,
   };
 }
 
-// Пустая CCFZF_CODEX_USAGE_URL - проверка выключена (как пустая CCFZF_REVIEWS_LOG).
+// Вывод команды; SIGKILL по таймауту, чтобы зависшая не держала ревью.
+function run(env) {
+  return new Promise((done, fail) => {
+    execFile('llm-usage', ['codex', '--json'], { env, timeout: TIMEOUT_MS, killSignal: 'SIGKILL' }, (e, stdout, stderr) => {
+      if (!e) return done(stdout);
+      if (e.code === 'ENOENT') return fail(new Error('нет команды llm-usage в PATH'));
+      if (e.killed) return fail(new Error(`llm-usage не ответил за ${TIMEOUT_MS / 1000} с`));
+      const said = stderr.trim().split('\n').pop();
+      return fail(new Error(typeof e.code === 'number' ? `llm-usage: код ${e.code}${said ? `: ${said}` : ''}` : `llm-usage не запустился: ${e.code ?? e.message}`));
+    });
+  });
+}
+
 export async function codexLimit(env) {
-  const url = env.CCFZF_CODEX_USAGE_URL ?? USAGE_URL;
-  if (!url) return {};
-  let data;
+  let out;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    data = await res.json();
+    out = await run(env);
   } catch (e) {
-    return skip(`нет данных (${e.cause?.code ?? e.message})`);
+    return skip(`нет данных (${e.message})`);
   }
-  return limitVerdict(data, Date.now());
+  let usage;
+  try { usage = JSON.parse(out); } catch { return skip('нет данных (вывод llm-usage не разобрать)'); }
+  return limitVerdict(usage);
 }

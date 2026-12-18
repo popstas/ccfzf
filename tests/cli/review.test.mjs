@@ -2,7 +2,6 @@
 // подставной бинарь в PATH (fixtures/fake-codex.mjs) печатает фикстуру и пишет, что получил.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, symlinkSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -16,7 +15,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const FAKE = join(HERE, 'fixtures', 'fake-codex.mjs');
 const GIT = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 
-let root; let repo; let fakeBin; let gitOnlyBin; let n = 0;
+let root; let repo; let fakeBin; let gitOnlyBin; let usageBin; let n = 0;
 
 // git фикстур - без GIT_* вызывающего (тесты из git-хука унаследовали бы GIT_DIR/GIT_INDEX_FILE и писали бы
 // в чужой checkout) и со своим HOME.
@@ -51,18 +50,34 @@ before(() => {
   symlinkSync(GIT, join(fakeBin, 'git'));
   writeFileSync(join(fakeBin, 'codex'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`);
   chmodSync(join(fakeBin, 'codex'), 0o755);
+  // Подставной llm-usage (квота codex) - первым в PATH любого запуска: настоящий ходит в сеть.
+  usageBin = join(root, 'bin-usage');
+  mkdirSync(usageBin);
+  writeFileSync(join(usageBin, 'llm-usage'), `#!/bin/sh
+echo "$*" >> "$FAKE_USAGE_LOG"
+[ -n "$FAKE_USAGE_SLEEP" ] && exec /bin/sleep "$FAKE_USAGE_SLEEP"
+[ -n "$FAKE_USAGE_STDERR" ] && echo "$FAKE_USAGE_STDERR" >&2
+printf '%s\\n' "$FAKE_USAGE_STDOUT"
+exit "\${FAKE_USAGE_EXIT:-0}"
+`);
+  chmodSync(join(usageBin, 'llm-usage'), 0o755);
 });
 after(() => rmSync(root, { recursive: true, force: true }));
 
 // Запуск CLI из репозитория; stdin CLI остаётся открытым каналом: унаследуй его codex,
 // чтение повисло бы до таймаута.
-function review(args, { stdout, stderr, exit, sleep, env = {}, path, cwd = repo } = {}) {
+// usage - ответ llm-usage (объект или строка как есть), по умолчанию квоты вдоволь; null - команды нет в PATH.
+function review(args, { stdout, stderr, exit, sleep, env = {}, path, cwd = repo, usage = quota(80, 80) } = {}) {
   const k = ++n;
   const log = join(root, `log-${k}.json`);
   const tmp = join(root, `tmp-${k}`);
   mkdirSync(tmp);
-  // Проверка квоты codex выключена пустым URL: тесты не ходят в сеть. Тесты самой проверки задают свой.
-  const fenv = { PATH: path ?? fakeBin, HOME: root, LANG: 'C.UTF-8', TMPDIR: tmp, FAKE_CODEX_LOG: log, CCFZF_CODEX_USAGE_URL: '', ...env };
+  const usageLog = join(root, `usage-${k}.log`);
+  const bin = path ?? fakeBin;
+  const fenv = {
+    PATH: usage === null ? bin : `${usageBin}:${bin}`, HOME: root, LANG: 'C.UTF-8', TMPDIR: tmp, FAKE_CODEX_LOG: log,
+    FAKE_USAGE_LOG: usageLog, FAKE_USAGE_STDOUT: typeof usage === 'string' ? usage : JSON.stringify(usage), ...env,
+  };
   if (stdout !== undefined) {
     const f = join(root, `out-${k}.txt`);
     writeFileSync(f, stdout);
@@ -83,7 +98,8 @@ function review(args, { stdout, stderr, exit, sleep, env = {}, path, cwd = repo 
       let json = null;
       try { json = JSON.parse(out); } catch { /* не JSON */ }
       const got = existsSync(log) ? JSON.parse(readFileSync(log, 'utf8')) : null;
-      resolve({ status, stdout: out, stderr: err, json, got });
+      const usageCalls = existsSync(usageLog) ? readFileSync(usageLog, 'utf8').split('\n').filter(Boolean) : [];
+      resolve({ status, stdout: out, stderr: err, json, got, usageCalls });
     });
   });
 }
@@ -821,106 +837,100 @@ test('review --json: repeats в ответе', async () => {
   assert.equal(r.json.code, 1);
 });
 
-// ---- квота codex перед запуском (CCFZF_CODEX_USAGE_URL, cli/lib/codex-limit.mjs)
+// ---- квота codex перед запуском (llm-usage codex --json, cli/lib/codex-limit.mjs)
 
-// Локальная замена codex-usage.json: ответ и число запросов.
-async function withUsage(body, fn, { status = 200 } = {}) {
-  const hits = { n: 0 };
-  const server = createServer((req, res) => {
-    hits.n++;
-    res.writeHead(status, { 'content-type': 'application/json' });
-    res.end(typeof body === 'string' ? body : JSON.stringify(body));
-  });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  try {
-    return await fn(`http://127.0.0.1:${server.address().port}/codex-usage.json`, hits);
-  } finally {
-    server.closeAllConnections();
-    await new Promise((done) => server.close(done));
-  }
+// Вывод llm-usage; функция, а не константа: она нужна и умолчанию helper review() выше.
+function quota(five, week, over = {}) {
+  return { name: 'codex', fiveHourLeft: five, weeklyLeft: week, fiveHourResetMin: 60, weeklyResetMin: 1440, ageMin: 3, ...over };
 }
-const usageBody = (five, week, updatedAt = Date.now()) => ({
-  fiveHour: { remainingPercent: five, resetsAtUnix: Math.round(Date.now() / 1000) + 3600 },
-  weekly: { remainingPercent: week, resetsAtUnix: Math.round(Date.now() / 1000) + 86400 },
-  updated_at: new Date(updatedAt).toISOString(),
-});
 
-test('лимит: мало квоты - exit 2, codex не запускался, строка журнала reason limit', () => withUsage(usageBody(12, 40), async (url) => {
+test('лимит: мало квоты - exit 2, codex не запускался, строка журнала reason limit', async () => {
   const file = REVIEWS('quota');
-  const r = await review(['--json'], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: file } });
+  const r = await review(['--json'], { stdout: CLEAN, usage: quota(12, 40), env: { CCFZF_REVIEWS_LOG: file } });
   assert.equal(r.status, 2, r.stderr);
   assert.equal(r.got, null);
+  assert.deepEqual(r.usageCalls, ['codex --json']);
   assert.equal(r.json.verdict, 'error');
   assert.equal(r.json.reason, 'limit');
   assert.equal(r.json.stderrFile, null);
-  assert.match(r.json.error, /^codex limit: осталось 5h 12%, неделя 40%; сброс 5h через .* - ревью не запущено \(--ignore-limit, чтобы обойти\)$/);
+  assert.equal(r.json.error, 'codex limit: осталось 5h 12%, неделя 40%; сброс 5h через 1ч00м - ревью не запущено (--ignore-limit, чтобы обойти)');
   assert.match(r.stderr, /^claude-wt review: codex limit: осталось 5h 12%/m);
-  const rows = readLog(file);
-  assert.deepEqual(rows.map((l) => [l.code, l.reason, l.durationMs, l.marker, l.mode, l.base, l.headSha]),
+  assert.deepEqual(readLog(file).map((l) => [l.code, l.reason, l.durationMs, l.marker, l.mode, l.base, l.headSha]),
     [[2, 'limit', 0, false, 'branch', 'origin/main', headSha()]]);
-}));
+});
 
-test('лимит без --json: в stdout пусто, отказ в stderr', () => withUsage(usageBody(80, 1), async (url) => {
-  const r = await review([], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' } });
+test('лимит без --json: в stdout пусто, отказ в stderr', async () => {
+  const r = await review([], { stdout: CLEAN, usage: quota(80, 1), env: { CCFZF_REVIEWS_LOG: '' } });
   assert.equal(r.status, 2);
   assert.equal(r.stdout, '');
   assert.equal(r.got, null);
-  assert.match(r.stderr, /неделя 1%; сброс недели через/);
-}));
+  assert.match(r.stderr, /неделя 1%; сброс недели через 1д0ч/);
+});
 
-test('лимит: --plan проверяется так же', () => withUsage(usageBody(80, 9), async (url) => {
+test('лимит: --plan проверяется так же', async () => {
   const file = REVIEWS('quota-plan');
   const plan = join(root, 'plan-quota.md');
   writeFileSync(plan, '# Plan\n\n1. Ship it\n');
-  const r = await review(['--json', '--plan', plan], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: file } });
+  const r = await review(['--json', '--plan', plan], { stdout: CLEAN, usage: quota(80, 9), env: { CCFZF_REVIEWS_LOG: file } });
   assert.equal(r.status, 2, r.stderr);
   assert.equal(r.got, null);
   assert.equal(r.json.reason, 'limit');
   assert.deepEqual(readLog(file).map((l) => [l.mode, l.plan, l.reason]), [['plan', plan, 'limit']]);
-}));
+});
 
-test('лимит: квоты хватает - ревью идёт без предупреждений', () => withUsage(usageBody(15, 10), async (url, hits) => {
-  const r = await review(['--json'], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' } });
+test('лимит: квоты хватает - ревью идёт без предупреждений', async () => {
+  const r = await review(['--json'], { stdout: CLEAN, usage: quota(15, 10), env: { CCFZF_REVIEWS_LOG: '' } });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(r.got);
   assert.deepEqual(r.json.warnings, []);
-  assert.equal(hits.n, 1);
-}));
+  assert.deepEqual(r.usageCalls, ['codex --json']);
+});
 
-test('лимит: --ignore-limit - ревью идёт, запроса нет', () => withUsage(usageBody(1, 1), async (url, hits) => {
-  const r = await review(['--json', '--ignore-limit'], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' } });
+test('лимит: --ignore-limit - ревью идёт, llm-usage не запускается', async () => {
+  const r = await review(['--json', '--ignore-limit'], { stdout: CLEAN, usage: quota(1, 1), env: { CCFZF_REVIEWS_LOG: '' } });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(r.got);
-  assert.equal(hits.n, 0);
-}));
+  assert.deepEqual(r.usageCalls, []);
+});
 
-test('лимит: ошибки аргументов и empty-diff - как раньше, запроса нет', () => withUsage(usageBody(1, 1), async (url, hits) => {
-  const env = { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' };
-  const a = await review(['--json', '--base', 'HEAD'], { stdout: CLEAN, env });
+test('лимит: ошибки аргументов и empty-diff - как раньше, llm-usage не запускается', async () => {
+  const env = { CCFZF_REVIEWS_LOG: '' };
+  const a = await review(['--json', '--base', 'HEAD'], { stdout: CLEAN, usage: quota(1, 1), env });
   assert.equal(a.json.reason, 'empty-diff');
-  const b = await review(['--json', '--bogus'], { stdout: CLEAN, env });
+  const b = await review(['--json', '--bogus'], { stdout: CLEAN, usage: quota(1, 1), env });
   assert.match(b.json.error, /unknown option/);
-  assert.equal(hits.n, 0);
-}));
+  assert.deepEqual([...a.usageCalls, ...b.usageCalls], []);
+});
 
-test('лимит: данные старше 60 мин - предупреждение, ревью идёт', () => withUsage(usageBody(1, 1, Date.now() - 2 * 3600000), async (url) => {
-  const r = await review(['--json'], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' } });
+// Сбой проверки ревью не останавливает: codex запущен, причина - в предупреждении.
+async function runsWithWarning(why, opts) {
+  const r = await review(['--json'], { stdout: CLEAN, ...opts, env: { CCFZF_REVIEWS_LOG: '', ...opts.env } });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(r.got);
-  assert.match(r.stderr, /warning: codex limit: .*старше 60 мин.*без проверки/);
+  assert.match(r.json.warnings.join('\n'), why);
+  assert.match(r.json.warnings.join('\n'), /^codex limit: .*без проверки/);
+  assert.match(r.stderr, /warning: codex limit: /);
+}
+
+test('лимит: данные старше 60 мин - предупреждение, ревью идёт', () => runsWithWarning(/старше 60 мин/, { usage: quota(1, 1, { ageMin: 120 }) }));
+
+test('лимит: llm-usage вышел с кодом 2 - предупреждение, ревью идёт', () => runsWithWarning(/код 2.*HTTP 500/, {
+  usage: quota(1, 1), env: { FAKE_USAGE_EXIT: '2', FAKE_USAGE_STDERR: 'llm-usage codex: нет данных (HTTP 500)' },
 }));
 
-test('лимит: HTTP-ошибка, не JSON, нет сервера - предупреждение, ревью идёт', async () => {
-  const check = async (url, why) => {
-    const r = await review(['--json'], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' } });
-    assert.equal(r.status, 0, r.stderr);
-    assert.ok(r.got);
-    assert.match(r.json.warnings.join('\n'), why);
-    assert.match(r.json.warnings.join('\n'), /без проверки/);
-  };
-  await withUsage('{}', (url) => check(url, /HTTP 500/), { status: 500 });
-  await withUsage('not json', (url) => check(url, /codex limit: нет данных/));
-  let dead;
-  await withUsage('{}', (url) => { dead = url; });
-  await check(dead, /ECONNREFUSED/);
+test('лимит: вывод не разобрать - предупреждение, ревью идёт', () => runsWithWarning(/не разобрать/, { usage: 'not json' }));
+
+test('лимит: llm-usage нет в PATH - предупреждение, ревью идёт', () => runsWithWarning(/нет команды llm-usage в PATH/, { usage: null }));
+
+test('лимит: llm-usage не запускается - предупреждение, ревью идёт', () => {
+  const broken = join(root, 'bin-broken');
+  mkdirSync(broken);
+  writeFileSync(join(broken, 'llm-usage'), '#!/bin/sh\n'); // без права на запуск
+  return runsWithWarning(/EACCES/, { usage: null, path: `${broken}:${fakeBin}` });
+});
+
+test('лимит: llm-usage завис - убит по таймауту, ревью идёт', async () => {
+  const t0 = Date.now();
+  await runsWithWarning(/не ответил за 5 с/, { usage: quota(1, 1), env: { FAKE_USAGE_SLEEP: '60' } });
+  assert.ok(Date.now() - t0 < 15000);
 });
