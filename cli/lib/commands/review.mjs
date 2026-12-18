@@ -5,11 +5,12 @@
 // печатает результат. Грабли (docs/claude-wt.md, "review"): stdin codex - /dev/null; промпт - одним аргументом
 // argv после `--`, без шелла; stderr codex - в файл, находки только из stdout; свой потолок времени; база в промпте -
 // полным SHA. С `--plan <файл>` - ревью плана до раздачи задач: codex читает план и код рабочей копии, база и
-// diff не нужны, свой промпт, те же severity и коды выхода.
+// diff не нужны, свой промпт, те же severity и коды выхода. Перед запуском - остаток квоты codex (codex-limit.mjs).
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { closeSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { codexLimit } from '../codex-limit.mjs';
 import { appendReview, branchOf, codeOfFindings, isLoggedOutcome, limitInStderr, readReviews, reviewRow, reviewsFile } from '../review-log.mjs';
 
 export const DEFAULTS = { model: 'gpt-6.2-sol', effort: 'high', timeoutMin: 15 };
@@ -28,6 +29,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--json') continue;
     if (a === '-h' || a === '--help') { o.help = true; continue; }
+    if (a === '--ignore-limit') { o.ignoreLimit = true; continue; }
     const eq = a.indexOf('=');
     const flag = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
     if (!VALUE_FLAGS.has(flag)) {
@@ -383,13 +385,19 @@ async function review(o, env) {
 
   const mode = o.plan === undefined ? 'branch' : 'plan';
   const target = mode === 'branch' ? branchTarget(o, top, cwd, rejected) : planTarget(o, top, cwd, rejected);
-  if (target.error) {
-    // Пустой diff - исход, который журналируется (codex не запускался); прочие сбои до запуска - нет.
-    if (target.reason !== 'empty-diff') return fail(target.error);
+  // Исход без запуска codex, который всё же пишется в журнал (пустой diff, лимит квоты).
+  const notRun = (error, reason) => {
     const now = Date.now();
-    return { ...fail(target.error, 'empty-diff'), ...target.fields, headSha: target.headSha, journal: { top, mode, branch: target.branch, rejectedGiven: rejected.count, startMs: now, endMs: now, stderrText: '' } };
-  }
+    return { ...fail(error, reason), ...target.fields, headSha: target.headSha, journal: { top, mode, branch: target.branch, rejectedGiven: rejected.count, startMs: now, endMs: now, stderrText: '' } };
+  };
+  // Прочие сбои до запуска в журнал не идут.
+  if (target.error) return target.reason === 'empty-diff' ? notRun(target.error, 'empty-diff') : fail(target.error);
   const { prompt, headSha, warnings, fields } = target;
+  if (!o.ignoreLimit) {
+    const limit = await codexLimit(env);
+    if (limit.refuse) return notRun(limit.refuse, 'limit');
+    if (limit.warning) warnings.push(limit.warning);
+  }
 
   const model = o.model ?? (env.CODEX_MODEL || DEFAULTS.model);
   const effort = o.effort ?? (env.CODEX_EFFORT || DEFAULTS.effort);
