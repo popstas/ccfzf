@@ -2,6 +2,7 @@
 // подставной бинарь в PATH (fixtures/fake-codex.mjs) печатает фикстуру и пишет, что получил.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, symlinkSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -60,7 +61,8 @@ function review(args, { stdout, stderr, exit, sleep, env = {}, path, cwd = repo 
   const log = join(root, `log-${k}.json`);
   const tmp = join(root, `tmp-${k}`);
   mkdirSync(tmp);
-  const fenv = { PATH: path ?? fakeBin, HOME: root, LANG: 'C.UTF-8', TMPDIR: tmp, FAKE_CODEX_LOG: log, ...env };
+  // Проверка квоты codex выключена пустым URL: тесты не ходят в сеть. Тесты самой проверки задают свой.
+  const fenv = { PATH: path ?? fakeBin, HOME: root, LANG: 'C.UTF-8', TMPDIR: tmp, FAKE_CODEX_LOG: log, CCFZF_CODEX_USAGE_URL: '', ...env };
   if (stdout !== undefined) {
     const f = join(root, `out-${k}.txt`);
     writeFileSync(f, stdout);
@@ -817,4 +819,108 @@ test('review --json: repeats в ответе', async () => {
   const r = await review(['--json'], { stdout: 'MAJOR: a.js:1 - [REPEAT] x\n', env: { CCFZF_REVIEWS_LOG: '' } });
   assert.equal(r.json.repeats, 1);
   assert.equal(r.json.code, 1);
+});
+
+// ---- квота codex перед запуском (CCFZF_CODEX_USAGE_URL, cli/lib/codex-limit.mjs)
+
+// Локальная замена codex-usage.json: ответ и число запросов.
+async function withUsage(body, fn, { status = 200 } = {}) {
+  const hits = { n: 0 };
+  const server = createServer((req, res) => {
+    hits.n++;
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(typeof body === 'string' ? body : JSON.stringify(body));
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    return await fn(`http://127.0.0.1:${server.address().port}/codex-usage.json`, hits);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+  }
+}
+const usageBody = (five, week, updatedAt = Date.now()) => ({
+  fiveHour: { remainingPercent: five, resetsAtUnix: Math.round(Date.now() / 1000) + 3600 },
+  weekly: { remainingPercent: week, resetsAtUnix: Math.round(Date.now() / 1000) + 86400 },
+  updated_at: new Date(updatedAt).toISOString(),
+});
+
+test('лимит: мало квоты - exit 2, codex не запускался, строка журнала reason limit', () => withUsage(usageBody(12, 40), async (url) => {
+  const file = REVIEWS('quota');
+  const r = await review(['--json'], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: file } });
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.got, null);
+  assert.equal(r.json.verdict, 'error');
+  assert.equal(r.json.reason, 'limit');
+  assert.equal(r.json.stderrFile, null);
+  assert.match(r.json.error, /^codex limit: осталось 5h 12%, неделя 40%; сброс 5h через .* - ревью не запущено \(--ignore-limit, чтобы обойти\)$/);
+  assert.match(r.stderr, /^claude-wt review: codex limit: осталось 5h 12%/m);
+  const rows = readLog(file);
+  assert.deepEqual(rows.map((l) => [l.code, l.reason, l.durationMs, l.marker, l.mode, l.base, l.headSha]),
+    [[2, 'limit', 0, false, 'branch', 'origin/main', headSha()]]);
+}));
+
+test('лимит без --json: в stdout пусто, отказ в stderr', () => withUsage(usageBody(80, 1), async (url) => {
+  const r = await review([], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' } });
+  assert.equal(r.status, 2);
+  assert.equal(r.stdout, '');
+  assert.equal(r.got, null);
+  assert.match(r.stderr, /неделя 1%; сброс недели через/);
+}));
+
+test('лимит: --plan проверяется так же', () => withUsage(usageBody(80, 9), async (url) => {
+  const file = REVIEWS('quota-plan');
+  const plan = join(root, 'plan-quota.md');
+  writeFileSync(plan, '# Plan\n\n1. Ship it\n');
+  const r = await review(['--json', '--plan', plan], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: file } });
+  assert.equal(r.status, 2, r.stderr);
+  assert.equal(r.got, null);
+  assert.equal(r.json.reason, 'limit');
+  assert.deepEqual(readLog(file).map((l) => [l.mode, l.plan, l.reason]), [['plan', plan, 'limit']]);
+}));
+
+test('лимит: квоты хватает - ревью идёт без предупреждений', () => withUsage(usageBody(15, 10), async (url, hits) => {
+  const r = await review(['--json'], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.got);
+  assert.deepEqual(r.json.warnings, []);
+  assert.equal(hits.n, 1);
+}));
+
+test('лимит: --ignore-limit - ревью идёт, запроса нет', () => withUsage(usageBody(1, 1), async (url, hits) => {
+  const r = await review(['--json', '--ignore-limit'], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.got);
+  assert.equal(hits.n, 0);
+}));
+
+test('лимит: ошибки аргументов и empty-diff - как раньше, запроса нет', () => withUsage(usageBody(1, 1), async (url, hits) => {
+  const env = { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' };
+  const a = await review(['--json', '--base', 'HEAD'], { stdout: CLEAN, env });
+  assert.equal(a.json.reason, 'empty-diff');
+  const b = await review(['--json', '--bogus'], { stdout: CLEAN, env });
+  assert.match(b.json.error, /unknown option/);
+  assert.equal(hits.n, 0);
+}));
+
+test('лимит: данные старше 60 мин - предупреждение, ревью идёт', () => withUsage(usageBody(1, 1, Date.now() - 2 * 3600000), async (url) => {
+  const r = await review(['--json'], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.got);
+  assert.match(r.stderr, /warning: codex limit: .*старше 60 мин.*без проверки/);
+}));
+
+test('лимит: HTTP-ошибка, не JSON, нет сервера - предупреждение, ревью идёт', async () => {
+  const check = async (url, why) => {
+    const r = await review(['--json'], { stdout: CLEAN, env: { CCFZF_CODEX_USAGE_URL: url, CCFZF_REVIEWS_LOG: '' } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.got);
+    assert.match(r.json.warnings.join('\n'), why);
+    assert.match(r.json.warnings.join('\n'), /без проверки/);
+  };
+  await withUsage('{}', (url) => check(url, /HTTP 500/), { status: 500 });
+  await withUsage('not json', (url) => check(url, /codex limit: нет данных/));
+  let dead;
+  await withUsage('{}', (url) => { dead = url; });
+  await check(dead, /ECONNREFUSED/);
 });

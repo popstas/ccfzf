@@ -130,8 +130,8 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
   an unknown target - exit 2 with the list
 
 Code review of the branch by codex (docs/claude-wt.md, "review"; run from the branch's working copy):
-  review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--json]
-  review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--json]
+  review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--ignore-limit] [--json]
+  review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--ignore-limit] [--json]
                                          codex exec --sandbox read-only on git diff <base>...HEAD (base: the default
                                          branch of origin). Findings on stdout as codex printed them, one per line
                                          "SEVERITY: file:line - description"; --json: one line {verdict, counts,
@@ -149,6 +149,10 @@ Code review of the branch by codex (docs/claude-wt.md, "review"; run from the br
                                          rejected, with reasons - codex does not repeat them while the reason holds, else
                                          tags the finding [REPEAT] (no effect on the code); a bad file is exit 2.
                                          Reports: stats review
+                                         Before codex starts, the account's quota is read from codex-usage.json
+                                         (CCFZF_CODEX_USAGE_URL; empty turns the check off): under 10% of the week or
+                                         15% of the 5 h window left - no run, exit 2, reason limit. No data or data
+                                         older than 60 min - a warning and the review runs. --ignore-limit skips it
 
 Inbox sessions (docs/claude-wt.md, "inbox open"; run by windows11-manager in a terminal window, cwd = the vault):
   inbox open --spec <base64-JSON>        open the session for one inbox file: check the spec (v1: file, inbox, name,

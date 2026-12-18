@@ -1224,9 +1224,9 @@ one wins.
 
 ```
 claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f]
-                 [--context-file f] [--rejected f] [--timeout <min>] [--json]
+                 [--context-file f] [--rejected f] [--timeout <min>] [--ignore-limit] [--json]
 claude-wt review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e]
-                 [--timeout <min>] [--json]
+                 [--timeout <min>] [--ignore-limit] [--json]
 ```
 
 A one-off review of the current branch, run from its working copy: `codex exec
@@ -1274,6 +1274,23 @@ exit 2 without starting codex.
   then codex (its process group) is killed.
 - `--plan <file>` - review a plan instead of the branch, before the coord hands
   its tasks out (see below).
+- `--ignore-limit` - run without the quota check below (no request).
+
+Quota check: codex is not started on an almost spent account. After the arguments are checked and
+the diff (or the plan) is found, `review` (branch and `--plan`) reads
+`https://files.popstas.ru/llm-usage/codex-usage.json` (`CCFZF_CODEX_USAGE_URL`; an empty value turns the
+check off; 5 s timeout): `fiveHour` and `weekly`, each with `remainingPercent` and `resetsAtUnix`, and
+`updated_at`. Less than 10% of the week or less than 15% of the 5-hour window left is a refusal: exit 2,
+`reason: "limit"`, a line in the journal, and on stderr (in `error` with `--json`)
+
+```
+claude-wt review: codex limit: осталось 5h 12%, неделя 40%; сброс 5h через 1ч20м - ревью не запущено (--ignore-limit, чтобы обойти)
+```
+
+A window whose reset is already past counts as full; a window without `remainingPercent` does not block.
+The check never stops a review on missing data: a failed request (network, HTTP, not JSON), no window with
+a percentage, a missing or unreadable `updated_at` or one older than 60 minutes is a warning, and the review
+runs as usual.
 
 Output: codex's stdout as it is, and a summary on stderr (verdict, counts, time,
 the file with codex's stderr). `--json` gives one line `{verdict, code, counts:
@@ -1292,15 +1309,15 @@ Exit codes are its own, not the table below:
 |---|---|
 | 0 | clean: `NO ISSUES FOUND`, or only `MINOR` findings |
 | 1 | `CRITICAL` or `MAJOR` found (with `NO ISSUES FOUND` too: findings win) |
-| 2 | the reviewer failed: empty stdout, codex exited non-zero (or hit its usage limit), output with neither tags nor the marker line, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed; with `--plan`: no plan file, a plan that can't be read or is empty |
+| 2 | the reviewer failed: empty stdout, codex exited non-zero (or hit its usage limit), output with neither tags nor the marker line, timeout, interrupted; not started because the quota is almost spent; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed; with `--plan`: no plan file, a plan that can't be read or is empty |
 | 127 | codex not found (`PATH`, or `CODEX_BIN`) |
 
-`reason: "limit"` is a codex that hit its usage limit: the line `ERROR: You’ve hit your usage limit`
+`reason: "limit"` is the quota check above, or a codex that hit its usage limit: the line `ERROR: You’ve hit your usage limit`
 (the apostrophe may be ASCII) at the start of a line in the tail of codex's stderr, and only on a failure
 path (non-zero exit or empty stdout): a verdict of 0 or 1 is never turned into a limit, and a limit
 line far from the end of stderr (the echoed prompt) or inside a sentence does not count.
 
-The review journal: every run that got as far as codex, and an empty diff, appends one line to
+The review journal: every run that got as far as codex, an empty diff and a quota refusal append one line to
 `~/.ccfzf/stats/reviews.jsonl` (`CCFZF_REVIEWS_LOG`; an empty value turns it off). Logged outcomes: 0, 1,
 2 with a reason (`limit`, `timeout`, `empty-diff`, `failed`), 127 (`not-found`); bad arguments and failures
 before codex starts (not a git repository, an unknown base, a bad `--plan` file) write nothing. A line:
