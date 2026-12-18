@@ -6269,9 +6269,14 @@ DUMP_KEEP = ("id", "title", "cwd", "live", "mtime", "kind", "parent", "activityA
 DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task", "deploy", "cacheAt")
 # Строка codex (codex_sessions) несёт ещё `vendor` и компактное `agent`: файлов
 # хуков состояния у codex нет, и менеджеру показать его состояние больше нечем.
-# Только у строк codex — у Claude дамп прежний, байт в байт.
 DUMP_CODEX_AGENT = {"state": "", "summary": "", "turnAt": 0, "contextPct": 0,
                     "contextTokens": 0, "compactPct": 0}
+# У живой Claude-строки `agent` — только контекст и метка сжатия: состояние
+# менеджер берёт из state.json сам, а контекст после сжатия там не обновится,
+# и сжатую сессию по нему не погасить. Значения — те же, что в `agent` у
+# `--state` (agent_of: статуслайн поверх state.json, `compactAt` — compact_of).
+# Пустое — без ключа, пусто всё — нет и `agent`; у закрытой сессии его нет.
+DUMP_CLAUDE_AGENT = ("contextPct", "contextTokens", "compactPct", "compactAt")
 
 
 def dump_record(s):
@@ -6298,6 +6303,10 @@ def dump_record(s):
         out["vendor"] = s["vendor"]
         if isinstance(s.get("agent"), dict):
             out["agent"] = {k: s["agent"].get(k, d) for k, d in DUMP_CODEX_AGENT.items()}
+    elif s.get("live") and isinstance(s.get("agent"), dict):
+        agent = {k: s["agent"][k] for k in DUMP_CLAUDE_AGENT if s["agent"].get(k)}
+        if agent:
+            out["agent"] = agent
     return out
 
 
@@ -7438,12 +7447,17 @@ elif mode == "dump":
                               tail=lambda p, root=cwd: tail_facts(p, root))
                 facts[path] = f
             agent = agents.get(sid) or {}
-            # Состояние хука нужно только запасному ходу — агенту без статуса в
-            # реестре; у остальных agent_of не зовётся вовсе.
-            proc = procs.get(sid) if sid in live else None
-            need_hook = proc is not None and proc.get("status") is None
-            shell, _ = background_shell(
-                proc, ((agent_of(sid) or {}).get("state", "")) if need_hook else "")
+            # Запись агента — у живой, тем же вызовом, что в `state`: из неё
+            # контекст и метка сжатия (DUMP_CLAUDE_AGENT) и состояние для
+            # запасного хода фоновой команды. Хвост уже в памятке фактов.
+            hook = agent_of(sid, path, f.get("turnAt", 0),
+                            {"state": f.get("agentState", ""),
+                             "question": f.get("agentQuestion", ""),
+                             "cacheAt": f.get("agentCacheAt", 0),
+                             "compactAt": f.get("agentCompactAt", 0)},
+                            mtime) if sid in live else None
+            shell, _ = background_shell(procs.get(sid) if sid in live else None,
+                                        (hook or {}).get("state", ""))
             # Владелец и worktree — так же, как в `state`: файл пишут оба
             # режима, и поле, которое знает один, пропадало бы после другого.
             owner = project_owner(cwd, window_projects, marks)
@@ -7459,6 +7473,7 @@ elif mode == "dump":
                 "headId": heads.get(sid, {}).get("headId", ""),
                 "task": pick_task(vault_tasks.get(f.get("title") or "")) or "",
                 "cacheAt": dump_cache_at(f, sid in live),
+                "agent": hook,
                 "leaf": True,  # ниже, когда известны и строки codex
             })
         # Codex-участники шины и интерактивные сессии agy - после Claude.

@@ -27,8 +27,8 @@ as `idle`, with `updated` and `event` left as they were. The hook marks every
 tool call, so a working agent is never silent that long; a record frozen on
 `active` means the end of the turn never arrived (an interrupted turn, a killed
 process). This applies to records from the hook and from the transcript tail
-alike. The dump carries no agent record, but its `shell` flag reads the same
-settled state.
+alike. The dump carries only the context and compaction fields of the agent
+record ([dumps](dumps.md)), but its `shell` flag reads the same settled state.
 
 `agent.asks` is `true` when the agent's last answer contains numbered questions
 with lettered options. It is a fact about that answer: whether the session is
