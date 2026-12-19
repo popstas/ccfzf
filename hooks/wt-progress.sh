@@ -1704,7 +1704,7 @@ extend_quiet() {
   [ -f "$f" ] || return 0
   jq -e '.quiet != true and ((.loudAt // 0) >= (.updated // 0))' "$f" >/dev/null 2>&1 || return 0
   tmp="$f.$$"
-  if jq '.quiet = true' "$f" >"$tmp" 2>/dev/null; then
+  if jq -c '.quiet = true' "$f" >"$tmp" 2>/dev/null; then
     mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
   else
     rm -f "$tmp" 2>/dev/null || true
@@ -1718,6 +1718,10 @@ extend_turn() {
   [ -n "$sid" ] || return 1
   f="$(extend_file "$sid")"
   if [ "$event" = start ]; then
+    # Промпт субагента посреди хода точки — часть этого хода.
+    if [ -n "$in_agent_id" ] && [ "$(head -n1 -- "$f" 2>/dev/null)" = started ]; then
+      return 0
+    fi
     if [ -z "$in_agent_id" ] && [ "$in_prompt" = "." ] && typed_sent "$sid" extend; then
       printf 'started\n' >"$f" 2>/dev/null || true
       extend_quiet "$sid" || true

@@ -169,6 +169,29 @@ def test_extend_turn_with_tools_is_still_quiet():
     with_world(check)
 
 
+def test_subagent_prompt_during_extend_is_quiet():
+    # Ребёнок ответил на точку вызовом Agent: промпт субагента (stdin с
+    # agent_id) тишину не снимает.
+    def check(w):
+        before = finished(w)
+        w.journal()
+        w.dot()
+        w.raw_hook("start", hook_event_name="UserPromptSubmit", prompt="найди X", agent_id="sub-1")
+        w.end()
+        w.notice()
+        assert w.record() == {**before, "quiet": True}
+    with_world(check)
+
+
+def test_quiet_keeps_the_one_line_format():
+    def check(w):
+        finished(w)
+        extend_turn(w)
+        raw = (w.state_dir / (SID + ".state.json")).read_text(encoding="utf-8")
+        assert raw.count("\n") <= 1, raw
+    with_world(check)
+
+
 def test_a_question_during_extend_is_loud():
     def ask(w):
         finished(w)

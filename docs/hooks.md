@@ -708,8 +708,8 @@ with `min(loudAt, updated)` of a quiet session, the manager hides the button
 of a quiet turn only when `loudAt` was seen). That holds for every turn end
 that was loud; otherwise the record is left byte for byte, bell and all.
 
-While the marker is there, tool events are swallowed and `stop`/`fail` turn
-it to `stopped`; the idle notification that follows removes it and leaves the
+While the marker is there, tool events and a subagent's prompt (`start` with
+`agent_id`) are swallowed and `stop`/`fail` turn it to `stopped`; the idle notification that follows removes it and leaves the
 record alone. The quiet ends early, and the event is handled as usual, on:
 
 - `AskUserQuestion` (`tool-start`) or any notification other than the idle

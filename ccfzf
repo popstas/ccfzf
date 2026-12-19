@@ -1823,8 +1823,12 @@ def is_extend_prompt(o, sid, marks):
 
 def extend_lines(lines, sid):
     """Номера строк хвоста, принадлежащих ходам продления: от точки до
-    следующей реплики человека. Граница сжатия в ход не входит — она
-    прошлое отсекает и сама. Пусто без единой реплики `.` в хвосте."""
+    конца её хода — ответа основной цепочки с `end_turn` — или до записи,
+    начавшей новый ход раньше: реплики человека, письма другой сессии или
+    уведомления (`origin` у записи; письма head лежат с isMeta, и
+    `is_human_message` их не видит). Дальше всё — новость, как у хука.
+    Граница сжатия в ход не входит — она прошлое отсекает и сама. Пусто без
+    единой реплики `.` в хвосте."""
     if not any(b'"."' in raw for raw in lines):
         return set()
     marks = extend_marks()
@@ -1840,10 +1844,15 @@ def extend_lines(lines, sid):
             continue
         if not isinstance(o, dict):
             continue
-        if is_human_message(o):
+        if is_human_message(o) or (o.get("type") == "user" and isinstance(o.get("origin"), dict)):
             inside = is_extend_prompt(o, sid, marks)
-        if inside and o.get("subtype") != "compact_boundary":
-            out.add(i)
+        if not inside or o.get("subtype") == "compact_boundary":
+            continue
+        out.add(i)
+        m = o.get("message")
+        if (o.get("type") == "assistant" and not o.get("isSidechain") and isinstance(m, dict)
+                and m.get("stop_reason") == "end_turn"):
+            inside = False
     return out
 
 

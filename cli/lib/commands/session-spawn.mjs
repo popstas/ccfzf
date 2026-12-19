@@ -233,7 +233,7 @@ function intro(me, cwd, fork) {
   if (!fork) {
     return [
       `Ты дочерняя сессия head-сессии "${me.name}" (sessionId ${me.headId}). Задачу head пришлёт отдельным сообщением, до него работу не начинай.`,
-      '', auth, '', ready, '', reply, '', dot,
+      '', auth, '', ready, '', dot, '', reply,
     ].join('\n');
   }
   // Последнее сообщение форка: роль — первой, всё выше написано как head.
@@ -244,7 +244,7 @@ function intro(me, cwd, fork) {
     '',
     'Задачу head пришлёт отдельным сообщением, до него работу не начинай.',
     '',
-    auth, '', ready, '', reply, '', dot,
+    auth, '', ready, '', dot, '', reply,
   ].join('\n');
 }
 

@@ -114,6 +114,53 @@ def test_real_prompt_after_extend():
         assert agent["cacheAt"] == T5
 
 
+def _head(at, text="сделай Y"):
+    """Письмо head через SendMessage: в транскрипте isMeta, origin peer."""
+    return {"type": "user", "isMeta": True, "promptSource": "system",
+            "origin": {"kind": "peer", "from": "uds:/x.sock"}, "timestamp": _stamp(at),
+            "message": {"role": "user",
+                        "content": '<cross-session-message from="uds:/x.sock">' + text + '</cross-session-message>'}}
+
+
+def _working(at, text="работаю над Y"):
+    return {"type": "assistant", "timestamp": _stamp(at),
+            "message": {"role": "assistant", "stop_reason": "tool_use",
+                        "content": [{"type": "text", "text": text},
+                                    {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}],
+                        "usage": {"input_tokens": 3, "output_tokens": 1,
+                                  "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0}}}
+
+
+def test_head_letter_after_extend_is_seen():
+    # Ход ребёнка по письму head после точки — работа, а не продление.
+    with Marks(mark(T2 - 1)) as m:
+        doing, _turn_at, agent = facts(m, BEFORE + PAIR + [_head(T4), _working(T5)])
+        assert doing == "работаю над Y", doing
+        assert agent["state"] == "active", agent
+        assert agent["cacheAt"] == T5, agent
+    # Автосжатие посреди этой работы — как без точки: не «сжата и простаивает».
+    tail = BEFORE + PAIR + [_head(T4), _working(T4 + 1), _boundary(T4 + 2)]
+    with Marks() as m:
+        plain = facts(m, tail)
+    with Marks(mark(T2 - 1)) as m:
+        doing, turn_at, agent = facts(m, tail)
+        # Начало хода — прежняя реплика человека: точка ходом не была.
+        assert (doing, agent) == (plain[0], plain[2]) and turn_at == T0, (doing, turn_at, agent, plain)
+
+
+def test_extend_turn_with_tools_is_hidden():
+    # Ребёнок без нового вступления полез в инструменты на точку — ход всё
+    # равно продление: до его end_turn ничего не видно, кроме метки кеша.
+    tool_result = {"type": "user", "timestamp": _stamp(T3 + 1),
+                   "message": {"role": "user", "content": [
+                       {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]}}
+    with Marks(mark(T2 - 1)) as m:
+        doing, turn_at, agent = facts(m, BEFORE + [_human(T2, "."), _working(T3, "смотрю"), tool_result,
+                                                    _answer(T3 + 2, ".")])
+        assert (doing, turn_at) == ("готово", T0)
+        assert agent["state"] == "review" and agent["cacheAt"] == T3 + 2, agent
+
+
 def test_dot_without_journal_is_a_turn():
     for lines in ([], [mark(T2 - 1, sid=OTHER)], [mark(T2 - 600)], [mark(T2 - 1, command="compact")]):
         with Marks(*lines) as m:

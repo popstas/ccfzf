@@ -352,6 +352,10 @@ test('вступление Claude-ребёнка объясняет точку �
     const r = dry('--session-id', SID, ...extra);
     assert.equal(r.code, 0, r.stdout);
     assert.ok(r.json.intro.split('\n').includes(EXTEND_LINE), r.json.intro);
+    // До абзаца «отвечай head только через SendMessage»: иначе «ответь `.`»
+    // читается как SendMessage(".") в head.
+    const lines = r.json.intro.split('\n');
+    assert.ok(lines.indexOf(EXTEND_LINE) < lines.findIndex((l) => l.startsWith('Дальше отвечай head')), r.json.intro);
   }
 });
 
