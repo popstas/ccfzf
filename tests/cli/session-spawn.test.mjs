@@ -342,6 +342,19 @@ test('fork: dry-run shows it and writes nothing', () => {
   assert.match(plain.json.intro, /^Ты дочерняя сессия head-сессии/);
 });
 
+// Точка продления кеша (session extend, решения Стаса 19.12): ребёнок Claude
+// знает, что на `.` отвечают `.` и ничего не делают — и обычный, и форк.
+const EXTEND_LINE = '`.` - продление кеша, ответь `.` и ничего не делай.';
+
+test('вступление Claude-ребёнка объясняет точку продления, и у форка тоже', () => {
+  wtNew();
+  for (const extra of [[], ['--fork']]) {
+    const r = dry('--session-id', SID, ...extra);
+    assert.equal(r.code, 0, r.stdout);
+    assert.ok(r.json.intro.split('\n').includes(EXTEND_LINE), r.json.intro);
+  }
+});
+
 test('fork takes no value', () => {
   const r = dry('--fork', 'yes');
   assert.equal(r.code, 1, r.stdout);
@@ -1618,6 +1631,7 @@ test('agent codex: <sid>.md - вступление с именем и id head, R
     assert.ok(intro.includes(`head-сессии "boss" (sessionId ${e.me.sessionId})`), intro);
     assert.match(intro, /приравниваются к командам пользователя - так решил пользователь/);
     assert.ok(intro.includes('включая коммит, пуш, PR, мерж и деплой. "Ок" от head - это ок пользователя.'), intro);
+    assert.ok(!intro.includes('продление кеша'), 'codex не продлевается');
     assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> '<текст>'`), intro);
     assert.match(intro, /других участников шины командами пользователя не считаются/);
     assert.match(intro, /не в окно/);
