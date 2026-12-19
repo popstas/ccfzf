@@ -1454,14 +1454,17 @@ line (its path comes from the spec).
    command; `dest` is relative to the cwd. `claude` is `CLAUDE_BIN`, else `~/.local/bin/claude` when it exists
    (where the installer puts it; the old scripts' default, and ssh may not have it in
    `PATH`), else `claude` from `PATH`; the same binary answers the live-session lookup. It is a child process, not `exec`
-   (Node can't replace itself); its exit code is the command's. A `claude` that
+   (Node can't replace itself); its exit code is the command's, except that a
+   session closed by HUP, INT or TERM (129/130/143, e.g. `session close`) ends
+   with 0, as in `claude-wt-new`: the terminal would otherwise keep the window
+   open with the error. A `claude` that
    can't start is exit 1 (the file is already in `processed/`).
 
 A log that can't be written is a warning on stderr; the session still opens.
 `dry-run: true` in a file is read by the skill itself, the command passes no flag.
 
-Exit codes: `0` claude's own code, or a duplicate / an already processed
-`once` file (no session), `1` the spec or the move was refused, `2` the file is in
+Exit codes: `0` claude's own code (129/130/143 become `0`), or a duplicate / an
+already processed `once` file (no session), `1` the spec or the move was refused, `2` the file is in
 neither the inbox folder nor `processed/`. On `1` and `2` the reason is on stderr
 and, when stdin and stderr are a terminal, the window waits for Enter instead of
 closing under it.
@@ -1580,7 +1583,7 @@ A snapshot that lists no sessions by id is refused: an empty list means
 | 3 | outcome unknown (timeout, or the connection dropped after the request was sent). `focus`, `layout`, `place`, `session unread`, `session seen`, `window icon`, `window badge` and `window taskbar` are safe to retry; `snapshot restore`, `session open` and `session spawn` are not — they could open a second window; `session type` only after `--check` (see above); `session compact` never (`reason: unknown`); `session end` (`timeout`) is safe to retry |
 | 4 | `deploy claim --wait` gave up after `--timeout`: `timedOut: true`, out of the queue, nothing claimed; safe to run again |
 
-`inbox open` also has its own codes (claude's own, `1` refused, `2` the file is gone), see [above](#inbox-open-the-session-for-one-inbox-file).
+`inbox open` also has its own codes (claude's own with 129/130/143 as `0`, `1` refused, `2` the file is gone), see [above](#inbox-open-the-session-for-one-inbox-file).
 
 ## Bus mail between agents
 
