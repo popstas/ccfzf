@@ -263,6 +263,21 @@ in_dir() { printf 'cd -- %q && %s' "$1" "$2"; }
 # claude-wt-new: WezTerm с CloseOnCleanExit иначе оставит окно с «didn't exit cleanly». Прочий код - как есть.
 kiosk_exit() { case $1 in 129|130|143) exit 0 ;; *) exit "$1" ;; esac; }
 
+# Открыть в каталоге $1 команду $2 (codex, agy) вместо себя: --print печатает
+# строку, окно одной сессии (--kiosk) на список не ложится (решение Стаса 10.12).
+launch_in_dir() {
+  if ((print_mode)); then
+    printf 'cd %q && %s\n' "$1" "$2"
+    exit 0
+  fi
+  if ((kiosk)); then
+    (cd "$1" && exec "$SHELL" -ic "$(in_dir "$1" "$2")") && kiosk_rc=0 || kiosk_rc=$?
+    kiosk_exit "$kiosk_rc"
+  fi
+  cd "$1"
+  exec "$SHELL" -ic "$(in_dir "$1" "$2")"
+}
+
 # --- agy: открыть новый Antigravity CLI в каталоге ---------------------------
 # «Open in Antigravity» пикера: через менеджер (`claude-agy-new`) или напрямую
 # по ssh. Вынесено до сканирования сессий и проверки fzf/python3: открывается
@@ -272,23 +287,16 @@ if [[ -n $agy_new ]]; then
   [[ -d $agy_new ]] || { echo "ccfzf: --agy-new: no such directory: $agy_new" >&2; exit 1; }
   agy_dir=$(cd "$agy_new" && pwd -P)
   agy_cmd="$CLAUDE_WT_CMD agent agy"
-  if ((print_mode)); then
-    printf 'cd %q && %s\n' "$agy_dir" "$agy_cmd"
-    exit 0
+  if ((!print_mode)); then
+    # Заголовок окна `<dir>` (без управляющих символов) и имя для `agy-title.py`.
+    agy_title=$(basename -- "$agy_dir" | tr -d '\000-\037\177')
+    [[ -n $agy_title ]] || agy_title="agy"
+    export CCFZF_AGY_NAME="$agy_title"
+    if [[ -w /dev/tty ]]; then
+      printf '\033]0;%s\007' "$CCFZF_AGY_NAME" >/dev/tty 2>/dev/null || true
+    fi
   fi
-  # Заголовок окна `<dir>` (без управляющих символов) и имя для `agy-title.py`.
-  agy_title=$(basename -- "$agy_dir" | tr -d '\000-\037\177')
-  [[ -n $agy_title ]] || agy_title="agy"
-  export CCFZF_AGY_NAME="$agy_title"
-  if [[ -w /dev/tty ]]; then
-    printf '\033]0;%s\007' "$CCFZF_AGY_NAME" >/dev/tty 2>/dev/null || true
-  fi
-  if ((kiosk)); then
-    (cd "$agy_dir" && exec "$SHELL" -ic "$(in_dir "$agy_dir" "$agy_cmd")") && kiosk_rc=0 || kiosk_rc=$?
-    kiosk_exit "$kiosk_rc"
-  fi
-  cd "$agy_dir"
-  exec "$SHELL" -ic "$(in_dir "$agy_dir" "$agy_cmd")"
+  launch_in_dir "$agy_dir" "$agy_cmd"
 fi
 
 # trailing arguments belong to claude, not to the project commands
@@ -8201,19 +8209,10 @@ if [[ -n $session_id ]]; then
     resume)
       agy_rcmd="$CLAUDE_WT_CMD agent agy --resume $(printf '%q' "$agy_sid")"
       [[ -n $agy_res_title ]] && agy_rcmd+=" --name $(printf '%q' "$agy_res_title")"
-      if ((print_mode)); then
-        printf 'cd %q && %s\n' "$agy_cwd" "$agy_rcmd"
-        exit 0
-      fi
-      if [[ -w /dev/tty && -n $agy_res_title ]]; then
+      if ((!print_mode)) && [[ -w /dev/tty && -n $agy_res_title ]]; then
         printf '\033]0;%s\007' "$agy_res_title" >/dev/tty 2>/dev/null || true
       fi
-      if ((kiosk)); then
-        (cd "$agy_cwd" && exec "$SHELL" -ic "$(in_dir "$agy_cwd" "$agy_rcmd")") && kiosk_rc=0 || kiosk_rc=$?
-        kiosk_exit "$kiosk_rc"
-      fi
-      cd "$agy_cwd"
-      exec "$SHELL" -ic "$(in_dir "$agy_cwd" "$agy_rcmd")"
+      launch_in_dir "$agy_cwd" "$agy_rcmd"
       ;;
   esac
 fi
@@ -8298,19 +8297,7 @@ elif [[ -n $session_id ]]; then
   esac
 fi
 
-if [[ -n $codex_cmd ]]; then
-  if ((print_mode)); then
-    printf 'cd %q && %s\n' "$codex_dir" "$codex_cmd"
-    exit 0
-  fi
-  # Как и --session: окно одной сессии на список не ложится (решение Стаса 10.12).
-  if ((kiosk)); then
-    (cd "$codex_dir" && exec "$SHELL" -ic "$(in_dir "$codex_dir" "$codex_cmd")") && kiosk_rc=0 || kiosk_rc=$?
-    kiosk_exit "$kiosk_rc"
-  fi
-  cd "$codex_dir"
-  exec "$SHELL" -ic "$(in_dir "$codex_dir" "$codex_cmd")"
-fi
+[[ -z $codex_cmd ]] || launch_in_dir "$codex_dir" "$codex_cmd"
 
 # --- direct entry into a session by id --------------------------------------
 # Called by external automation (claude-wt restore), so a missing session is an
