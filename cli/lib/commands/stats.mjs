@@ -1,6 +1,8 @@
 // claude-wt stats models: отчёт по журналу запусков детей ~/.ccfzf/stats/spawn-models.jsonl - доля запусков
 // исполнителей с --model и --no-advisor, модели, --effort; coord и codex отдельно. Спека:
 // docs/superpowers/specs/2026-12-04-model-stats-design.md.
+import { AGENTS, busKinds, spawnableKinds } from '../agents.mjs';
+import { busSessions } from '../bus-sessions.mjs';
 import { homedir } from 'node:os';
 import { EXIT } from '../out.mjs';
 import { inPeriod, localDate, parsePeriod, periodLabel, readStats, statsFile, summarize } from '../stats.mjs';
@@ -29,16 +31,17 @@ function overview(s, head) {
   out.push(line('  --effort', s.withEffort, `${pct(s.executors ? s.withEffort / s.executors : null).padStart(4)}  ${list(effortChosen)}`));
   for (const [k, n] of Object.entries(effortUnsure)) out.push(line(`  effort ${k}`, n, '      backfill: chosen or default, cannot tell'));
   out.push(line('coord', s.coord, list(s.coordModels)));
-  out.push(line('codex', s.codex));
+  // Строка codex есть всегда (так было), остальные агенты - только когда запуски есть.
+  for (const k of spawnableKinds()) if (s[k] || k === AGENTS.codex.key) out.push(line(k, s[k]));
   if (s.unknown) out.push(line('unknown outcome', s.unknown));
   if (s.backfill) out.push(line('backfill', s.backfill));
   return out.join('\n');
 }
 
 function table(groups, total, by) {
-  const head = [by, 'exec', '--model', '%', 'no-adv', '%', 'effort', 'coord', 'codex', 'models'];
+  const head = [by, 'exec', '--model', '%', 'no-adv', '%', 'effort', 'coord', ...spawnableKinds(), 'models'];
   const cells = (key, s) => [key, s.executors, s.withModel, pct(s.withModelShare), s.noAdvisor, pct(s.noAdvisorShare),
-    s.withEffort, s.coord, s.codex, list(s.models)].map(String);
+    s.withEffort, s.coord, ...spawnableKinds().map((k) => s[k]), list(s.models)].map(String);
   const rows = [head, ...groups.map((g) => cells(g.key, g)), cells('total', total)];
   const width = head.map((_, i) => Math.max(...rows.map((r) => r[i].length)));
   return rows.map((r) => r.map((c, i) => {
@@ -76,6 +79,15 @@ export async function models(args, opts, env) {
   return { code: EXIT.OK, warnings, text, file, since: period.since, until: period.until, by: by ?? null, total, groups };
 }
 
+// codex/agy-детей в claude agents не бывает: открыты, если их участник шины жив. Шину не прочитать - null.
+function liveBusIds(p, env) {
+  try {
+    return new Set(busKinds().flatMap((k) => busSessions(p, env, k)).flatMap((s) => [s.sessionId, s.agentId]));
+  } catch {
+    return null;
+  }
+}
+
 // claude-wt stats cost [<session>] [--since <время>] [--until <время>]: стоимость дерева head - он сам и все
 // потомки по ~/.ccfzf/children и spawn-models.jsonl, закрытые тоже. Деньги - из Loki за период [since, until):
 // сессия входит, если расход в периоде был, дата её создания значения не имеет. Loki недоступен: открытый
@@ -109,17 +121,18 @@ export async function cost(args, opts, env, deps = {}) {
   const live = agents ? new Map(agents.filter((a) => a?.sessionId).map((a) => [a.sessionId, a])) : null;
   const home = env.HOME || homedir();
   const tree = buildTree({ root: id, children: readChildren(p.childrenDir), spawns: readStats(statsFile(home)).rows });
+  const liveBus = liveBusIds(p, env);
   const loki = await costBySession({ url: lokiUrl(env), fromMs: period.fromMs, toMs: period.toMs, fetchImpl: deps.fetchImpl });
   let report;
   if (loki.ok) {
-    report = buildReport({ ...tree, since }, { titles, live, costs: loki, source: 'loki', until });
+    report = buildReport({ ...tree, since }, { titles, live, liveBus, costs: loki, source: 'loki', until });
   } else {
     warnings.push(`loki unavailable: ${loki.error}`);
     if (until != null) {
       warnings.push('--until needs Loki: status.json keeps the cost of a session whole, not of a closed period; costs are unknown');
-      report = buildReport({ ...tree, since }, { titles, live, source: 'none', until });
+      report = buildReport({ ...tree, since }, { titles, live, liveBus, source: 'none', until });
     } else {
-      report = buildReport(readTreeCost(p.ccfzfBin, id, since), { titles, live, source: 'status.json' });
+      report = buildReport(readTreeCost(p.ccfzfBin, id, since), { titles, live, liveBus, source: 'status.json' });
     }
   }
   return { code: EXIT.OK, warnings, text: renderReport(report), ...report };

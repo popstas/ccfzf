@@ -7,6 +7,7 @@ import {
 } from 'node:fs';
 import { join as pathJoin } from 'node:path';
 import { EXIT } from '../out.mjs';
+import { AGENTS } from '../agents.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { realSleep } from '../bus/adapters/common.mjs';
 import {
@@ -317,8 +318,7 @@ function hookProc(bus, adapter, startPid) {
 // взял тонкий вход msg-hook.mjs, который и прочитал stdin). Дальше решает адаптер. stdout пуст всегда, error в ответе не бывает: любая ошибка - код 0 (строку журнала пишет адаптер).
 // Код 2 - только когда приёмник отдал письма (текст уже в stderr).
 export async function hook(rest, opts, env, ctx = {}) {
-  const isAgy = rest.length === 1 && rest[0] === 'agy';
-  const quiet = { code: EXIT.OK, text: isAgy ? '{}' : '' };
+  const quiet = { code: EXIT.OK, text: (rest.length === 1 ? AGENTS[rest[0]]?.hookQuietStdout : null) ?? '' };
   try {
     const bus = ctx.bus ?? openBus(env);
     const at = ctx.at ?? bus.now();
@@ -340,7 +340,7 @@ export async function hook(rest, opts, env, ctx = {}) {
       runWaiter: ctx.runWaiter,
       spawn: ctx.spawn,
     });
-    const outText = typeof r?.stdout === 'string' ? r.stdout : (isAgy ? '{}' : '');
+    const outText = typeof r?.stdout === 'string' ? r.stdout : quiet.text;
     return { code: r?.code === 2 ? 2 : EXIT.OK, text: outText };
   } catch {
     return quiet;

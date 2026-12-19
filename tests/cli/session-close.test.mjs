@@ -577,3 +577,37 @@ test('codex ещё не вступил в шину: спутники на мес
   assert.ok(!('sideRemoved' in r.json) || r.json.sideRemoved === false, JSON.stringify(r.json));
   assert.deepEqual(sideOf(c.sid), [`${c.sid}.agent`, `${c.sid}.md`, `${c.sid}.task.md`]);
 });
+
+const busyState = (id, state) => e.write(`.claude/claude-wt/${id}.state.json`, { sessionId: id, state, source: 'codex' });
+
+test('close codex: занят по state.json - отказ без --force, с --force закрыт', async () => {
+  const c = codexChild();
+  busyState(c.agentId, 'active');
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '5'], e.env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.deepEqual([r.json.closed, r.json.busy], [false, 'busy']);
+  assert.match(r.json.why, /child is busy \(working\): ask the user, then --force/);
+  assert.equal(isAlive(proc.pid), true);
+  const forced = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '5', '--force'], e.env);
+  assert.equal(forced.code, 0, forced.stdout);
+  assert.equal(forced.json.busy, 'busy');
+});
+
+test('close codex: занят по хвосту rollout (state.json молчит) - отказ', async () => {
+  const c = codexChild();
+  e.write(`.codex/sessions/2026/12/19/rollout-2026-12-19T06-00-00-${c.agentId}.jsonl`,
+    `${JSON.stringify({ type: 'event_msg', payload: { type: 'task_started' } })}\n`);
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '5'], { ...e.env, CODEX_HOME: join(e.home, '.codex') });
+  assert.equal(r.code, 1, r.stdout);
+  assert.equal(r.json.busy, 'busy');
+  assert.equal(isAlive(proc.pid), true);
+});
+
+test('close codex: имя берётся с шины, после выхода - отметка <member.id>.closed.json', async () => {
+  const c = codexChild({ name: 'old-name' }, { name: 'bus-name' });
+  busyState(c.agentId, 'review');
+  const r = await runAsync(CLOSE, ['--session-id', c.sid, '--wait', '5'], e.env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.deepEqual([r.json.name, r.json.busy], ['bus-name', 'idle']);
+  assert.equal(e.exists(`.claude/claude-wt/${c.agentId}.closed.json`), true);
+});

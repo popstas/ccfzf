@@ -1,5 +1,5 @@
-import { codexSessions, inCodex } from '../codex-sessions.mjs';
-import { agySessions, inAgy } from '../agy-sessions.mjs';
+import { busKinds, inAgy, inCodex } from '../agents.mjs';
+import { busSessions } from '../bus-sessions.mjs';
 // claude-wt session find: живая сессия по sessionId (или имени) и её текущее имя.
 //   session find --session-id <uuid> [--timeout 45] [--interval 2]
 //   session find --name <name>
@@ -52,12 +52,25 @@ function describe(p, s, all) {
   };
 }
 
+const vendorSessions = (p, env) => busKinds().flatMap((k) => busSessions(p, env, k));
+
+// Кого видит вызывающий. Из песочницы codex/agy - только участников шины (claude agents там не зовём). Claude -
+// свои сессии и участников шины; один sessionId - запись Claude. Шину не прочитать - только Claude, как раньше.
+function visible(p, env) {
+  if (inAgy(env) || inCodex(env)) return vendorSessions(p, env);
+  const live = liveAgents(p, env);
+  let bus = [];
+  try { bus = vendorSessions(p, env); } catch { /* шина не читается - её сессий не видно */ }
+  const known = new Set(live.map((s) => s.sessionId));
+  return [...live, ...bus.filter((s) => !known.has(s.sessionId))];
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function find(argv, env) {
   const args = parseLegacyArgs(argv).flags;
   const p = legacyPaths(env);
-  const agents = () => (inAgy(env) ? agySessions(p, env) : inCodex(env) ? codexSessions(p, env) : liveAgents(p, env));
+  const agents = () => visible(p, env);
 
   if (args.list) {
     let list = agents();

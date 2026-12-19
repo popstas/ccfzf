@@ -221,6 +221,13 @@ test('ожидания Codex подсказывают wait clear по умолч
   }
 });
 
+test('ожидание незнакомого агента - общая подсказка, не codex-овская', () => {
+  const sessions = [sess(60, 'gem', null, { vendor: 'gemini', wait: { kind: 'decision', ask: 'ждём', setAt: T - 60 } })];
+  const r = run(['--json'], { sessions });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(byName(r.o).gem.hint, 'decide and reply in its chat');
+});
+
 test('без --json — сводка для человека; никого — так и сказано', () => {
   const r = run([]);
   assert.equal(r.status, 0, r.stderr);

@@ -7,7 +7,7 @@ import { runCli } from './helpers.mjs';
 import { TEST_TMP } from './tmp.mjs';
 import { spend } from '../../cli/lib/commands/stats.mjs';
 import { dayStartMs } from '../../cli/lib/loki.mjs';
-import { buildTree, periodOf, rolesOf, summarizeSpend } from '../../cli/lib/spend.mjs';
+import { SPEND_ROLES, buildTree, periodOf, rolesOf, summarizeSpend } from '../../cli/lib/spend.mjs';
 import { fakeLoki } from './loki-fake.mjs';
 
 const id = (n) => `22222222-0000-0000-0000-${String(n).padStart(12, '0')}`;
@@ -241,4 +241,17 @@ test('ccfzf --hidden не ответил или ответил не списко
   } finally {
     h.cleanup();
   }
+});
+
+test('agy: агент узла дерева и своя роль в разрезе', () => {
+  const [A, B, C] = [id(20), id(21), id(22)];
+  const t = buildTree({
+    root: A,
+    children: [{ sessionId: B, name: 'b', headId: A, agent: 'agy' }],
+    spawns: [{ sessionId: C, headId: A, name: 'c', role: 'agy' }],
+  });
+  assert.deepEqual(t.nodes.slice(1).map((n) => [n.id, n.agent]), [[B, 'agy'], [C, 'agy']]);
+  const roleOf = rolesOf({ spawns: [{ sessionId: C, headId: A, role: 'agy' }] });
+  assert.equal(roleOf(C), 'agy');
+  assert.deepEqual(SPEND_ROLES, ['head', 'coord', 'executor', 'codex', 'agy', 'other']);
 });
