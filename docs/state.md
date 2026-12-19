@@ -438,6 +438,18 @@ toggle changes the `fingerprint`. The picker's clock for the idle time is
 `agent.cacheAt` (the last reply that touched the prompt cache), already in the
 `agent` record.
 
+The same flag turns off the picker's cache extension (`claude-wt session
+extend`, see [claude-wt.md](claude-wt.md)): instead of `/compact` a child of a
+live project gets `.` and answers `.`. That pair is not a turn for `ccfzf`.
+A prompt of exactly `.` within 5 s before and 120 s after a `sending` line
+with `command: "extend"`, `step: "enter"` and the session's `id` in
+`~/.ccfzf/typed.jsonl` (`CLAUDE_WT_TYPED_LOG`) and everything after it up to
+the next human prompt is skipped by the turn start (`agent.turnAt`), the
+transcript state, `doing`, the prompt count and the board's skill seed. Only
+`cacheAt` moves: the reply touched the cache, and the next extension counts
+from it. A `.` without such a line is an ordinary prompt. The row's `mtime`
+and the dump's `activityAt` still move: the session is alive.
+
 ## Degradation
 
 The file is optional in every direction, field by field. Missing, unparseable,

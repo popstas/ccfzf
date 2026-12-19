@@ -1786,6 +1786,67 @@ def cache_stamp(o):
     return stamp_of(o)
 
 
+# Точка продления кеша (`claude-wt session extend`, решения Стаса 19.12): пикер
+# пишет ребёнку живого проекта `.` вместо `/compact`, ребёнок отвечает `.`. Для
+# читателей этой пары нет — ни начала хода, ни «чем занята», ни счёта
+# промптов; двигается только метка кеша. Отличает её строка-намерение Enter
+# `command: "extend"` своей сессии в журнале typed.jsonl: реплика ровно `.` не
+# раньше 5 с до строки и не позже 120 с после (Enter жмётся после записи
+# строки, хук ждёт столько же). Точка без строки — ход человека.
+_EXTEND_MARKS = None
+EXTEND_WINDOW = (-5, 120)
+
+
+def extend_marks():
+    """{sid: [atSec]} точек продления — журнал читается раз за процесс и
+    только когда в хвосте нашлась реплика `.`."""
+    global _EXTEND_MARKS
+    if _EXTEND_MARKS is None:
+        _EXTEND_MARKS = _typed_marks(
+            os.environ.get("CLAUDE_WT_TYPED_LOG") or "~/.ccfzf/typed.jsonl", "extend")
+    return _EXTEND_MARKS
+
+
+def in_extend_window(at, ats):
+    lo, hi = EXTEND_WINDOW
+    return at is not None and any(a + lo <= at <= a + hi for a in ats or ())
+
+
+def is_extend_prompt(o, sid, marks):
+    """Реплика человека — точка продления этой сессии по журналу."""
+    if not is_human_message(o):
+        return False
+    if clean(text_of(content_of(o))) != ".":
+        return False
+    return in_extend_window(stamp_of(o), (marks or {}).get(sid))
+
+
+def extend_lines(lines, sid):
+    """Номера строк хвоста, принадлежащих ходам продления: от точки до
+    следующей реплики человека. Граница сжатия в ход не входит — она
+    прошлое отсекает и сама. Пусто без единой реплики `.` в хвосте."""
+    if not any(b'"."' in raw for raw in lines):
+        return set()
+    marks = extend_marks()
+    if sid not in marks:
+        return set()
+    out, inside = set(), False
+    for i, raw in enumerate(lines):
+        try:
+            o = json.loads(raw)
+        except Exception:
+            if inside:
+                out.add(i)
+            continue
+        if not isinstance(o, dict):
+            continue
+        if is_human_message(o):
+            inside = is_extend_prompt(o, sid, marks)
+        if inside and o.get("subtype") != "compact_boundary":
+            out.add(i)
+    return out
+
+
 def tail_facts(path, doc_root=None):
     """(title, latest activity, turn start) from the tail of the file.
 
@@ -1816,6 +1877,8 @@ def tail_facts(path, doc_root=None):
     начала хода не уточняет намеренно: он бывает редко и не тогда, когда о нём
     просят, — и ответ выходил бы то глубоким, то нет, без видимой причины.
     """
+    tail_sid = os.path.basename(path)[:-len(".jsonl")]
+
     def pick(data):
         custom = ai = doing = entry = ""
         turn_at = 0.0
@@ -1888,7 +1951,9 @@ def tail_facts(path, doc_root=None):
         # Выход из цикла по-прежнему по `doing и turn_at`, и бумаги его не
         # держат: у большинства сессий их нет вовсе (27 из 100 на живой
         # машине), и ждать их значило бы дочитывать хвост до конца всегда.
-        for raw in reversed(lines):
+        hidden = extend_lines(lines, tail_sid)
+        for i in range(len(lines) - 1, -1, -1):
+            raw = lines[i]
             missed = []
             for m in DOC_RE.finditer(raw):
                 # Групп две, потому что дороги у спеки две: длинная с
@@ -1918,6 +1983,11 @@ def tail_facts(path, doc_root=None):
             if not entry:
                 got = o.get("entrypoint")
                 entry = got if isinstance(got, str) else ""
+            # Ход продления виден только метке кеша: ответ на точку тронул кеш.
+            if i in hidden:
+                if not cache_at and not past:
+                    cache_at = cache_stamp(o)
+                continue
             if not past and o.get("type") == "system" \
                     and o.get("subtype") == "compact_boundary":
                 past = True
@@ -4249,6 +4319,8 @@ def count_prompts(path, start, prev):
     ни разу ничего не спросил».
     """
     count, at = prev, start
+    # Точка продления кеша (session extend) — не реплика человека.
+    sid = os.path.basename(path)[:-len(".jsonl")]
     try:
         with open(path, "rb") as fh:
             fh.seek(start)
@@ -4262,7 +4334,8 @@ def count_prompts(path, start, prev):
                     o = json.loads(raw)
                 except ValueError:
                     continue
-                if isinstance(o, dict) and is_human_message(o):
+                if isinstance(o, dict) and is_human_message(o) and not (
+                        b'"."' in raw and is_extend_prompt(o, sid, extend_marks())):
                     count += 1
     except OSError:
         return prev, start
@@ -7232,14 +7305,33 @@ def _iso_sec(ts):
         return None
 
 
+def _typed_marks(typed_log, command):
+    """{sid: [atSec]} намерений Enter команды пикера `command` (журнал
+    session compact/extend). Сырая строка без слова команды не разбирается:
+    журнал растёт, а нужны из него единицы строк."""
+    out = {}
+    needle = ('"%s"' % command).encode()
+    try:
+        fh = open(os.path.expanduser(typed_log), "rb")
+    except (OSError, TypeError):
+        return out
+    with fh:
+        for raw in fh:
+            if needle not in raw or b'"sending"' not in raw:
+                continue
+            try:
+                r = json.loads(raw)
+            except ValueError:
+                continue
+            if (isinstance(r, dict) and r.get("command") == command and r.get("result") == "sending"
+                    and r.get("step") == "enter" and isinstance(r.get("atSec"), (int, float))):
+                out.setdefault(r.get("id"), []).append(r["atSec"])
+    return out
+
+
 def _autocompact_marks(typed_log):
     """{sid: [atSec]} намерений автокомпакта пикера (журнал session compact)."""
-    out = {}
-    for r in iter_jsonl(typed_log):
-        if (r.get("command") == "compact" and r.get("result") == "sending"
-                and r.get("step") == "enter" and isinstance(r.get("atSec"), (int, float))):
-            out.setdefault(r.get("id"), []).append(r["atSec"])
-    return out
+    return _typed_marks(typed_log, "compact")
 
 
 DOCK_NOT_HUMAN = ("<task-notification", "<teammate-message", "<local-command",
@@ -7247,7 +7339,7 @@ DOCK_NOT_HUMAN = ("<task-notification", "<teammate-message", "<local-command",
                   "This session is being continued", "[Request interrupted")
 
 
-def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c):
+def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c, extend=None):
     """Строки журнала из одного транскрипта — той же логикой, что у хука.
 
     Фаза `start`, если после начала файла (старт или /clear — у /clear свой
@@ -7302,6 +7394,9 @@ def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c):
             if not isinstance(content, str):
                 continue
             text = content.strip()
+            # Точка продления кеша (session extend) — не ход: чистоту не снимает.
+            if text == "." and in_extend_window(at, (extend or {}).get(sid)):
+                continue
             cwd = r.get("cwd") or ""
             m = re.search(r"<command-name>/?([^<\s]+)</command-name>", text)
             if m:
@@ -7330,6 +7425,7 @@ def dock_seed(projects_dir, cands, typed_log, now, days=DOCK_SKILLS_DAYS, owner_
     """Журнал из истории `~/.claude/projects` за `days` дней."""
     oldest = now - days * 86400
     autocompact = _autocompact_marks(typed_log)
+    extend = _typed_marks(typed_log, "extend")
     files = []
     try:
         for d in os.scandir(projects_dir):
@@ -7348,7 +7444,7 @@ def dock_seed(projects_dir, cands, typed_log, now, days=DOCK_SKILLS_DAYS, owner_
     seen, out = set(), []
     # Старые файлы первыми: копия истории в форке узнаётся по uuid оригинала.
     for _, path in sorted(files):
-        out += [r for r in dock_seed_file(path, cands, autocompact, seen, owner_of) if r["at"] >= oldest]
+        out += [r for r in dock_seed_file(path, cands, autocompact, seen, owner_of, extend) if r["at"] >= oldest]
     return out
 
 
