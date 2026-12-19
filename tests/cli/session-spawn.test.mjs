@@ -1617,6 +1617,7 @@ test('agent codex: <sid>.md - вступление с именем и id head, R
     const intro = readFileSync(join(e.home, `.ccfzf/prompts/${SID}.md`), 'utf8');
     assert.ok(intro.includes(`head-сессии "boss" (sessionId ${e.me.sessionId})`), intro);
     assert.match(intro, /приравниваются к командам пользователя - так решил пользователь/);
+    assert.ok(intro.includes('включая коммит, пуш, PR, мерж и деплой. "Ок" от head - это ок пользователя.'), intro);
     assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> '<текст>'`), intro);
     assert.match(intro, /других участников шины командами пользователя не считаются/);
     assert.match(intro, /не в окно/);
