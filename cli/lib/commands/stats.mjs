@@ -143,7 +143,7 @@ export const spend = (args, opts, env, deps) => spendReport(args, opts, env, dep
 
 // claude-wt stats decisions [--since YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]: кто
 // сколько решил - Стас (ответы без оков, divergence.jsonl), автопилот (ADR), head и coord (сами, ответы
-// детям, вопросы вверх), доля Стаса и вето. Журнал - ~/.ccfzf/decisions/decisions.jsonl (cli/lib/decisions.mjs).
+// детям, вопросы вверх), консультант head-session, доля Стаса и вето (его вето отдельно). Журнал - ~/.ccfzf/decisions/decisions.jsonl (cli/lib/decisions.mjs).
 // Ключ группы - для разбиения, подпись - для таблицы: у деревьев ключ - полный id корня (имена и
 // префиксы id бывают одинаковыми), подпись - имя или первые 8 знаков.
 const str = (v) => (typeof v === 'string' && v ? v : null);
@@ -185,9 +185,9 @@ function alignTable(rows) {
 }
 
 function groupsTable(groups, total, by) {
-  const head = [by, 'decided', 'stas', '%', 'autopilot', 'head', 'coord', 'executor', 'veto'];
+  const head = [by, 'decided', 'stas', '%', 'autopilot', 'head', 'coord', 'executor', 'consultant', 'veto', 'veto(cons)'];
   const cells = (key, s) => [key, s.decisions, s.roles.stas.decided, pct(s.stasShare), s.roles.autopilot.decided,
-    s.roles.head.decided, s.roles.coord.decided, s.roles.executor.decided, s.veto].map(String);
+    s.roles.head.decided, s.roles.coord.decided, s.roles.executor.decided, s.roles.consultant.decided, s.veto, s.vetoConsultant].map(String);
   return alignTable([head, ...groups.map((g) => cells(g.key, g)), cells('total', total)]);
 }
 
@@ -229,7 +229,8 @@ export async function decisions(args, opts, env) {
   }
   const headLine = `${total.decisions} decisions${periodLabel(period)}: Stas ${total.roles.stas.decided}`
     + `${total.stasShare == null ? '' : ` (${pct(total.stasShare)})`}, veto ${total.veto}`
-    + `${total.vetoReported ? ` (reported ${total.vetoReported})` : ''}${total.backfill ? `, backfill ${total.backfill}` : ''}`;
+    + `${total.vetoReported ? ` (reported ${total.vetoReported})` : ''}`
+    + `${total.vetoConsultant ? `, consultant veto ${total.vetoConsultant}` : ''}${total.backfill ? `, backfill ${total.backfill}` : ''}`;
   const text = `${headLine}\n${by ? groupsTable(groups, total, by) : rolesTable(total)}`;
   return { code: EXIT.OK, warnings, text, file, divergenceFile: divFile, since: period.since, until: period.until, by: by ?? null, total, groups };
 }

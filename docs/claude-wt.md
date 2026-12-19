@@ -637,9 +637,12 @@ counts decisions by role from the decisions journal
 log `~/.ccfzf/decisions/divergence.jsonl` (`CCFZF_DIVERGENCE_LOG`), where
 every answer of Stas's to a numbered question is a line; Stas's answers are
 not copied into the decisions journal, so nothing counts twice. Per role
-(`stas`, `autopilot`, `head`, `coord`, `executor`):
+(`stas`, `autopilot`, `head`, `coord`, `executor`, `consultant`):
 
 - `decided` = `self` + `answered` + `adr` — the role's decisions;
+- `consultant` — answers of head-session's consultant (the subagent that
+  answers a head's questions for Stas), from `decision count --consultant`;
+  they are in the total and not in the role of the head that asked;
 - `self` — decided alone, from `decision count --self`;
 - `answered` — answers to numbered questions: Stas's (divergence log; a letter
   that is not among the question's options, a typo like `1z`, is not counted)
@@ -654,6 +657,9 @@ A question up is not a decision: whoever answers it decides. The first line
 gives the total, Stas's share of it and the vetoes: the hook's (`вето` typed
 in a head's window) and, apart, the ones reported by `decision count --veto`;
 a veto undoes an ADR that is already counted, so it is not in the total.
+A veto of the consultant's answer (`вето K<N>`) is counted apart
+(`consultant veto N` in the first line, the `veto(cons)` column of `--by`) and
+is in neither of those two.
 `--since` keeps lines from that day on, `--until` before that day
 ([the period](#the-period-of-the-reports)). `--by` prints a table by day,
 by project (a worktree counts as its main repo; Stas's lines get it from the
@@ -666,7 +672,7 @@ the journal twice (`notify` and the backfill) counts once, the `notify` line
 kept. `--file` reads another decisions journal (a copy, a backfill).
 No journal is a warning and an empty count; an unreadable line is skipped with
 a warning. `--json` gives `{file, divergenceFile, since, until, by, total, groups}`,
-a summary being `{decisions, stasShare, veto, vetoReported, backfill, roles}`,
+a summary being `{decisions, stasShare, veto, vetoReported, vetoConsultant, backfill, roles}`,
 `roles.<role>` `{decided, self, answered, adr, up, upReported, ok, relayed}`;
 `stasShare` is a fraction with three digits, `null` with no decisions.
 
@@ -926,7 +932,7 @@ unresolved K` (letters it could not place: an unknown socket, two children with 
 ### `decision count`: decisions with no event
 
 ```
-claude-wt decision count --self N [--up M] [--veto K] [--session <id>] [--json]
+claude-wt decision count --self N [--up M] [--veto K] [--consultant C] [--session <id>] [--json]
 ```
 
 is the counter in a head's or coord's report ("решил сам / ушло вверх /
@@ -939,7 +945,11 @@ current directory. `--self` is what the session decided alone, without a
 question from below: an ADR (`notify` logs it) and an answer to a child's
 numbered questions (the hook logs it) are not in it. `--up` and `--veto` are
 self-reports: `stats decisions` shows them apart from the hook's lines and
-never adds them up; a veto line has `by: stas` and `reportedBy` the role. A
+never adds them up; a veto line has `by: stas` and `reportedBy` the role.
+`--consultant` counts the answers of head-session's consultant to the
+session's questions: a line with `kind: self`, `by: consultant`, the
+`sessionId`, `headId`, root and project being the calling session's, as for
+`--self`; do not count the same answer in `--self`. A
 number is a whole 0–9999. A journal that cannot be written is a refusal
 (exit 1) with the reason. `--json` gives `{file, role, rows}`.
 

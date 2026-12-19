@@ -214,12 +214,12 @@ claude-wt review --plan plan.md         # review a plan by codex before handing 
 claude-wt review --rejected rejected.md   # findings already rejected, with reasons: codex does not repeat them ([REPEAT] if the reason is wrong)
 claude-wt stats cost <head> --since 2026-12-06T00:00  # cost of a head's whole tree, with cents, per session (from Loki)
 claude-wt stats spend --since 2026-11-25 --by role  # Claude's money by day, project, model or role (from Loki)
-claude-wt stats decisions --by tree     # who decided how much: Stas, autopilot, heads, coords
+claude-wt stats decisions --by tree     # who decided how much: Stas, autopilot, heads, coords, consultant
 claude-wt stats codex --since 2026-12-01 --until 2026-12-08  # codex runs by kind: tokens, quota, time (rollout files)
 claude-wt stats advisor --since 2026-12-01 --by role  # advisor calls and their tokens by day, model, role, session or project (transcripts)
 claude-wt stats review               # codex review runs: clean / issues / failed, findings of a branch's first run, runs 2+
 claude-wt stats outcomes --by model  # merged PRs: cost, time, rounds, review, fix-PR, escalation per model
-claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines
+claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines (--consultant N: the consultant's answers)
 ```
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.

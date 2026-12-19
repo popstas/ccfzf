@@ -58,6 +58,21 @@ test('decision count: строки self/up/veto с ролью и деревом,
   assert.equal(rows[1].reportedBy, 'coord');
 }));
 
+test('decision count --consultant: строка by consultant, дерево и проект - вызывающей сессии', () => withWorld((w, log) => {
+  const r = runCli(['decision', 'count', '--self', '1', '--consultant', '2', '--session', COORD, '--json'], w.env);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(json(r).role, 'coord');
+  const rows = lines(log);
+  assert.deepEqual(rows.map((x) => [x.kind, x.n, x.by, x.source]), [['self', 1, 'coord', 'cli'], ['self', 2, 'consultant', 'cli']]);
+  assert.deepEqual([rows[1].sessionId, rows[1].headId, rows[1].rootHead, rows[1].project, rows[1].cwd],
+    [rows[0].sessionId, rows[0].headId, rows[0].rootHead, rows[0].project, rows[0].cwd]);
+  const only = runCli(['decision', 'count', '--consultant', '1', '--session', COORD], w.env);
+  assert.equal(only.status, 0, only.stderr);
+  assert.match(only.stdout, /recorded for coord bbbbbbbb: consultant 1/);
+  assert.equal(runCli(['decision', 'count', '--consultant', 'x', '--session', COORD], w.env).status, 1);
+  assert.equal(lines(log).length, 3);
+}));
+
 test('decision count: head по метке, executor, сессия из CLAUDE_CODE_SESSION_ID, cwd из meta.json', () => withWorld((w, log) => {
   const state = join(w.dir, '.claude', 'claude-wt');
   mkdirSync(state, { recursive: true });
@@ -165,6 +180,32 @@ test('stats decisions: текст, --since, --by tree/day/project, отказы'
 
   for (const args of [['--by', 'week'], ['--since', '2026-13-01'], ['extra']]) {
     assert.equal(stats(w, args).status, 1, args.join(' '));
+  }
+}));
+
+test('stats decisions: консультант - своя роль и своё вето, в общий veto не входит', () => withWorld((w) => {
+  files(w);
+  const rows = [D(5, { by: 'consultant', kind: 'self', n: 4, source: 'cli' }),
+    D(6, { by: 'stas', kind: 'veto', of: 'consultant', k: 2 }), D(6, { by: 'stas', kind: 'veto', of: 'consultant', k: 3 })];
+  appendDecisions(join(w.dir, '.ccfzf', 'decisions', 'decisions.jsonl'), rows);
+  const t = stats(w, ['--json']).json.total;
+  assert.deepEqual(t.roles.consultant, { decided: 4, self: 4, answered: 0, adr: 0, up: 0, upReported: 0, ok: 0, relayed: 0 });
+  assert.equal(t.decisions, 14);
+  assert.equal(t.stasShare, 0.143, 'доля Стаса - от общей суммы с консультантом');
+  assert.deepEqual([t.veto, t.vetoReported, t.vetoConsultant], [1, 1, 2]);
+
+  const text = stats(w, []);
+  assert.match(text.stdout, /^14 decisions: Stas 2 \(14%\), veto 1 \(reported 1\), consultant veto 2, backfill 1\n/);
+  assert.match(text.stdout, /^consultant\s+4\s+4\s+0\s+0\s+0\s+0\s+0\s+0$/m);
+
+  for (const by of ['day', 'project', 'tree']) {
+    const r = stats(w, ['--by', by]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, new RegExp(`^${by}\\s+decided\\s+stas\\s+%\\s+autopilot\\s+head\\s+coord\\s+executor\\s+consultant\\s+veto\\s+veto\\(cons\\)$`, 'm'));
+    assert.match(r.stdout, /^total\s+14\s+2\s+14%\s+2\s+3\s+3\s+0\s+4\s+1\s+2$/m);
+    const groups = stats(w, ['--by', by, '--json']).json.groups;
+    assert.equal(groups.reduce((a, g) => a + g.roles.consultant.decided, 0), 4, by);
+    assert.equal(groups.reduce((a, g) => a + g.vetoConsultant, 0), 2, by);
   }
 }));
 
