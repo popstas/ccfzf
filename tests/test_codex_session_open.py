@@ -261,6 +261,20 @@ def test_codex_new_with_a_missing_directory_fails(e):
 
 
 @with_env
+def test_codex_new_into_a_directory_it_cannot_enter_starts_nothing(e):
+    locked = os.path.join(e.tmp, "locked")
+    os.makedirs(locked)
+    os.chmod(locked, 0o600)
+    try:
+        for args in (("--codex-new", locked), ("--codex-new", locked, "--print")):
+            r = e.run(*args)
+            assert r.returncode == 1, (args, r.returncode, r.stdout, r.stderr)
+            assert r.stdout == "" and e.calls() == [], (args, r.stdout, e.calls())
+    finally:
+        os.chmod(locked, 0o700)
+
+
+@with_env
 def test_codex_new_takes_no_other_mode(e):
     for args in (("--codex-new", e.cwd, "--state"), ("--codex-new", e.cwd, "--session", X),
                  ("--codex-new",)):

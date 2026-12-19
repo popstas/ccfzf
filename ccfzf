@@ -303,7 +303,10 @@ fi
 # и без fzf-marks. Флагов нет: права берёт конфиг codex.
 if [[ -n $codex_new ]]; then
   [[ -d $codex_new ]] || { echo "ccfzf: --codex-new: no such directory: $codex_new" >&2; exit 1; }
-  launch_in_dir "$(cd "$codex_new" && pwd -P)" "$CLAUDE_WT_CMD agent codex"
+  # Присваиванием, а не в аргументе: иначе неудачный cd не остановит запуск и
+  # codex откроется в каталоге зовущего.
+  codex_dir=$(cd "$codex_new" && pwd -P)
+  launch_in_dir "$codex_dir" "$CLAUDE_WT_CMD agent codex"
 fi
 
 # trailing arguments belong to claude, not to the project commands
