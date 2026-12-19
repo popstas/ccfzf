@@ -35,6 +35,7 @@ if [ "$1" = agents ]; then
   cat "$AGENTS"; exit 0
 fi
 { printf '%s\\n' "$PWD"; for a in "$@"; do printf '%s\\n' "$a"; done; } > "$OUT"
+[ -n "$STUB_SIGNAL" ] && kill -s "$STUB_SIGNAL" $$
 exit \${STUB_EXIT:-0}
 `);
   chmodSync(stub, 0o755);
@@ -84,6 +85,25 @@ test('пункты 3-4: файл формата yesterday-cron -> processed/, л
 test('код выхода claude пробрасывается', () => {
   put(FILE);
   assert.equal(run(SPEC, { STUB_EXIT: '7' }).status, 7);
+});
+
+test('claude закрыт сигналом (вышел с 129/130/143 или убит им) - выход 0, окно закроется', () => {
+  put(FILE);
+  for (const extra of [
+    { STUB_EXIT: '129' }, { STUB_EXIT: '130' }, { STUB_EXIT: '143' },
+    { STUB_SIGNAL: 'HUP' }, { STUB_SIGNAL: 'INT' }, { STUB_SIGNAL: 'TERM' },
+  ]) {
+    rmSync(t.out, { force: true });
+    put(FILE);
+    const r = run({ ...SPEC, once: false }, extra);
+    assert.equal(r.status, 0, `${JSON.stringify(extra)}: ${r.stderr}`);
+    assert.ok(called(), 'claude запускался');
+  }
+});
+
+test('прочий сигнал не гасится: убитый KILL claude даёт 137', () => {
+  put(FILE);
+  assert.equal(run(SPEC, { STUB_SIGNAL: 'KILL' }).status, 137);
 });
 
 test('once: повтор того же файла -> duplicates/, claude не зовётся, выход 0', () => {
