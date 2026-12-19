@@ -5,11 +5,13 @@
 // cwd - каталог вольта (cd делает шаблон менеджера), file - путь от него.
 //
 // Свои коды выхода, вывод - текст для окна, не JSON (дальше идёт интерактивный claude):
-//   0  claude отработал (его код пробрасывается), дубль или once-файл уже обработан - сессии нет
+//   0  claude отработал (его код пробрасывается, кроме 129/130/143), дубль или once-файл уже обработан - сессии нет
 //   1  spec отказан или перенос не удался: на диске ничего не тронуто, в лог не пишется (путь лога из spec)
 //   2  файла нет ни в корне, ни в processed/
 // На 1 и 2 в терминале окно ждёт Enter, иначе причина исчезла бы вместе с окном (решение 8a).
-// Не `exec`: Node так не умеет, claude идёт дочерним процессом с тем же терминалом, код выхода - его.
+// Не `exec`: Node так не умеет, claude идёт дочерним процессом с тем же терминалом, код выхода - его. Исключение -
+// закрытие по HUP, INT, TERM (129/130/143, `session close` шлёт SIGTERM): это 0, как у `claude-wt-new`, иначе
+// терминал на nb оставляет окно с `Exited with code 143`.
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { constants as osConstants } from 'node:os';
@@ -19,6 +21,7 @@ import { legacyPaths, liveAgents } from '../legacy.mjs';
 
 const CODE = { OK: 0, REFUSED: 1, NOT_FOUND: 2 };
 const DEFAULT_LOG = '~/log/inbox.log';
+const CLOSED_CODES = new Set([129, 130, 143]);
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -282,5 +285,5 @@ export default async function inboxOpen(argv, env, { usage = '', deps = {} } = {
   const bin = claudeBin(env);
   const r = spawn(bin, ['-n', spec.name, `/${spec.skill} @${dest}`], env);
   if (r.error) return fail(r.code, `cannot start ${bin}: ${r.error}`);
-  return r.code;
+  return CLOSED_CODES.has(r.code) ? CODE.OK : r.code;
 }
