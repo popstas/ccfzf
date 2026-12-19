@@ -6,21 +6,22 @@
 // error: usage, not-running, unknown-session, busy, pid-mismatch, unavailable; timeout - 3. Контракт согласован
 // с пикером (.review-keys): not-running для него «уже закрыта».
 import {
-  closeSync, existsSync, fstatSync, openSync, readdirSync, readlinkSync, readSync,
+  closeSync, existsSync, fstatSync, openSync, readdirSync, readSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import { jsonFiles, paths, readJson, UUID } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { AGENTS, agentOf } from '../agents.mjs';
+import { agyPresencePid } from '../agy-presence.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { dropSide, leaveBus, markClosed, pidMatches, stop } from '../session-signal.mjs';
 import { listRollouts, rolloutsDir } from '../codex-rollouts.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
-import { agy, agyDirOf } from '../bus/adapters/agy.mjs';
+import { agyDirOf } from '../bus/adapters/agy.mjs';
 import { codex } from '../bus/adapters/codex.mjs';
 import { readCodexSessions } from '../bus/adapters/codex-sessions.mjs';
 import { chainEnd, chainEndIn, getMember, memberRecords } from '../bus/members.mjs';
-import { processState, procOf } from '../bus/proc.mjs';
+import { processState } from '../bus/proc.mjs';
 
 const WAIT_MS = 15000;
 const DAY_MS = 86400000;
@@ -34,36 +35,10 @@ function hasTranscript(p, sessionId) {
   try { return readdirSync(dir).some((d) => existsSync(join(dir, d, `${sessionId}.jsonl`))); } catch { return false; }
 }
 
-// Живой интерактивный процесс agy вне шины: обход /proc по открытому fd .../presence/<sid>.lock.
-// Неинтерактивные вызовы (agy -p, подкоманды) отсекает agy.matchProcess; перед возвратом
-// повторно сверяем (started, boot), чтобы не вернуть переиспользованный pid.
+// Живой интерактивный процесс agy вне шины или null.
 function findAgyPidInProc(env, sid) {
-  const procDir = env.CCFZF_PROC_DIR || '/proc';
-  let entries;
-  try { entries = readdirSync(procDir); } catch { return null; }
-  const suffix = `/presence/${sid}.lock`;
-  for (const name of entries) {
-    if (!/^\d+$/.test(name)) continue;
-    const pid = Number(name);
-    const proc = procOf(pid, procDir);
-    if (!proc) continue;
-    const isAgy = proc.comm === 'agy' || basename(proc.argv[0] ?? '') === 'agy';
-    if (!isAgy) continue;
-    if (agy.matchProcess({ comm: 'agy', argv: proc.argv }) !== 'interactive') continue;
-    let fds;
-    try { fds = readdirSync(join(procDir, name, 'fd')); } catch { continue; }
-    let matched = false;
-    for (const fd of fds) {
-      let target;
-      try { target = readlinkSync(join(procDir, name, 'fd', fd)); } catch { continue; }
-      if (target.toLowerCase().endsWith(suffix)) { matched = true; break; }
-    }
-    if (!matched) continue;
-    const again = procOf(pid, procDir);
-    if (!again || again.started !== proc.started || again.boot !== proc.boot) continue;
-    return pid;
-  }
-  return null;
+  const r = agyPresencePid(sid, { procDir: env.CCFZF_PROC_DIR || '/proc' });
+  return typeof r === 'number' ? r : null;
 }
 
 // Поиск живой сессии agy/codex до liveAgents(): сначала шина (с обходом цепочки movedTo),

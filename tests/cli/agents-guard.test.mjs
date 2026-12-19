@@ -20,8 +20,7 @@ const MAP_KEY = new RegExp(`^\\s*${AGENT}\\s*:`);
 const ALLOWED = [
   { file: 'lib/commands/msg-hook.mjs', pattern: /rest\[0\] === 'claude'/, why: 'имя подкоманды msg hook claude: быстрый выход только для его адаптера' },
   { file: 'lib/commands/session-end.mjs', pattern: /st\?\.source === '(agy|codex)'/, why: 'значение source в state.json (пишет хук)' },
-  { file: 'lib/commands/session-end.mjs', pattern: /(proc\.comm|proc\.argv\[0\] \?\? ''\)) === 'agy'/, why: 'removed in Task 8' },
-  { file: 'lib/commands/deploy.mjs', pattern: /(comm|argv0\.split\('\/'\)\.pop\(\)) === 'agy'/, why: 'removed in Task 8' },
+  { file: 'lib/agy-presence.mjs', pattern: /proc\.comm !== 'agy'/, why: 'имя процесса agy' },
   { file: 'lib/commands/session-close.mjs', pattern: /(record\?\.agent|member\?\.tool) === '(codex|agy)'/, why: 'removed in Task 9' },
   { file: 'lib/stats.mjs', pattern: /r\.role === 'codex'/, why: 'removed in Task 10' },
   { file: 'lib/spend.mjs', pattern: /(c\.agent|r\.role|sr) === 'codex'/, why: 'removed in Task 10' },
