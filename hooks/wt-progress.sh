@@ -1667,18 +1667,81 @@ quiet_verdict() {
 # человек: свежая строка-намерение Enter этой сессии в журнале. Ручной и
 # автоматический приходят хуку одинаково (PreCompact `trigger: manual`), а
 # UserPromptSubmit у /compact нет вовсе — других признаков нет. Строки
-# `session type` не в счёт: у них нет `command: "compact"`.
-autocompact_sent() {
-  local sid="$1"
+# `session type` не в счёт: у них нет `command: "compact"`. Второй команде,
+# `session extend` (точка продления кеша), — тот же признак со своим `command`.
+typed_sent() {
+  local sid="$1" cmd="$2"
   [ -n "$sid" ] && [ -f "$typed_log" ] || return 1
-  tail -n 200 -- "$typed_log" 2>/dev/null | jq -R -e -n --arg sid "$sid" \
+  tail -n 200 -- "$typed_log" 2>/dev/null | jq -R -e -n --arg sid "$sid" --arg cmd "$cmd" \
       --argjson now "$(date +%s)" --argjson fresh "$AUTOCOMPACT_FRESH" '
     [inputs | fromjson? | objects
-     | select(.command == "compact" and .id == $sid
+     | select(.command == $cmd and .id == $sid
               and .result == "sending" and .step == "enter"
               and (.atSec | type) == "number"
               and $now - .atSec <= $fresh and .atSec - $now <= 5)]
     | length > 0' >/dev/null 2>&1
+}
+
+# Ход продления кеша (`claude-wt session extend`, решения Стаса 19.12): пикер
+# пишет ребёнку живого проекта `.` вместо `/compact`. Признак — промпт ровно
+# `.` и свежая строка-намерение Enter с `command: "extend"`; точка, набранная
+# человеком, — обычный ход. Такой ход для читателей не существует: запись не
+# меняется (состояние, `updated`, `loudAt`, wait.json, вопросы, сводка, промпт,
+# начало хода), бар не трогается, журналы не пишутся. Метка
+# `<id>.autoextend` (фаза `started`/`stopped`) ведёт ход до idle-уведомления;
+# снимают её следующий start, уведомление и выход из тишины (вопрос,
+# продолжение после stop — письмо шины будит сессию без UserPromptSubmit).
+extend_file() { printf '%s' "$state_dir/$1.autoextend"; }
+
+# Одно поле, которое ход всё же ставит: `quiet: true`. Звонит сам Claude Code
+# (конец хода, idle-уведомление), и менеджер глушит звонок только по `quiet`
+# (требование head 19.12: ни звонка, ни новой вспышки). Ставится, только если
+# просмотренность от этого не меняется: пикер сравнивает взгляд с
+# `min(loudAt, updated)` при `quiet`, менеджер гасит кнопку тихого хода при
+# просмотренном `loudAt` — при `loudAt >= updated` оба ответа прежние.
+extend_quiet() {
+  local f="$state_dir/$1.state.json" tmp
+  [ -f "$f" ] || return 0
+  jq -e '.quiet != true and ((.loudAt // 0) >= (.updated // 0))' "$f" >/dev/null 2>&1 || return 0
+  tmp="$f.$$"
+  if jq '.quiet = true' "$f" >"$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+}
+
+# Решение по ходу продления до любой записи: 0 — событие поглощено (выйти),
+# 1 — обычная обработка. Снимает метку, когда тишина кончилась.
+extend_turn() {
+  local sid="$in_session_id" f phase
+  [ -n "$sid" ] || return 1
+  f="$(extend_file "$sid")"
+  if [ "$event" = start ]; then
+    if [ -z "$in_agent_id" ] && [ "$in_prompt" = "." ] && typed_sent "$sid" extend; then
+      printf 'started\n' >"$f" 2>/dev/null || true
+      extend_quiet "$sid" || true
+      return 0
+    fi
+    rm -f -- "$f" 2>/dev/null || true
+    return 1
+  fi
+  [ -f "$f" ] || return 1
+  phase="$(head -n1 -- "$f" 2>/dev/null)"
+  case "$event" in
+    attention)
+      rm -f -- "$f" 2>/dev/null || true
+      case "$in_message" in *"waiting for your input"*) return 0 ;; esac
+      return 1 ;;
+    tool-start | tool-done | stop | fail)
+      if [ "$phase" = stopped ]; then rm -f -- "$f" 2>/dev/null || true; return 1; fi
+      if [ "$event" = tool-start ] && [ "$in_tool_name" = AskUserQuestion ]; then
+        rm -f -- "$f" 2>/dev/null || true; return 1
+      fi
+      case "$event" in stop | fail) printf 'stopped\n' >"$f" 2>/dev/null || true ;; esac
+      return 0 ;;
+  esac
+  return 1
 }
 
 # Slash-команда промпта (`turnCommand`): `/sdd-compact args` -> `/sdd-compact`,
@@ -1728,6 +1791,8 @@ case " $JF_SLOW " in *" in_question "*) in_question_norm=$'\001' ;; esac
 [ "$in_prompt_norm" = $'\001' ] && in_prompt_norm="$(normalize_prompt "$in_prompt")"
 [ "$in_question_norm" = $'\001' ] && in_question_norm="$(normalize_prompt "$in_question")"
 
+extend_turn && exit 0
+
 case "$event" in
   compact)
     # Автосжатие приходит и после конца хода: PreCompact/PostCompact без
@@ -1744,7 +1809,7 @@ case "$event" in
     # чем уже разобрались, — звать после этого нечем. Вопрос остаётся
     # вопросом: агент на нём по-прежнему стоит.
     #
-    # Автокомпакт пикера (autocompact_sent) — тоже `trigger: manual`, но он
+    # Автокомпакт пикера (typed_sent compact) — тоже `trigger: manual`, но он
     # состояние просмотра не меняет ни в какую сторону (решение head 27.11,
     # 4a): review остаётся review, `updated` и `loudAt` прежние, ход тихий
     # (`quiet: true` — менеджер глушит звонок WezTerm; мигание непрочитанного
@@ -1767,7 +1832,7 @@ case "$event" in
     if [ "$hook" = "PreCompact" ] && [ -n "$sid" ]; then
       prev="$(prev_state "$sid")"
       trigger="$in_trigger"
-      if [ "$trigger" = "manual" ] && autocompact_sent "$sid"; then trigger=autocompact; fi
+      if [ "$trigger" = "manual" ] && typed_sent "$sid" compact; then trigger=autocompact; fi
       case "${prev%% *}" in
         review|idle|question) printf '%s %s' "$prev" "$trigger" >"$keep" 2>/dev/null || true ;;
         *) rm -f -- "$keep" 2>/dev/null || true ;;
