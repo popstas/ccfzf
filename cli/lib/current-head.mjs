@@ -1,12 +1,10 @@
 import { join } from 'node:path';
-import { AGENTS, agentOfEnv, perAgent } from './agents.mjs';
+import { AGENTS, agentOfEnv, inAgy, inCodex, perAgent } from './agents.mjs';
 import { exit, legacyPaths } from './legacy.mjs';
 import { readJson } from './sources.mjs';
 import { openBus } from './bus/adapters/index.mjs';
 import { getMember, visibleName } from './bus/members.mjs';
 import { processState } from './bus/proc.mjs';
-import { inCodex } from './codex-sessions.mjs';
-import { inAgy } from './agy-sessions.mjs';
 
 const onBus = (r) => r.liveFrom === 'bus';
 // Как шина пишет id участника: agy - строчными, codex - как есть.

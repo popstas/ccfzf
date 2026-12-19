@@ -1,9 +1,8 @@
 import { updateCodexTitle } from '../codex-title.mjs';
 import { renameCodexSession } from '../bus/adapters/codex-sessions.mjs';
-import { inCodex } from '../codex-sessions.mjs';
-import { inAgy, persistAgyTitle, updateAgyTitle } from '../agy-sessions.mjs';
+import { persistAgyTitle, updateAgyTitle } from '../agy-sessions.mjs';
 import { busSessions } from '../bus-sessions.mjs';
-import { busKinds, perAgent } from '../agents.mjs';
+import { busKinds, inAgy, inCodex, perAgent } from '../agents.mjs';
 import { currentHead } from '../current-head.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { renameMember } from '../bus/members.mjs';

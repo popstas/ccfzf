@@ -1,8 +1,8 @@
 // claude-wt tree: сессии, окна, head/дети, снимки; «свои» помечены.
+import { inAgy } from '../agents.mjs';
 import { EXIT } from '../out.mjs';
 import { paths, readState, readChildren, readHeads } from '../sources.mjs';
 import { callerSessionId, ownSet } from '../own.mjs';
-import { inAgy } from '../agy-sessions.mjs';
 
 // Общая сборка картины: её же используют команды действия.
 export function picture(env, { callerId = callerSessionId(env) } = {}) {

@@ -1,7 +1,5 @@
 import { currentHead } from '../current-head.mjs';
-import { inCodex } from '../codex-sessions.mjs';
-import { inAgy } from '../agy-sessions.mjs';
-import { AGENTS, agentOf, perAgent } from '../agents.mjs';
+import { AGENTS, agentOf, inAgy, inCodex, perAgent } from '../agents.mjs';
 import { isCodexRolloutBusy } from '../codex-busy.mjs';
 // claude-wt session close: закрыть дочернюю сессию этого head — SIGTERM её claude, дождаться выхода.
 //   session close --session-id <uuid> [--wait 15] [--force] [--kill]

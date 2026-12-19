@@ -127,6 +127,10 @@ export function agentOfEnv(env) {
   return null;
 }
 
+// Вызывающий - codex / agy: по своему id или CLAUDE_WT_AGENT. Живут здесь, чтобы tree и команды окон не грузили шину.
+export const inCodex = (env) => Boolean(env?.[AGENTS.codex.envId] || env?.CLAUDE_WT_AGENT === AGENTS.codex.key);
+export const inAgy = (env) => Boolean(env?.[AGENTS.agy.envId] || env?.CLAUDE_WT_AGENT === AGENTS.agy.key);
+
 // Карта «агент → функция или текст» вне таблицы: отсутствие агента, которому она нужна, - ошибка при загрузке.
 export function perAgent(map, need = () => true) {
   for (const k of KINDS) {

@@ -1,7 +1,6 @@
 // Живые agy-сессии шины, обновление OSC 0 заголовка и сохранение имени.
 import { closeSync, constants, openSync, readlinkSync, writeSync } from 'node:fs';
 import { isatty } from 'node:tty';
-import { AGENTS } from './agents.mjs';
 import { busSessions } from './bus-sessions.mjs';
 import {
   agy, agyDirOf, sendSocketRequest, wakeSocketPath, writeAnnotationTitle,
@@ -9,8 +8,6 @@ import {
 import { processState, procOf } from './bus/proc.mjs';
 import { cleanName } from './bus/render.mjs';
 import { terminalTitle } from './codex-title.mjs';
-
-export const inAgy = (env) => Boolean(env?.[AGENTS.agy.envId] || env?.CLAUDE_WT_AGENT === AGENTS.agy.key);
 
 export const agySessions = (p, env) => busSessions(p, env, 'agy');
 
