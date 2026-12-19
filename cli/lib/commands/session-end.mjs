@@ -6,27 +6,23 @@
 // error: usage, not-running, unknown-session, busy, pid-mismatch, unavailable; timeout - 3. Контракт согласован
 // с пикером (.review-keys): not-running для него «уже закрыта».
 import {
-  closeSync, existsSync, fstatSync, openSync, readdirSync, readSync,
+  existsSync, readdirSync,
 } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { jsonFiles, paths, readJson, UUID } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { AGENTS, agentOf } from '../agents.mjs';
 import { agyPresencePid } from '../agy-presence.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { dropSide, leaveBus, markClosed, pidMatches, stop } from '../session-signal.mjs';
-import { listRollouts, rolloutsDir } from '../codex-rollouts.mjs';
+import { findCodexRollout, isCodexRolloutBusy } from '../codex-busy.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { agyDirOf } from '../bus/adapters/agy.mjs';
-import { codex } from '../bus/adapters/codex.mjs';
 import { readCodexSessions } from '../bus/adapters/codex-sessions.mjs';
 import { chainEnd, chainEndIn, getMember, memberRecords } from '../bus/members.mjs';
 import { processState } from '../bus/proc.mjs';
 
 const WAIT_MS = 15000;
-const DAY_MS = 86400000;
-const CODEX_TAIL = 512 * 1024;
-const pad2 = (n) => String(n).padStart(2, '0');
 const no = (code, error, why, o = {}) => exit(code, { ok: false, error, ...o, why });
 
 // Транскрипт есть - сессия Claude была, просто закрыта; нет - id чужой или опечатка.
@@ -69,81 +65,6 @@ function findVendorTarget(env, sid) {
   if (agyPid !== null) return { kind: 'live', tool: 'agy', id: sid, pid: agyPid };
   if (knownAgy) return { kind: 'not-running', tool: 'agy', id: sid };
   return null;
-}
-
-function findRolloutInDir(dir, suffix) {
-  let names;
-  try { names = readdirSync(dir); } catch { return null; }
-  for (const n of names.sort().reverse()) {
-    if (n.startsWith('rollout-') && n.toLowerCase().endsWith(suffix)) return join(dir, n);
-  }
-  return null;
-}
-
-// Поиск rollout-файла codex по id: сначала дата из UUIDv7 со сдвигами 0, -1, +1 день,
-// затем при fullScan - обход sessions/YYYY/MM/DD.
-function findCodexRollout(env, id, { fullScan = true } = {}) {
-  const root = rolloutsDir(env);
-  const suffix = `-${id.toLowerCase()}.jsonl`;
-  const ts = codex.switchedAt(id);
-  if (ts !== null) {
-    for (const delta of [0, -1, 1]) {
-      const dt = new Date(ts + delta * DAY_MS);
-      const dir = join(root, String(dt.getFullYear()), pad2(dt.getMonth() + 1), pad2(dt.getDate()));
-      const hit = findRolloutInDir(dir, suffix);
-      if (hit) return hit;
-    }
-  }
-  if (!fullScan) return null;
-  const all = listRollouts(root);
-  for (let i = all.length - 1; i >= 0; i -= 1) {
-    if (basename(all[i]).toLowerCase().endsWith(suffix)) return all[i];
-  }
-  return null;
-}
-
-// Хвост rollout-файла codex (до 512 КБ, как codex_tail_facts в ccfzf): последнее событие хода
-// task_started без task_complete / turn_aborted означает, что codex сейчас работает.
-function isCodexRolloutBusy(env, id) {
-  const file = findCodexRollout(env, id);
-  if (!file) return false;
-  let fd;
-  let buf;
-  let start = 0;
-  try {
-    fd = openSync(file, 'r');
-    const size = fstatSync(fd).size;
-    if (size <= 0) return false;
-    start = Math.max(0, size - CODEX_TAIL);
-    const len = size - start;
-    buf = Buffer.allocUnsafe(len);
-    let offset = 0;
-    while (offset < len) {
-      const n = readSync(fd, buf, offset, len - offset, start + offset);
-      if (n <= 0) break;
-      offset += n;
-    }
-    buf = buf.subarray(0, offset);
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch {}
-    }
-  }
-  let lines = buf.toString('utf8').split('\n');
-  if (start > 0) lines = lines.slice(1); // первая строка хвоста могла быть обрезана
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const raw = lines[i].trim();
-    if (!raw) continue;
-    let o;
-    try { o = JSON.parse(raw); } catch { continue; }
-    if (!o || typeof o !== 'object' || o.type !== 'event_msg') continue;
-    const kind = o.payload?.type;
-    if (kind === 'task_started') return true;
-    if (kind === 'task_complete' || kind === 'turn_aborted') return false;
-  }
-  return false;
 }
 
 // Уборка спутников после выхода agy / codex: свои файлы (sid и targetId после /clear) плюс спутники
