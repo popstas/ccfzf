@@ -21,9 +21,6 @@ const ALLOWED = [
   { file: 'lib/commands/msg-hook.mjs', pattern: /rest\[0\] === 'claude'/, why: 'имя подкоманды msg hook claude: быстрый выход только для его адаптера' },
   { file: 'lib/commands/session-end.mjs', pattern: /st\?\.source === '(agy|codex)'/, why: 'значение source в state.json (пишет хук)' },
   { file: 'lib/agy-presence.mjs', pattern: /proc\.comm !== 'agy'/, why: 'имя процесса agy' },
-  { file: 'lib/stats.mjs', pattern: /r\.role === 'codex'/, why: 'removed in Task 10' },
-  { file: 'lib/spend.mjs', pattern: /(c\.agent|r\.role|sr) === 'codex'/, why: 'removed in Task 10' },
-  { file: 'lib/tree-cost.mjs', pattern: /(n\.agent !==|n\.agent ===|s\.reason ===) 'codex'/, why: 'removed in Task 10' },
 ];
 
 const files = readdirSync(CLI_DIR, { recursive: true })

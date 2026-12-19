@@ -209,3 +209,14 @@ test('stats models: журнал по умолчанию - под HOME', () => w
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).total.executors, 1);
 }));
+
+test('stats models: agy - не исполнитель, свой счётчик, строка и колонка', () => withTmp((tmp) => {
+  const f = journal(tmp, [...FIXTURE, row('2026-12-03T12:30:00.000Z', { name: 'r-agy', role: 'agy' })]);
+  const t = models(['--file', f, '--json']).json.total;
+  assert.deepEqual([t.launches, t.executors, t.codex, t.agy, t.unknownAgent], [7, 4, 1, 1, 0]);
+  const text = runCli(['stats', 'models', '--file', f], { TZ: 'UTC' }).stdout;
+  assert.match(text, /^agy\s+1$/m);
+  assert.doesNotMatch(runCli(['stats', 'models', '--file', journal(tmp)], { TZ: 'UTC' }).stdout, /^agy/m);
+  const table = runCli(['stats', 'models', '--file', f, '--by', 'project'], { TZ: 'UTC' }).stdout;
+  assert.match(table, /coord\s+codex\s+agy\s+models/);
+}));

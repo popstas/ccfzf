@@ -481,15 +481,17 @@ claude-wt stats models [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|proje
 
 counts the launches of executors, which are the denominator: how many had
 `--model` (and the share), by model (`default` for `null`), with `--no-advisor`,
-with `--effort` and by level. `coord` and `codex` launches are separate lines and
-are not in the shares. `--since` keeps lines from that day on and `--until` keeps lines
+with `--effort` and by level. `coord`, `codex` and `agy` launches are separate lines
+(`agy` only when there is one; the `--by` table always has its column) and
+are not in the shares. A line whose `role` names an agent `claude-wt` doesn't know is
+only counted, in `unknownAgent`. `--since` keeps lines from that day on and `--until` keeps lines
 before that day (the period is `[since, until)`, see [the period](#the-period-of-the-reports)), `--by` prints
 a table by day or by project with a `total` row, `--file` reads another journal (a
 test one, a backfill). No journal is an empty report with a warning; an
 unreadable line is skipped with a warning. `--json` gives `{file, since, until, by, total,
 groups}`, each summary being `{launches, executors, withModel, withModelShare,
 models, noAdvisor, noAdvisorShare, withEffort, effort, coord, coordModels, codex,
-unknown, backfill}`; a share is a fraction with three digits, `null` without
+agy, unknownAgent, unknown, backfill}`; a share is a fraction with three digits, `null` without
 executors.
 
 The history before the journal comes from a one-off backfill,
@@ -536,9 +538,11 @@ is halved. `--since` and `--until` take `YYYY-MM-DD` or
 A line per session, indented by depth: name, role (the root is `head`, a
 descendant named `co-…` is `coord`, the rest are `executor`), the model family
 Loki saw (the costliest one), cost in dollars with cents, `open` or `closed` (in
-`claude agents` or not; `?` when that failed), then the total, recomputed from
-the same lines. A codex child has no money in Loki: it is listed, not counted
-(`codex: not in Loki`). The last line lists the head ids walked (sessions with
+`claude agents` or not; for a codex or agy child, whether its bus member is alive;
+`?` when that failed), then the total, recomputed from
+the same lines. A codex or agy child has no money in Loki: it is listed, not counted
+(`codex: not in Loki`, `agy: not in Loki`). A child of an agent `claude-wt` doesn't know
+is listed with `?` and `unknown agent <word>`, and not counted. The last line lists the head ids walked (sessions with
 children): a head whose id changed (`/clear`, a fork) leaves its older children
 on the old id, and they are not found.
 
@@ -560,9 +564,10 @@ heads, excluded, sessions}` (`since` and `until` are unix seconds or `null`;
 `source` is `loki`, `status.json` or `none` — Loki was needed and was down); a
 session is `{id, parentId, depth, name, role, model, usd, exact, open, counted,
 reason?, agent?, createdAt}`, `usd` is `null` without data, `reason` is
-`before-since`, `undated` (both only with `status.json`) or `codex`, `agent` is
-`"codex"` on a codex child (its `open` is `null`: codex is not in `claude
-agents`). Counted on pc-virt, where the children records and the status files
+`before-since`, `undated` (both only with `status.json`), `codex`, `agy` or
+`unknown:<word>`, `agent` is
+`"codex"` or `"agy"` on such a child (its `open` comes from the bus, `null` when the bus
+can't be read). Counted on pc-virt, where the children records and the status files
 live; there is no remote mode.
 
 ### `stats spend`: Claude's money by day, project, model, role
@@ -579,7 +584,7 @@ for the address, the half-open period `[--since, --until)` and the daily
 queries) and splits it: `--by day` (Europe/Belgrade days), `project`, `model`
 (the family Loki saw: a session that switched models is split by line) or `role`
 (the default). A role is taken from `~/.ccfzf/stats/spawn-models.jsonl`: `coord`,
-`executor`, `codex`; a session not in it is `head` if it has a mark in
+`executor`, `codex`, `agy`; a session not in it is `head` if it has a mark in
 `~/.ccfzf/heads` or child records naming it as `headId`, else by its child
 record (`co-…` is `coord`, the rest `executor`), else `other`. A project is the
 journal's (a worktree glued to its main repo), else the `project` label Loki

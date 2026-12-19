@@ -178,13 +178,14 @@ export function summarize(rows) {
   const s = {
     launches: rows.length, executors: 0, withModel: 0, withModelShare: null, models: {},
     noAdvisor: 0, noAdvisorShare: null, withEffort: 0, effort: {},
-    coord: 0, coordModels: {}, codex: 0, unknownAgent: 0, unknown: 0, backfill: 0,
+    coord: 0, coordModels: {}, codex: 0, agy: 0, unknownAgent: 0, unknown: 0, backfill: 0,
   };
   for (const r of rows) {
     if (r.ok === 'unknown') s.unknown++;
     if (r.backfill) s.backfill++;
-    if (agentOfRole(r.role).key === 'unknown') { s.unknownAgent++; continue; }
-    if (r.role === 'codex') { s.codex++; continue; }
+    const agent = agentOfRole(r.role);
+    if (agent.key === 'unknown') { s.unknownAgent++; continue; }
+    if (agent.spawnable) { s[agent.key]++; continue; }
     if (r.role === 'coord') { s.coord++; bump(s.coordModels, r.model ?? 'default'); continue; }
     s.executors++;
     bump(s.models, r.model ?? 'default');

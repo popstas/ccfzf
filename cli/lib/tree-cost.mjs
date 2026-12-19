@@ -2,7 +2,7 @@
 // Сумму считает ccfzf (`ccfzf --tree-cost`, tree_cost в python-блоке) - тот же код, что даёт
 // `treeCostUsd` в `--state`; здесь только разбор --since, имена, роли, открыта ли сессия и вывод.
 import { execFileSync } from 'node:child_process';
-import { agentOf } from './agents.mjs';
+import { AGENTS, agentOf } from './agents.mjs';
 
 // --since: unix-секунды; YYYY-MM-DD или YYYY-MM-DDTHH:MM[:SS] - местное время (new Date('2026-12-06')
 // разобрал бы дату как UTC); ISO с зоной (Z, +03:00) - как есть. Ответ - unix-секунды или null.
@@ -67,16 +67,19 @@ function lokiModel(rows, id) {
 
 // Дерево + имена (живое имя из `claude agents`, иначе заголовок из `--state`, иначе имя записи ребёнка) и
 // открытость (есть в `claude agents`) → строки отчёта и итог.
-// open: true/false, null - список живых получить не удалось или ребёнок codex (его нет в `claude agents`).
+// open: true/false, null - список живых получить не удалось (codex/agy - liveBus, участники шины).
 // Источник денег - `source`: 'status.json' (дерево от `ccfzf --tree-cost`, суммы и граница оттуда), 'loki'
 // (`costs` - ответ costBySession: деньги каждой сессии за период, итог и пропуски пересчитываются здесь же из
 // них; закрытая сессия и старый потомок входят, если расход в периоде был), 'none' (Loki нужен, но не
 // ответил: деньги неизвестны, `?`).
-export function buildReport(tree, { titles = new Map(), live = null, costs = null, source = 'status.json', until = null } = {}) {
+export function buildReport(tree, { titles = new Map(), live = null, liveBus = null, costs = null, source = 'status.json', until = null } = {}) {
   const loki = source === 'loki' ? costs : null;
   const rows = tree.nodes.map((n) => {
     const name = live?.get(n.id)?.name || titles.get(n.id) || n.name || '';
-    const unknown = agentOf(n.agent).key === 'unknown';
+    const agent = agentOf(n.agent);
+    const unknown = agent.key === 'unknown';
+    // Открыта ли: сессии Claude - по claude agents, codex/agy - по участнику шины.
+    const openIn = { 'claude-agents': live, bus: liveBus }[agent.liveFrom];
     const row = {
       id: n.id,
       parentId: n.parentId || null,
@@ -86,7 +89,7 @@ export function buildReport(tree, { titles = new Map(), live = null, costs = nul
       model: n.model || null,
       usd: n.usd,
       exact: n.usd == null ? null : Boolean(n.exact),
-      open: live && !unknown && n.agent !== 'codex' ? live.has(n.id) : null,
+      open: openIn ? openIn.has(n.id) : null,
       ...(n.agent ? { agent: n.agent } : {}),
       counted: unknown ? false : n.counted,
       ...(n.reason ? { reason: n.reason } : {}),
@@ -96,9 +99,9 @@ export function buildReport(tree, { titles = new Map(), live = null, costs = nul
     if (source === 'none' || unknown) {
       row.usd = null;
       row.exact = null;
-    } else if (loki && n.agent === 'codex') {
-      // Ребёнок codex в Loki не бывает: его деньги не Claude, в сумму не входят.
-      Object.assign(row, { usd: null, exact: null, counted: false, reason: 'codex' });
+    } else if (loki && !agent.costInLoki) {
+      // Ребёнка codex/agy в Loki не бывает: его деньги не Claude, в сумму не входят.
+      Object.assign(row, { usd: null, exact: null, counted: false, reason: n.agent });
     } else if (loki) {
       row.usd = loki.byId.get(n.id) ?? 0;
       row.exact = true;
@@ -175,7 +178,7 @@ export function renderReport(r) {
     if (s.usd == null) notes.push('no cost data');
     if (s.reason === 'before-since') notes.push('created before --since, not counted');
     if (s.reason === 'undated') notes.push('no createdAt, not counted');
-    if (s.reason === 'codex') notes.push('codex: not in Loki, not counted');
+    if (AGENTS[s.reason]?.spawnable) notes.push(`${s.reason}: not in Loki, not counted`);
     if (s.reason?.startsWith('unknown:')) notes.push(`unknown agent ${s.reason.slice('unknown:'.length)}, not counted`);
     return [
       `${'  '.repeat(s.depth)}${s.name || s.id.slice(0, 8)}`,
