@@ -1977,3 +1977,24 @@ test('takenNames: codex и agy head учитывают живую Claude-сес�
   assert.equal(rFree.code, 0, rFree.stdout + rFree.stderr);
   assert.equal(rFree.json.body.name, '.worker');
 });
+
+test('profileCwd: codex head под Claude head - cwd предка-Claude', () => {
+  const env = codexHead(e, { cwd: '/p/side' });
+  const parent = '11111111-1111-4111-8111-111111111111';
+  const spawnId = '22222222-2222-4222-8222-222222222222';
+  e.write(`.ccfzf/children/${spawnId}.json`, { sessionId: spawnId, agent: 'codex', agentId: env.CODEX_THREAD_ID, headId: parent, head: 'boss' });
+  e.write(`.ccfzf/heads/${parent}.json`, { sessionId: parent, cwd: '/p/demo' });
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+  const r = run(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--dry-run'], env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.body.profileCwd, '/p/demo');
+});
+
+test('profileCwd: head Claude под codex head - cwd из участника шины', () => {
+  asSide();
+  const env = codexHead(e);
+  e.write(`.ccfzf/children/${e.me.sessionId}.json`, { sessionId: e.me.sessionId, headId: env.CODEX_THREAD_ID });
+  const r = dry();
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.body.profileCwd, '/p/demo');
+});

@@ -1,4 +1,4 @@
-import { AGENTS, KINDS, agentOf, perAgent } from '../agents.mjs';
+import { AGENTS, KINDS, agentOf, busKinds, perAgent } from '../agents.mjs';
 import { busSessions } from '../bus-sessions.mjs';
 // claude-wt session spawn: открыть дочернюю сессию Claude Code в окне claude-wt (POST /claude-wt/session-new).
 //   session spawn --task <slug> --prompt-file <path> [--cwd <dir>] [--dry-run]
@@ -56,7 +56,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { readJson, readTrackers, UUID } from '../sources.mjs';
 import { lc } from '../hosts.mjs';
 import { parseLegacyArgs } from '../args.mjs';
-import { ancestors, sessionCwd } from '../lineage.mjs';
+import { sessionCwd } from '../lineage.mjs';
 import { managerFor } from '../manager.mjs';
 import {
   exit, legacyPaths, LegacyExit, liveAgents,
@@ -109,24 +109,20 @@ function profileCwd(p, me, projects, env) {
   if (fit(me.cwd)) return me.cwd;
   // cwd предков - лениво, до первого подходящего: у каждого промаха полный проход по реестру.
   const dirs = { headsDir: p.headsDir, childrenDir: p.childrenDir, sessionsDir: p.sessionsDir };
-  if (AGENTS[me.tool].liveFrom === 'bus') {
-    const list = busSessions(p, env, me.tool);
-    const sessions = new Map(list.map(s => [s.agentId, s]));
-    const seen = new Set([me.headId]);
-    let id = sessions.get(me.headId)?.child?.headId;
-    while (id && !seen.has(id)) {
-      seen.add(id);
-      const parent = sessions.get(id);
-      if (fit(parent?.cwd)) return parent.cwd;
-      id = parent?.child?.headId;
-    }
-    return undefined;
-  }
-  for (const id of ancestors(me.headId, p.childrenDir)) {
+  // Предки бывают любого вида: участник шины знает свои cwd и head, остальное - записи на диске.
+  let list = [];
+  try { list = busKinds().flatMap((k) => busSessions(p, env, k)); } catch { /* шина не читается - остаются записи */ }
+  const bus = new Map(list.map((s) => [s.agentId, s]));
+  const seen = new Set([me.headId]);
+  for (let id = me.headId; ;) {
+    id = bus.get(id)?.child?.headId ?? readJson(join(p.childrenDir, `${id}.json`))?.headId;
+    if (!id || seen.has(id)) return undefined;
+    seen.add(id);
+    const own = bus.get(id)?.cwd;
+    if (fit(own)) return own;
     const c = sessionCwd(id, dirs);
     if (fit(c)) return c;
   }
-  return undefined;
 }
 
 // Режима прав нет ни в окружении, ни в реестре; транскрипт пишет его в каждую запись пользователя.
