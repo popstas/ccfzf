@@ -124,7 +124,8 @@
   - `test_extend_prompt_not_counted`: `count_prompts` по файлу с «сделай X» и extend `.` → 1.
   - `test_dock_seed_extend_keeps_fresh`: свежий файл, extend `.`, затем `/sdd-compact` от человека → фаза `start`.
   - `test_extend_after_compaction_keeps_compact_at`: `compact_boundary`, затем пара extend → `agent["compactAt"]` прежний (state `idle`), `cacheAt` от ответа на `.`.
-  - `test_state_turn_at_of_hooked_session`: `--state` хуковой сессии (как в `test_cache_at.py::test_обе_дороги`) с парой extend → `agent.turnAt` от хода человека, `agent.cacheAt` от ответа на `.`.
+  - `test_state_turn_at_of_hooked_session`: `--state` и дамп хуковой сессии (как в `test_cache_at.py::test_обе_дороги`): `state.json` после extend-хода (как его оставляет Task 2: прежний, `quiet: true`) и транскрипт с парой extend → в `agent` прежние `state`, `updated`, `summary`/`lastSummary`, `prompt`, `turnAt`, `doing` строки дампа, `quiet: true`; `cacheAt` (в `agent` и в дампе) — от ответа на `.`. На `agent.updated` и `state` держатся гашение предков и выбор кандидата пикером.
+- [ ] **Step 1а: прочие читатели транскрипта** (поручение head 19.12). Найти всех, кто берёт последнюю реплику или последний промпт мимо `tail_facts.pick`: кадр ответов пикера (`answer.json` и его запасной путь), бот claude-wt (`cli/lib/bot/`), сводки (`summary_program`/`prompt_program`/`assistant_text_program` хука, `summarize_transcript` на `fail`/`attention`), `last_message_at`, `outcomes-history.mjs`, `advisor-usage.mjs`, codex/agy-пути не в счёт. Каждый, кто отдаёт текст или время последнего ответа/промпта человеку или читателю `--state`, — в фильтр через `is_extend_prompt` (python) или его JS-близнеца рядом с читателем; список и решение по каждому — в отчёт head. Не нашлось — так и написать.
 - [ ] **Step 2:** `.venv/bin/python -m pytest -n auto --dist loadfile tests/test_extend_transcript.py` — FAIL.
 - [ ] **Step 3:** реализация. В `pick` — предварительный прямой проход по разобранным записям хвоста, только когда в данных есть `"."` и у `sid` есть метки: множество индексов «хода продления»; в обратном цикле запись из множества проходит только через `cache_at`.
 - [ ] **Step 4:** `.venv/bin/python -m pytest -n auto --dist loadfile tests/test_extend_transcript.py tests/test_cache_at.py tests/test_compact_boundary.py tests/test_turn_from_transcript.py tests/test_prompt_count.py tests/test_facts_cache.py tests/test_state_mode.py` и тесты доски (`grep -l dock_seed tests/*.py`) — PASS.
@@ -147,6 +148,10 @@
 - [ ] `.venv/bin/python -m pytest -n auto --dist loadfile tests` и `node --test 'tests/cli/**/*.test.mjs'` — всё зелёное (число тестов — в отчёт).
 - [ ] `claude-wt review`: exit 2 с `codex limit` — без ревью, строка в описание PR; CRITICAL/MAJOR проверить и поправить; итог — в описание PR.
 - [ ] Пуш `feat/autoextend`, PR в `main`. Мерж и деплой не делать.
+
+## Решения head (19.12)
+
+1a — звонок о непросмотренном громком результате как у автокомпакта; 2a — вопрос посреди `.`-хода громкий; 3a — слаг `not-claude`; tool-done без статистики — принято; ADR — передан head, пока хватает docs/hooks.md. Исполнение — inline (superpowers:executing-plans), после мержа #138/#140/#141 и команды head.
 
 ## Отступления от контракта и открытое (для head)
 
