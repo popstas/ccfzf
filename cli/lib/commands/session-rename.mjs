@@ -1,7 +1,9 @@
 import { updateCodexTitle } from '../codex-title.mjs';
 import { renameCodexSession } from '../bus/adapters/codex-sessions.mjs';
-import { codexSessions, inCodex } from '../codex-sessions.mjs';
-import { agySessions, inAgy, persistAgyTitle, updateAgyTitle } from '../agy-sessions.mjs';
+import { inCodex } from '../codex-sessions.mjs';
+import { inAgy, persistAgyTitle, updateAgyTitle } from '../agy-sessions.mjs';
+import { busSessions } from '../bus-sessions.mjs';
+import { perAgent } from '../agents.mjs';
 import { currentHead } from '../current-head.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { renameMember } from '../bus/members.mjs';
@@ -26,6 +28,48 @@ function hookRegistered(p, args) {
   return files.some((f) => { try { const t = readFileSync(f, 'utf8'); return t.includes(HOOK); } catch { return false; } });
 }
 
+// Переименование участника шины по агенту: где сохранить имя и как обновить заголовок окна.
+const RENAME = perAgent({
+  codex: {
+    persist: (env, bus, id, to) => renameCodexSession(bus, id, to),
+    title: (member, to) => updateCodexTitle(member, to),
+    notChild: 'expected yourself or a live Codex child',
+  },
+  agy: {
+    persist: (env, bus, id, to) => persistAgyTitle(env, id, to),
+    title: (member, to, bus) => updateAgyTitle(member, to, { bus }),
+    notChild: 'expected yourself or a live agy child',
+  },
+}, (r) => r.liveFrom === 'bus');
+const CANCEL_REFUSED = perAgent({
+  codex: 'Codex bus renames are immediate',
+  agy: 'agy bus renames are immediate',
+}, (r) => r.liveFrom === 'bus');
+
+// Имя в шине меняется сразу: target - строка busSessions.
+async function renameBus(kind, env, target, to) {
+  const rename = RENAME[kind];
+  const bus = openBus(env);
+  let titleUpdated = false;
+  const error = await renameMember(bus, kind, target.agentId, to, async (member) => {
+    await rename.persist(env, bus, target.agentId, to);
+    titleUpdated = await rename.title(member, to, bus);
+  });
+  if (error) fail(error);
+  return {
+    code: 0,
+    out: {
+      ok: true,
+      sessionId: target.sessionId,
+      agentId: target.agentId,
+      name: to,
+      scope: 'bus',
+      persisted: true,
+      titleUpdated,
+    },
+  };
+}
+
 export default async function sessionRename(argv, env) {
   const args = parseLegacyArgs(argv).flags;
   const p = legacyPaths(env);
@@ -33,8 +77,8 @@ export default async function sessionRename(argv, env) {
 
   const id = args['session-id'];
   if (typeof id !== 'string') fail('usage: claude-wt session rename --session-id <uuid> --to <new name> | --cancel');
-  if (inCodex(env) && args.cancel) fail('Codex bus renames are immediate');
-  if (inAgy(env) && args.cancel) fail('agy bus renames are immediate');
+  if (inCodex(env) && args.cancel) fail(CANCEL_REFUSED.codex);
+  if (inAgy(env) && args.cancel) fail(CANCEL_REFUSED.agy);
   const file = join(dir, id);
 
   if (args.cancel) { rmSync(file, { force: true }); return { code: 0, out: { ok: true, cancelled: true, sessionId: id } }; }
@@ -42,46 +86,15 @@ export default async function sessionRename(argv, env) {
   const to = typeof args.to === 'string' ? args.to.trim() : '';
   if (!to || /[\x00-\x1f]/.test(to)) fail('--to <new name> is required, one line');
 
-  if (inAgy(env)) {
+  // Вызывающий из шины: agy раньше codex (оболочка agy несёт и чужие id).
+  let kind = null;
+  if (inAgy(env)) kind = 'agy';
+  else if (inCodex(env)) kind = 'codex';
+  if (kind) {
     const me = await currentHead(env);
-    const target = agySessions(p, env).find((s) => s.sessionId === id || s.agentId === id);
-    if (!target || (target.agentId !== me.headId && target.child?.headId !== me.headId)) {
-      fail('expected yourself or a live agy child');
-    }
-    const bus = openBus(env);
-    let titleUpdated = false;
-    const error = await renameMember(bus, 'agy', target.agentId, to, async (member) => {
-      await persistAgyTitle(env, target.agentId, to);
-      titleUpdated = await updateAgyTitle(member, to, { bus });
-    });
-    if (error) fail(error);
-    return {
-      code: 0,
-      out: {
-        ok: true,
-        sessionId: target.sessionId,
-        agentId: target.agentId,
-        name: to,
-        scope: 'bus',
-        persisted: true,
-        titleUpdated,
-      },
-    };
-  }
-
-  if (inCodex(env)) {
-    const me = await currentHead(env);
-    const target = codexSessions(p, env).find(s => s.sessionId === id || s.agentId === id);
-    if (!target || (target.agentId !== me.headId && target.child?.headId !== me.headId))
-      fail('expected yourself or a live Codex child');
-    const bus = openBus(env);
-    let titleUpdated = false;
-    const error = await renameMember(bus, 'codex', target.agentId, to, async member => {
-      await renameCodexSession(bus, target.agentId, to);
-      titleUpdated = updateCodexTitle(member, to);
-    });
-    if (error) fail(error);
-    return { code: 0, out: { ok: true, sessionId: target.sessionId, agentId: target.agentId, name: to, scope: 'bus', persisted: true, titleUpdated } };
+    const target = busSessions(p, env, kind).find((s) => s.sessionId === id || s.agentId === id);
+    if (!target || (target.agentId !== me.headId && target.child?.headId !== me.headId)) fail(RENAME[kind].notChild);
+    return renameBus(kind, env, target, to);
   }
 
   const live = liveAgents(p, env);
