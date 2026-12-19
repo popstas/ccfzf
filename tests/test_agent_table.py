@@ -38,7 +38,7 @@ def test_unknown_no_capability():
     for name, value in rec.items():
         if isinstance(value, bool):
             assert value is False, name
-    for name in ("label", "vendor", "bus_tool", "heads_cache_key"):
+    for name in ("label", "vendor", "bus_tool", "heads_cache_key", "edge_prefix"):
         assert rec[name] is None, name
     # Незнакомый vendor не теряет поля агента в дампе.
     assert rec["dump_agent"] == "full"

@@ -359,30 +359,31 @@ STATUS_DIR = os.path.expanduser("~/.claude/claude-wt")
 # Таблица агентов: всё, чем claude, codex и agy различаются в этом блоке. Ключи
 # и общие поля - как в cli/lib/agents.mjs (сверяет tests/test_agent_table.py).
 # `vendor` - значение поля строки (None - ключа нет), `bus_tool` - `tool`
-# участника шины. Отсутствующая возможность - явные False/None; новый агент -
-# новая запись со всеми полями.
+# участника шины, `edge_prefix` - приставка agentId в ребре дерева (child_edges).
+# Отсутствующая возможность - явные False/None; новый агент - новая запись со
+# всеми полями.
 AGENTS = {
     "claude": {
         "key": "claude", "label": "Claude", "vendor": None, "bus_tool": "claude",
         "names_from_bus": False, "agent_id_in_record": False, "id_lower": False,
-        "heads_cache_key": None, "dump_agent": "context",
+        "heads_cache_key": None, "dump_agent": "context", "edge_prefix": None,
     },
     "codex": {
         "key": "codex", "label": "Codex", "vendor": "codex", "bus_tool": "codex",
         "names_from_bus": True, "agent_id_in_record": True, "id_lower": False,
-        "heads_cache_key": "codex-heads", "dump_agent": "full",
+        "heads_cache_key": "codex-heads", "dump_agent": "full", "edge_prefix": "",
     },
     "agy": {
         "key": "agy", "label": "agy", "vendor": "agy", "bus_tool": "agy",
         "names_from_bus": True, "agent_id_in_record": True, "id_lower": True,
-        "heads_cache_key": "agy-heads", "dump_agent": "full",
+        "heads_cache_key": "agy-heads", "dump_agent": "full", "edge_prefix": "agy:",
     },
     # Незнакомое слово: возможностей нет. Проекция дампа - полная, чтобы поля
     # агента не пропали.
     "unknown": {
         "key": "unknown", "label": None, "vendor": None, "bus_tool": None,
         "names_from_bus": False, "agent_id_in_record": False, "id_lower": False,
-        "heads_cache_key": None, "dump_agent": "full",
+        "heads_cache_key": None, "dump_agent": "full", "edge_prefix": None,
     },
 }
 KNOWN_AGENTS = ("claude", "codex", "agy")
@@ -2236,8 +2237,10 @@ def child_edges(children_dir, cache=None, facts=None):
 
     Запись, где headId равен своему id, ребром не считается. Проверка та же,
     что у read_children: имя файла и `sessionId` внутри сходятся, `headId` —
-    UUID. Ребёнок codex несёт ещё `agentId` (id треда) четвёртым элементом:
-    его стоимость ищется и под ним.
+    UUID. Четвёртый элемент - агент ребёнка с его `agentId`: у codex это голый
+    id треда (под ним ищется и стоимость), у прочих `<агент>:<id>`, у claude и
+    незнакомого агента пусто (см. edge_agent). Элементов всегда четыре:
+    памятку читает и прошлая версия ccfzf.
     """
     d = os.path.expanduser(children_dir) if children_dir else ""
     if not d:
@@ -2257,15 +2260,27 @@ def child_edges(children_dir, cache=None, facts=None):
             if not head_id or head_id == sid:
                 continue
             name = rec.get("name") if isinstance(rec.get("name"), str) else ""
-            agent_id = rec.get("agentId") if (rec.get("agent") == "codex"
-                                              and isinstance(rec.get("agentId"), str)
-                                              and UUID_RE.match(rec["agentId"])) else ""
-            edges.setdefault(head_id, []).append([sid, created_sec(rec.get("createdAt")), name, agent_id])
+            agent, aid = agent_rec(rec.get("agent")), rec.get("agentId")
+            tag = (agent["edge_prefix"] + aid if agent["agent_id_in_record"]
+                   and isinstance(aid, str) and UUID_RE.match(aid) else "")
+            edges.setdefault(head_id, []).append([sid, created_sec(rec.get("createdAt")), name, tag])
         for kids in edges.values():
             kids.sort()
     if facts is not None:
         facts["parent-ids"] = {"dir": d, "mtime": dir_mtime, "ids": sorted(edges), "edges": edges}
     return edges
+
+
+def edge_agent(tag):
+    """Четвёртый элемент ребра → (агент ребёнка, id, под которым искать стоимость).
+
+    Голый id - codex. У прочих стоимость под их id не ищется: хуки agy пишут
+    `costUsd: 0`, и `treeCostUsd` от этого изменился бы.
+    """
+    if not tag:
+        return "", ""
+    kind, sep, _ = tag.partition(":")
+    return (kind, "") if sep else ("codex", tag)
 
 
 def session_cost(sid):
@@ -2311,7 +2326,7 @@ def tree_cost(root, edges, since=None, memo=None):
 
     Потомок, вошедший в сумму без данных о стоимости, делает её нижней
     границей (`lowerBound`) и попадает в `missing`; корень — тоже. Ребёнок
-    codex с известным id треда помечен `agent: "codex"`.
+    codex или agy с известным `agentId` помечен своим `agent`.
     """
     memo = {} if memo is None else memo
 
@@ -2330,20 +2345,21 @@ def tree_cost(root, edges, since=None, memo=None):
     seen = {root}
     queue = [(root, "", 0, 0, "", "")]
     while queue:
-        sid, parent, depth, created, name, agent_id = queue.pop(0)
+        sid, parent, depth, created, name, tag = queue.pop(0)
+        kind, cost_id = edge_agent(tag)
         counted, reason = True, ""
         if depth and since is not None:
             if not created:
                 counted, reason = False, "undated"
             elif created < since:
                 counted, reason = False, "before-since"
-        c = cost(sid, agent_id)
+        c = cost(sid, cost_id)
         node = {"id": sid, "parentId": parent, "depth": depth, "name": name,
                 "createdAt": created, "counted": counted}
         if reason:
             node["reason"] = reason
-        if agent_id:
-            node["agent"] = "codex"
+        if kind:
+            node["agent"] = kind
         if c is None:
             node["usd"] = None
             if counted:
