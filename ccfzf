@@ -3455,7 +3455,7 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
 
 # --- agy (Antigravity CLI): сбор списка и возобновление ----------------------
 AGY_PBTXT_TITLE = re.compile(r'(?:^|\n)\s*title\s*:\s*"((?:\\.|[^"\\])*)"')
-AGY_LOCK_RE = re.compile(r"/presence/([0-9a-fA-F-]{36})\.lock$")
+AGY_LOCK_RE = re.compile(r"/presence/([0-9a-f-]{36})\.lock$", re.I)
 AGY_MODEL_WINDOWS = (("gemini-4", 1048576), ("gemini-3", 1048576), ("gemini-2", 1048576), ("claude-", 200000))
 AGY_LIVE_WAIT = 3.0
 
@@ -3549,40 +3549,92 @@ def agy_parse_time(ts):
         return 0.0
 
 
+# Правило «окно это или разовый вызов» - копия windowKind из cli/lib/bus/adapters/agy.mjs
+# (agy.matchProcess); меняешь там - меняй и здесь.
+AGY_NOT_WINDOW = frozenset((
+    "acp", "agent", "agents", "changelog", "conversations", "help", "install",
+    "login", "logout", "mcp", "mic-serve", "models", "plugin", "plugins",
+    "remote-control", "update", "usage",
+))
+AGY_PRINT_FLAGS = frozenset(("-p", "--print", "--prompt"))
+AGY_VALUE_FLAGS = frozenset((
+    "-r", "--resume", "-i", "--initial-prompt", "-m", "--model", "--effort",
+    "--mode", "--settings", "--cwd", "-C", "--add-dir", "--permission-mode",
+    "--mcp-config", "--output-format", "--input-format", "--system-prompt",
+))
+
+
+def agy_interactive(argv):
+    """Интерактивный ли agy: `agy -p …` и подкоманды разговор живым не делают."""
+    skip = seen = False
+    for a in argv[1:]:
+        if a == "--":
+            break
+        if skip:
+            skip = False
+            continue
+        if a in AGY_PRINT_FLAGS or a.startswith(("--print=", "--prompt=")):
+            return False
+        if a.startswith("-") and a != "-":
+            skip = a in AGY_VALUE_FLAGS
+            continue
+        if not seen:
+            seen = True
+            if a in AGY_NOT_WINDOW:
+                return False
+    return True
+
+
+def agy_proc_started(pdir):
+    """Время запуска из `<proc>/<pid>/stat`, None - не прочиталось."""
+    try:
+        with open(os.path.join(pdir, "stat"), encoding="utf-8", errors="replace") as fh:
+            return int(fh.read().rpartition(") ")[2].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def agy_live_pids(proc_dir=None):
-    """Карта `{conversation_id: pid}` живых процессов `agy` по fd `.../presence/<id>.lock`."""
+    """Карта `{conversation_id: pid}` живых процессов `agy` по fd `.../presence/<id>.lock`.
+
+    Те же правила, что у agyPresencePid (cli/lib/agy-presence.mjs): только
+    интерактивный agy, id без учёта регистра, после находки время запуска
+    читается ещё раз (pid мог достаться другому), замок держат несколько -
+    меньший pid, чтобы ответ не зависел от порядка каталога. Загрузку, в отличие
+    от него, не сверяем: внутри одного вызова она не меняется.
+    """
     root = proc_dir or os.environ.get("CCFZF_PROC_DIR") or "/proc"
     live = {}
     try:
         entries = os.listdir(root)
     except OSError:
         return live
-    for name in entries:
-        if not name.isdigit():
-            continue
-        pdir = os.path.join(root, name)
-        is_agy = False
+    for pid in sorted(int(n) for n in entries if n.isdigit()):
+        pdir = os.path.join(root, str(pid))
         try:
             with open(os.path.join(pdir, "comm"), encoding="utf-8", errors="replace") as fh:
-                if fh.read().strip() == "agy":
-                    is_agy = True
+                comm = fh.read().strip()
         except OSError:
-            pass
-        if not is_agy:
-            try:
-                with open(os.path.join(pdir, "cmdline"), "rb") as fh:
-                    argv0 = fh.read().split(b"\x00", 1)[0].decode("utf-8", errors="replace")
-                if os.path.basename(argv0) == "agy":
-                    is_agy = True
-            except OSError:
-                continue
-        if not is_agy:
+            comm = ""
+        try:
+            with open(os.path.join(pdir, "cmdline"), "rb") as fh:
+                argv = fh.read().decode("utf-8", errors="replace").rstrip("\0").split("\0")
+        except OSError:
+            argv = []
+        if comm != "agy" and not (argv and os.path.basename(argv[0]) == "agy"):
+            continue
+        if not agy_interactive(argv):
+            continue
+        # stat - только у кандидатов: опрос не читает лишнего у всех процессов.
+        started = agy_proc_started(pdir)
+        if started is None:
             continue
         fd_dir = os.path.join(pdir, "fd")
         try:
             fds = os.listdir(fd_dir)
         except OSError:
             continue
+        found = []
         for fd in fds:
             try:
                 target = os.readlink(os.path.join(fd_dir, fd))
@@ -3590,7 +3642,10 @@ def agy_live_pids(proc_dir=None):
                 continue
             m = AGY_LOCK_RE.search(target)
             if m:
-                live[m.group(1).lower()] = int(name)
+                found.append(m.group(1).lower())
+        if found and agy_proc_started(pdir) == started:
+            for sid in found:
+                live.setdefault(sid, pid)
     return live
 
 

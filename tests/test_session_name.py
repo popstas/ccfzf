@@ -99,6 +99,7 @@ def test_newname_avoids_live_agy_process_outside_bus():
         sid = "79f7a294-9a12-41cb-8a0c-cdf78582e273"
         (proc_dir / "4242" / "comm").write_text("agy\n", encoding="utf-8")
         (proc_dir / "4242" / "cmdline").write_bytes(b"agy\x00")
+        (proc_dir / "4242" / "stat").write_text("4242 (agy) S 1%s 100\n" % (" 0" * 17), encoding="utf-8")
         lock = agy_dir / "presence" / f"{sid}.lock"
         lock.write_text("", encoding="utf-8")
         os.symlink(lock, fd_dir / "19")

@@ -3,9 +3,14 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness
+
+CC = harness.load()
 SRC = Path(__file__).resolve().parent.parent / "ccfzf"
 
 SID_LIVE = "79f7a294-9a12-41cb-8a0c-cdf78582e273"
@@ -78,6 +83,7 @@ def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=Non
         fd_dir.mkdir(parents=True, exist_ok=True)
         (proc_dir / str(pid) / "comm").write_text("agy\n", encoding="utf-8")
         (proc_dir / str(pid) / "cmdline").write_bytes(b"agy\x00")
+        (proc_dir / str(pid) / "stat").write_text(f"{pid} (agy) S 1{' 0' * 17} 100\n", encoding="utf-8")
         lock = agy_dir / "presence" / f"{sid}.lock"
         lock.write_text("", encoding="utf-8")
         os.symlink(lock, fd_dir / "19")
@@ -85,7 +91,7 @@ def setup_world(tmp: Path, rows, *, live_locks=None, pbtxt=None, state_files=Non
     for pid, tty_nr in (proc_ttys or {}).items():
         pdir = proc_dir / str(pid)
         pdir.mkdir(parents=True, exist_ok=True)
-        (pdir / "stat").write_text(f"{pid} (agy) S 1 {pid} {pid} {tty_nr} 0\n", encoding="utf-8")
+        (pdir / "stat").write_text(f"{pid} (agy) S 1 {pid} {pid} {tty_nr} 0{' 0' * 14} 100\n", encoding="utf-8")
 
     for pid, kids in (proc_children or {}).items():
         tdir = proc_dir / str(pid) / "task" / str(pid)
@@ -504,3 +510,55 @@ def test_agy_background_shell_suppressed_while_active_or_hook_or_closed():
         for sid in (SID_LIVE, sid_hook, SID_CLOSED):
             assert dumped[sid]["shell"] is False and "shellCmd" not in dumped[sid], (sid, dumped[sid])
         assert dumped[sid_fallback]["shell"] is True and "shellCmd" not in dumped[sid_fallback], dumped[sid_fallback]
+
+
+# --- детектор живого agy: те же правила, что у agyPresencePid в cli/ ---------
+
+
+def agy_proc(root, pid, argv, lock="presence/%s.lock" % SID_LIVE, started=100, comm="agy", stat=True):
+    """Процесс в поддельном /proc с открытым замком присутствия."""
+    pdir = Path(root) / str(pid)
+    (pdir / "fd").mkdir(parents=True)
+    (pdir / "comm").write_text(comm + "\n", encoding="utf-8")
+    (pdir / "cmdline").write_bytes(("\x00".join(argv) + "\x00").encode("utf-8"))
+    if stat:
+        rest = ["S", "1"] + ["0"] * 17 + [str(started)]
+        (pdir / "stat").write_text("%d (%s) %s\n" % (pid, comm, " ".join(rest)), encoding="utf-8")
+    os.symlink("/home/u/.gemini/" + lock, pdir / "fd" / "19")
+
+
+def test_agy_live_pids_counts_an_interactive_agy_whatever_the_case(tmp_path):
+    agy_proc(tmp_path, 4242, ["/usr/bin/agy", "--model", "x"], lock="Presence/%s.LOCK" % SID_LIVE.upper(),
+             comm="node")
+    agy_proc(tmp_path, 4300, ["agy", "--resume", "abc"], lock="presence/%s.lock" % SID_CLOSED)
+    assert CC["agy_live_pids"](str(tmp_path)) == {SID_LIVE: 4242, SID_CLOSED: 4300}
+
+
+def test_agy_live_pids_skips_print_mode_and_subcommands(tmp_path):
+    for pid, argv in enumerate((["agy", "-p", "hi"], ["agy", "--print=hi"], ["agy", "--prompt", "hi"],
+                                ["agy", "--model", "m", "models"]), 500):
+        agy_proc(tmp_path, pid, argv)
+    assert CC["agy_live_pids"](str(tmp_path)) == {}
+    # Значение флага и слово после `--` подкомандой не считаются.
+    agy_proc(tmp_path, 600, ["agy", "--model", "models", "--", "-p"])
+    assert CC["agy_live_pids"](str(tmp_path)) == {SID_LIVE: 600}
+
+
+def test_agy_live_pids_picks_the_smallest_pid_of_a_lock(tmp_path, monkeypatch):
+    agy_proc(tmp_path, 900, ["agy"])
+    agy_proc(tmp_path, 10000, ["agy"])
+    real = os.listdir
+    monkeypatch.setattr(os, "listdir",
+                        lambda p: ["900", "10000"] if str(p) == str(tmp_path) else real(p))
+    assert CC["agy_live_pids"](str(tmp_path)) == {SID_LIVE: 900}
+
+
+def test_agy_live_pids_drops_a_pid_it_cannot_confirm(tmp_path, monkeypatch):
+    agy_proc(tmp_path, 700, ["agy"], stat=False)
+    assert CC["agy_live_pids"](str(tmp_path)) == {}
+    agy_proc(tmp_path, 701, ["agy"], started=5)
+    assert CC["agy_live_pids"](str(tmp_path)) == {SID_LIVE: 701}
+    # pid отдали другому процессу между чтениями: время запуска уже не то.
+    seen = iter([5, 6])
+    monkeypatch.setitem(CC, "agy_proc_started", lambda pdir: next(seen) if pdir.endswith("701") else None)
+    assert CC["agy_live_pids"](str(tmp_path)) == {}
