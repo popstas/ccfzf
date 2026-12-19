@@ -38,6 +38,11 @@ Commands:
                                          (the picker's auto-compact; any session, no caller needed; WezTerm
                                          over ssh; refused if auto-compact is off for it, or it was idle less
                                          than <min> minutes since its last cached reply). Logged to typed.jsonl
+  session extend <session> [--min-idle <min>] [--dry-run]
+                                         type "." into an idle session's empty input box and press Enter: the
+                                         picker keeps a live project's child's prompt cache warm instead of
+                                         compacting it; checks as session compact, Claude Code sessions only.
+                                         The hook keeps that turn quiet. Logged to typed.jsonl
   say (<text> | --stdin) [--machine HOST | --url URL] [--id <id>] [--voice <name>]
                                          speak the text on a machine: Silero synthesizes it here (one ru
                                          voice, English written in Cyrillic; voice and mode in
@@ -235,7 +240,7 @@ Options:
   --tree            waiting: group by head -> children
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
-  --min-idle MIN    session compact: refuse unless idle this many minutes (since cacheAt)
+  --min-idle MIN    session compact, extend: refuse unless idle this many minutes (since cacheAt)
   --since DATE      stats models, decisions, codex, review, spend, outcomes, advisor: only events on or after this day
                     (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data; advisor: 7 days);
                     stats cost: the same, or YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone, unix seconds
@@ -249,7 +254,7 @@ Options:
                     sessionId, the live journal first
   --file PATH       msg send: read the letter from a regular file (65536 bytes at most);
                     stats models, decisions, review: the journal to read
-  --dry-run         session compact: every check and the probe, nothing typed or logged
+  --dry-run         session compact, extend: every check and the probe, nothing typed or logged
   --to MEMBER       msg send: a recipient; repeat for more
   --stdin           msg send: read the letter from stdin; say: read the text from stdin
   --id ID           say: the id the manager logs (default: this session's id)
@@ -362,6 +367,7 @@ const COMMANDS = {
   'session seen': cmd('session-mark', 'seen'),
   'session type': cmd('session-type'),
   'session compact': cmd('session-compact'),
+  'session extend': cmd('session-extend'),
   'msg join': cmd('msg', 'join'),
   'msg leave': cmd('msg', 'leave'),
   'msg members': cmd('msg', 'members'),

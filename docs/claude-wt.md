@@ -31,6 +31,8 @@ claude-wt session type <child> <text> [--enter]  type into your child's input bo
 claude-wt session type <child> --check   show your child's input box, type nothing
 claude-wt session compact <session> [--min-idle <min>] [--dry-run]
                                          /compact into an idle session's empty input box (the picker's auto-compact)
+claude-wt session extend <session> [--min-idle <min>] [--dry-run]
+                                         "." into an idle session's empty input box (the picker's cache extension)
 claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]   speak the text on a machine (Silero, SAPI fallback)
 claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--json]
                                          a code review of the branch by codex exec --sandbox read-only
@@ -381,6 +383,33 @@ else, and `session type` keeps its children-only rule.
   `step`, `typed`, and `atSec` (unix seconds). The `sending` line written
   before Enter (`step: "enter"`) is what the hook reads to tell the picker's
   `/compact` from one typed by hand ([hooks.md](hooks.md#auto-compact)).
+
+### `session extend`: the picker's cache extension
+
+`session extend <session> [--min-idle <min>] [--dry-run]` types `.` into the
+input box of an idle session and presses Enter. The picker calls it instead of
+`session compact` for a child of a live project (Stas's decisions of
+2026-12-19): while at least one ancestor is not dimmed, the child keeps its
+context, and the dot keeps its prompt cache warm. The intro of
+`session spawn` tells the child to answer `.` and do nothing.
+
+- **Everything as `session compact`** ([above](#session-compact-the-pickers-auto-compact)):
+  any session and no caller, the same gates, `disabled` when auto-compact is
+  off for the session, `--min-idle` since `agent.cacheAt`, `--dry-run`, the
+  same `--json` line, exit codes and `reason` slugs, plus one more:
+
+  | `reason` | code | meaning |
+  |---|---|---|
+  | `not-claude` | 1 | a codex or agy session (`vendor` in `ccfzf --state`): they are not extended |
+
+- **One character is checked like any text.** The box must be empty before
+  the paste (`input-busy` otherwise), so a `.` seen in it after the paste is
+  ours; not seen — `not-landed`, Enter not sent.
+- **Logged** to `~/.ccfzf/typed.jsonl` with `command: "extend"`, `text: "."`
+  and the fields of `session compact`. The `sending` line written before Enter
+  (`step: "enter"`) is what the hook reads to keep the turn quiet
+  ([hooks.md](hooks.md#auto-extend)) and what `ccfzf` reads to keep the pair
+  out of the turn start and the last reply ([state.md](state.md)).
 
 ### `session end`: the picker's close key
 
@@ -1580,7 +1609,7 @@ A snapshot that lists no sessions by id is refused: an empty list means
 | 0 | done, or accepted when `pending: true` |
 | 1 | refused; the reason is on stderr and in `error` with `--json` |
 | 2 | not found: session, window, snapshot or machine |
-| 3 | outcome unknown (timeout, or the connection dropped after the request was sent). `focus`, `layout`, `place`, `session unread`, `session seen`, `window icon`, `window badge` and `window taskbar` are safe to retry; `snapshot restore`, `session open` and `session spawn` are not — they could open a second window; `session type` only after `--check` (see above); `session compact` never (`reason: unknown`); `session end` (`timeout`) is safe to retry |
+| 3 | outcome unknown (timeout, or the connection dropped after the request was sent). `focus`, `layout`, `place`, `session unread`, `session seen`, `window icon`, `window badge` and `window taskbar` are safe to retry; `snapshot restore`, `session open` and `session spawn` are not — they could open a second window; `session type` only after `--check` (see above); `session compact` and `session extend` never (`reason: unknown`); `session end` (`timeout`) is safe to retry |
 | 4 | `deploy claim --wait` gave up after `--timeout`: `timedOut: true`, out of the queue, nothing claimed; safe to run again |
 
 `inbox open` also has its own codes (claude's own with 129/130/143 as `0`, `1` refused, `2` the file is gone), see [above](#inbox-open-the-session-for-one-inbox-file).
@@ -2211,8 +2240,8 @@ started (tests, a manual check).
   the bot does not look for the URL. Without a name it goes to the head of the
   last notification: the session itself if it is a head, otherwise its head
   from the children registry. Only a session with a head mark is typed into.
-- **Typing.** Typing goes through the same path as `session type` and
-  `session compact` (`cli/lib/type-session.mjs`: idle by the registry, no
+- **Typing.** Typing goes through the same path as `session type`,
+  `session compact` and `session extend` (`cli/lib/type-session.mjs`: idle by the registry, no
   `question` hook state, the right WezTerm pane, an empty `❯` box, paste,
   Enter after a second check), but into any session. That is fine because
   Stas types the text himself, not an agent. It is an internal function of
@@ -2392,7 +2421,7 @@ with `HOME` and `CLAUDE_BIN` pointed at a scratch directory). The session
 commands read `~/.claude/sessions` and `~/.ccfzf/prompts` under `HOME`, and
 keep the overrides of their scripts: `SESSION_RENAME_DIR` (the rename queue)
 and `SPAWN_TEST_HEAD_MODE` (tests only: the head's permission mode instead of
-its transcript). `session type` and `session compact` read `CLAUDE_WT_SESSIONS_DIR`
+its transcript). `session type`, `session compact` and `session extend` read `CLAUDE_WT_SESSIONS_DIR`
 (`~/.claude/sessions`), `CLAUDE_WT_STATE_DIR` (`~/.claude/claude-wt`), writes
 `CLAUDE_WT_TYPED_LOG` (`~/.ccfzf/typed.jsonl`) and runs `CLAUDE_WT_SSH`
 (`ssh`). The bus reads `CCFZF_BUS_DIR` (`~/.ccfzf/bus`), the Claude adapter

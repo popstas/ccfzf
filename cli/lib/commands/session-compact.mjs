@@ -22,13 +22,16 @@ import { EXIT } from '../out.mjs';
 import { typeSession } from '../type-session.mjs';
 
 export const TEXT = '/compact';
-const USAGE = 'usage: session compact <session> [--min-idle <min>] [--dry-run]';
 // Флаги общего разбора, которых у команды нет.
 const FOREIGN = ['url', 'machine', 'enter', 'check', 'clear', 'tree', 'sessions', 'zone', 'kind', 'ask', 'clear-by'];
 
 // Сам набор — общий с ботом claude-wt (type-session.mjs); здесь — разбор
-// аргументов и проверки таймера: автокомпакт выключен, мало простоя.
-export default async function sessionCompact(args, opts, env) {
+// аргументов и проверки таймера: автокомпакт выключен, мало простоя. Общее с
+// `session extend` (session-extend.mjs): та же команда пикера с другим
+// фиксированным текстом. spec: {name, text, refuse?(row) → {reason, error}|null}
+// — свой отказ после `disabled`.
+export function idleType(spec, args, opts, env) {
+  const USAGE = `usage: session ${spec.name} <session> [--min-idle <min>] [--dry-run]`;
   const dry = opts['dry-run'] === true;
   const minIdleRaw = opts['min-idle'];
   const minIdle = minIdleRaw === undefined ? null : Number(minIdleRaw);
@@ -36,18 +39,18 @@ export default async function sessionCompact(args, opts, env) {
 
   if (args.length !== 1) return refuse(USAGE);
   const foreign = FOREIGN.find((k) => opts[k] !== undefined);
-  if (foreign) return refuse(`--${foreign} is not an option of session compact; ${USAGE}`);
+  if (foreign) return refuse(`--${foreign} is not an option of session ${spec.name}; ${USAGE}`);
   if (minIdle !== null && !(Number.isFinite(minIdle) && minIdle >= 0 && /^\d+(\.\d+)?$/.test(minIdleRaw))) {
     return refuse(`--min-idle needs minutes, a number >= 0: ${minIdleRaw}`);
   }
 
-  const entry = { command: 'compact', ...(minIdleRaw !== undefined ? { minIdle } : {}) };
-  return typeSession(env, args[0], TEXT, {
+  const entry = { command: spec.name, ...(minIdleRaw !== undefined ? { minIdle } : {}) };
+  return typeSession(env, args[0], spec.text, {
     entry,
     dry,
     before: (row) => (row.autoCompact === false
       ? { reason: 'disabled', error: `auto-compact is turned off for ${row.title ?? row.id} (ccfzf --auto-compact ${row.id} on)` }
-      : null),
+      : spec.refuse?.(row) ?? null),
     afterReady: (row) => {
       if (minIdle === null) return null;
       const cacheAt = Number(row.agent?.cacheAt) || 0;
@@ -57,4 +60,8 @@ export default async function sessionCompact(args, opts, env) {
       return null;
     },
   });
+}
+
+export default function sessionCompact(args, opts, env) {
+  return idleType({ name: 'compact', text: TEXT }, args, opts, env);
 }
