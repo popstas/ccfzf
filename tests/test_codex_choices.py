@@ -22,9 +22,11 @@ ANSWER = """Проверка изменений завершена.
 - b) Нет"""
 
 
-def run(root, event='Stop', text=ANSWER, sid=SID, agent='codex'):
+def run(root, event='Stop', text=ANSWER, sid=SID, agent='codex', turn_id=None, path=None):
     env = dict(os.environ, CLAUDE_WT_AGENT=agent, CLAUDE_WT_STATE_DIR=str(root))
-    payload = dict(session_id=sid, hook_event_name=event, last_assistant_message=text)
+    if path is not None:
+        env['PATH'] = str(path)
+    payload = dict(session_id=sid, hook_event_name=event, last_assistant_message=text, turn_id=turn_id)
     result = subprocess.run([sys.executable, '-I', '-B', str(HOOK)], env=env,
                             input=json.dumps(payload), text=True, capture_output=True)
     assert result.returncode == 0 and not result.stdout and not result.stderr, result
@@ -106,6 +108,13 @@ def test_cancelled_turn_cannot_restore_previous_answer(tmp_path):
     run(tmp_path, event='UserPromptSubmit')
     assert not list(tmp_path.iterdir())
     run(tmp_path, text=None)
+    assert not list(tmp_path.iterdir())
+
+
+def test_submit_still_removes_choices_when_node_is_missing(tmp_path):
+    run(tmp_path)
+    assert read(tmp_path, 'state')['choices']
+    run(tmp_path, event='UserPromptSubmit', turn_id='turn', path=tmp_path)
     assert not list(tmp_path.iterdir())
 
 

@@ -14,7 +14,7 @@ context fill. Most of that is written by Claude Code hooks into
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
 | `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes only under `~/.ccfzf/bus/`, never the files above ([below](#bus-mail-hooks)) |
-| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)) |
+| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records. |
 | [`agy-progress.py`](../hooks/agy-progress.py) | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | Antigravity CLI (`agy`) lifecycle hook (`source: "agy"`): `<id>.state.json` with state, summary, `turnAt`, `turnId`, `turnFrom`, `quiet`, `loudAt`, `choices`, `freeQuestion`, context tokens/pct; `<id>.asked.json` for numbered `1a` questions and `<id>.answer.json` for the full last answer (reading `transcript_full.jsonl` when `transcript.jsonl` truncates `content`). Publishes data files before `state.json` and clears them on `SessionStart`, human `PreInvocation`, error/empty `Stop`, or quiet external `Stop` (unless `wait.ask == "-"`) |
 
 `wt-progress.sh` folds the numbers from `status.json` into `state.json` on its
@@ -912,3 +912,35 @@ preserved, and an occupied data path prevents publishing a new state.
 
 The labels in the dock frame and the terminal input checks are separate.
 Sending a key still requires the manager to recognize the terminal prompt.
+
+### Codex mail bell muting
+
+The existing choices hook uses Codex's `turn_id` on `UserPromptSubmit`.
+It verifies the position and shape of the mail attempt marker and sends a
+SHA-256 hash of the exact prompt bytes through the [Codex mail adapter
+helper](../cli/lib/bus/adapters/codex-bell-mail.mjs). A manager activates mute only
+for a matching pending delivery. A human prompt or an ordinary letter
+delivered without the marker clears active mute and every pending attempt
+the manager has already prepared for that session. Those queued letters
+can sound later, even in a different turn. Human input takes priority if
+it and a letter share a turn.
+
+The sender saves the prepared targets in
+`CLAUDE_WT_STATE_DIR/<sessionId>.bell-mail.json` (default
+`~/.claude/claude-wt/`) before contacting their managers. The hook sends
+human clear to the current targets and to recorded targets that can still
+have pending or active mute, for up to 35 minutes after preparation.
+When the bus moves a conversation to a new Codex ID, registration and
+the submit hook use session lineage to retire the earlier ID. This also
+handles a window that keeps its PID and title across `/clear`.
+
+Prompt classification, helper startup and synchronization share one
+second. A failed clear or retire can leave a manager's existing mute in
+effect until expiry, up to
+300 seconds after the last activation. Each manager applies the clear
+independently. If an activation is unconfirmed, the hook uses the time
+remaining to clear the current and recorded managers. Acknowledged
+duplicates preserve the existing state and expiry. The hook proceeds
+with choices handling even if its sound synchronization fails. The
+existing trusted `UserPromptSubmit` hook configuration also runs this
+helper.

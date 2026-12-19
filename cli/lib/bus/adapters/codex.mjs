@@ -18,6 +18,9 @@ import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
 import {
+  bellMailRecipientCurrent, cancelMailMute, prepareMailMute, retireMovedBellMail,
+} from './codex-bell-mail.mjs';
+import {
   RETRY_PAUSES_MS, realSleep, reasonOf, SOURCES, text,
 } from './common.mjs';
 
@@ -206,14 +209,15 @@ function movedFrom(bus, id) {
 }
 
 async function recordSession(bus, member, flags, spawnId, opts) {
+  const from = movedFrom(bus, member.id);
   try {
-    const from = movedFrom(bus, member.id);
     await recordCodexSession(bus, {
       id: member.id, name: member.name, cwd: member.cwd, flags, spawnId, at: member.registeredAt ?? bus.now(), movedFrom: from,
     }, { waitMs: opts.waitMs });
   } catch (e) {
     journal(bus, { ev: 'codex-session-failed', id: member.id, error: errorCode(e) });
   }
+  return from;
 }
 
 // После регистрации: запоздалый compact (ignored) - ничего. Иначе строка журнала codex-сессий, накопленное
@@ -222,7 +226,10 @@ async function recordSession(bus, member, flags, spawnId, opts) {
 async function afterRegister(bus, r, reason, opts, spawnId = null, flags = null) {
   if (r.ignored) return;
   await linkSpawn(bus, spawnId, r.member.id, opts);
-  await recordSession(bus, r.member, flags, spawnId, opts);
+  const from = await recordSession(bus, r.member, flags, spawnId, opts);
+  try { await retireMovedBellMail(r.member.id, from, bus.env); } catch {
+    journal(bus, { ev: 'bell-mail', operation: 'retire', id: r.member.id, reason: 'unconfirmed' });
+  }
   const env = cleanEnv(bus.env);
   const ids = new Set([r.member.id]);
   launch(bus, ['msg', 'deliver', r.member.id], env, opts);
@@ -388,17 +395,35 @@ async function retry(bus, raw, opts) {
 // `codex queue` (SIGTERM он мог бы не слушать), spawnSync ждёт его конца. stdio закрыты: вывод не нужен и в
 // причину не попадает. Причина - только код выхода, сигнал или код ошибки: ни текста письма, ни argv, ни пути.
 // NUL в argv не передать: он заменяется на U+FFFD.
-async function deliver(member, letterText, { env = process.env, proc } = {}) {
+// Ненулевой exit тоже может случиться после принятия сервером (потеря
+// ответа). Достоверный отказ до принятия — ошибка запуска execve.
+const EXEC_FAILED = new Set(['E2BIG', 'EACCES', 'EINVAL', 'ELOOP', 'ENOENT', 'ENOEXEC', 'ENOTDIR', 'ETXTBSY']);
+
+async function deliver(member, letterText, { env = process.env, proc, letter } = {}) {
   const ms = timeoutOf(env);
+  const binary = codexBinary(proc, env);
+  const args = ['queue', '--thread', member.id, '--message'];
+  const queueEnv = cleanEnv(env);
+  const original = String(letterText).replaceAll('\0', '\uFFFD');
+  let prepared = { queueText: original };
+  try {
+    prepared = await prepareMailMute(member, letter, original, { env, argv: [binary, ...args], queueEnv });
+  } catch { /* сбой подготовки не задерживает исходное письмо */ }
+  if (prepared.recheck && !bellMailRecipientCurrent(member, env)) {
+    // /clear мог уже переместить письмо. Обычный drain нового id его увидит.
+    await cancelMailMute(prepared, { env });
+    return { ok: false, reason: 'codex recipient changed before queue' };
+  }
   let r;
   try {
-    r = spawnSync(codexBinary(proc, env), ['queue', '--thread', member.id, '--message', String(letterText).replaceAll('\0', '\uFFFD')], {
-      shell: false, stdio: 'ignore', env: cleanEnv(env), timeout: ms, killSignal: 'SIGKILL',
+    r = spawnSync(binary, [...args, prepared.queueText], {
+      shell: false, stdio: 'ignore', env: queueEnv, timeout: ms, killSignal: 'SIGKILL',
     });
   } catch (e) {
     return { ok: false, reason: `cannot run codex: ${codeOf(e)}` };
   }
   if (r.error) {
+    if (EXEC_FAILED.has(r.error.code)) await cancelMailMute(prepared, { env });
     return { ok: false, reason: r.error.code === 'ETIMEDOUT' ? `codex queue timed out after ${ms} ms` : `cannot run codex: ${codeOf(r.error)}` };
   }
   if (r.signal) return { ok: false, reason: `codex queue ended by ${r.signal}` };

@@ -1,0 +1,536 @@
+import './bus-guard.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { codex } from '../../cli/lib/bus/adapters/codex.mjs';
+import { renderLetter } from '../../cli/lib/bus/render.mjs';
+import { gate, soon } from './bus-fake.mjs';
+import { tempDir } from './bus-guard.mjs';
+import { mockManager, now } from './helpers.mjs';
+
+const SID = '11111111-1111-4111-8111-111111111111';
+const OLD = '22222222-2222-4222-8222-222222222222';
+const MID = '33333333-3333-4333-8333-333333333333';
+const LETTER = {
+  id: '44444444-4444-4444-8444-444444444444',
+  from: { id: '55555555-5555-4555-8555-555555555555', tool: 'codex', name: 'worker' },
+  body: 'Юникод\r\nс NUL\0\nи строками',
+};
+const TURN = '66666666-6666-4666-8666-666666666666';
+const ROUTE = '/claude-wt/bell-mail';
+const helper = new URL('../../cli/lib/bus/adapters/codex-bell-mail.mjs', import.meta.url);
+const hash = (message) => createHash('sha256').update(message).digest('hex');
+const ack = (request) => ({ ok: true, applied: true, ...request });
+
+function world({ exit = 0 } = {}) {
+  const home = tempDir('bell-mail-');
+  const env = {
+    HOME: home, PATH: process.env.PATH,
+    CCFZF_WINDOWS_DIR: join(home, 'windows'),
+    CLAUDE_WT_STATE_DIR: join(home, 'state'),
+    CCFZF_BUS_DIR: join(home, 'bus'),
+    CCFZF_CODEX_SESSIONS_FILE: join(home, 'sessions.jsonl'),
+    CODEX_BIN: join(home, 'codex'),
+  };
+  const members = join(env.CCFZF_BUS_DIR, 'members');
+  mkdirSync(members, { recursive: true });
+  mkdirSync(env.CCFZF_WINDOWS_DIR);
+  const registry = (sid = SID) => join(env.CLAUDE_WT_STATE_DIR, sid + '.bell-mail.json');
+  function member(id, movedTo) {
+    writeFileSync(join(members, id + '.json'), JSON.stringify({ id, tool: 'codex', pid: 42, movedTo }));
+  }
+  function journal(records) {
+    writeFileSync(env.CCFZF_CODEX_SESSIONS_FILE, records.map((r) => JSON.stringify(r) + '\n').join(''));
+  }
+  const calls = join(home, 'calls.jsonl');
+  writeFileSync(env.CODEX_BIN,
+    `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nprocess.exit(${exit});\n`,
+    { mode: 0o700 });
+  member(SID);
+  journal([{ id: SID }]);
+  return {
+    env, calls, registry, member, journal,
+    tracker(name, port, windows = { [SID]: { pid: 42, title: 'same title' } }, generated = now()) {
+      writeFileSync(join(env.CCFZF_WINDOWS_DIR, name + '.json'), JSON.stringify({
+        host: name, generated, http: { host: '127.0.0.1', port }, windows,
+      }));
+    },
+    readQueue() {
+      if (!existsSync(calls)) return [];
+      return readFileSync(calls, 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l));
+    },
+    deliver(letter = LETTER, extraEnv = {}, sid = SID) {
+      return codex.deliver({ id: sid, tool: 'codex' }, renderLetter(letter), {
+        env: { ...env, ...extraEnv }, letter,
+      });
+    },
+    hook(request) {
+      return new Promise((resolve, reject) => {
+        const deadline = process.hrtime.bigint() + 1_000_000_000n;
+        const child = spawn(process.execPath, [helper.pathname, String(deadline)], {
+          env, stdio: ['pipe', 'pipe', 'inherit'],
+        });
+        let output = '';
+        child.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
+        child.once('error', reject);
+        child.once('close', (code) => {
+          try { assert.equal(code, 0); resolve(JSON.parse(output)); } catch (e) { reject(e); }
+        });
+        child.stdin.end(JSON.stringify(request));
+      });
+    },
+  };
+}
+
+async function manager(t, reply = (_path, req) => ({ body: ack(req) })) {
+  const m = await mockManager(reply);
+  t.after(m.close);
+  return m;
+}
+
+async function gatedManager(t, handler) {
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    res.end(JSON.stringify(await handler(body)));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections?.();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  return server.address().port;
+}
+
+function original(letter = LETTER) {
+  return renderLetter(letter).replaceAll('\0', '\uFFFD');
+}
+
+async function leaseTracker(t, file, releaseOnBreak) {
+  // Настоящий Linux write lease. Читающий open(O_NONBLOCK) получает
+  // EAGAIN, а ядро отправляет SIGIO владельцу lease.
+  const program = `
+import fcntl, os, signal, sys
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
+fd = os.open(sys.argv[1], os.O_RDWR)
+fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+print('ready', flush=True)
+if sys.argv[2] == 'release':
+    signal.sigwait({signal.SIGIO})
+else:
+    sys.stdin.buffer.read(1)
+os.close(fd)
+`;
+  const child = spawn('python3', ['-c', program, file, releaseOnBreak ? 'release' : 'hold'], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const exited = once(child, 'close');
+  t.after(async () => {
+    child.kill();
+    await exited;
+  });
+  const output = await soon(Promise.race([once(child.stdout, 'data'), exited.then(() => [])]));
+  assert.equal(output[0]?.toString().trim(), 'ready');
+}
+
+test('bell-mail: regular tracker после снятия lease с EAGAIN входит в набор prepare', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  const b = await manager(t);
+  w.tracker('a', a.port);
+  w.tracker('b', b.port);
+  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), true);
+  assert.deepEqual(await w.deliver(), { ok: true });
+  assert.equal(a.requests[0]?.body.operation, 'prepare');
+  assert.equal(b.requests[0]?.body.operation, 'prepare');
+  assert.match(w.readQueue()[0].at(-1).split('\n')[1], /^\[claude-wt bell-mail /);
+});
+
+test('bell-mail: постоянный EAGAIN у одного tracker оставляет исходное письмо без prepare', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  const b = await manager(t);
+  w.tracker('a', a.port);
+  w.tracker('b', b.port);
+  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), false);
+  const started = performance.now();
+  assert.deepEqual(await w.deliver(), { ok: true });
+  assert.ok(performance.now() - started < 1500);
+  assert.deepEqual(a.requests, []);
+  assert.deepEqual(b.requests, []);
+  assert.deepEqual(w.readQueue().map((args) => args.at(-1)), [original()]);
+});
+
+test('bell-mail: tracker FIFO без писателя не открывается в blocking mode', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  w.tracker('a', a.port);
+  assert.equal(spawnSync('mkfifo', [join(w.env.CCFZF_WINDOWS_DIR, 'b.json')]).status, 0);
+  assert.deepEqual(await w.deliver(), { ok: true });
+  assert.deepEqual(a.requests, []);
+  assert.deepEqual(w.readQueue().map((args) => args.at(-1)), [original()]);
+});
+
+test('bell-mail: registry до prepare и два точных ACK до единственного queue', async (t) => {
+  const w = world();
+  const before = [];
+  const makeReply = (name) => (_path, req) => {
+    before.push([name, existsSync(w.registry()), w.readQueue().length]);
+    return { body: ack(req) };
+  };
+  const a = await manager(t, makeReply('a'));
+  const b = await manager(t, makeReply('b'));
+  w.tracker('a', a.port);
+  w.tracker('b', b.port);
+  assert.deepEqual(await w.deliver(), { ok: true });
+  const [[cmd, thread, sid, opt, text]] = w.readQueue();
+  assert.equal(w.readQueue().length, 1);
+  assert.deepEqual([cmd, thread, sid, opt], ['queue', '--thread', SID, '--message']);
+  const [header, marker, ...body] = text.split('\n');
+  assert.match(marker, /^\[claude-wt bell-mail [0-9a-f-]{36}\]$/);
+  assert.equal([header, ...body].join('\n'), original());
+  const attemptId = marker.split(' ').at(-1).slice(0, -1);
+  const request = {
+    operation: 'prepare', sessionId: SID, letterId: LETTER.id, attemptId, promptHash: hash(text),
+  };
+  for (const m of [a, b]) assert.deepEqual(m.requests, [{ method: 'POST', path: ROUTE, body: request }]);
+  assert.deepEqual(before.sort(), [['a', true, 0], ['b', true, 0]]);
+  await w.deliver();
+  assert.notEqual(a.requests[1].body.attemptId, attemptId);
+});
+
+for (const [field, bad] of Object.entries({
+  sessionId: OLD, operation: 'activate', letterId: OLD, attemptId: OLD, applied: false, ok: false,
+})) {
+  test(`bell-mail: неверное подтверждение ${field} оставляет исходное письмо`, async (t) => {
+    const w = world();
+    const a = await manager(t);
+    const b = await manager(t, (_path, req) => ({ body: { ...ack(req), [field]: bad } }));
+    w.tracker('a', a.port);
+    w.tracker('b', b.port);
+    assert.deepEqual(await w.deliver(), { ok: true });
+    assert.deepEqual(w.readQueue().map((a) => a.at(-1)), [original()]);
+    assert.equal(a.requests.length, 1);
+    assert.equal(b.requests.length, 1);
+  });
+}
+
+test('bell-mail: пустая, устаревшая, неверная цель или ошибка registry оставляют письмо громким', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  await w.deliver();
+  w.tracker('a', a.port, { [LETTER.from.id]: { pid: 42 } });
+  await w.deliver();
+  w.tracker('a', a.port);
+  w.tracker('stale', a.port, { [SID]: { pid: 42 } }, now() - 901);
+  await w.deliver();
+  w.tracker('stale', a.port, {});
+  mkdirSync(w.registry(), { recursive: true });
+  await w.deliver();
+  assert.deepEqual(w.readQueue().map((a) => a.at(-1)), Array(4).fill(original()));
+  assert.deepEqual(a.requests, []);
+});
+
+test('bell-mail: notice и превышение границ argv/env выполняют обычный execve один раз', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  w.tracker('a', a.port);
+  const notice = { ...LETTER, notice: true, body: 'notice\0' };
+  const large = { ...LETTER, body: '\0'.repeat(43566) };
+  assert.deepEqual(await w.deliver(notice), { ok: true });
+  assert.deepEqual(await w.deliver(large), { ok: true });
+  assert.deepEqual(await w.deliver(LETTER, { LARGE: 'a'.repeat(98304) }), { ok: true });
+  assert.deepEqual(w.readQueue().map((a) => a.at(-1)), [original(notice), original(large), original()]);
+  assert.deepEqual(a.requests, []);
+});
+
+for (const status of [307, 308]) {
+  test(`bell-mail: redirect ${status} не отправляет prepare на другой адрес`, async (t) => {
+    const w = world();
+    const destination = await manager(t);
+    const server = createServer((_req, res) => {
+      res.writeHead(status, { Location: destination.url + ROUTE });
+      res.end();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => { server.closeAllConnections?.(); return new Promise((resolve) => server.close(resolve)); });
+    w.tracker('redirect', server.address().port);
+    assert.deepEqual(await w.deliver(), { ok: true });
+    assert.deepEqual(w.readQueue().map((a) => a.at(-1)), [original()]);
+    assert.deepEqual(destination.requests, []);
+  });
+}
+
+test('bell-mail: параллельные HTTP цели укладываются в один бюджет, таймаут передаёт исходный prompt', async (t) => {
+  const w = world();
+  const a = await manager(t, () => 'hang');
+  const b = await manager(t, () => 'hang');
+  w.tracker('a', a.port);
+  w.tracker('b', b.port);
+  const start = performance.now();
+  assert.deepEqual(await w.deliver(), { ok: true });
+  const took = performance.now() - start;
+  assert.ok(took >= 800 && took < 1700, `took ${took} ms`);
+  assert.equal(a.requests.length, 1);
+  assert.equal(b.requests.length, 1);
+  assert.deepEqual(w.readQueue().map((a) => a.at(-1)), [original()]);
+});
+
+test('bell-mail: human при смене хоста очищает прежнюю и текущую цель', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  const b = await manager(t, () => ({ status: 503 }));
+  w.tracker('a', a.port);
+  await w.deliver();
+  w.tracker('a', a.port, {});
+  w.tracker('b', b.port);
+  const request = { operation: 'human', sessionId: SID, turnId: TURN };
+  assert.equal((await w.hook(request)).ok, false);
+  assert.deepEqual(a.requests.at(-1).body, request);
+  assert.deepEqual(b.requests.at(-1).body, request);
+});
+
+test('bell-mail: human на новом трекере опережает задержанный activate на прежнем менеджере', async (t) => {
+  const w = world();
+  const started = gate();
+  const release = gate();
+  let pending;
+  let appliedAfterHuman;
+  const operations = [];
+  t.after(release.open);
+  const oldPort = await gatedManager(t, async (body) => {
+    operations.push(body.operation);
+    let applied = true;
+    if (body.operation === 'prepare') pending = body.attemptId;
+    if (body.operation === 'human') pending = null;
+    if (body.operation === 'activate') {
+      started.open();
+      await release.opened;
+      applied = appliedAfterHuman = pending === body.attemptId;
+    }
+    return { ...ack(body), applied };
+  });
+  const current = await manager(t);
+  w.tracker('old', oldPort);
+  await w.deliver();
+  const activate = w.hook({
+    operation: 'activate', sessionId: SID, turnId: TURN, letterId: LETTER.id,
+    attemptId: pending, promptHash: hash(w.readQueue()[0].at(-1)),
+  });
+  await soon(started.opened);
+  w.tracker('old', oldPort, {});
+  w.tracker('current', current.port);
+  const human = { operation: 'human', sessionId: SID, turnId: TURN };
+  assert.equal((await w.hook(human)).ok, true);
+  release.open();
+  assert.equal((await activate).ok, false);
+  assert.equal(appliedAfterHuman, false);
+  assert.deepEqual(operations, ['prepare', 'activate', 'human', 'human']);
+  assert.deepEqual(current.requests.map((r) => r.body), [human, human]);
+});
+
+const ACT_REPLIES = [
+  ['unknown', (req) => ({ body: { ...ack(req), applied: false, reason: 'unconfirmed' } })],
+  ['duplicate', (req) => ({ body: { ...ack(req), applied: false, reason: 'duplicate' } })],
+  ['wrong echo', (req) => ({ body: { ...ack(req), attemptId: OLD, applied: false, reason: 'duplicate' } })],
+  ['lost response', () => 'destroy'],
+  ['timeout', () => 'hang'],
+];
+
+for (const [name, reply] of ACT_REPLIES) {
+  test(`bell-mail: ${name} ACT на новом хосте и clear старого active`, async (t) => {
+    const w = world();
+    let active = false;
+    const old = await manager(t, (_path, req) => {
+      if (req.operation === 'activate') active = true;
+      if (req.operation === 'human') active = false;
+      return { body: ack(req) };
+    });
+    const current = await manager(t, (_path, req) => req.operation === 'activate' ? reply(req) : { body: ack(req) });
+    w.tracker('old', old.port);
+    await w.deliver();
+    const first = { ...old.requests[0].body, operation: 'activate', turnId: TURN };
+    assert.equal((await w.hook(first)).ok, true);
+    assert.equal(active, true);
+    w.tracker('old', old.port, {});
+    w.tracker('current', current.port);
+    await w.deliver();
+    const act = { ...current.requests[0].body, operation: 'activate', turnId: 'another-turn' };
+    const duplicate = name === 'duplicate';
+    assert.equal((await w.hook(act)).ok, duplicate);
+    assert.equal(active, duplicate);
+    if (duplicate) {
+      assert.deepEqual(old.requests.map((r) => r.body.operation), ['prepare', 'activate']);
+      assert.deepEqual(current.requests.map((r) => r.body.operation), ['prepare', 'activate']);
+    } else {
+      const clear = { operation: 'human', sessionId: SID, turnId: 'another-turn' };
+      assert.deepEqual(old.requests.at(-1).body, clear);
+      assert.deepEqual(current.requests.at(-1).body, clear);
+    }
+  });
+}
+
+test('bell-mail: параллельные prepare на двух снимках сохраняют union в registry', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  const b = await manager(t);
+  w.tracker('a', a.port);
+  const first = w.deliver();
+  w.tracker('a', a.port, {});
+  w.tracker('b', b.port);
+  const second = w.deliver();
+  assert.deepEqual(await Promise.all([first, second]), [{ ok: true }, { ok: true }]);
+  w.tracker('b', b.port, {});
+  const human = { operation: 'human', sessionId: SID, turnId: TURN };
+  assert.equal((await w.hook(human)).ok, true);
+  for (const m of [a, b]) {
+    assert.deepEqual(m.requests.map((r) => r.body.operation), ['prepare', 'human']);
+    assert.deepEqual(m.requests.at(-1).body, human);
+  }
+});
+
+test('bell-mail: execve ENOENT отменяет только подготовленную попытку', async (t) => {
+  const w = world();
+  const a = await manager(t, (_path, req) => {
+    if (req.operation === 'prepare') unlinkSync(w.env.CODEX_BIN);
+    return { body: ack(req) };
+  });
+  w.tracker('a', a.port);
+  assert.deepEqual(await w.deliver(), { ok: false, reason: 'cannot run codex: ENOENT' });
+  const [prepare, cancel] = a.requests.map((r) => r.body);
+  assert.deepEqual(cancel, {
+    operation: 'cancel', sessionId: SID, letterId: LETTER.id, attemptId: prepare.attemptId,
+  });
+  assert.deepEqual(w.readQueue(), []);
+});
+
+for (const applied of [true, false]) {
+  test(`bell-mail: смена UUID между prepare и ACK (applied=${applied}) оставляет письмо в шине`, async (t) => {
+    const w = world();
+    const a = await manager(t, (_path, req) => {
+      if (req.operation === 'prepare') {
+        w.member(SID, OLD);
+        w.member(OLD);
+        return { body: { ...ack(req), applied } };
+      }
+      return { body: ack(req) };
+    });
+    w.tracker('a', a.port);
+    assert.deepEqual(await w.deliver(), { ok: false, reason: 'codex recipient changed before queue' });
+    assert.deepEqual(w.readQueue(), []);
+    const [prepare, cancel] = a.requests.map((r) => r.body);
+    assert.deepEqual(cancel, {
+      operation: 'cancel', sessionId: SID, letterId: LETTER.id, attemptId: prepare.attemptId,
+    });
+  });
+}
+
+test('bell-mail: ненулевой exit queue не доказывает отказ сервера', async (t) => {
+  const w = world({ exit: 1 });
+  const a = await manager(t);
+  w.tracker('a', a.port);
+  assert.deepEqual(await w.deliver(), { ok: false, reason: 'codex queue exited with code 1' });
+  assert.deepEqual(a.requests.map((r) => r.body.operation), ['prepare']);
+  assert.equal(w.readQueue().length, 1);
+});
+
+test('bell-mail: retire читает цепочку из members и журнала до обработки хода', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  w.member(OLD);
+  w.tracker('a', a.port, { [OLD]: { pid: 42, title: 'same title' } });
+  await w.deliver(LETTER, {}, OLD);
+  w.member(OLD, MID);
+  w.journal([{ id: MID, movedFrom: [OLD] }, { id: SID, movedFrom: [MID] }]);
+  w.tracker('b', a.port);
+  const request = { operation: 'human', sessionId: SID, turnId: TURN };
+  assert.equal((await w.hook(request)).ok, true);
+  const afterPrepare = a.requests.slice(1).map((r) => r.body);
+  assert.deepEqual(afterPrepare, [
+    { operation: 'retire', sessionId: OLD, movedTo: MID },
+    request,
+  ]);
+  const prepare = a.requests[0].body;
+  const late = { ...prepare, operation: 'activate', turnId: TURN };
+  assert.equal((await w.hook(late)).ok, false);
+  assert.ok(a.requests.slice(1).every((r) => r.body.operation !== 'activate'));
+});
+
+test('bell-mail: цикл lineage запрещает activate и сохраняет human clear', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  w.tracker('a', a.port);
+  await w.deliver();
+  w.journal([{ id: SID, movedFrom: [OLD] }, { id: OLD, movedFrom: [SID] }]);
+  const request = { ...a.requests[0].body, operation: 'activate', turnId: TURN };
+  assert.equal((await w.hook(request)).ok, false);
+  assert.deepEqual(a.requests.slice(1).map((r) => r.body), [
+    { operation: 'human', sessionId: SID, turnId: TURN },
+  ]);
+});
+
+test('bell-mail: зависший retire оставляет время отправить human текущему менеджеру', async (t) => {
+  const w = world();
+  const a = await manager(t, (_path, req) => req.operation === 'retire' ? 'hang' : { body: ack(req) });
+  const b = await manager(t);
+  w.member(OLD);
+  w.tracker('a', a.port, { [OLD]: { pid: 42 } });
+  await w.deliver(LETTER, {}, OLD);
+  w.member(OLD, SID);
+  w.journal([{ id: SID, movedFrom: [OLD] }]);
+  w.tracker('a', a.port, {});
+  w.tracker('b', b.port);
+  const request = { operation: 'human', sessionId: SID, turnId: TURN };
+  assert.equal((await w.hook(request)).ok, false);
+  assert.deepEqual(a.requests.map((r) => r.body.operation), ['prepare', 'retire']);
+  assert.deepEqual(b.requests.map((r) => r.body), [request]);
+});
+
+test('bell-mail: human очищает endpoints, записанные отправителем во время retire', async (t) => {
+  const w = world();
+  const started = gate();
+  const release = gate();
+  const cleared = gate();
+  t.after(release.open);
+  t.after(cleared.open);
+  const oldPort = await gatedManager(t, async (body) => {
+    if (body.operation === 'retire') {
+      started.open();
+      await release.opened;
+    }
+    return ack(body);
+  });
+  const current = [];
+  const currentPort = await gatedManager(t, async (body) => {
+    current.push(body);
+    if (body.operation === 'prepare') {
+      // Sender уже записал endpoint. Убираем его из свежего трекера,
+      // затем отдаём retire, чтобы human мог найти адрес только в registry.
+      w.tracker('current', currentPort, {});
+      release.open();
+      await cleared.opened;
+    }
+    if (body.operation === 'human') cleared.open();
+    return ack(body);
+  });
+  w.member(OLD);
+  w.tracker('old', oldPort, { [OLD]: { pid: 42 } });
+  await w.deliver(LETTER, {}, OLD);
+  w.member(OLD, SID);
+  w.journal([{ id: SID, movedFrom: [OLD] }]);
+  w.tracker('old', oldPort, {});
+  const request = { operation: 'human', sessionId: SID, turnId: TURN };
+  const clear = w.hook(request);
+  await soon(started.opened);
+  w.tracker('current', currentPort);
+  const send = w.deliver();
+  await Promise.all([clear, send]);
+  assert.deepEqual(current.map((r) => r.operation), ['prepare', 'human']);
+  assert.deepEqual(current.at(-1), request);
+});
