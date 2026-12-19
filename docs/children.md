@@ -37,9 +37,12 @@ started:
 1. `$CCFZF_HEADS_DIR/<headId>.json` (default `~/.ccfzf/heads`) exists and
    names `headId` as its `sessionId`. The head session writes this mark —
    `{sessionId, name, cwd, createdAt}` — when it takes the lead.
-2. Claude heads must appear in `claude agents --json`. Marks with
-   `tool: "codex"` require a Codex child and a matching live Codex thread
-   in `claude-wt msg members --json`. A mark can outlive its session.
+2. Claude heads (a mark with no `tool`, an empty one or `claude`) must appear
+   in `claude agents --json`. Marks with `tool: "codex"` or `"agy"` require a
+   child of the same agent and a matching live bus member in
+   `claude-wt msg members --json`. A mark with any other `tool` is refused,
+   naming it: an unknown agent is never checked as Claude
+   ([ADR 0006](adr/0006-agent-table.md)). A mark can outlive its session.
 3. `sessionId` is not a running session: the new record would otherwise
    overwrite the record of a live session, such as the head itself.
 4. `sessionId` is not an ancestor of the head, dead or alive: walking up

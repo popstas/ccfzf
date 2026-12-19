@@ -12,10 +12,14 @@ import pathlib
 import pty
 import select
 import subprocess
+import sys
 import tempfile
 import time
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness
 
 WRAPPER = pathlib.Path(__file__).resolve().parent.parent / "claude-wt-new"
 SID = "11111111-2222-4333-8444-555555555555"
@@ -1366,3 +1370,123 @@ def test_agent_codex_unreadable_prompt_starts_nothing():
         assert r.returncode == 2, r.stderr
         assert wt_called(out) is None
         e.nothing_happened("unreadable prompt")
+
+
+# функция -> (ответ для '', claude, codex, agy); None - код 1 без вывода.
+TABLE = {
+    "agent_known": ("", "", "", ""),
+    "agent_label": ("Claude", "Claude", "Codex", "agy"),
+    "agent_efforts": ("low medium high xhigh max", "low medium high xhigh max",
+                      "none minimal low medium high xhigh max ultra", "none low medium high xhigh max"),
+    "agent_model_strict": (None, None, "", ""),
+    "agent_claude_side": ("", "", None, None),
+    "agent_sandbox": (None, None, "", None),
+    "agent_effort_suffix": (None, None, None, ""),
+    "agent_launch": (None, None, "codex", "agy"),
+}
+
+
+@pytest.mark.parametrize("function", TABLE)
+def test_agent_table_block(function):
+    for word, out in zip(("", "claude", "codex", "agy"), TABLE[function]):
+        assert harness.table_call(function, word) == ((1, "") if out is None else (0, out)), word
+    for word in ("gemini", "unknown", "Codex", "codex agy"):
+        assert harness.table_call(function, word) == (1, ""), word
+
+
+# --- agy-ребёнок ------------------------------------------------------------------
+
+def agy_launch(e, **files):
+    out, extra = codex_env(e)
+    agent_file(e, "agy\n")
+    side(e, **files)
+    return out, e.run(*e.good(name="t-agy"), extra_env=extra)
+
+
+def agy_argv(e, *flags):
+    settings = json.dumps({"trustedWorkspaces": [str(e.proj.resolve())]}, separators=(",", ":"))
+    return ["agent", "agy", "--name", "t-agy", "--prompt-file", str(e.prompt.resolve()),
+            "--", "--mode", "auto", "--settings", settings, *flags]
+
+
+def test_agy_child_runs_claude_wt_agent():
+    e = Env()
+    out, r = agy_launch(e, model="gemini-4-neon-high\n", effort="high\n")
+    assert r.returncode == 0, r.stderr
+    c = wt_called(out)
+    assert c["argv"] == agy_argv(e, "--model", "gemini-4-neon-high", "--effort", "high"), c
+    assert c["spawnId"] == SID, c
+    assert codex_calls(e) == [], "проба песочницы - только для codex"
+    assert e.called() is None, "claude не запускался"
+    assert e.record()["agent"] == "agy"
+
+
+@pytest.mark.parametrize("files, words", [
+    ({"model": "gemini-4-neon-high\n", "effort": "low\n"}, "conflicts with effort"),
+    ({"effort": "ultra\n"}, "bad effort"),
+    ({"effort": "minimal\n"}, "bad effort"),
+    ({"model": "sonnet\n"}, "bad agy model"),
+], ids=["suffix-conflict", "ultra", "minimal", "alias"])
+def test_agy_refusals_start_nothing(files, words):
+    e = Env()
+    out, r = agy_launch(e, **files)
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert words in r.stderr, r.stderr
+    assert wt_called(out) is None
+    e.nothing_happened(words)
+
+
+@pytest.mark.parametrize("agent", [None, "codex", "agy"], ids=["claude", "codex", "agy"])
+def test_two_effort_words_in_one_line_are_refused(agent):
+    """Слова сверяются целиком: подстрока списка уровней - не уровень."""
+    e = Env()
+    out, extra = codex_env(e)
+    if agent is not None:
+        agent_file(e, agent + "\n")
+    side(e, effort="low medium\n")
+    r = e.run(*e.good(), extra_env=extra)
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert "bad effort" in r.stderr, r.stderr
+    assert wt_called(out) is None
+    e.nothing_happened(agent or "claude")
+
+
+def test_a_known_agent_without_a_launch_branch_starts_nothing():
+    """Агент, добавленный в agent_known без своей ветки запуска, не уходит ни в codex, ни в claude."""
+    e = Env()
+    out, extra = codex_env(e)
+    agent_file(e, "gemini\n")
+    text = WRAPPER.read_text(encoding="utf-8")
+    start = text.index("agent_known() {")
+    patched = e.root / "claude-wt-new"
+    patched.write_text(text[:start] + "agent_known() { :; }" + text[text.index("\n", start):],
+                       encoding="utf-8")
+    patched.chmod(0o755)
+    r = subprocess.run([str(patched), *map(str, e.good())], env=e.env(extra),
+                       capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    assert r.returncode == 2, (r.returncode, r.stderr)
+    assert "bad agent: 'gemini'" in r.stderr, r.stderr
+    assert wt_called(out) is None and codex_calls(e) == [] and e.called() is None
+
+
+@pytest.mark.parametrize("tool", ["gemini", "Codex", ["codex"], {"a": 1}, 0],
+                         ids=["word", "case", "list", "object", "zero"])
+def test_a_head_of_an_unknown_agent_is_refused(tool):
+    """ADR 0006: незнакомый агент не считается Claude, даже когда такая сессия есть в claude agents."""
+    e = Env()
+    e.mark(HEAD_ID, tool=tool)
+    r = e.run(*e.good())
+    assert r.returncode == 3, (r.returncode, r.stderr)
+    assert "unknown head agent %r" % (tool,) in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    e.nothing_happened(repr(tool))
+
+
+@pytest.mark.parametrize("tool", [None, "", "claude"], ids=["null", "empty", "claude"])
+def test_a_head_with_an_empty_or_claude_tool_is_a_claude_head(tool):
+    """Отсутствующее поле проверяют остальные тесты: метки Env.mark его не пишут."""
+    e = Env()
+    e.mark(HEAD_ID, tool=tool)
+    r = e.run(*e.good())
+    assert r.returncode == 0, r.stderr
+    assert e.called() is not None

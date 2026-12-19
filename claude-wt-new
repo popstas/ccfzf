@@ -21,7 +21,10 @@
 # Who may open a child. Before anything is written or started:
 #   - $CCFZF_HEADS_DIR/<headId>.json (default ~/.ccfzf/heads) exists and its
 #     sessionId is headId — the head session writes that mark when it starts;
-#   - headId is live in Claude agents or, for Codex marks, on the bus;
+#   - headId is live where its mark's `tool` says: with no `tool` (or `claude`)
+#     in Claude agents; a Codex or agy mark (`codex`, `agy`) on the bus, and
+#     such a head opens only children of its own agent. A mark with any other
+#     `tool` is refused;
 #   - sessionId is not a running session: a record must never overwrite a live
 #     session's own;
 #   - sessionId is not an ancestor of the head in the children records, dead or
@@ -77,6 +80,8 @@
 #                         передаётся как -c model_reasoning_effort=<level>.
 #                         Оба флага независимы и сохраняются в журнале Codex
 #                         для resume, в обоих вариантах запуска.
+#                         For agy: none, low, medium, high, xhigh, max, passed
+#                         on as `--effort <level>`.
 #   <sessionId>.no-advisor  the child starts without the advisor tool: claude
 #                         runs with CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1, exported
 #                         in the launch string after the rc file has run (the
@@ -100,27 +105,32 @@
 #                         cannot be read is a wrong argument. For this launch
 #                         only; a grandchild does not inherit it.
 #   <sessionId>.agent     the child is another agent instead of Claude Code:
-#                         exactly `codex` (trailing newlines dropped). The
-#                         wrapper normally runs `claude-wt agent codex --name <name>
-#                         -- --sandbox workspace-write --add-dir <bus dir> -a
-#                         never` (bus dir: CCFZF_BUS_DIR or ~/.ccfzf/bus,
-#                         created if missing: codex replies by writing it), or
-#                         with `--sandbox danger-full-access -a never` when
-#                         `codex sandbox -- true` fails in the cwd (bubblewrap
-#                         blocked, as by Ubuntu's AppArmor userns restriction),
-#                         with a line about it on stderr, with
+#                         exactly `codex` or `agy` (trailing newlines dropped).
+#                         For both the wrapper runs `claude-wt agent <agent>
+#                         --name <name> -- <flags>` with
 #                         CLAUDE_WT_SPAWN_ID=<sessionId> in the environment, so
-#                         codex joins the bus by itself and its SessionStart hook
-#                         links its own id to the record. The prompt file goes
-#                         on as `--prompt-file <physical path>` (codex's first
-#                         prompt: the spawn's intro); without one claude-wt
-#                         agent sets the first prompt. The permission mode is
-#                         not passed. The sandbox determines Codex permissions.
+#                         the child joins the bus by itself and links its own id
+#                         to the record. The prompt file goes on as
+#                         `--prompt-file <physical path>` (the child's first
+#                         prompt: the spawn's intro); without one claude-wt agent
+#                         sets the first prompt. The permission mode is not
+#                         passed.
+#                         Codex: the flags are `--sandbox workspace-write
+#                         --add-dir <bus dir> -a never` (bus dir: CCFZF_BUS_DIR
+#                         or ~/.ccfzf/bus, created if missing: codex replies by
+#                         writing it), or `--sandbox danger-full-access -a never`
+#                         when `codex sandbox -- true` fails in the cwd
+#                         (bubblewrap blocked, as by Ubuntu's AppArmor userns
+#                         restriction), with a line about it on stderr. The
+#                         sandbox determines Codex permissions.
+#                         agy: the flags are `--mode auto --settings <json>`,
+#                         which trusts the cwd and its git root for this session
+#                         only.
 #                         Claude's side files (.mcp.json, .channels, .fork,
 #                         .no-advisor, .env) next to it are a wrong argument.
 #                         Anything else in the file, or a file that cannot be
 #                         read, is a wrong argument too. The record gets
-#                         `"agent": "codex"`.
+#                         `"agent": "codex"` or `"agent": "agy"`.
 #   <sessionId>.sandbox   Codex only. One line with workspace-write or
 #                         danger-full-access. The wrapper uses this mode
 #                         directly. Omit the file to use the probe above.
@@ -181,6 +191,41 @@ phys() {
   printf '%s' "$p"
 }
 
+# --- agent table ---
+# What this script decides per agent, one case-function per field. The argument
+# is the word of the .agent file; empty means Claude. Every function returns 1
+# for an unknown word, so it is never taken for Claude or Codex. A new agent
+# goes into every function here; the efforts and labels follow
+# cli/lib/agents.mjs.
+agent_known() { case $1 in '' | claude | codex | agy) ;; *) return 1 ;; esac; }
+agent_label() {
+  case $1 in
+    '' | claude) echo Claude ;;
+    codex) echo Codex ;;
+    agy) echo agy ;;
+    *) return 1 ;;
+  esac
+}
+# Words accepted in the .effort file.
+agent_efforts() {
+  case $1 in
+    '' | claude) echo 'low medium high xhigh max' ;;
+    codex) echo 'none minimal low medium high xhigh max ultra' ;;
+    agy) echo 'none low medium high xhigh max' ;;
+    *) return 1 ;;
+  esac
+}
+# A bad .model file stops the launch (Claude: the default model instead).
+agent_model_strict() { case $1 in codex | agy) ;; *) return 1 ;; esac; }
+# Takes .mcp.json, .channels, .fork, .no-advisor and .env.
+agent_claude_side() { case $1 in '' | claude) ;; *) return 1 ;; esac; }
+agent_sandbox() { case $1 in codex) ;; *) return 1 ;; esac; }
+# A model name may end with an effort, which has to agree with .effort.
+agent_effort_suffix() { case $1 in agy) ;; *) return 1 ;; esac; }
+# The launch branch of an agent child; Claude has none.
+agent_launch() { case $1 in codex | agy) echo "$1" ;; *) return 1 ;; esac; }
+# --- end agent table ---
+
 (($# == 7)) || die "usage: $me <cwd> <name> <sessionId> <promptFile> <permissionMode|-> <head|-> <headId>"
 cwd=$1 name=$2 sid=$3 prompt_file=$4 mode=$5 head=$6 head_id=$7
 
@@ -228,18 +273,18 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
   if side agent; then
     side_readable "agent file"
     line=$(<"$f") || die "cannot read agent file: $f"
-    case $line in
-      codex | agy) agent=$line ;;
-      *) die "bad agent in $f: '$line'" ;;
-    esac
-    for ext in mcp.json channels fork no-advisor env; do
-      g=$side_dir/$sid.$ext
-      [[ ! -e $g && ! -L $g ]] || die "agent $agent does not take Claude's side file: $g"
-    done
+    # A Claude child has no .agent file: the word itself is refused in it.
+    agent_known "$line" && [[ -n $line && $line != claude ]] && agent=$line || die "bad agent in $f: '$line'"
+    if ! agent_claude_side "$agent"; then
+      for ext in mcp.json channels fork no-advisor env; do
+        g=$side_dir/$sid.$ext
+        [[ ! -e $g && ! -L $g ]] || die "agent $agent does not take Claude's side file: $g"
+      done
+    fi
   fi
   # CCFZF_CODEX_SANDBOX_V1
   if side sandbox; then
-    [[ $agent == codex ]] || die "sandbox file requires a Codex child: $f"
+    agent_sandbox "$agent" || die "sandbox file requires a Codex child: $f"
     side_readable "sandbox file"
     # Считываем до EOF. Найденный NUL — ошибка. Убираем ровно один конечный перевод строки.
     if IFS= read -r -d '' sandbox <"$f"; then
@@ -271,7 +316,7 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
     fork=1
   fi
   if side model; then
-    if [[ $agent == codex || $agent == agy ]]; then
+    if agent_model_strict "$agent"; then
       side_readable "model file"
       line=$(<"$f") || die "cannot read model file: $f"
       model_re="^[$lc][$lc._-]{0,60}\$"
@@ -293,19 +338,15 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
   if side effort; then
     side_readable "effort file"
     line=$(<"$f") || die "cannot read effort file: $f"
-    case $line in
-      low | medium | high | xhigh | max) effort=$line ;;
-      none)
-        [[ $agent == agy || $agent == codex ]] || die "bad effort in $f: '$line'"
-        effort=$line
-        ;;
-      minimal | ultra) [[ $agent == codex ]] || die "bad effort in $f: '$line'"; effort=$line ;;
-      *) die "bad effort in $f: '$line'" ;;
-    esac
+    # Whole words: a substring of the list ("low medium") is not an effort.
+    for word in $(agent_efforts "$agent"); do
+      [[ $line != "$word" ]] || effort=$line
+    done
+    [[ -n $effort ]] || die "bad effort in $f: '$line'"
   fi
-  if [[ $agent == agy && -n $model && -n $effort ]]; then
+  if agent_effort_suffix "$agent" && [[ -n $model && -n $effort ]]; then
     if [[ $model =~ -(none|low|medium|high|xhigh|max)$ && ${BASH_REMATCH[1]} != "$effort" ]]; then
-      die "model '$model' conflicts with effort '$effort' for agy"
+      die "model '$model' conflicts with effort '$effort' for $agent"
     fi
   fi
   if side no-advisor; then
@@ -368,6 +409,8 @@ mark, children, head_id, sid, agent = sys.argv[1:]
 def no(msg):
     print(msg)
     sys.exit(1)
+# Heads that live on the bus and open only children of their own agent.
+LABELS = {"codex": "Codex", "agy": "agy"}
 try:
     with open(mark, encoding="utf-8") as fh:
         rec = json.load(fh)
@@ -380,9 +423,9 @@ if not isinstance(rec, dict) or rec.get("sessionId") != head_id:
 import subprocess
 if sid.lower() == head_id.lower():
     no("session %s is already running" % sid)
-if rec.get("tool") in ("codex", "agy"):
-    tool = rec.get("tool")
-    label = "Codex" if tool == "codex" else "agy"
+tool = rec.get("tool")
+if isinstance(tool, str) and tool in LABELS:
+    label = LABELS[tool]
     if agent != tool:
         no("a %s head can only open %s children" % (label, label))
     try:
@@ -398,7 +441,7 @@ if rec.get("tool") in ("codex", "agy"):
         no("%s head session %s is not running" % (label, head_id))
     agents = [{"sessionId": m.get("id")} for m in members
               if isinstance(m, dict) and m.get("state") == "alive"]
-else:
+elif tool in (None, "", "claude"):
     try:
         command = os.environ.get("CCFZF_CLAUDE_COMMAND") or "claude"
         data = subprocess.check_output(["bash", "-c", command + " agents --json"],
@@ -413,6 +456,9 @@ else:
         no("cannot read the answer of claude agents --json")
     if not any(isinstance(a, dict) and a.get("sessionId") == head_id for a in agents):
         no("head session %s is not running" % head_id)
+else:
+    # A word of a newer agent is never checked as Claude (ADR 0006).
+    no("unknown head agent %r" % (tool,))
 # The head itself or a live ancestor: their own records would be
 # overwritten, and the chain of heads would loop.
 if any(isinstance(a, dict) and str(a.get("sessionId", "")).lower() == sid.lower()
@@ -504,10 +550,6 @@ cmd="${CCFZF_CLAUDE_COMMAND:-claude} $(printf '%q ' "${args[@]}")"
 # gives (`codex sandbox -- true`); when it fails, codex starts with
 # danger-full-access instead, and the window says so (decision of 2026-12-02).
 if [[ -n $agent ]]; then
-  # CCFZF_CODEX_MODEL_EFFORT_V1: spawn проверяет поддержку обоих спутников для Codex.
-  codex_options=()
-  [[ -z $model ]] || codex_options+=(--model "$model")
-  [[ -z $effort ]] || codex_options+=(-c "model_reasoning_effort=$effort")
   bus_dir=${CCFZF_BUS_DIR:-$HOME/.ccfzf/bus}
   mkdir -p -- "$bus_dir" || die "cannot create the bus directory: $bus_dir"
   # The prompt file is the spawn's intro for codex/agy (whose letters count as the
@@ -518,34 +560,43 @@ if [[ -n $agent ]]; then
     wt_args+=(--prompt-file "$prompt_dir/$(basename -- "$prompt_file")")
   fi
   wt="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt} $(printf '%q ' "${wt_args[@]}" --)"
-  if [[ $agent == agy ]]; then
-    # CCFZF_AGY_MODEL_EFFORT_V1: spawn проверяет поддержку модели и effort для agy.
-    # Доверие каталога для agy-ребёнка — только на сессию через --settings (глобальный settings.json не трогаем).
-    git_root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)
-    settings_json=$(python3 - "$cwd" "$git_root" <<'PY'
+  case $(agent_launch "$agent") in
+    agy)
+      # CCFZF_AGY_MODEL_EFFORT_V1: spawn проверяет поддержку модели и effort для agy.
+      # Доверие каталога для agy-ребёнка — только на сессию через --settings (глобальный settings.json не трогаем).
+      git_root=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || true)
+      settings_json=$(python3 - "$cwd" "$git_root" <<'PY'
 import json, sys
 paths = [sys.argv[1]]
 if sys.argv[2] and sys.argv[2] not in paths:
     paths.append(sys.argv[2])
 print(json.dumps({"trustedWorkspaces": paths}, ensure_ascii=False, separators=(",", ":")))
 PY
-    )
-    agy_flags=(--mode auto --settings "$settings_json")
-    [[ -z $model ]] || agy_flags+=(--model "$model")
-    [[ -z $effort ]] || agy_flags+=(--effort "$effort")
-    cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && $wt$(printf '%q ' "${agy_flags[@]}")"
-  else
-    sandboxed="$wt$(printf '%q ' --sandbox workspace-write --add-dir "$bus_dir" -a never "${codex_options[@]}")"
-    full="$wt$(printf '%q ' --sandbox danger-full-access -a never "${codex_options[@]}")"
-    warn="echo $(printf '%q' "$me: the codex sandbox does not work here (codex sandbox -- true failed), starting codex with --sandbox danger-full-access") >&2"
-    probe='timeout 30 "${CODEX_BIN:-codex}" sandbox -- true </dev/null >/dev/null 2>&1'
-    case $sandbox in
-      workspace-write) cmd=${sandboxed% } ;;
-      danger-full-access) cmd=${full% } ;;
-      *) cmd="if $probe; then ${sandboxed% }; else $warn; ${full% }; fi" ;;
-    esac
-    cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && $cmd"
-  fi
+      )
+      agy_flags=(--mode auto --settings "$settings_json")
+      [[ -z $model ]] || agy_flags+=(--model "$model")
+      [[ -z $effort ]] || agy_flags+=(--effort "$effort")
+      cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && $wt$(printf '%q ' "${agy_flags[@]}")"
+      ;;
+    codex)
+      # CCFZF_CODEX_MODEL_EFFORT_V1: spawn проверяет поддержку обоих спутников для Codex.
+      codex_options=()
+      [[ -z $model ]] || codex_options+=(--model "$model")
+      [[ -z $effort ]] || codex_options+=(-c "model_reasoning_effort=$effort")
+      sandboxed="$wt$(printf '%q ' --sandbox workspace-write --add-dir "$bus_dir" -a never "${codex_options[@]}")"
+      full="$wt$(printf '%q ' --sandbox danger-full-access -a never "${codex_options[@]}")"
+      warn="echo $(printf '%q' "$me: the codex sandbox does not work here (codex sandbox -- true failed), starting codex with --sandbox danger-full-access") >&2"
+      probe='timeout 30 "${CODEX_BIN:-codex}" sandbox -- true </dev/null >/dev/null 2>&1'
+      case $sandbox in
+        workspace-write) cmd=${sandboxed% } ;;
+        danger-full-access) cmd=${full% } ;;
+        *) cmd="if $probe; then ${sandboxed% }; else $warn; ${full% }; fi" ;;
+      esac
+      cmd="export CLAUDE_WT_SPAWN_ID=$(printf '%q' "$sid") && $cmd"
+      ;;
+    # No branch, no launch: the command built above is Claude's.
+    *) die "bad agent: '$agent'" ;;
+  esac
 fi
 #
 # Not `exec`: the exit code is read first. A session closed by a signal — the
