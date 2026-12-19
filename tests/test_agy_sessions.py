@@ -215,6 +215,16 @@ def test_state_and_dump_include_agy_sessions_and_filter_noise():
         assert dumped[SID_CLOSED]["vendor"] == "agy" and dumped[SID_CLOSED]["agent"]["state"] == "review"
 
 
+def test_the_dump_written_by_state_counts_agy_rows_in_total(tmp_path):
+    w = setup_world(tmp_path, rows=[{"id": SID_CLOSED, "title": "done"}])
+    for mode in ("--state", "--dump"):
+        w["dump"].unlink(missing_ok=True)
+        r = w["run"](mode)
+        assert r.returncode == 0, r.stderr
+        dump = json.loads(w["dump"].read_text())
+        assert (dump["total"], [s["id"] for s in dump["sessions"]]) == (1, [SID_CLOSED]), (mode, dump)
+
+
 def test_corrupt_agy_db_does_not_break_state():
     with tempfile.TemporaryDirectory() as td:
         w = setup_world(Path(td), rows=[], corrupt_db=True)

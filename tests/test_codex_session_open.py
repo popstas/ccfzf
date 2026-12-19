@@ -245,6 +245,14 @@ def test_codex_new_opens_codex_in_the_directory(e):
 
 
 @with_env
+def test_codex_new_works_on_a_machine_without_marks_and_sessions(e):
+    open(e.marks, "w").close()
+    r = e.run("--codex-new", e.cwd)
+    assert r.returncode == 0, r.stderr
+    assert e.calls() == [{"bin": "claude-wt", "args": ["agent", "codex"], "cwd": e.cwd}], e.calls()
+
+
+@with_env
 def test_codex_new_with_a_missing_directory_fails(e):
     r = e.run("--codex-new", os.path.join(e.tmp, "nope"))
     assert r.returncode == 1, r.stderr

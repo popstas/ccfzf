@@ -92,8 +92,6 @@ MARKS="${FZF_MARKS_FILE:-$HOME/.fzf-marks}"
 CLAUDE_CMD="${CCFZF_CLAUDE_COMMAND:-claude}"
 # claude-wt — для codex: `agent codex` открывает его участником шины.
 CLAUDE_WT_CMD="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt}"
-# agy — Antigravity CLI (через `claude-wt agent agy`, fallback переменная оставлена для совместимости).
-AGY_CMD="${CCFZF_AGY_COMMAND:-agy}"
 
 # What ccfzf sees is also dumped as json for the window tracker on the other
 # machine: every project, and the newest --limit sessions across all of them.
@@ -297,6 +295,15 @@ if [[ -n $agy_new ]]; then
     fi
   fi
   launch_in_dir "$agy_dir" "$agy_cmd"
+fi
+
+# --- codex: открыть новый в каталоге -----------------------------------------
+# «Открыть в codex» пикера идёт через менеджер, как Enter через `--session`.
+# До сканирования сессий, как --agy-new: работает на машине без сессий Claude
+# и без fzf-marks. Флагов нет: права берёт конфиг codex.
+if [[ -n $codex_new ]]; then
+  [[ -d $codex_new ]] || { echo "ccfzf: --codex-new: no such directory: $codex_new" >&2; exit 1; }
+  launch_in_dir "$(cd "$codex_new" && pwd -P)" "$CLAUDE_WT_CMD agent codex"
 fi
 
 # trailing arguments belong to claude, not to the project commands
@@ -7881,7 +7888,7 @@ elif mode == "state":
     # обоснование — у DUMP_KEEP.
     if stale_dump(sessions_path, now, env_int("CCFZF_STATE_DUMP_MAX_AGE", STATE_DUMP_MAX_AGE)):
         write_json(sessions_path, {
-            "generated": now, "total": len(files) + len(extra) + len(codex_rows), "shown": len(listed),
+            "generated": now, "total": len(files) + len(extra) + len(extra_rows), "shown": len(listed),
             "sessions": [dump_record(s) for s in listed],
         })
 
@@ -8274,20 +8281,14 @@ picked=""
 query=$project
 posbind=""
 
-# --- codex: продолжить участника шины или открыть новый ----------------------
+# --- codex: продолжить участника шины ----------------------------------------
 # Codex-участник шины claude-wt (его id, любой id его цепочки /clear или
 # spawn-id codex-ребёнка) продолжается в своём cwd через `claude-wt agent
 # codex --resume` с флагами запуска из журнала codex-сессий; живой и codex без
-# сохранённых флагов получают отказ (py codex-target). `--codex-new` открывает
-# новый codex в каталоге: так «Открыть в codex» пикера работает через
-# менеджер, как Enter через `--session`. Перехвата процесса (reptyr, tmux) у
-# codex нет. Не codex — дальше путь Claude, как был.
+# сохранённых флагов получают отказ (py codex-target). Перехвата процесса
+# (reptyr, tmux) у codex нет. Не codex — дальше путь Claude, как был.
 codex_dir="" codex_cmd=""
-if [[ -n $codex_new ]]; then
-  [[ -d $codex_new ]] || { echo "ccfzf: --codex-new: no such directory: $codex_new" >&2; exit 1; }
-  codex_dir=$(cd "$codex_new" && pwd -P)
-  codex_cmd="$CLAUDE_WT_CMD agent codex"
-elif [[ -n $session_id ]]; then
+if [[ -n $session_id ]]; then
   codex_how="" codex_cwd="" codex_line=""
   { IFS= read -r codex_how; IFS= read -r codex_cwd; IFS= read -r codex_line; } \
     < <(py codex-target "$session_id" "$CHILDREN_DIR") || true

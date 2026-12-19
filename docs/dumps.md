@@ -53,7 +53,8 @@ it needs — nothing else:
 }
 ```
 
-`total` is how many sessions exist, `shown` how many made it into the file.
+`total` is how many sessions exist (Claude, codex and agy rows alike, whichever mode
+wrote the file), `shown` how many made it into the file.
 `activityAt` is when this session's hook last wrote, in epoch seconds, or 0 if it
 never did — the reader ranks same-titled candidates by it, and computing it here
 saves it a network `stat` per candidate. `kind` is `interactive` or `background`,
