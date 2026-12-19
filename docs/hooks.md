@@ -688,7 +688,7 @@ The picker types `.` into an idle child of a live project instead of
 `/compact` (`claude-wt session extend`, Stas's decisions of 2026-12-19): the
 reply keeps the prompt cache warm, and the turn must be invisible. Unlike
 `/compact` it is a real prompt, so UserPromptSubmit fires. The hook tells it
-apart by the prompt being exactly `.` (no `agent_id` in stdin) and a fresh
+apart by the prompt being exactly `.`, spaces around it aside (no `agent_id` in stdin) and a fresh
 `sending` line with `command: "extend"`, `step: "enter"` and this session's
 `id` in `~/.ccfzf/typed.jsonl`, no older than 120 s, the same test as for the
 auto-compact. A `.` typed by hand, a line of another session, an older line or

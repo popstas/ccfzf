@@ -78,6 +78,7 @@
 
 Правила (в этом порядке, до любой записи):
 1. `start`: stdin без `agent_id`, `.prompt` ровно `.`, `typed_sent "$sid" extend` → записать метку `started`, в `<id>.state.json` (если он есть) поставить `quiet: true` атомарно (jq во временный файл + `mv`), все прочие поля байт в байт — только если `quiet` уже `true` или `loudAt >= updated` (тогда расчёт «просмотрено» у пикера `min(loudAt, updated)` и у менеджера `quietHidesButton` не меняется; иначе `quiet` не трогать: неизменность просмотренности главнее звонка), и `exit 0`: без `save_state`, без `wait_clear_on_prompt`, `answer_clear`, `dialog_clear`, `prune_state`, `dock_skills_log`, `decisions_on_prompt`, `divergence_log`, без снятия `<id>.autocompact` и без `emit` (бар не трогается). Иначе — снять метку и дальше как сейчас.
+1а. Метка `started`, `start` с `agent_id` (промпт субагента) → `exit 0` (уточнено финальным ревью); пробелы вокруг `.` не в счёт, как у агрегатора.
 2. Метка `started`, `tool-start` с `AskUserQuestion` → снять метку, дальше как сейчас (вопрос человеку). Метка `started`, любой другой `tool-start`/`tool-done` → `exit 0`.
 3. Метка `started`, `stop` или `fail` → метка становится `stopped`, `exit 0` (её ждёт idle-уведомление).
 3а. Метка `stopped`, любое `tool-start`/`tool-done`/`stop`/`fail` → снять метку, дальше как сейчас: ход продолжило письмо шины (asyncRewake приёмника на Stop), это новость.
@@ -116,7 +117,7 @@
 - Produces: `extend_marks() -> {sid: [atSec]}` — лениво, один раз за процесс, из `os.environ.get("CLAUDE_WT_TYPED_LOG") or ~/.ccfzf/typed.jsonl`.
 - Produces: `is_extend_prompt(o, sid, marks) -> bool`: `is_human_message(o)`, текст записи (`text_of(content_of(o))`) после `strip()` равен `.`, и `stamp_of(o)` в `[at - 5, at + 120]` для какого-то `at` из `marks.get(sid)`.
 
-Правило: записи от extend-промпта до следующей реплики человека (не включая её) — «ход продления». В нём `pick` считает только `cache_at` (через `cache_stamp`); для `doing`, `turn_at`, `stop`, `pending`, `peek/pre`, `closed` таких записей нет. Журнал читается только если в хвосте есть подстрока `"."` (дёшево для всех остальных сессий: путь списка проектов не дорожает). `count_prompts` не считает extend-промпт. `dock_seed_file` не снимает `fresh` из-за extend-промпта (как для автокомпакта).
+Правило (уточнено финальным ревью): записи от extend-промпта до ответа основной цепочки с `end_turn` включительно или до более ранней записи нового хода (реплика человека, письмо другой сессии или уведомление — `user` с `origin`) — «ход продления». В нём `pick` считает только `cache_at` (через `cache_stamp`); для `doing`, `turn_at`, `stop`, `pending`, `peek/pre`, `closed` таких записей нет. Журнал читается только если в хвосте есть подстрока `"."` (дёшево для всех остальных сессий: путь списка проектов не дорожает). `count_prompts` не считает extend-промпт. `dock_seed_file` не снимает `fresh` из-за extend-промпта (как для автокомпакта).
 
 - [ ] **Step 1: тесты**:
   - `test_extend_pair_moves_cache_at_only`: человек «сделай X» (T0) → ответ «готово» (T1, кеш) → extend `.` (T2, строка журнала `atSec = T2 - 1`) → ответ `.` (T3, кеш). `tail_facts`: `doing == "готово"`, `turn_at == T0`, `agent["state"] == "review"`, `agent["cacheAt"] == T3`.

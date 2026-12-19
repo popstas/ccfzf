@@ -271,6 +271,18 @@ def test_dot_without_journal_is_a_human_turn():
         with_world(check)
 
 
+def test_dot_with_surrounding_whitespace_is_still_extend():
+    # Агрегатор сравнивает текст без пробелов по краям (`clean`) — хук так же.
+    def check(w):
+        before = finished(w)
+        w.journal()
+        w.dot(" .\n")
+        w.end()
+        w.notice()
+        assert w.record() == {**before, "quiet": True}
+    with_world(check)
+
+
 def test_extend_prompt_must_be_exactly_a_dot():
     for prompt in ("..", ". ок", "точка."):
         def check(w):

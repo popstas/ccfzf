@@ -1722,7 +1722,10 @@ extend_turn() {
     if [ -n "$in_agent_id" ] && [ "$(head -n1 -- "$f" 2>/dev/null)" = started ]; then
       return 0
     fi
-    if [ -z "$in_agent_id" ] && [ "$in_prompt" = "." ] && typed_sent "$sid" extend; then
+    # Пробелы по краям не в счёт — как у агрегатора (`clean` в ccfzf).
+    local bare="${in_prompt#"${in_prompt%%[![:space:]]*}"}"
+    bare="${bare%"${bare##*[![:space:]]}"}"
+    if [ -z "$in_agent_id" ] && [ "$bare" = "." ] && typed_sent "$sid" extend; then
       printf 'started\n' >"$f" 2>/dev/null || true
       extend_quiet "$sid" || true
       return 0
