@@ -371,6 +371,7 @@ AGENTS = {
     },
 }
 KNOWN_AGENTS = ("claude", "codex", "agy")
+NAMED_BUS_TOOLS = tuple(AGENTS[k]["bus_tool"] for k in KNOWN_AGENTS if AGENTS[k]["names_from_bus"])
 
 
 def agent_rec(word):
@@ -2780,7 +2781,7 @@ def read_deploy(path=None, bus=None):
             "since": rec["since"] if isinstance(rec.get("since"), str) else None,
         })
     if out:
-        members = read_codex_members(bus or codex_bus_dir())
+        members = read_bus_members(bus or bus_dir())
         moved = {}
         for sid, claims in out.items():
             cur, seen = sid, {sid}
@@ -2819,17 +2820,17 @@ def put_deploy(rows, claims):
 # даёт хвост rollout-файла codex — своих хуков состояния у codex нет (решение
 # 02.12), и «ждёт разрешения» отсюда не видно.
 
-CODEX_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{5,127}\Z")
+BUS_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{5,127}\Z")
 # Флаги codex, дающие больше песочницы: продолжение с ними, если у первой
 # записи цепочки их не было, — отказ (защита в глубину, журнал вне песочницы).
 CODEX_WIDE_FLAG = re.compile(r"^--dangerously|^--yolo$|danger-full-access")
-CODEX_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 CODEX_MISS_RECHECK = 600  # промах поиска rollout перепроверяется через столько секунд
 CODEX_TAIL = 512 * 1024   # хвост rollout: события хода, последний ответ, token_count
 CODEX_META_LIMIT = 1024 * 1024  # первая строка (session_meta) несёт инструкции целиком
 
 
-def codex_bus_dir():
+def bus_dir():
     """Каталог шины claude-wt — тем же правилом, что у CLI (sources.mjs)."""
     return os.environ.get("CCFZF_BUS_DIR") or os.path.expanduser("~/.ccfzf/bus")
 
@@ -2839,8 +2840,8 @@ def codex_journal_file():
     return os.environ.get("CCFZF_CODEX_SESSIONS_FILE") or os.path.expanduser("~/.ccfzf/codex-sessions.jsonl")
 
 
-def codex_id(v):
-    return v if isinstance(v, str) and CODEX_ID_RE.match(v) else None
+def bus_id(v):
+    return v if isinstance(v, str) and BUS_ID_RE.match(v) else None
 
 
 def codex_home():
@@ -2872,7 +2873,7 @@ def read_codex_journal(path=None, firsts=None):
             rec = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(rec, dict) or not codex_id(rec.get("id")):
+        if not isinstance(rec, dict) or not bus_id(rec.get("id")):
             continue
         if "flags" in rec and not (isinstance(rec["flags"], list)
                                    and all(isinstance(f, str) for f in rec["flags"])):
@@ -2881,7 +2882,7 @@ def read_codex_journal(path=None, firsts=None):
         olds = rec.get("movedFrom")
         moved.setdefault(sid, [])
         if isinstance(olds, list):
-            moved[sid] += [o for o in olds if codex_id(o) and o not in moved[sid]]
+            moved[sid] += [o for o in olds if bus_id(o) and o not in moved[sid]]
         if firsts is not None and sid not in firsts:
             firsts[sid] = rec
         spawn = rec.get("spawnId") if isinstance(rec.get("spawnId"), str) and UUID_RE.match(rec["spawnId"]) \
@@ -2891,8 +2892,8 @@ def read_codex_journal(path=None, firsts=None):
     return out
 
 
-def read_codex_members(bus):
-    """id → запись участника шины с tool == codex."""
+def read_bus_members(bus, tools=("codex",)):
+    """id → запись участника шины с tool из `tools`."""
     d = os.path.join(bus, "members")
     try:
         names = os.listdir(d)
@@ -2900,21 +2901,21 @@ def read_codex_members(bus):
         return {}
     out = {}
     for name in names:
-        if not name.endswith(".json") or not CODEX_ID_RE.match(name[:-5]):
+        if not name.endswith(".json") or not BUS_ID_RE.match(name[:-5]):
             continue
         try:
             with open(os.path.join(d, name), encoding="utf-8") as fh:
                 rec = json.load(fh)
         except (OSError, ValueError):
             continue
-        if isinstance(rec, dict) and rec.get("tool") == "codex" and rec.get("id") == name[:-5]:
-            if not codex_id(rec.get("movedTo")):
+        if isinstance(rec, dict) and rec.get("tool") in tools and rec.get("id") == name[:-5]:
+            if not bus_id(rec.get("movedTo")):
                 rec.pop("movedTo", None)
             out[rec["id"]] = rec
     return out
 
 
-def codex_proc_started(pid):
+def live_proc_started(pid):
     """Время запуска живого процесса; зомби (вышел, родитель ещё не забрал) — 0."""
     if not DARWIN:
         try:
@@ -2926,11 +2927,11 @@ def codex_proc_started(pid):
     return proc_started(pid)
 
 
-def codex_member_alive(m, started_of=None, boot=None):
+def member_alive(m, started_of=None, boot=None):
     """Жив ли процесс участника: та же сверка pid, времени запуска и загрузки,
     что у session close (proc.mjs processState). «Не узнали» — не жив: строка
     без живого процесса честнее, чем живая без него."""
-    started_of = started_of or codex_proc_started
+    started_of = started_of or live_proc_started
     pid, at, b = m.get("pid"), m.get("pidStarted"), m.get("boot")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
@@ -3132,7 +3133,7 @@ def codex_tail_facts(path):
         if out["state"] and have_context and summary is not None:
             break
     out["summary"] = summary or ""
-    out["cwd"] = "" if CODEX_CONTROL.search(out["cwd"]) else out["cwd"]
+    out["cwd"] = "" if CONTROL_RE.search(out["cwd"]) else out["cwd"]
     return out
 
 
@@ -3175,7 +3176,7 @@ def codex_heads_by_agent(children_dir, chains, cache=None, facts=None):
         for _, rec in child_records(d):
             if rec.get("agent") != "codex":
                 continue
-            aid = codex_id(rec.get("agentId"))
+            aid = bus_id(rec.get("agentId"))
             got = child_head(rec)
             if aid and got and aid not in agents:
                 agents[aid] = got
@@ -3193,7 +3194,7 @@ def codex_heads_by_agent(children_dir, chains, cache=None, facts=None):
 def codex_text_field(*vals):
     """Первая непустая строка без управляющих символов, или ""."""
     for v in vals:
-        if isinstance(v, str) and v.strip() and not CODEX_CONTROL.search(v):
+        if isinstance(v, str) and v.strip() and not CONTROL_RE.search(v):
             return v
     return ""
 
@@ -3211,9 +3212,9 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
     записи участника: ту песочный ребёнок может переписать. `facts` получает
     записи памятки для rollout.
     """
-    bus = bus or codex_bus_dir()
+    bus = bus or bus_dir()
     journal = read_codex_journal(journal_file)
-    members = read_codex_members(bus)
+    members = read_bus_members(bus)
     moved = set()
     for rec in journal.values():
         moved.update(rec.get("movedFrom") or [])
@@ -3222,7 +3223,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             moved.add(m["id"])
     ids = [sid for sid in list(journal) + [s for s in members if s not in journal] if sid not in moved]
     boot = boot_id()
-    live = {sid for sid in ids if sid in members and codex_member_alive(members[sid], started_of, boot)}
+    live = {sid for sid in ids if sid in members and member_alive(members[sid], started_of, boot)}
     at_of = lambda sid: num((journal.get(sid) or {}).get("at")) or num((members.get(sid) or {}).get("registeredAt"))
     closed = sorted((sid for sid in ids if sid not in live), key=lambda sid: -at_of(sid))[:max(0, limit)]
     ids = [sid for sid in ids if sid in live] + closed
@@ -3370,7 +3371,7 @@ def codex_spawn_agent(arg, children_dir):
         return ""
     if not isinstance(rec, dict) or rec.get("sessionId") != arg or rec.get("agent") != "codex":
         return ""
-    return codex_id(rec.get("agentId")) or ""
+    return bus_id(rec.get("agentId")) or ""
 
 
 def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sleep=time.sleep,
@@ -3391,11 +3392,11 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
     бы права из конфига codex, а там danger-full-access. Флаги шире песочницы,
     которых не было у первой записи цепочки, — тоже отказ.
     """
-    bus = bus or codex_bus_dir()
+    bus = bus or bus_dir()
     firsts = {}
     journal = read_codex_journal(journal_file, firsts)
-    members = read_codex_members(bus)
-    sid = codex_id(arg) if codex_id(arg) and (arg in journal or arg in members) else None
+    members = read_bus_members(bus)
+    sid = bus_id(arg) if bus_id(arg) and (arg in journal or arg in members) else None
     sid = sid or codex_spawn_agent(arg, children_dir)
     if not sid:
         return None
@@ -3407,7 +3408,7 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
     if m:
         wait = CODEX_LIVE_WAIT if wait is None else wait
         deadline = time.time() + max(0.0, wait)
-        while codex_member_alive(m, started_of):
+        while member_alive(m, started_of):
             if time.time() >= deadline:
                 return {"how": "refuse", "message": "codex %s уже запущен, второй процесс не поднимаю" % name}
             sleep(0.1)
@@ -3427,7 +3428,7 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
     if not cwd or not os.path.isdir(cwd):
         return {"how": "refuse", "message": "codex %s has no usable cwd" % name}
     args = ["agent", "codex", "--resume", sid, "--name", name] + (["--"] + flags if flags else [])
-    if any(CODEX_CONTROL.search(a) for a in args):
+    if any(CONTROL_RE.search(a) for a in args):
         return {"how": "refuse", "message": "codex %s: a control character in its launch flags" % sid}
     return {"how": "resume", "cwd": cwd, "args": args}
 
@@ -3800,7 +3801,7 @@ def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None,
     taken = set()
     # 1. Живые участники шины codex и agy.
     try:
-        members_dir = os.path.join(bus or codex_bus_dir(), "members")
+        members_dir = os.path.join(bus or bus_dir(), "members")
         names = os.listdir(members_dir)
     except OSError:
         names = []
@@ -3810,7 +3811,7 @@ def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None,
         except Exception:
             cur_boot = ""
         for fname in names:
-            if not fname.endswith(".json") or not CODEX_ID_RE.match(fname[:-5]):
+            if not fname.endswith(".json") or not BUS_ID_RE.match(fname[:-5]):
                 continue
             try:
                 with open(os.path.join(members_dir, fname), encoding="utf-8") as fh:
@@ -3819,10 +3820,10 @@ def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None,
                 continue
             if not isinstance(rec, dict) or rec.get("id") != fname[:-5]:
                 continue
-            if rec.get("tool") not in ("codex", "agy") or codex_id(rec.get("movedTo")):
+            if rec.get("tool") not in NAMED_BUS_TOOLS or bus_id(rec.get("movedTo")):
                 continue
             try:
-                alive = codex_member_alive(rec, started_of=started_of, boot=cur_boot)
+                alive = member_alive(rec, started_of=started_of, boot=cur_boot)
             except Exception:
                 alive = False
             if alive:
@@ -3895,7 +3896,7 @@ def agy_target(arg, children_dir="", wait=None, sleep=time.sleep, adir=None, pro
         return None
     matches.sort(key=lambda x: (-x[0], -x[1]))
     _, _, sid, cwd, title = matches[0]
-    if not cwd or "\n" in cwd or "\r" in cwd or CODEX_CONTROL.search(cwd) or not os.path.isdir(cwd):
+    if not cwd or "\n" in cwd or "\r" in cwd or CONTROL_RE.search(cwd) or not os.path.isdir(cwd):
         return {"how": "refuse", "message": "agy %s has no usable cwd" % title}
     wait_s = AGY_LIVE_WAIT if wait is None else wait
     deadline = time.monotonic() + max(0.0, float(wait_s))
