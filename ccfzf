@@ -6396,7 +6396,8 @@ def dump_record(s):
     for k in DUMP_OPTIONAL:
         if s.get(k):
             out[k] = s[k]
-    if agent_rec(s.get("vendor"))["vendor"]:
+    # `full` - codex, agy и незнакомый агент: vendor копируется как есть.
+    if agent_rec(s.get("vendor"))["dump_agent"] == "full":
         out["vendor"] = s["vendor"]
         if isinstance(s.get("agent"), dict):
             out["agent"] = {k: s["agent"].get(k, d) for k, d in DUMP_CODEX_AGENT.items()}
