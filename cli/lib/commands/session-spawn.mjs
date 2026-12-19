@@ -605,7 +605,7 @@ function agyIntro(me) {
 }
 
 // Первый промпт ребёнка по агенту.
-const INTROS = perAgent({ claude: intro, codex: codexIntro, agy: agyIntro }, (r) => r.key === 'claude' || r.spawnable);
+const INTROS = perAgent({ claude: intro, codex: codexIntro, agy: agyIntro }, (r) => r.liveFrom === 'claude-agents' || r.spawnable);
 
 function sandboxCollision(path) {
   fail(`--sandbox: ${path} already exists for this spawn ID`, {
