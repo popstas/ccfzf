@@ -119,6 +119,14 @@ export function agentOf(word) {
   return KINDS.includes(word) ? AGENTS[word] : { ...AGENTS.unknown, word };
 }
 
+// Агент вызывающего по окружению: CLAUDE_WT_AGENT, иначе свой id (agy раньше codex: оболочка agy несёт чужие).
+// null - окружение не от агента.
+export function agentOfEnv(env) {
+  if (env.CLAUDE_WT_AGENT) return agentOf(env.CLAUDE_WT_AGENT);
+  for (const k of ['agy', 'codex', 'claude']) if (env[AGENTS[k].envId]) return AGENTS[k];
+  return null;
+}
+
 // Карта «агент → функция или текст» вне таблицы: отсутствие агента, которому она нужна, - ошибка при загрузке.
 export function perAgent(map, need = () => true) {
   for (const k of KINDS) {

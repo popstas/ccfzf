@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { AGENTS, KINDS, agentOf, busKinds, perAgent } from '../../cli/lib/agents.mjs';
+import { AGENTS, KINDS, agentOf, agentOfEnv, busKinds, perAgent } from '../../cli/lib/agents.mjs';
 import { ADAPTERS } from '../../cli/lib/bus/adapters/index.mjs';
 
 const BOOLEAN_FIELDS = ['agentIdInRecord', 'spawnable', 'refusesClaudeAliases', 'sandbox', 'folderTrust',
@@ -53,4 +53,13 @@ test('perAgent', () => {
   assert.throws(() => perAgent({ codex: 1 }, onBus), /agy/);
   const map = { codex: 1, agy: 2 };
   assert.equal(perAgent(map, onBus), map);
+});
+
+test('agentOfEnv', () => {
+  const gem = agentOfEnv({ CLAUDE_WT_AGENT: 'gemini', CLAUDE_CODE_SESSION_ID: 'x' });
+  assert.deepEqual([gem.key, gem.word], ['unknown', 'gemini']);
+  assert.equal(agentOfEnv({ ANTIGRAVITY_CONVERSATION_ID: 'x' }), AGENTS.agy);
+  assert.equal(agentOfEnv({ CODEX_THREAD_ID: 'x' }), AGENTS.codex);
+  assert.equal(agentOfEnv({ CLAUDE_CODE_SESSION_ID: 'x' }), AGENTS.claude);
+  assert.equal(agentOfEnv({}), null);
 });

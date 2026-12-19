@@ -1,6 +1,7 @@
 import { currentHead } from '../current-head.mjs';
 import { inCodex } from '../codex-sessions.mjs';
 import { inAgy } from '../agy-sessions.mjs';
+import { agentOf } from '../agents.mjs';
 // claude-wt session close: закрыть дочернюю сессию этого head — SIGTERM её claude, дождаться выхода.
 //   session close --session-id <uuid> [--wait 15] [--force] [--kill]
 //     --force  закрыть и занятого ребёнка
@@ -63,6 +64,8 @@ export default async function sessionClose(argv, env) {
 
   // codex/agy-ребёнок - до liveAgents: среди сессий Claude Code его нет.
   const record = readJson(join(p.childrenDir, `${sessionId}.json`));
+  const kind = agentOf(record?.agent);
+  if (kind.key === 'unknown') out(false, { sessionId, closed: false, why: `unknown agent: ${kind.word}` });
   if (record?.agent === 'codex') await closeCodex(p, env, args, me, sessionId, record);
   if (record?.agent === 'agy') await closeAgy(p, env, args, me, sessionId, record);
 

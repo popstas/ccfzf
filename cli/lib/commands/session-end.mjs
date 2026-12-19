@@ -11,7 +11,7 @@ import {
 import { basename, join } from 'node:path';
 import { jsonFiles, paths, readJson, UUID } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
-import { AGENTS } from '../agents.mjs';
+import { AGENTS, agentOf } from '../agents.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { dropSide, leaveBus, markClosed, pidMatches, stop } from '../session-signal.mjs';
 import { listRollouts, rolloutsDir } from '../codex-rollouts.mjs';
@@ -75,6 +75,8 @@ function findVendorTarget(env, sid) {
     const bus = openBus(env);
     const raw = getMember(bus, sid);
     const member = raw ? chainEnd(bus, raw) : null;
+    const kind = agentOf((member ?? raw)?.tool);
+    if (kind.key === 'unknown') return { kind: 'unknown-agent', word: kind.word };
     if (AGENTS[member?.tool]?.liveFrom === 'claude-agents') return null;
     if (AGENTS[member?.tool]?.liveFrom === 'bus') {
       const state = processState(member, bus.procOf);
@@ -248,6 +250,7 @@ export default async function sessionEnd(argv, env) {
   const p = legacyPaths(env);
 
   const vendor = findVendorTarget(env, sid);
+  if (vendor?.kind === 'unknown-agent') no(1, 'unknown-agent', `unknown agent: ${vendor.word}`, { sessionId });
   if (vendor?.kind === 'live') await endVendorSession(env, p, sessionId, sid, vendor);
   if (vendor?.kind === 'mismatch') {
     no(1, 'pid-mismatch', `cannot tell whether ${vendor.tool} process ${vendor.pid} is still the same: not signalling`, { sessionId, pid: vendor.pid });

@@ -4,7 +4,8 @@ import { homedir } from 'node:os';
 import { costBySession, dayStartMs, lokiUrl } from './loki.mjs';
 import { EXIT } from './out.mjs';
 import { paths, readChildren, readHeads, readHidden, UUID } from './sources.mjs';
-import { parsePeriod, readStats, statsFile } from './stats.mjs';
+import { agentOfRole, parsePeriod, readStats, statsFile } from './stats.mjs';
+import { agentOf } from './agents.mjs';
 import { modelShort, parseSince, usd } from './tree-cost.mjs';
 
 // Loki хранит api_request с начала июля 2026: без --since считаем от этого дня.
@@ -57,6 +58,8 @@ const createdSec = (v) => {
   return 0;
 };
 const str = (v) => (typeof v === 'string' && v ? v : '');
+// Слово незнакомого агента: такой узел помечается и в деньги не входит.
+const unknownWord = (a) => (a.key === 'unknown' ? String(a.word) : '');
 
 // Дерево от root по записям детей (~/.ccfzf/children) и журналу запусков (spawn-models.jsonl): родитель -
 // headId; при расхождении побеждает запись ребёнка. Журнал нужен тем потомкам, у кого записи уже нет.
@@ -67,12 +70,12 @@ export function buildTree({ root, children = [], spawns = [] }) {
   const set = (id, rec) => { if (UUID.test(id ?? '') && !info.has(id)) info.set(id, rec); };
   for (const c of children) {
     const head = str(c.headId);
-    const agent = c.agent === 'codex' ? 'codex' : '';
+    const agent = c.agent === 'codex' ? 'codex' : unknownWord(agentOf(c.agent));
     set(c.sessionId, { headId: UUID.test(head) && head !== c.sessionId ? head : '', name: str(c.name), created: createdSec(c.createdAt), agent, model: '' });
   }
   for (const r of spawns) {
     const head = str(r.headId);
-    set(r.sessionId, { headId: UUID.test(head) && head !== r.sessionId ? head : '', name: str(r.name), created: createdSec(r.at), agent: r.role === 'codex' ? 'codex' : '', model: str(r.model) });
+    set(r.sessionId, { headId: UUID.test(head) && head !== r.sessionId ? head : '', name: str(r.name), created: createdSec(r.at), agent: r.role === 'codex' ? 'codex' : unknownWord(agentOfRole(r.role)), model: str(r.model) });
   }
   // Что у записи ребёнка пусто (head не записан, codex-признака нет), берётся из журнала запусков.
   for (const r of spawns) {
@@ -81,6 +84,7 @@ export function buildTree({ root, children = [], spawns = [] }) {
     if (!rec) continue;
     if (!rec.headId && UUID.test(head) && head !== r.sessionId) rec.headId = head;
     if (!rec.agent && r.role === 'codex') rec.agent = 'codex';
+    if (!rec.agent) rec.agent = unknownWord(agentOfRole(r.role));
     if (!rec.model) rec.model = str(r.model);
     if (!rec.name) rec.name = str(r.name);
     if (!rec.created) rec.created = createdSec(r.at);
@@ -101,6 +105,7 @@ export function buildTree({ root, children = [], spawns = [] }) {
     const rec = info.get(id);
     const node = { id, parentId, depth, name: rec?.name ?? '', createdAt: rec?.created ?? 0, counted: true };
     if (rec?.agent) node.agent = rec.agent;
+    if (unknownWord(agentOf(rec?.agent))) Object.assign(node, { counted: false, reason: `unknown:${rec.agent}` });
     if (rec?.model) node.model = rec.model;
     nodes.push(node);
     const kids = edges.get(id) ?? [];

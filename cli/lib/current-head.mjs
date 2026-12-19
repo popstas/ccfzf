@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { AGENTS, perAgent } from './agents.mjs';
+import { AGENTS, agentOfEnv, perAgent } from './agents.mjs';
 import { exit, legacyPaths } from './legacy.mjs';
 import { readJson } from './sources.mjs';
 import { openBus } from './bus/adapters/index.mjs';
@@ -30,6 +30,8 @@ const fail = error => exit(1, { ok: false, error });
 
 export async function currentHead(env) {
   const { CLAUDE_CODE_SESSION_ID: headId, CLAUDE_PID: pid } = env;
+  const named = agentOfEnv(env);
+  if (named?.key === 'unknown') fail(`unknown agent: ${named.word}`);
   const isCodex = inCodex(env);
   const isAgy = inAgy(env);
   if (isCodex && isAgy) fail('conflicting Codex and Antigravity session identities');

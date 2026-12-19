@@ -2,6 +2,7 @@
 // Сумму считает ccfzf (`ccfzf --tree-cost`, tree_cost в python-блоке) - тот же код, что даёт
 // `treeCostUsd` в `--state`; здесь только разбор --since, имена, роли, открыта ли сессия и вывод.
 import { execFileSync } from 'node:child_process';
+import { agentOf } from './agents.mjs';
 
 // --since: unix-секунды; YYYY-MM-DD или YYYY-MM-DDTHH:MM[:SS] - местное время (new Date('2026-12-06')
 // разобрал бы дату как UTC); ISO с зоной (Z, +03:00) - как есть. Ответ - unix-секунды или null.
@@ -75,6 +76,7 @@ export function buildReport(tree, { titles = new Map(), live = null, costs = nul
   const loki = source === 'loki' ? costs : null;
   const rows = tree.nodes.map((n) => {
     const name = live?.get(n.id)?.name || titles.get(n.id) || n.name || '';
+    const unknown = agentOf(n.agent).key === 'unknown';
     const row = {
       id: n.id,
       parentId: n.parentId || null,
@@ -84,13 +86,14 @@ export function buildReport(tree, { titles = new Map(), live = null, costs = nul
       model: n.model || null,
       usd: n.usd,
       exact: n.usd == null ? null : Boolean(n.exact),
-      open: live && n.agent !== 'codex' ? live.has(n.id) : null,
+      open: live && !unknown && n.agent !== 'codex' ? live.has(n.id) : null,
       ...(n.agent ? { agent: n.agent } : {}),
-      counted: n.counted,
+      counted: unknown ? false : n.counted,
       ...(n.reason ? { reason: n.reason } : {}),
+      ...(unknown ? { reason: `unknown:${n.agent}` } : {}),
       createdAt: n.createdAt || null,
     };
-    if (source === 'none') {
+    if (source === 'none' || unknown) {
       row.usd = null;
       row.exact = null;
     } else if (loki && n.agent === 'codex') {
@@ -173,6 +176,7 @@ export function renderReport(r) {
     if (s.reason === 'before-since') notes.push('created before --since, not counted');
     if (s.reason === 'undated') notes.push('no createdAt, not counted');
     if (s.reason === 'codex') notes.push('codex: not in Loki, not counted');
+    if (s.reason?.startsWith('unknown:')) notes.push(`unknown agent ${s.reason.slice('unknown:'.length)}, not counted`);
     return [
       `${'  '.repeat(s.depth)}${s.name || s.id.slice(0, 8)}`,
       s.role,
