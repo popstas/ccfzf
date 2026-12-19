@@ -4,7 +4,7 @@
 
 **Goal:** `claude-wt session extend` печатает `.` в простаивающую сессию Claude, и ход от этой `.` не виден никому: ни хуку состояния, ни агрегатору, кроме сдвига `cacheAt`.
 
-**Architecture:** Команда — близнец `session compact` на общем `typeSession` (cli/lib/type-session.mjs), отличаются текст, `command` журнала и отказ не-Claude. Признак хода — строка-намерение `command: "extend"` в `~/.ccfzf/typed.jsonl` плюс промпт ровно `.`; хук по нему ставит метку `<id>.autoextend` и до конца хода ничего не пишет, агрегатор по тем же строкам журнала прячет пару `.` из начала хода, «чем занята», счёта промптов и засева доски.
+**Architecture:** Команда — близнец `session compact` на общем `typeSession` (cli/lib/type-session.mjs), отличаются текст, `command` журнала и отказ не-Claude. Признак хода — строка-намерение `command: "extend"` в `~/.ccfzf/typed.jsonl` плюс промпт ровно `.`; хук по нему ставит метку `<id>.autoextend`, в записи меняет одно поле `quiet: true` (как автокомпакт: менеджер глушит звонок Claude Code после хода) и до конца хода больше ничего не пишет, агрегатор по тем же строкам журнала прячет пару `.` из начала хода, «чем занята», счёта промптов и засева доски.
 
 **Tech Stack:** Node без зависимостей (`node:`), bash + jq (хук), python3 stdlib внутри `ccfzf`.
 
@@ -26,7 +26,8 @@
 
 - Человек сам набрал `.` (журнала extend нет, строка чужая, старше 120 с или `command: "compact"`) — обычный ход, громкий, с `turnAt`/`prompt`. Тест в Task 2 и Task 3.
 - Ребёнок без нового вступления на `.` работает: вызывает инструменты, пишет длинный ответ — ход всё равно тихий; но `AskUserQuestion` или запрос разрешения ломают тишину: это вопрос человеку, он должен прозвенеть. Тест в Task 2.
-- `.` пришла в сессию в `review` с непросмотренным громким результатом, с `wait.json` (`external` и `question`) — после хода и idle-уведомления запись байт в байт та же, `wait.json` на месте. Тест в Task 2.
+- `.` пришла в сессию в `review` с непросмотренным громким результатом, с `wait.json` (`external` и `question`) — после хода и idle-уведомления в записи изменилось только `quiet` (стало `true`), `updated`/`loudAt` прежние, `wait.json` на месте. Тест в Task 2.
+- Письмо шины будит сессию после `stop` `.`-хода без UserPromptSubmit (приёмник `claude-wt msg hook claude` стоит на Stop) — продолжение уже не продление: хук пишет его как обычно. Тест в Task 2.
 - Несколько периодов подряд (`.`→`.`, `.`→`.`), потом настоящий промпт — агрегатор отдаёт `turnAt` и `doing` настоящего хода, `cacheAt` — от последнего ответа; хук после настоящего хода работает как обычно. Тест в Task 2 и Task 3.
 - Отказ после строки `sending` (Enter не дошёл, `unknown`) и человек в течение 120 с набрал `.` — ход тихий по ошибке. Принимается (узкое окно, только при тексте ровно `.`); тест не нужен, строка в docs/hooks.md.
 
@@ -73,20 +74,22 @@
 
 **Interfaces:**
 - Produces: `typed_sent <sid> <command>` — бывшая `autocompact_sent` с параметром `command`; вызов в PreCompact становится `typed_sent "$sid" compact`. Окно `AUTOCOMPACT_FRESH` (120) общее.
-- Produces: метка `$state_dir/<id>.autoextend` (содержимое — `atSec` начала хода); её ставит `start`, снимают следующий не-extend `start`, idle-уведомление и выход из тишины.
+- Produces: метка `$state_dir/<id>.autoextend`, одна строка — фаза `started` или `stopped`; её ставит `start`, `stop` переводит в `stopped`, снимают следующий не-extend `start`, idle-уведомление и выход из тишины.
 
 Правила (в этом порядке, до любой записи):
-1. `start`: stdin без `agent_id`, `.prompt` ровно `.`, `typed_sent "$sid" extend` → записать метку и `exit 0`: без `save_state`, без `wait_clear_on_prompt`, `answer_clear`, `dialog_clear`, `prune_state`, `dock_skills_log`, `decisions_on_prompt`, `divergence_log`, без снятия `<id>.autocompact` и без `emit` (бар не трогается). Иначе — снять метку и дальше как сейчас.
-2. Метка есть, `tool-start` с `AskUserQuestion` → снять метку, дальше как сейчас (вопрос человеку). Метка есть, любой другой `tool-start`/`tool-done` → `exit 0`.
-3. Метка есть, `stop` или `fail` → `exit 0`, метка остаётся (её ждёт idle-уведомление).
+1. `start`: stdin без `agent_id`, `.prompt` ровно `.`, `typed_sent "$sid" extend` → записать метку `started`, в `<id>.state.json` (если он есть) поставить `quiet: true` атомарно (jq во временный файл + `mv`), все прочие поля байт в байт, и `exit 0`: без `save_state`, без `wait_clear_on_prompt`, `answer_clear`, `dialog_clear`, `prune_state`, `dock_skills_log`, `decisions_on_prompt`, `divergence_log`, без снятия `<id>.autocompact` и без `emit` (бар не трогается). Иначе — снять метку и дальше как сейчас.
+2. Метка `started`, `tool-start` с `AskUserQuestion` → снять метку, дальше как сейчас (вопрос человеку). Метка `started`, любой другой `tool-start`/`tool-done` → `exit 0`.
+3. Метка `started`, `stop` или `fail` → метка становится `stopped`, `exit 0` (её ждёт idle-уведомление).
+3а. Метка `stopped`, любое `tool-start`/`tool-done`/`stop`/`fail` → снять метку, дальше как сейчас: ход продолжило письмо шины (asyncRewake приёмника на Stop), это новость.
 4. Метка есть, `attention` с `waiting for your input` → снять метку, `exit 0`. Метка есть, любое другое `attention` (разрешение, вопрос) → снять метку, дальше как сейчас (`question` и звонок).
 5. `compact`, `session` — без изменений (сжатие посреди `.`-хода сохраняет прежнюю запись само: `KEEP_UPDATED`).
 
 - [ ] **Step 1: тесты** (`state.json` сравнивается сырым текстом до и после):
-  - `test_extend_turn_leaves_the_record_untouched`: `finished(w)` (review, громкий), журнал extend, `start` с prompt `.`, `stop`, idle-уведомление → `raw()` не изменился, `<id>.autoextend` нет после уведомления.
+  - `test_extend_turn_only_sets_quiet`: `finished(w)` (review, громкий), журнал extend, `start` с prompt `.`, `stop`, idle-уведомление → запись равна прежней с `quiet: true` (сравнение словарей, `updated` и `loudAt` прежние), `<id>.autoextend` нет после уведомления; ни одного вывода OSC 9;4 у хука.
   - `test_extend_keeps_external_and_question_waits`: два прогона — `wait.json` с `kind: external`, затем с `kind: question` → после хода файл байт в байт тот же.
-  - `test_extend_from_idle_stays_idle`: запись `idle` → после хода и уведомления та же.
-  - `test_extend_turn_with_tools_is_still_quiet`: между `start` и `stop` — `tool-start`/`tool-done` `Bash` → запись та же.
+  - `test_extend_from_idle_stays_idle`: запись `idle` → после хода и уведомления та же, кроме `quiet: true`.
+  - `test_extend_turn_with_tools_is_still_quiet`: между `start` и `stop` — `tool-start`/`tool-done` `Bash` → запись та же, кроме `quiet`.
+  - `test_continuation_after_extend_stop_is_written`: ход extend до `stop`, затем `tool-start` `Bash` и `stop` без `start` → state `review`, `updated` новый, метки нет.
   - `test_a_question_during_extend_is_loud`: `tool-start` `AskUserQuestion` → state `question`, метки нет; и отдельно `attention` с текстом разрешения → state `question`, `quiet` false.
   - `test_next_real_prompt_ends_extend_mode`: ход extend, затем `w.turn("сделай Y")` → `review`, `turnFrom: human`, `prompt` = «сделай Y», метки нет.
   - `test_dot_without_journal_is_a_human_turn`: без журнала; журнал чужого `id`; старше 120 с; `command: "compact"`; строка `result: "ok"` без `sending` → обычный ход (`state` review, `prompt` `.` или прежний, `turnAt` сдвинут, `wait.json` снят).
@@ -95,7 +98,7 @@
 - [ ] **Step 2:** `.venv/bin/python -m pytest -n auto --dist loadfile tests/test_autoextend_hook.py` — FAIL.
 - [ ] **Step 3:** реализация по правилам 1–5 в `hooks/wt-progress.sh`; проверка метки — одна функция `extend_mode <sid>` (есть ли файл), вызываемая в начале каждой ветки.
 - [ ] **Step 4:** `.venv/bin/python -m pytest -n auto --dist loadfile tests/test_autoextend_hook.py tests/test_autocompact_hook.py tests/test_quiet_hook.py tests/test_hook_contract.py tests/test_hooks.py` — PASS.
-- [ ] **Step 5: аудит остальных хуков на UserPromptSubmit/Stop** (записать вывод в раздел docs/hooks.md): `claude-wt-statusline.sh --hook` (кеш скиллов для статуслайна, текста промпта и state.json не пишет), `claude-wt msg hook claude` на Stop (ждёт письма шины, состояние просмотра не трогает), сводка, decisions, dock skills, ответы/вопросы (`answer.json`, `choices`, `dialog.json`, `asked.json`), divergence, тихие дети head (`quiet_verdict` головы смотрит на `state.json` ребёнка, а он не меняется) — все внутри `wt-progress.sh` и выключены ранним выходом. Заголовка окна у Claude хук не ставит. Если аудит найдёт писателя вне этого списка — правило ранним выходом и тест на него.
+- [ ] **Step 5: аудит остальных хуков** (сделан при планировании по живому `~/.claude/settings.json`; при реализации сверить, вывод — в docs/hooks.md): UserPromptSubmit — `claude-wt-statusline.sh --hook` (кеш скиллов статуслайна), `session-name-from-branch.sh` (вне репо; у детей выходит сразу, промпт не читает), `pending-title-hook.sh` скилла session-rename (вне репо; применяет очередь переименования на любом промпте, текст не читает — нейтрально); Stop — `claude-wt msg hook claude` (приёмник шины; его продолжение хода ловит правило 3а). Сводка, decisions, dock skills, ответы/вопросы (`answer.json`, `choices`, `dialog.json`, `asked.json`), divergence, тихие дети head (`quiet_verdict` головы смотрит на `state.json` ребёнка, `state` в нём не меняется) — внутри `wt-progress.sh`, выключены ранним выходом. Озвучка — только явный `claude-wt say` агента, хуки её не зовут.
 - [ ] **Step 6: доки** `## Auto-extend` в docs/hooks.md: признак (промпт ровно `.` + строка `sending`/`extend`/`enter` этого `id` не старше 120 с), метка и её жизнь, что не меняется (state, `updated`, `wait.json`, `loudAt`, `quiet`, вопросы, `summary`, `prompt`, `answer.json`, `turnAt`/`humanAt`/`turnFrom`, бар), выход из тишины на вопросе, узкое окно ложной тишины (человек набрал `.` в те же 120 с после отказа Enter).
 - [ ] **Step 7: коммит** `feat(hooks): ход от точки session extend тихий`.
 
@@ -120,6 +123,7 @@
   - `test_dot_without_journal_is_a_turn`: та же пара без строки журнала (и со строкой чужого `id`, и с `atSec` на 10 минут раньше) → `turn_at == T2`, `doing == "."` (как сейчас).
   - `test_extend_prompt_not_counted`: `count_prompts` по файлу с «сделай X» и extend `.` → 1.
   - `test_dock_seed_extend_keeps_fresh`: свежий файл, extend `.`, затем `/sdd-compact` от человека → фаза `start`.
+  - `test_extend_after_compaction_keeps_compact_at`: `compact_boundary`, затем пара extend → `agent["compactAt"]` прежний (state `idle`), `cacheAt` от ответа на `.`.
   - `test_state_turn_at_of_hooked_session`: `--state` хуковой сессии (как в `test_cache_at.py::test_обе_дороги`) с парой extend → `agent.turnAt` от хода человека, `agent.cacheAt` от ответа на `.`.
 - [ ] **Step 2:** `.venv/bin/python -m pytest -n auto --dist loadfile tests/test_extend_transcript.py` — FAIL.
 - [ ] **Step 3:** реализация. В `pick` — предварительный прямой проход по разобранным записям хвоста, только когда в данных есть `"."` и у `sid` есть метки: множество индексов «хода продления»; в обратном цикле запись из множества проходит только через `cache_at`.
@@ -148,6 +152,9 @@
 
 1. **Новый слаг `not-claude`** (код 1) для codex/agy. Сейчас такая сессия получила бы `not-running` (у неё нет записи `~/.claude/sessions`) — неверная причина в журнале пикера. Пикер codex/agy и так не выбирает; `session compact` не трогаю.
 2. **Вопрос посреди `.`-хода громкий**: `AskUserQuestion` или запрос разрешения снимают тишину (иначе ребёнок без нового вступления, полезший в инструменты, повиснет невидимым). Спека говорит «вопросы не меняются» — я читаю это как «прежние вопросы»; нужно подтверждение.
-3. **Не трогаю `last_message_at`** (возраст сессии в списке проектов и запасной `updated` для сессий без `state.json`): пара `.` двигает его, ребёнок живого проекта будет выглядеть свежим. Он и есть живой; фильтр там стоил бы чтения журнала на горячем пути.
+3. **Не трогаю `last_message_at` и `mtime` строки** (возраст в списке проектов, `activityAt` дампа, запасной `agent.updated` при нуле в `state.json`): пара `.` их двигает. Затемнение пикера от этого не зависит: `lastActivity` = `agent.updated` (ccfzf-picker `session-agent.js` `lastActivityAt`), к `mtime` откат только при `updated` 0, а у продлеваемого ребёнка (контекст >= 16%) запись хука есть и `updated` не двигается. Замкнутого продления нет; фильтр в `last_message_at` стоил бы чтения журнала на горячем пути.
 4. **Журнал целиком**: агрегатор читает `typed.jsonl` весь (сейчас 91 КБ), но только когда в хвосте транскрипта есть `"."`, и лениво раз за процесс. Ротации у журнала нет; расти будет на ~100 строк в день от extend.
-5. **Порядок**: Task 1 зависит от `agentOf` из #138, Task 4 — от `INTROS` из #138; #140/#141 мои файлы не трогают (ccfzf python — блоки агентов, не разбор транскрипта). Начну после мержа стека и rebase.
+5. **`quiet: true` вместо «запись не трогать»**: звонок WezTerm даёт сам Claude Code через ~60 с после `stop`, менеджер глушит его только по `quiet` (как при автокомпакте). Следствие то же, что у автокомпакта: непросмотренный громкий результат (`loudAt` новее взгляда) всё равно прозвенит — ребёнок с непросмотренным отчётом звенит раз в период. Принять как у автокомпакта или глушить и такой?
+6. **Статистика под меткой**: `tool-done` внутри `.`-хода не пишет `decisions_up`, `outcomes_pr`, `outcomes_msg` — ребёнок без нового вступления, сделавший на `.` реальную работу, теряет строки статистики. Принимаю (такой ход — сбой, вступление его запрещает).
+7. **ADR?** «Служебный ход по строке-намерению в typed.jsonl» теперь у двух команд (compact, extend) и у хука, и у агрегатора. Предлагаю ADR от head, сам не пишу.
+8. **Порядок**: Task 1 зависит от `agentOf` из #138, Task 4 — от `INTROS` из #138; #140/#141 мои файлы не трогают (ccfzf python — блоки агентов, не разбор транскрипта). Начну после мержа стека и rebase.
