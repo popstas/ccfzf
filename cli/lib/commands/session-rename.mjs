@@ -3,7 +3,7 @@ import { renameCodexSession } from '../bus/adapters/codex-sessions.mjs';
 import { inCodex } from '../codex-sessions.mjs';
 import { inAgy, persistAgyTitle, updateAgyTitle } from '../agy-sessions.mjs';
 import { busSessions } from '../bus-sessions.mjs';
-import { perAgent } from '../agents.mjs';
+import { busKinds, perAgent } from '../agents.mjs';
 import { currentHead } from '../current-head.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { renameMember } from '../bus/members.mjs';
@@ -45,6 +45,10 @@ const CANCEL_REFUSED = perAgent({
   codex: 'Codex bus renames are immediate',
   agy: 'agy bus renames are immediate',
 }, (r) => r.liveFrom === 'bus');
+
+// Участник шины любого вида по id запуска или треда.
+const findVendor = (p, env, id) => busKinds().flatMap((k) => busSessions(p, env, k))
+  .find((s) => s.sessionId === id || s.agentId === id);
 
 // Имя в шине меняется сразу: target - строка busSessions.
 async function renameBus(kind, env, target, to) {
@@ -92,14 +96,24 @@ export default async function sessionRename(argv, env) {
   else if (inCodex(env)) kind = 'codex';
   if (kind) {
     const me = await currentHead(env);
-    const target = busSessions(p, env, kind).find((s) => s.sessionId === id || s.agentId === id);
+    const target = findVendor(p, env, id);
     if (!target || (target.agentId !== me.headId && target.child?.headId !== me.headId)) fail(RENAME[kind].notChild);
-    return renameBus(kind, env, target, to);
+    return renameBus(target.kind, env, target, to);
   }
 
   const live = liveAgents(p, env);
   const target = live.find((s) => s.sessionId === id);
-  if (!target) fail('session is not live', { sessionId: id });
+  if (!target) {
+    // codex/agy-ребёнка среди сессий Claude нет: переименовать может только его head.
+    let vendor;
+    try { vendor = findVendor(p, env, id); } catch { /* шина не читается - как не найден */ }
+    if (vendor) {
+      const headId = env.CLAUDE_CODE_SESSION_ID;
+      if (!headId || vendor.child?.headId !== headId) fail('expected a live child of this session');
+      return renameBus(vendor.kind, env, vendor, to);
+    }
+    fail('session is not live', { sessionId: id });
+  }
   const clash = live.find((s) => s.name === to && s.sessionId !== id);
   if (clash) fail('name is taken by another live session', { name: to, takenBy: clash.sessionId });
 
