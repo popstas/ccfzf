@@ -1366,3 +1366,41 @@ def test_agent_codex_unreadable_prompt_starts_nothing():
         assert r.returncode == 2, r.stderr
         assert wt_called(out) is None
         e.nothing_happened("unreadable prompt")
+
+
+def table_block():
+    """Текст таблицы агентов из обёртки: блок исполняется один, без остального скрипта."""
+    text = WRAPPER.read_text(encoding="utf-8")
+    start, end = "# --- agent table ---", "# --- end agent table ---"
+    assert start in text and end in text, "в claude-wt-new нет блока таблицы агентов"
+    return text[text.index(start):text.index(end)]
+
+
+def table_call(block, function, word):
+    r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + block + '\n"$1" "$2"',
+                        "bash", function, word], capture_output=True, text=True, timeout=30)
+    assert r.stderr == "", (function, word, r.stderr)
+    return r.returncode, r.stdout.strip()
+
+
+# функция -> (ответ для '', claude, codex, agy); None - код 1 без вывода.
+TABLE = {
+    "agent_known": ("", "", "", ""),
+    "agent_label": ("Claude", "Claude", "Codex", "agy"),
+    "agent_efforts": ("low medium high xhigh max", "low medium high xhigh max",
+                      "none minimal low medium high xhigh max ultra", "none low medium high xhigh max"),
+    "agent_model_strict": (None, None, "", ""),
+    "agent_claude_side": ("", "", None, None),
+    "agent_sandbox": (None, None, "", None),
+    "agent_effort_suffix": (None, None, None, ""),
+    "agent_launch": (None, None, "codex", "agy"),
+}
+
+
+@pytest.mark.parametrize("function", TABLE)
+def test_agent_table_block(function):
+    block = table_block()
+    for word, out in zip(("", "claude", "codex", "agy"), TABLE[function]):
+        assert table_call(block, function, word) == ((1, "") if out is None else (0, out)), word
+    for word in ("gemini", "unknown", "Codex", "codex agy"):
+        assert table_call(block, function, word) == (1, ""), word

@@ -181,6 +181,41 @@ phys() {
   printf '%s' "$p"
 }
 
+# --- agent table ---
+# What this script decides per agent, one case-function per field. The argument
+# is the word of the .agent file; empty means Claude. Every function returns 1
+# for an unknown word, so it is never taken for Claude or Codex. A new agent
+# goes into every function here; the efforts and labels follow
+# cli/lib/agents.mjs.
+agent_known() { case $1 in '' | claude | codex | agy) ;; *) return 1 ;; esac; }
+agent_label() {
+  case $1 in
+    '' | claude) echo Claude ;;
+    codex) echo Codex ;;
+    agy) echo agy ;;
+    *) return 1 ;;
+  esac
+}
+# Words accepted in the .effort file.
+agent_efforts() {
+  case $1 in
+    '' | claude) echo 'low medium high xhigh max' ;;
+    codex) echo 'none minimal low medium high xhigh max ultra' ;;
+    agy) echo 'none low medium high xhigh max' ;;
+    *) return 1 ;;
+  esac
+}
+# A bad .model file stops the launch (Claude: the default model instead).
+agent_model_strict() { case $1 in codex | agy) ;; *) return 1 ;; esac; }
+# Takes .mcp.json, .channels, .fork, .no-advisor and .env.
+agent_claude_side() { case $1 in '' | claude) ;; *) return 1 ;; esac; }
+agent_sandbox() { case $1 in codex) ;; *) return 1 ;; esac; }
+# A model name may end with an effort, which has to agree with .effort.
+agent_effort_suffix() { case $1 in agy) ;; *) return 1 ;; esac; }
+# The launch branch of an agent child; Claude has none.
+agent_launch() { case $1 in codex | agy) echo "$1" ;; *) return 1 ;; esac; }
+# --- end agent table ---
+
 (($# == 7)) || die "usage: $me <cwd> <name> <sessionId> <promptFile> <permissionMode|-> <head|-> <headId>"
 cwd=$1 name=$2 sid=$3 prompt_file=$4 mode=$5 head=$6 head_id=$7
 
