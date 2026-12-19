@@ -610,15 +610,15 @@ def test_heads_by_agent_id_are_memoised_by_the_directory_mtime():
         with open(os.path.join(tmp, SPAWN + ".json"), "w") as fh:
             json.dump({"sessionId": SPAWN, "head": "boss", "headId": HEAD_ID, "agent": "codex", "agentId": X}, fh)
         facts = {}
-        assert CC["codex_heads_by_agent"](tmp, {N: {N, X}}, {}, facts)[N]["headId"] == HEAD_ID
+        assert CC["heads_by_agent"]("codex", tmp, {}, facts, chains={N: {N, X}})[N]["headId"] == HEAD_ID
         # Тот же mtime каталога: файлы не читаются (подменённое содержимое не видно).
         with open(os.path.join(tmp, SPAWN + ".json"), "w") as fh:
             json.dump({"sessionId": SPAWN, "head": "other", "agent": "codex", "agentId": X}, fh)
         m = facts["codex-heads"]["mtime"]
         os.utime(tmp, (m, m))
-        assert CC["codex_heads_by_agent"](tmp, {N: {N, X}}, dict(facts), {})[N]["head"] == "boss"
+        assert CC["heads_by_agent"]("codex", tmp, dict(facts), {}, chains={N: {N, X}})[N]["head"] == "boss"
         os.utime(tmp, (m + 5, m + 5))
-        assert CC["codex_heads_by_agent"](tmp, {N: {N, X}}, dict(facts), {})[N]["head"] == "other"
+        assert CC["heads_by_agent"]("codex", tmp, dict(facts), {}, chains={N: {N, X}})[N]["head"] == "other"
 
 
 def _kid_record(w, agent_id=X):
