@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Branch: continue on `refactor/agent-table` after PR 1 tasks (or a branch stacked on it if head says so). Worktree `~/projects/shell/ccfzf-agent-table`; never edit the live checkout.
+- Branch: `refactor/agent-table-python`, created from the tip of `refactor/agent-table` after PR 1 (stacked PR). Worktree `~/projects/shell/ccfzf-agent-table`; never edit the live checkout.
 - Python stdlib only; `.venv/bin/python` for tests. Comments and commits in Russian, conventional commits.
 - `--state` / dump output byte-compatible except the two approved changes: `total` in the `--state`-written dump counts agy rows (gap F), and an unknown `vendor` is copied verbatim (never produced today). Picker strict fields: session `id, cwd, title` (str), `mtime` (number), `live` (bool), `kind` (str); root `sessions`, `generated`, `projects`, `snapshots`.
 - FACTS_FILE keys/versions stay: envelope `"codex"` v2, `"agy"` v3, `codex-heads`, `agy-heads`, `codex-rollout:<sid>`. Env names stay (`CCFZF_CODEX_LIVE_WAIT`, `CCFZF_AGY_LIVE_WAIT`, `CCFZF_CODEX_SESSIONS_FILE`, `CCFZF_PROC_DIR`). Flags `--codex-new`, `--agy-new`, `--session <id> --kiosk`, internal modes `codex-target` / `agy-target` and their line protocols stay as they are (decision: the protocols are covered by tests; not unified).
@@ -65,7 +65,7 @@
 
 **Interfaces (renames, bodies unchanged):**
 - `CODEX_ID_RE` → `BUS_ID_RE`; `CODEX_CONTROL` → `CONTROL_RE`; `codex_bus_dir()` → `bus_dir()`; `codex_proc_started` → `proc_started`; `codex_member_alive` → `member_alive`; `codex_id(v)` → `bus_id(v)`.
-- `read_codex_members(bus)` → `read_bus_members(bus, tools=("codex",))`: filter `rec.get("tool") in tools`; behavior for codex identical (keeps `movedTo` handling as today). The inline members loop in `live_other_vendor_names` (~3763-3791) calls `read_bus_members(bus, tools=…)` only if its semantics match exactly (it skips `movedTo` records and checks liveness inline); otherwise leave it and only replace its tool tuple with `tuple(k for k in KNOWN_AGENTS if AGENTS[k]["names_from_bus"])`.
+- `read_codex_members(bus)` → `read_bus_members(bus, tools=("codex",))`: filter `rec.get("tool") in tools`; behavior for codex identical (keeps `movedTo` handling as today). The inline members loop in `live_other_vendor_names` (~3763-3791) stays a loop (it skips `movedTo` records and checks liveness inline, unlike `read_bus_members`); only its tool tuple becomes `tuple(k for k in KNOWN_AGENTS if AGENTS[k]["names_from_bus"])`.
 - [ ] **Step 1: Rename** with exact-word replacement in `ccfzf` and tests; `grep -n "CODEX_ID_RE\|CODEX_CONTROL\|codex_bus_dir\|codex_proc_started\|codex_member_alive\|read_codex_members\|\bcodex_id(" ccfzf tests/*.py` returns nothing.
 - [ ] **Step 2: Run** full pytest — same count, green.
 - [ ] **Step 3: Commit** `refactor(ccfzf): общие помощники шины без приставки codex_`.
@@ -77,7 +77,7 @@
 - Test: `tests/test_codex_sessions.py`, `tests/test_agy_sessions.py`, `tests/test_dump_shape.py`, `tests/test_state_mode.py`, new `tests/test_agent_state_stable.py`
 
 **Interfaces:**
-- `spawn_agent(kind, arg, children_dir)`: filter `rec.get("agent") == AGENTS[kind]["vendor"]`; id check `bus_id` for codex, lowercased UUID for agy, decided by `AGENTS[kind]["id_lower"]` (when true: lowercase file name, compare `sessionId` case-insensitively, validate with `UUID_RE` on the lowercased id). Keep `codex_spawn_agent = functools.partial(spawn_agent, "codex")` style aliases only if tests call the old names; otherwise update callers.
+- `spawn_agent(kind, arg, children_dir)`: filter `rec.get("agent") == AGENTS[kind]["vendor"]`; id check `bus_id` for codex, lowercased UUID for agy, decided by `AGENTS[kind]["id_lower"]` (when true: lowercase file name, compare `sessionId` case-insensitively, validate with `UUID_RE` on the lowercased id). No aliases: update callers and tests to the new names (mechanical).
 - `heads_by_agent(kind, children_dir, cache=None, facts=None, chains=None)`: codex path maps through `chains` (returns early when `chains` is falsy, as today); agy path maps sid → head directly. Cache key `AGENTS[kind]["heads_cache_key"]`.
 - `rows_safe(fn, *args, **kw)` replaces both wrappers.
 - `dump_record`: `rec = agent_rec(s.get("vendor"))`; `rec["key"] == "claude"` (vendor empty) → today's Claude projection; else copy `vendor` verbatim and use the full projection (`DUMP_CODEX_AGENT` with defaults). For codex/agy identical to today.
@@ -113,7 +113,8 @@
 
 **Interfaces:**
 - bash `launch_in_dir DIR CMD...`: the print / kiosk / exec tail shared by agy-new, agy resume and codex-new (move the identical lines; no behavior change for agy).
-- `--codex-new` is handled in the same early place as `--agy-new` (before the session scan and `list_projects`), using `launch_in_dir`. Its command is the one the codex-new block builds today; if that command is produced by python, call the same python mode early (it must not need the session scan; verify in the block).
+- `launch_in_dir DIR CMD` (bash function next to `kiosk_exit`, ~264): `print_mode` → `printf 'cd %q && %s\n' DIR CMD; exit 0`; `kiosk` → subshell `cd DIR && exec "$SHELL" -ic "$(in_dir DIR CMD)"`, then `kiosk_exit`; else `cd DIR; exec "$SHELL" -ic "$(in_dir DIR CMD)"`. This is exactly the tail repeated today in the `--agy-new` block (~274-291), the agy resume branch (~8140-8152) and the codex block (~8236-8248). The agy title export (`CCFZF_AGY_NAME`, OSC 0) stays in the agy blocks before the call.
+- `--codex-new` moves next to `--agy-new` (before the session scan, `list_projects` and `dump_state`): `[[ -d $codex_new ]] || die-like message as today; codex_dir=$(cd "$codex_new" && pwd -P); launch_in_dir "$codex_dir" "$CLAUDE_WT_CMD agent codex"`. The command is built in bash today (no python needed). Like `--agy-new`, it no longer writes the dump first (decision: same as agy). The `--session` codex-target branch stays where it is and uses `launch_in_dir`.
 - Delete `AGY_CMD="${CCFZF_AGY_COMMAND:-agy}"` and any README row for `CCFZF_AGY_COMMAND`.
 - `--state` dump writer: `"total": len(files) + len(extra) + len(codex_rows) + len(agy_rows)` (match dump mode).
 - [ ] **Step 1: Write failing tests:** `--codex-new <tmpdir>` with empty `HOME` fixtures and a stub `claude-wt` on PATH (see how `tests/test_codex_session_open.py` stubs it) prints/execs the codex command instead of "no marks and no sessions found"; `--state` dump `total` includes an agy row.
@@ -127,8 +128,11 @@
 - Test: `tests/test_tree_cost.py`
 
 **Interfaces:**
-- `child_edges`: the agentId edge is taken when `agent_rec(rec.get("agent"))["agent_id_in_record"]` and the id is valid (codex: `bus_id`; agy: UUID), and the edge carries the child's `agent` value.
-- `tree_cost`: `node["agent"] = <that agent value>` instead of the constant `"codex"`. Unknown agent → no agentId edge, no `agent` tag (many-record reader skips, spec 1a).
+- Cache constraint: edges live in FACTS_FILE under `parent-ids` as 4-element lists `[sid, created, name, agent_id]`, shared with the previous ccfzf version, which unpacks exactly 4 items (`for kid, kid_created, kid_name, kid_agent in kids`, ~2303). Keep the key and 4 elements.
+- Encoding of the 4th element: codex → bare thread id (as today); other kinds with `agent_id_in_record` → `"<kind>:<agentId>"` (agy: `"agy:<uuid>"`); none → `""`. Old ccfzf reading the new cache looks up a status file named `agy:<uuid>` (absent → same cost as today) and tags the node codex during the overlap only.
+- Helper `edge_agent(v) -> (kind, cost_id)`: `""` → `("", "")`; contains `:` → `(prefix, "")` (cost is NOT looked up under the agy id: agy hooks write `costUsd: 0`, and `treeCostUsd` in `--state` must not change); else → `("codex", v)`.
+- `tree_cost` and the `--state` sum (~2303) use `edge_agent`: `cost(sid, cost_id)`; `node["agent"] = kind` when kind. Unknown agent → `""` (no tag, many-record reader skips, spec 1a).
+- Add to `tests/test_tree_cost.py`: `treeCostUsd` of a head with an agy child is identical before and after (status file for the agy agentId with `costUsd: 0` present).
 - `cli/lib/tree-cost.mjs` (PR 1 Task 10) already treats `agent: 'agy'` as not-in-Loki; no JS change here.
 - [ ] **Step 1: Write failing test:** children dir with an agy child (`agent: "agy"`, UUID `agentId`) → `--tree-cost` node has `"agent": "agy"`; codex child still `"codex"`.
 - [ ] **Step 2: Run** — FAIL. **Step 3: Implement.** **Step 4: Run** full pytest and `node --test tests/cli/stats-cost.test.mjs` — PASS.

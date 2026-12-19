@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Worktree `~/projects/shell/ccfzf-agent-table`; never edit the live checkout. Comments in `claude-wt-new` are English (existing style of the file), commits in Russian, conventional.
+- Worktree `~/projects/shell/ccfzf-agent-table`, branch `refactor/agent-table-bash` from the tip of `refactor/agent-table-python` (stacked PR); never edit the live checkout. Comments in `claude-wt-new` are English (existing style of the file), commits in Russian, conventional.
 - `claude-wt-new` is executed, never sourced; the table is inline.
 - Must stay verbatim and findable by `cli/lib/commands/session-spawn.mjs`: the line `# CCFZF_CODEX_SANDBOX_V1` alone on its line (regex `^[ \t]*#[ \t]*CCFZF_CODEX_SANDBOX_V1[ \t]*\r?$`); the strings `CCFZF_CODEX_MODEL_EFFORT_V1` and `CCFZF_AGY_MODEL_EFFORT_V1`; the `side agent`, `side sandbox`, `side model`, `side effort` calls (`readsSide`).
 - Behavior for claude, codex and agy children unchanged (same argv, same refusals and exit codes); only an unknown word changes: refused before launch (it already is at the `.agent` check — keep that, and make the launch block unable to fall into codex).
@@ -61,9 +61,9 @@
 - Claude side files loop: run it when `! agent_claude_side "$agent"`.
 - Sandbox: `agent_sandbox "$agent" || die "sandbox file requires a Codex child: $f"` — keep `# CCFZF_CODEX_SANDBOX_V1` comment line and `if side sandbox; then` as they are.
 - Model: `if agent_model_strict "$agent"; then …strict… else …lenient… fi`; the Claude-alias die text keeps `bad $agent model in $f: Claude alias '$line'`.
-- Effort: `[[ " $(agent_efforts "$agent") " == *" $line "* ]] || die "bad effort in $f: '$line'"` — accepted words per agent identical to today's case.
+- Effort: whole-word match, not a substring: `ok=; for w in $(agent_efforts "$agent"); do [[ $line == "$w" ]] && ok=1; done; [[ -n $ok ]] || die "bad effort in $f: '$line'"` — so `low medium` or ` low` stays refused, as with today's `case`. Accepted words per agent identical to today. Add a test: `.effort` containing `low medium` → refused (exit 2).
 - Suffix: `if agent_effort_suffix "$agent" && [[ -n $model && -n $effort ]]; then …` (same regex and die text).
-- Launch: `case $(agent_launch "$agent") in agy) …agy branch… ;; codex) …codex branch… ;; esac` inside the existing `if [[ -n $agent ]]`; the `CCFZF_CODEX_MODEL_EFFORT_V1` and `CCFZF_AGY_MODEL_EFFORT_V1` comments stay in their branches. No `else` falls into codex.
+- Launch: `case $(agent_launch "$agent") in agy) …agy branch… ;; codex) …codex branch… ;; *) die "bad agent: '$agent'" ;; esac` inside the existing `if [[ -n $agent ]]` (without the `*)` branch `cmd` would keep the Claude command set at ~488); the `CCFZF_CODEX_MODEL_EFFORT_V1` and `CCFZF_AGY_MODEL_EFFORT_V1` comments stay in their branches. No `else` falls into codex.
 - `head_check` python: `LABELS = {"codex": "Codex", "agy": "agy"}`; `tool = rec.get("tool")`; `if tool in LABELS:` … `label = LABELS[tool]` (same texts). Allow-list this dict in the guard (Task 3).
 - [ ] **Step 1: Add tests** for Review Focus 2 and 3 if not present (run once against current code: must pass now).
 - [ ] **Step 2: Refactor.**
