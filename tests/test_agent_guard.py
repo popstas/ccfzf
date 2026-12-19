@@ -92,7 +92,7 @@ def test_no_agent_literals_in_the_wrapper():
     text = harness.WRAPPER.read_text(encoding="utf-8")
     assert bash_hits(text) == [], "сравнения мимо таблицы claude-wt-new"
     scripts = PY_HEREDOC.findall(text)
-    assert len(scripts) == 3, "python-вставки обёртки"
+    assert len(scripts) == 4, "python-вставки обёртки"
     assert [h for s in scripts for h in hits(s)] == WRAPPER_ALLOWED
 
 

@@ -106,6 +106,17 @@ have to know about them. The files are looked up in the directory of
   an empty file adds no flag. Every other line must match
   `^server:[a-z0-9][a-z0-9-]{0,40}$` (the letters are ASCII whatever the
   locale): those lines end up in claude's argv.
+
+  claude asks a person to confirm development channels ("Loading development
+  channels"), and until then the child has no name and gets no prompt. When the
+  file names exactly `server:telegram-delegate` and the launch has a terminal,
+  the wrapper runs claude under a small PTY proxy that presses that Enter. It
+  presses it once, only when the screen shows that dialog with that one channel
+  and the cursor on "I am using this for local development", and only within
+  `CCFZF_DEV_CHANNELS_CONFIRM_SEC` seconds of the launch (default 30, 0 turns
+  it off). Any other list of channels, another screen or a changed wording of
+  the dialog is left to the person at the window
+  ([ADR 0007](adr/0007-dev-channels-confirm.md)).
 - `<sessionId>.model` holds the model name, passed on as `--model <name>`
   (`claude-wt session spawn --model` writes it). Trailing newlines are dropped,
   and the rest must match `^[a-z0-9][a-z0-9.[\]-]{0,60}$`: `sonnet`,

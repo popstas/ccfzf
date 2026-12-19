@@ -41,7 +41,10 @@
 #                         of [a-z0-9-], at most 41 characters, not starting with
 #                         a dash; empty lines are skipped. Passed on as
 #                         `--dangerously-load-development-channels <line>...`.
-#                         Any other line is a wrong argument.
+#                         Any other line is a wrong argument. claude asks to
+#                         confirm these; when the file names only
+#                         server:telegram-delegate and the launch has a
+#                         terminal, the wrapper presses that Enter (below);
 #   <sessionId>.fork      the child starts as a fork of the head's conversation:
 #                         `--resume <headId> --fork-session` go after
 #                         `--session-id`, so the copy is written under the
@@ -159,6 +162,8 @@
 #   CCFZF_CHILDREN_DIR    where records go (default: ~/.ccfzf/children)
 #   CCFZF_HEADS_DIR       head marks (default: ~/.ccfzf/heads)
 #   CCFZF_CHILD_CWD_ROOT  children start only under it (default: no check)
+#   CCFZF_DEV_CHANNELS_CONFIRM_SEC  how long after the launch the channels
+#                         dialog is confirmed (default 30; 0 = never)
 set -euo pipefail
 
 me=claude-wt-new
@@ -610,9 +615,159 @@ fi
 # and claude has to die of them as before. When the whole window goes, the
 # group signal reaches the wrapper too, and the trap keeps it alive long enough
 # to say 0 once claude is gone.
+run=("${SHELL:-/bin/sh}" -ic "cd -- $(printf '%q' "$cwd") && ${cmd% }")
+
+# --- confirming the development channels dialog ---------------------------------
+# claude asks a person before it loads a development channel, and until Enter the
+# child has no name, no first prompt and no way for its head to reach it. For the
+# one channel Stas decided to trust (2026-12-19) a small PTY proxy presses that
+# Enter: once, only on the exact dialog with exactly that channel and the cursor
+# on "local development", and only within the first seconds of the launch - later
+# the same screen shows text written by other people. Anything else is left to
+# the person at the window.
+confirm_channel=server:telegram-delegate
+confirm_seconds=${CCFZF_DEV_CHANNELS_CONFIRM_SEC:-30}
+read -r -d '' confirm_proxy <<'PY' || true
+import fcntl, os, pty, re, select, signal, sys, termios, time, tty
+
+channel, seconds, command = sys.argv[1], sys.argv[2], sys.argv[3:]
+# The dialog places words with cursor moves and wraps them to the width, so it is
+# compared with every escape sequence and blank taken out.
+ESCAPES = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b.")
+TITLE = b"WARNING:Loadingdevelopmentchannels"
+CHOICE = ("Channels:%s\u276f1.Iamusingthisforlocaldevelopment2.Exit"
+          "entertoconfirm" % channel).encode()
+try:
+    deadline = time.monotonic() + float(seconds)
+except ValueError:
+    deadline = 0.0
+
+
+def winsize():
+    return fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8))
+
+
+size = winsize()
+pid, master = pty.fork()
+if pid == 0:
+    try:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, size)
+        # Python ignores these two, and an ignored signal is inherited.
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+        os.execvp(command[0], command)
+    except OSError as e:
+        os.write(2, ("claude-wt-new: %s: %s\n" % (command[0], e)).encode())
+    os._exit(127)
+
+
+def resize(*_):
+    try:
+        fcntl.ioctl(master, termios.TIOCSWINSZ, winsize())
+    except OSError:
+        pass
+
+
+def forward(signum, *_):
+    # The child is in a session of its own: nothing sent to the window reaches it
+    # by itself. The interactive shell keeps claude in a group of its own.
+    try:
+        os.killpg(os.tcgetpgrp(master), signum)
+    except OSError:
+        pass
+    try:
+        os.kill(pid, signum)
+    except OSError:
+        pass
+
+
+signal.signal(signal.SIGWINCH, resize)
+for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(signum, forward)
+resize()
+
+saved = termios.tcgetattr(0)
+tty.setraw(0, termios.TCSANOW)
+os.set_blocking(master, False)
+typed, seen = b"", b""
+keyboard, screen = True, True
+armed, send_at = True, None
+status, ended_at = None, 0.0
+try:
+    while True:
+        reading = [master] + ([0] if keyboard and len(typed) < 65536 else [])
+        ready, writable, _ = select.select(reading, [master] if typed else [], [], 0.1)
+        now = time.monotonic()
+        if 0 in ready:
+            try:
+                data = os.read(0, 4096)
+            except OSError:
+                data = b""
+            if data:
+                typed += data
+            else:
+                keyboard = False
+                forward(signal.SIGHUP)
+        if writable:
+            try:
+                typed = typed[os.write(master, typed):]
+            except BlockingIOError:
+                pass
+            except OSError:
+                typed = b""
+        if master in ready:
+            try:
+                data = os.read(master, 65536)
+            except BlockingIOError:
+                data = None
+            except OSError:
+                data = b""
+            if data == b"":
+                break
+            if data:
+                view = data
+                while screen and view:
+                    try:
+                        view = view[os.write(1, view):]
+                    except OSError:
+                        screen = False
+                if armed and send_at is None and now < deadline:
+                    seen = (seen + data)[-16384:]
+                    flat = re.sub(rb"\s+", b"", ESCAPES.sub(b"", seen))
+                    if TITLE in flat and CHOICE in flat:
+                        # Not at once: the dialog has to be listening by then.
+                        send_at = now + 1.0
+        if armed and send_at is not None and now >= send_at:
+            typed += b"\r"
+            armed = False
+        if armed and send_at is None and now >= deadline:
+            armed, seen = False, b""
+        if status is None:
+            done, st = os.waitpid(pid, os.WNOHANG)
+            if done:
+                status, ended_at = st, now
+        # Something the child left behind may hold the terminal open.
+        if status is not None and (master not in ready or now - ended_at > 1):
+            break
+finally:
+    try:
+        termios.tcsetattr(0, termios.TCSANOW, saved)
+    except termios.error:
+        pass
+
+os.close(master)
+if status is None:
+    status = os.waitpid(pid, 0)[1]
+code = os.waitstatus_to_exitcode(status)
+sys.exit(128 - code if code < 0 else code)
+PY
+if [[ -z $agent && ${channels[*]-} == "$confirm_channel" && $confirm_seconds != 0 && -t 0 && -t 1 ]]; then
+  run=(python3 -c "$confirm_proxy" "$confirm_channel" "$confirm_seconds" "${run[@]}")
+fi
+
 trap ':' HUP INT TERM
 set +e
-"${SHELL:-/bin/sh}" -ic "cd -- $(printf '%q' "$cwd") && ${cmd% }"
+"${run[@]}"
 code=$?
 set -e
 case $code in
