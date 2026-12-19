@@ -1481,9 +1481,22 @@ def test_a_known_agent_without_a_launch_branch_starts_nothing():
     assert wt_called(out) is None and codex_calls(e) == [] and e.called() is None
 
 
-@pytest.mark.parametrize("tool", [["codex"], {"a": 1}], ids=["list", "object"])
-def test_a_head_mark_with_a_non_string_tool_is_checked_as_claude(tool):
-    """Метку правят и руками: нестроковый tool не должен ронять проверку головы трейсбеком."""
+@pytest.mark.parametrize("tool", ["gemini", "Codex", ["codex"], {"a": 1}, 0],
+                         ids=["word", "case", "list", "object", "zero"])
+def test_a_head_of_an_unknown_agent_is_refused(tool):
+    """ADR 0006: незнакомый агент не считается Claude, даже когда такая сессия есть в claude agents."""
+    e = Env()
+    e.mark(HEAD_ID, tool=tool)
+    r = e.run(*e.good())
+    assert r.returncode == 3, (r.returncode, r.stderr)
+    assert "unknown head agent %r" % (tool,) in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    e.nothing_happened(repr(tool))
+
+
+@pytest.mark.parametrize("tool", [None, "", "claude"], ids=["null", "empty", "claude"])
+def test_a_head_with_an_empty_or_claude_tool_is_a_claude_head(tool):
+    """Отсутствующее поле проверяют остальные тесты: метки Env.mark его не пишут."""
     e = Env()
     e.mark(HEAD_ID, tool=tool)
     r = e.run(*e.good())

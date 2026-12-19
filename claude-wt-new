@@ -431,7 +431,7 @@ if isinstance(tool, str) and tool in LABELS:
         no("%s head session %s is not running" % (label, head_id))
     agents = [{"sessionId": m.get("id")} for m in members
               if isinstance(m, dict) and m.get("state") == "alive"]
-else:
+elif tool in (None, "", "claude"):
     try:
         command = os.environ.get("CCFZF_CLAUDE_COMMAND") or "claude"
         data = subprocess.check_output(["bash", "-c", command + " agents --json"],
@@ -446,6 +446,9 @@ else:
         no("cannot read the answer of claude agents --json")
     if not any(isinstance(a, dict) and a.get("sessionId") == head_id for a in agents):
         no("head session %s is not running" % head_id)
+else:
+    # A word of a newer agent is never checked as Claude (ADR 0006).
+    no("unknown head agent %r" % (tool,))
 # The head itself or a live ancestor: their own records would be
 # overwritten, and the chain of heads would loop.
 if any(isinstance(a, dict) and str(a.get("sessionId", "")).lower() == sid.lower()
