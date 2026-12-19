@@ -136,7 +136,8 @@ export function readJsonl(file, timeKey = 'at') {
 
 // --- сводка (claude-wt stats decisions) ---
 
-export const ROLES = ['stas', 'autopilot', 'head', 'coord', 'executor'];
+// consultant - субагент head-session, отвечающий на вопросы head за Стаса (decision count --consultant).
+export const ROLES = ['stas', 'autopilot', 'head', 'coord', 'executor', 'consultant'];
 
 // Строка журнала расхождений (ответ Стаса на пронумерованный вопрос) в виде строки журнала решений.
 // Проект и корень дерева считаются при чтении: журнал расхождений их не пишет.
@@ -160,7 +161,7 @@ const emptyRole = () => ({ decided: 0, self: 0, answered: 0, adr: 0, up: 0, upRe
 // Решение = self + answered + adr. Вопросы вверх, оки, пересланные от Стаса и вето в сумму не входят:
 // вопрос вверх решает тот, кто ответит; ок - не выбор; вето отменяет уже посчитанный ADR.
 export function summarizeDecisions(rows) {
-  const s = { decisions: 0, stasShare: null, veto: 0, vetoReported: 0, backfill: 0, roles: {} };
+  const s = { decisions: 0, stasShare: null, veto: 0, vetoReported: 0, vetoConsultant: 0, backfill: 0, roles: {} };
   for (const r of ROLES) s.roles[r] = emptyRole();
   for (const r of rows) {
     if (r.backfill) s.backfill++;
@@ -168,7 +169,9 @@ export function summarizeDecisions(rows) {
     if (!role) continue;
     const n = num(r.n);
     if (r.kind === 'veto') {
-      if (r.source === 'cli') s.vetoReported += n; else s.veto += n;
+      // Вето консультанта (`вето K<N>`) считается отдельно: по нему решают, включать ли его.
+      if (r.of === 'consultant') s.vetoConsultant += n;
+      else if (r.source === 'cli') s.vetoReported += n; else s.veto += n;
       continue;
     }
     if (r.kind === 'self') role.self += n;

@@ -248,7 +248,9 @@ one `O_APPEND` write:
  "by": "coord", "kind": "up", "n": 2, "source": "hook", ...fields of the event}
 ```
 
-- `by` — `stas`, `autopilot`, `head`, `coord` or `executor`. The role comes from
+- `by` — `stas`, `autopilot`, `head`, `coord`, `executor` or `consultant`
+  (only from `decision count --consultant`: head-session's consultant, a
+  subagent with no session of its own). The role of a session comes from
   `~/.ccfzf/children`: a name starting with `co-` is a coord; a session with
   children or a head mark (`~/.ccfzf/heads/<id>.json` with that `sessionId`)
   is a head; else an executor. The name is the child record's, else the head
@@ -266,9 +268,9 @@ one `O_APPEND` write:
 |---|---|---|
 | `up` | hook, PostToolUse | a child session sends its own head (`to` is the head's name, `name [ref]` or its `uds:` socket, by `~/.claude/sessions`) a `SendMessage` with numbered questions, parsed like the bot's (`choices.py --questions`). `by` is the sender's role, `n` the questions without oks, plus `ok`, `to`, `askedId`, `questions` (`n`, `text` up to 120 characters, `recommended`, `ok`). The same batch again within 2 days (a reminder: same numbers, texts, options, recommended and oks) writes nothing |
 | `answer` | hook, UserPromptSubmit | a turn from the session's own head (`turnFrom: head`) while questions wait. `sessionId`, `by`, `headId`, `rootHead` are the head's — it decided; `childId` is the session that asked, `project` and `cwd` are the child's. Plus `ok`, `relayed`, `askedId`, `answers` (`n`, `chosen`, `recommended`, `kind` as in the divergence log, `ok` or `relay`) |
-| `veto` | hook, UserPromptSubmit | a human prompt starting with the word `вето` (any case; the bot's veto button types `вето NNNN`): `by: stas`, `n: 1`, `adr` (`NNNN` or `null`) |
+| `veto` | hook, UserPromptSubmit | a human prompt starting with the word `вето` (any case; the bot's veto button types `вето NNNN`): `by: stas`, `n: 1`, `adr` (`NNNN` or `null`). `вето K<N>` (K Latin or Cyrillic, any case, text or punctuation may follow) is a veto of the consultant's answer: `of: consultant`, `k: N` instead of `adr` |
 | `adr` | `claude-wt notify` | a fresh send of an OP_ID `autopilot-<sid8>-<repo>-<NNNN>`: `by: autopilot`, `op`, `adr`; `taste-*` and `report-*` are not decisions, `replayed` writes nothing |
-| `self`, `up`, `veto` | `claude-wt decision count` | `source: cli` — see [`decision count`](claude-wt.md#decision-count-decisions-with-no-event) |
+| `self`, `up`, `veto` (`--consultant`: `self` with `by: consultant`) | `claude-wt decision count` | `source: cli` — see [`decision count`](claude-wt.md#decision-count-decisions-with-no-event) |
 
 Questions up are sent in the body of `SendMessage` (measured on 2026-12-06:
 153 such calls in the transcripts, questions only in a final answer are rare),

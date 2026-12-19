@@ -72,8 +72,8 @@ Commands:
   stats decisions [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]
                                          who decided how much: Stas (answers to numbered questions without
                                          oks, from ~/.ccfzf/decisions/divergence.jsonl), autopilot (ADR), head,
-                                         coord and executors (self, answered children, asked up), Stas's share,
-                                         vetoes; from ~/.ccfzf/decisions/decisions.jsonl that the hooks,
+                                         coord and executors (self, answered children, asked up), consultant,
+                                         Stas's share, vetoes (the consultant's apart); from ~/.ccfzf/decisions/decisions.jsonl that the hooks,
                                          notify and decision count write
   stats codex [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|kind] [--json]
                                          codex runs by kind (review, child, exec, tui): tokens, ≈ quota of the 5 h
@@ -97,11 +97,12 @@ Commands:
                                          window (executor and descendants, Loki), rounds (a report after the PR
                                          opened → a down → a new commit in the PR), codex review, fix-PR within 7
                                          days, escalation, API errors; executors without a PR apart
-  decision count --self N [--up M] [--veto K] [--session <id>] [--json]
+  decision count --self N [--up M] [--veto K] [--consultant C] [--session <id>] [--json]
                                          decisions with no event, as a delta for a head's or coord's report:
                                          --self decided alone (not ADRs, not answers to children - those are
                                          logged already), --up and --veto self-reported, shown apart from the
-                                         hook's; role and tree from ~/.ccfzf/children; default session: this one
+                                         hook's; --consultant: answers of head-session's consultant, a role
+                                         of their own; role and tree from ~/.ccfzf/children; default session: this one
 
 Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; state in ~/.ccfzf/deploy/):
   deploy claim --target <t> --branch <b> [--pr N] [--session <id>]
@@ -295,7 +296,7 @@ const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
   stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra'], list: [], bool: [] },
-  decision: { value: ['--self', '--up', '--veto', '--session'], list: [], bool: [] },
+  decision: { value: ['--self', '--up', '--veto', '--consultant', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },
   bot: { value: [], list: [], bool: ['--once'] },
   say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
