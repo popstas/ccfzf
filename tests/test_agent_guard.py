@@ -1,4 +1,4 @@
-"""Сторож: сравнения со словами агентов в python-блоке - только через AGENTS.
+"""Сторож: сравнения со словами агентов в python-блоке ccfzf и в claude-wt-new - только через таблицы.
 
 Новое сравнение `== "codex"` обходит таблицу: четвёртый агент молча пошёл бы по
 чужой ветке. Значения на проводе, имена процессов и режимов - в списке
@@ -7,6 +7,7 @@
 """
 import ast
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -69,3 +70,37 @@ def test_the_guard_sees_each_form():
     for line in ('r = {"vendor": "codex"}', 'f(["agent", "codex"])', 'rows_safe("agy", x)',
                  '# a == "codex"', 'AGENTS = {"x": a == "codex"}', '"""так: a == "codex" нельзя"""'):
         assert not hits(line), line
+
+
+# --- claude-wt-new ----------------------------------------------------------------
+
+# Сравнение $agent со словом или case по самому $agent; case по $(agent_launch ...) - через таблицу.
+BASH_HIT = re.compile(r"""\$\{?agent\b\}?"?\s*(==|!=|=~|=)\s*["']?(claude|codex|agy)\b|\bcase\s+"?\$\{?agent\b""")
+PY_HEREDOC = re.compile(r"<<'PY'[^\n]*\n(.*?)\nPY\n", re.S)
+# Пустое поле агента - Claude (ADR 0006): единственное сравнение со словом в python обёртки.
+WRAPPER_ALLOWED = ["tool in (None, '', 'claude')"]
+
+
+def bash_hits(text):
+    """Строки bash со сравнением по агенту: без таблицы, python-вставок и комментариев."""
+    start, end = text.index("# --- agent table ---"), text.index("# --- end agent table ---")
+    rest = PY_HEREDOC.sub("\n", text[:start] + text[end:])
+    return [line for line in rest.splitlines() if not line.lstrip().startswith("#") and BASH_HIT.search(line)]
+
+
+def test_no_agent_literals_in_the_wrapper():
+    text = harness.WRAPPER.read_text(encoding="utf-8")
+    assert bash_hits(text) == [], "сравнения мимо таблицы claude-wt-new"
+    scripts = PY_HEREDOC.findall(text)
+    assert len(scripts) == 3, "python-вставки обёртки"
+    assert [h for s in scripts for h in hits(s)] == WRAPPER_ALLOWED
+
+
+def test_the_wrapper_guard_sees_each_form():
+    frame = "# --- agent table ---\n# --- end agent table ---\n%s\n"
+    for line in ('[[ $agent == codex ]]', '[[ "$agent" != agy ]]', '[ "${agent}" = "claude" ]',
+                 '[[ $agent =~ codex|agy ]]', 'case $agent in', 'case "$agent" in'):
+        assert bash_hits(frame % line), line
+    for line in ('case $(agent_launch "$agent") in', '[[ -n $agent ]]', '# [[ $agent == codex ]]',
+                 'agent_sandbox "$agent" || die', '[[ $line != claude ]]', 'wt_args=(agent "$agent")'):
+        assert not bash_hits(frame % line), line

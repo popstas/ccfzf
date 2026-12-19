@@ -1,4 +1,5 @@
-"""Таблица агентов python-блока ccfzf и её сверка с cli/lib/agents.mjs."""
+"""Таблицы агентов python-блока ccfzf и claude-wt-new и их сверка с cli/lib/agents.mjs."""
+import ast
 import json
 import os
 import pathlib
@@ -18,7 +19,9 @@ AGY_MJS = LIB / "bus" / "adapters" / "agy.mjs"
 def js_table():
     script = (
         "import(%s).then((m) => console.log(JSON.stringify(Object.fromEntries("
-        "Object.entries(m.AGENTS).map(([k, v]) => [k, {label: v.label, wire: v.wire}])))))"
+        "Object.entries(m.AGENTS).map(([k, v]) => [k, {label: v.label, wire: v.wire, "
+        "efforts: v.efforts, liveFrom: v.liveFrom, sandbox: v.sandbox, spawnable: v.spawnable, "
+        "refusesClaudeAliases: v.refusesClaudeAliases, suffix: v.modelEffortSuffix !== null}])))))"
         % json.dumps(AGENTS_MJS.as_uri())
     )
     out = subprocess.run(["node", "--input-type=module", "-e", script],
@@ -63,6 +66,38 @@ def test_matches_js_table():
     for key, rec in agents.items():
         assert rec["label"] == js[key]["label"], key
         assert rec["vendor"] == js[key]["wire"], key
+
+
+def test_bash_matches_js():
+    js = js_table()
+    del js["unknown"]
+    block = harness.wrapper_table()
+    pattern = re.search(r"^agent_known\(\) \{ case \$1 in (.*?)\)", block, re.M)
+    assert [w.strip() for w in pattern.group(1).split("|")] == ["''", *js]
+    for key, rec in js.items():
+        assert harness.table_call("agent_known", key) == (0, ""), key
+        assert harness.table_call("agent_label", key) == (0, rec["label"]), key
+        assert harness.table_call("agent_efforts", key)[1].split() == rec["efforts"], key
+        flags = {"agent_sandbox": rec["sandbox"], "agent_model_strict": rec["refusesClaudeAliases"],
+                 "agent_effort_suffix": rec["suffix"], "agent_claude_side": key == "claude"}
+        for function, on in flags.items():
+            assert harness.table_call(function, key)[0] == (0 if on else 1), (function, key)
+        assert harness.table_call("agent_launch", key) == ((0, key) if rec["spawnable"] else (1, "")), key
+
+
+def test_bash_refuses_unknown_words():
+    functions = re.findall(r"^(agent_\w+)\(\)", harness.wrapper_table(), re.M)
+    assert len(functions) == 8
+    for word in ("unknown", "gemini"):
+        for function in functions:
+            assert harness.table_call(function, word) == (1, ""), (function, word)
+
+
+def test_head_check_labels_match_js():
+    # Головы на шине: у каждой своя метка, открывают они только детей своего вида.
+    found = re.search(r"^LABELS = (\{.*\})$", harness.WRAPPER.read_text(encoding="utf-8"), re.M)
+    assert ast.literal_eval(found.group(1)) == {
+        k: v["label"] for k, v in js_table().items() if v["liveFrom"] == "bus"}
 
 
 def js_set(name):

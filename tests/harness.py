@@ -11,6 +11,7 @@
 """
 import functools
 import pathlib
+import subprocess
 import sys
 
 SRC = pathlib.Path(__file__).resolve().parent.parent / "ccfzf"
@@ -101,3 +102,22 @@ def write_jsonl(path, records):
     with open(path, "w", encoding="utf-8") as fh:
         for r in records:
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+WRAPPER = SRC.parent / "claude-wt-new"
+
+
+def wrapper_table():
+    """Текст таблицы агентов claude-wt-new: блок исполняется один, без остального скрипта."""
+    text = WRAPPER.read_text(encoding="utf-8")
+    start, end = "# --- agent table ---", "# --- end agent table ---"
+    assert start in text and end in text, "в claude-wt-new нет блока таблицы агентов"
+    return text[text.index(start):text.index(end)]
+
+
+def table_call(function, word):
+    """(код, вывод) функции таблицы для слова агента."""
+    r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + wrapper_table() + '\n"$1" "$2"',
+                        "bash", function, word], capture_output=True, text=True, timeout=30)
+    assert r.stderr == "", (function, word, r.stderr)
+    return r.returncode, r.stdout.strip()

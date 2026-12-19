@@ -21,7 +21,10 @@
 # Who may open a child. Before anything is written or started:
 #   - $CCFZF_HEADS_DIR/<headId>.json (default ~/.ccfzf/heads) exists and its
 #     sessionId is headId — the head session writes that mark when it starts;
-#   - headId is live in Claude agents or, for Codex marks, on the bus;
+#   - headId is live where its mark's `tool` says: with no `tool` (or `claude`)
+#     in Claude agents; a Codex or agy mark (`codex`, `agy`) on the bus, and
+#     such a head opens only children of its own agent. A mark with any other
+#     `tool` is refused;
 #   - sessionId is not a running session: a record must never overwrite a live
 #     session's own;
 #   - sessionId is not an ancestor of the head in the children records, dead or
@@ -77,6 +80,8 @@
 #                         передаётся как -c model_reasoning_effort=<level>.
 #                         Оба флага независимы и сохраняются в журнале Codex
 #                         для resume, в обоих вариантах запуска.
+#                         For agy: none, low, medium, high, xhigh, max, passed
+#                         on as `--effort <level>`.
 #   <sessionId>.no-advisor  the child starts without the advisor tool: claude
 #                         runs with CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1, exported
 #                         in the launch string after the rc file has run (the
@@ -100,27 +105,32 @@
 #                         cannot be read is a wrong argument. For this launch
 #                         only; a grandchild does not inherit it.
 #   <sessionId>.agent     the child is another agent instead of Claude Code:
-#                         exactly `codex` (trailing newlines dropped). The
-#                         wrapper normally runs `claude-wt agent codex --name <name>
-#                         -- --sandbox workspace-write --add-dir <bus dir> -a
-#                         never` (bus dir: CCFZF_BUS_DIR or ~/.ccfzf/bus,
-#                         created if missing: codex replies by writing it), or
-#                         with `--sandbox danger-full-access -a never` when
-#                         `codex sandbox -- true` fails in the cwd (bubblewrap
-#                         blocked, as by Ubuntu's AppArmor userns restriction),
-#                         with a line about it on stderr, with
+#                         exactly `codex` or `agy` (trailing newlines dropped).
+#                         For both the wrapper runs `claude-wt agent <agent>
+#                         --name <name> -- <flags>` with
 #                         CLAUDE_WT_SPAWN_ID=<sessionId> in the environment, so
-#                         codex joins the bus by itself and its SessionStart hook
-#                         links its own id to the record. The prompt file goes
-#                         on as `--prompt-file <physical path>` (codex's first
-#                         prompt: the spawn's intro); without one claude-wt
-#                         agent sets the first prompt. The permission mode is
-#                         not passed. The sandbox determines Codex permissions.
+#                         the child joins the bus by itself and links its own id
+#                         to the record. The prompt file goes on as
+#                         `--prompt-file <physical path>` (the child's first
+#                         prompt: the spawn's intro); without one claude-wt agent
+#                         sets the first prompt. The permission mode is not
+#                         passed.
+#                         Codex: the flags are `--sandbox workspace-write
+#                         --add-dir <bus dir> -a never` (bus dir: CCFZF_BUS_DIR
+#                         or ~/.ccfzf/bus, created if missing: codex replies by
+#                         writing it), or `--sandbox danger-full-access -a never`
+#                         when `codex sandbox -- true` fails in the cwd
+#                         (bubblewrap blocked, as by Ubuntu's AppArmor userns
+#                         restriction), with a line about it on stderr. The
+#                         sandbox determines Codex permissions.
+#                         agy: the flags are `--mode auto --settings <json>`,
+#                         which trusts the cwd and its git root for this session
+#                         only.
 #                         Claude's side files (.mcp.json, .channels, .fork,
 #                         .no-advisor, .env) next to it are a wrong argument.
 #                         Anything else in the file, or a file that cannot be
 #                         read, is a wrong argument too. The record gets
-#                         `"agent": "codex"`.
+#                         `"agent": "codex"` or `"agent": "agy"`.
 #   <sessionId>.sandbox   Codex only. One line with workspace-write or
 #                         danger-full-access. The wrapper uses this mode
 #                         directly. Omit the file to use the probe above.
