@@ -1,5 +1,5 @@
-import { codexSessions } from '../codex-sessions.mjs';
-import { agySessions } from '../agy-sessions.mjs';
+import { AGENTS } from '../agents.mjs';
+import { busSessions } from '../bus-sessions.mjs';
 // claude-wt head mark: пометить эту сессию как head — ~/.ccfzf/heads/<sessionId>.json.
 // Сессия, записанная чьим-то ребёнком, тоже может быть head (Стас 2026-11-12):
 // вывод называет этого родителя. Метка действует, пока сессия жива; её никто не снимает.
@@ -16,17 +16,16 @@ export default async function headMark(_argv, env) {
   const reg = await currentHead(env);
   const sessionId = reg.headId;
 
-  const child = reg.tool === 'codex'
-    ? codexSessions(p, env).find(s => s.agentId === sessionId)?.child
-    : reg.tool === 'agy'
-      ? agySessions(p, env).find(s => s.agentId === sessionId)?.child
-      : readJson(join(p.childrenDir, `${sessionId}.json`));
+  const agent = AGENTS[reg.tool];
+  const child = agent.liveFrom === 'bus'
+    ? busSessions(p, env, reg.tool).find(s => s.agentId === sessionId)?.child
+    : readJson(join(p.childrenDir, `${sessionId}.json`));
   const parent = child?.headId ? { head: child.head ?? null, headId: child.headId } : null;
 
   const file = join(p.headsDir, `${sessionId}.json`);
   const prev = readJson(file);
   const mark = {
-    ...((reg.tool === 'codex' || reg.tool === 'agy') && { tool: reg.tool }),
+    ...(agent.wire && { tool: agent.wire }),
     sessionId,
     name: reg.name,
     cwd: reg.cwd ?? process.cwd(),

@@ -11,6 +11,7 @@ import {
 import { basename, join } from 'node:path';
 import { jsonFiles, paths, readJson, UUID } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
+import { AGENTS } from '../agents.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { dropSide, leaveBus, markClosed, pidMatches, stop } from '../session-signal.mjs';
 import { listRollouts, rolloutsDir } from '../codex-rollouts.mjs';
@@ -74,16 +75,15 @@ function findVendorTarget(env, sid) {
     const bus = openBus(env);
     const raw = getMember(bus, sid);
     const member = raw ? chainEnd(bus, raw) : null;
-    if (member?.tool === 'claude') return null;
-    if (member?.tool === 'agy' || member?.tool === 'codex') {
+    if (AGENTS[member?.tool]?.liveFrom === 'claude-agents') return null;
+    if (AGENTS[member?.tool]?.liveFrom === 'bus') {
       const state = processState(member, bus.procOf);
       if (state === 'alive') return { kind: 'live', tool: member.tool, id: member.id, pid: member.pid };
       if (state === 'unknown') return { kind: 'mismatch', tool: member.tool, id: member.id, pid: member.pid };
-      if (member.tool === 'codex') return { kind: 'not-running', tool: 'codex', id: member.id };
+      if (!AGENTS[member.tool].presenceLock) return { kind: 'not-running', tool: member.tool, id: member.id };
       knownAgy = true;
-    } else if (!member && raw?.tool === 'codex') {
-      return { kind: 'not-running', tool: 'codex', id: sid };
-    } else if (!member && raw?.tool === 'agy') {
+    } else if (!member && AGENTS[raw?.tool]?.liveFrom === 'bus') {
+      if (!AGENTS[raw.tool].presenceLock) return { kind: 'not-running', tool: raw.tool, id: sid };
       knownAgy = true;
     }
   } catch { /* ошибка чтения шины не должна ронять команду */ }
@@ -223,16 +223,17 @@ function hasCodexHistory(env, sid, { fullScan = true } = {}) {
 async function endVendorSession(env, p, sessionId, sid, target) {
   const st = readJson(join(paths(env).stateDir, `${target.id}.state.json`));
   if (st?.state === 'active') no(1, 'busy', 'session is working: not ending it', { sessionId, pid: target.pid });
-  if (target.tool === 'codex' && isCodexRolloutBusy(env, target.id)) {
+  if (AGENTS[target.tool].busyFrom === 'state+rollout' && isCodexRolloutBusy(env, target.id)) {
     no(1, 'busy', 'session is working: not ending it', { sessionId, pid: target.pid });
   }
 
   const waitMs = Number(env.SESSION_END_WAIT_MS) || WAIT_MS; // shortcut: подмена только для тестов
   const t0 = Date.now();
   // SIGTERM: agy и codex штатно закрываются по нему, а обёртки (--kiosk, claude-wt-new) сводят 143 к 0.
-  const { closed } = await stop(target.pid, { wait: waitMs / 1000, signal: 'SIGTERM' });
+  const signal = AGENTS[target.tool].endSignal;
+  const { closed } = await stop(target.pid, { wait: waitMs / 1000, signal });
   const waitedMs = Date.now() - t0;
-  if (!closed) no(3, 'timeout', `did not exit ${waitMs / 1000} s after SIGTERM`, { sessionId, pid: target.pid, waitedMs });
+  if (!closed) no(3, 'timeout', `did not exit ${waitMs / 1000} s after ${signal}`, { sessionId, pid: target.pid, waitedMs });
   dropVendorSide(p, env, target.tool, sid, target.id);
   markClosed(env, p, target.id, 'human');
   if (sid !== target.id) markClosed(env, p, sid, 'human');
@@ -276,9 +277,10 @@ export default async function sessionEnd(argv, env) {
   // SIGINT, а не SIGTERM: на него claude выходит с кодом 0, на SIGTERM - со 143, и окно, запущенное
   // без обёртки claude-wt-new (хоткей проекта, resume), висело с «didn't exit cleanly». Работающую
   // SIGINT только прервал бы, но busy отказан выше.
-  const { closed } = await stop(pid, { wait: waitMs / 1000, signal: 'SIGINT' });
+  const signal = AGENTS.claude.endSignal;
+  const { closed } = await stop(pid, { wait: waitMs / 1000, signal });
   const waitedMs = Date.now() - t0;
-  if (!closed) no(3, 'timeout', `did not exit ${waitMs / 1000} s after SIGINT`, { sessionId, pid, waitedMs });
+  if (!closed) no(3, 'timeout', `did not exit ${waitMs / 1000} s after ${signal}`, { sessionId, pid, waitedMs });
   dropSide(p, sessionId);
   markClosed(env, p, sessionId, 'human');
   await leaveBus(env, sessionId);

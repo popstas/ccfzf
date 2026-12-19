@@ -12,6 +12,7 @@
 // asked.json и state.json пишет хук: wt-progress.sh кладёт asked.json (mv) раньше,
 // чем state.json со state `review`, так что читатель, увидевший `review`, уже
 // находит asked.json - правило 3 не ждёт лишнего такта.
+import { AGENTS } from '../agents.mjs';
 
 export const RETRY_AFTER_MS = 60 * 1000;
 
@@ -25,7 +26,7 @@ export function heldVerdict({ rec, state, asked, live, away }) {
   // Без файла состояния (нет хуков) судить о ходах нечем: решают только live и away.
   if (state) {
     // У agy `question` - подтверждение инструмента посреди хода (hooks/agy-title.py), ход не кончен.
-    const active = state.state === 'active' || (rec.tool === 'agy' && state.state === 'question');
+    const active = state.state === 'active' || (AGENTS[rec.tool]?.questionMidTurn && state.state === 'question');
     // Новый ход от Стаса или head - вопрос получил ответ, даже если head ещё работает над ним.
     if (state.turnAt !== rec.turnAt && OWN.has(state.turnFrom)) return { action: 'drop', reason: 'answered' };
     // notify зовут до конца хода, asked.json появляется после него.

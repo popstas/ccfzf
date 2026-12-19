@@ -11,6 +11,7 @@ import { openBus } from '../bus/adapters/index.mjs';
 import { listMembers } from '../bus/members.mjs';
 import { codexThreadIds } from '../codex-lineage.mjs';
 import { picture } from './tree.mjs';
+import { AGENTS, agentOf } from '../agents.mjs';
 
 // Порядок вывода: то, что держит сессию прямо сейчас, — первым.
 export const KINDS = ['declared', 'permission', 'question', 'attention', 'reply', 'pr'];
@@ -30,7 +31,9 @@ const CODEX_DECLARED_HINTS = {
 const HINTS = {
   declared: (e, vendor) => {
     if (e.wait.clearBy) return e.wait.clearBy;
-    if (vendor === 'codex') return CODEX_DECLARED_HINTS[e.wait.kind] || 'run wait clear';
+    // Ожидание не снимает хук - подсказка с wait clear.
+    const { key, waitClearedByHook } = agentOf(vendor);
+    if (key !== 'unknown' && !waitClearedByHook) return CODEX_DECLARED_HINTS[e.wait.kind] || 'run wait clear';
     return DECLARED_HINTS[e.wait.kind] || 'reply in its chat';
   },
   permission: () => 'approve in its window',
@@ -280,7 +283,7 @@ export default async function waiting(_args, opts, env) {
   const all = (state.sessions ?? []).filter((s) => !s.hidden);
   const now = Date.now() / 1000;
   const parent = new Map(rows.filter((r) => r.parent).map((r) => [r.id, r.parent]));
-  if (parent.size && state.sessions?.some((s) => s.vendor === 'codex')) {
+  if (parent.size && state.sessions?.some((s) => AGENTS[s.vendor]?.followsMovedTo)) {
     try {
       const bus = openBus(env);
       const currentId = codexThreadIds(bus, listMembers(bus));

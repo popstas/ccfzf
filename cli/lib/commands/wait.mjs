@@ -13,6 +13,7 @@ import { asSelf, SESSION_CHANGED, whoAmI } from '../bus/identity.mjs';
 import { listMembers } from '../bus/members.mjs';
 import { codexThreadIds } from '../codex-lineage.mjs';
 import { inCodex } from '../codex-sessions.mjs';
+import { agentOf } from '../agents.mjs';
 import { currentHead } from '../current-head.mjs';
 import { LegacyExit } from '../legacy.mjs';
 import { ownSet } from '../own.mjs';
@@ -29,7 +30,7 @@ function codexOwn(callerId, childrenDir, children, currentId) {
   const lineage = children.map((child) => ({
     ...child,
     headId: currentId(child.headId),
-    agentId: child.agent === 'codex' ? currentId(child.agentId) : child.agentId,
+    agentId: agentOf(child.agent).followsMovedTo ? currentId(child.agentId) : child.agentId,
   }));
   return ownSet(callerId, childrenDir, lineage);
 }
