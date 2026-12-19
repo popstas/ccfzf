@@ -51,3 +51,9 @@ windows11-manager (красные карточки за 15 минут до ос�
 - печатает ровно `.` и Enter; механика, гейты, поля `--json` (`{code, ok, result, reason?, error?, id, name, host}`), слаги `reason` и коды 0/1/2/3 - те же, что у `session compact`: любая сессия, без вызывающего; `disabled` при `autoCompact: false`; `--min-idle` от `agent.cacheAt`;
 - журнал `~/.ccfzf/typed.jsonl`: `command: "extend"`, строка-намерение перед Enter `result: "sending"`, `step: "enter"`, `atSec`, `minIdle`;
 - codex и agy не продлеваются.
+
+## Требование head (19.12, заменяет 1a): ни звонка, ни новой вспышки
+
+Ход от `.` не звенит и не даёт новой вспышки кнопки даже у ребёнка с непросмотренным громким результатом (`loudAt` новее взгляда). Состояние, `updated`, `loudAt` и unread не меняются: уже мигающая кнопка мигает дальше, но новой вспышки и звонка после `.` нет.
+
+Откуда звонок (прочитано в windows11-manager 19.12): звонит сам Claude Code (BEL в терминал в конце хода и с «waiting for your input» через ~60 с), WezTerm (`wezterm.lua`, `on('bell')`) играет звук, если ключ окна не в `~/.wezterm-bell-quiet`. Ключи пишет служба кнопок (`taskbar.js` → `bellQuietKeys`) для окон, где `isQuietAgent`: `quiet: true` в state.json и нет явного «непросмотрено» (`agentUnread`). `loudAt` на звонок не влияет. Вспышку кнопки даёт только смена вида `taskbarLook(state, seen, mark, shell, quiet)`; при прежних `state`/`updated` вид не меняется, а `quiet` гасит кнопку лишь при просмотренном `loudAt` (`quietHidesButton`). Значит, хуку достаточно `quiet: true` при прежних остальных полях.

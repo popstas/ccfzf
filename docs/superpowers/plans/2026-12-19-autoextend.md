@@ -77,7 +77,7 @@
 - Produces: метка `$state_dir/<id>.autoextend`, одна строка — фаза `started` или `stopped`; её ставит `start`, `stop` переводит в `stopped`, снимают следующий не-extend `start`, idle-уведомление и выход из тишины.
 
 Правила (в этом порядке, до любой записи):
-1. `start`: stdin без `agent_id`, `.prompt` ровно `.`, `typed_sent "$sid" extend` → записать метку `started`, в `<id>.state.json` (если он есть) поставить `quiet: true` атомарно (jq во временный файл + `mv`), все прочие поля байт в байт, и `exit 0`: без `save_state`, без `wait_clear_on_prompt`, `answer_clear`, `dialog_clear`, `prune_state`, `dock_skills_log`, `decisions_on_prompt`, `divergence_log`, без снятия `<id>.autocompact` и без `emit` (бар не трогается). Иначе — снять метку и дальше как сейчас.
+1. `start`: stdin без `agent_id`, `.prompt` ровно `.`, `typed_sent "$sid" extend` → записать метку `started`, в `<id>.state.json` (если он есть) поставить `quiet: true` атомарно (jq во временный файл + `mv`), все прочие поля байт в байт — только если `quiet` уже `true` или `loudAt >= updated` (тогда расчёт «просмотрено» у пикера `min(loudAt, updated)` и у менеджера `quietHidesButton` не меняется; иначе `quiet` не трогать: неизменность просмотренности главнее звонка), и `exit 0`: без `save_state`, без `wait_clear_on_prompt`, `answer_clear`, `dialog_clear`, `prune_state`, `dock_skills_log`, `decisions_on_prompt`, `divergence_log`, без снятия `<id>.autocompact` и без `emit` (бар не трогается). Иначе — снять метку и дальше как сейчас.
 2. Метка `started`, `tool-start` с `AskUserQuestion` → снять метку, дальше как сейчас (вопрос человеку). Метка `started`, любой другой `tool-start`/`tool-done` → `exit 0`.
 3. Метка `started`, `stop` или `fail` → метка становится `stopped`, `exit 0` (её ждёт idle-уведомление).
 3а. Метка `stopped`, любое `tool-start`/`tool-done`/`stop`/`fail` → снять метку, дальше как сейчас: ход продолжило письмо шины (asyncRewake приёмника на Stop), это новость.
@@ -86,6 +86,8 @@
 
 - [ ] **Step 1: тесты** (`state.json` сравнивается сырым текстом до и после):
   - `test_extend_turn_only_sets_quiet`: `finished(w)` (review, громкий), журнал extend, `start` с prompt `.`, `stop`, idle-уведомление → запись равна прежней с `quiet: true` (сравнение словарей, `updated` и `loudAt` прежние), `<id>.autoextend` нет после уведомления; ни одного вывода OSC 9;4 у хука.
+  - `test_extend_mutes_bell_of_an_unseen_loud_result`: громкий `review` (`loudAt == updated`, окно не смотрели) → после хода `quiet: true`, `updated`, `loudAt`, `state` прежние (требование head 19.12: ни звонка, ни новой вспышки; звонок глушит менеджер по `quiet` без оглядки на `loudAt`).
+  - `test_extend_does_not_set_quiet_when_it_would_change_seen`: запись с `quiet: false` и `loudAt < updated` → после хода запись байт в байт прежняя.
   - `test_extend_keeps_external_and_question_waits`: два прогона — `wait.json` с `kind: external`, затем с `kind: question` → после хода файл байт в байт тот же.
   - `test_extend_from_idle_stays_idle`: запись `idle` → после хода и уведомления та же, кроме `quiet: true`.
   - `test_extend_turn_with_tools_is_still_quiet`: между `start` и `stop` — `tool-start`/`tool-done` `Bash` → запись та же, кроме `quiet`.
@@ -151,7 +153,7 @@
 
 ## Решения head (19.12)
 
-1a — звонок о непросмотренном громком результате как у автокомпакта; 2a — вопрос посреди `.`-хода громкий; 3a — слаг `not-claude`; tool-done без статистики — принято; ADR — передан head, пока хватает docs/hooks.md. Исполнение — inline (superpowers:executing-plans), после мержа #138/#140/#141 и команды head.
+Звонок: ход от `.` не звенит и не даёт новой вспышки даже при непросмотренном громком результате (заменяет прежнее 1a; механика — в спеке); 2a — вопрос посреди `.`-хода громкий; 3a — слаг `not-claude`; tool-done без статистики — принято; ADR — передан head, пока хватает docs/hooks.md. Исполнение — inline (superpowers:executing-plans), после мержа #138/#140/#141 и команды head.
 
 ## Отступления от контракта и открытое (для head)
 
@@ -159,7 +161,7 @@
 2. **Вопрос посреди `.`-хода громкий**: `AskUserQuestion` или запрос разрешения снимают тишину (иначе ребёнок без нового вступления, полезший в инструменты, повиснет невидимым). Спека говорит «вопросы не меняются» — я читаю это как «прежние вопросы»; нужно подтверждение.
 3. **Не трогаю `last_message_at` и `mtime` строки** (возраст в списке проектов, `activityAt` дампа, запасной `agent.updated` при нуле в `state.json`): пара `.` их двигает. Затемнение пикера от этого не зависит: `lastActivity` = `agent.updated` (ccfzf-picker `session-agent.js` `lastActivityAt`), к `mtime` откат только при `updated` 0, а у продлеваемого ребёнка (контекст >= 16%) запись хука есть и `updated` не двигается. Замкнутого продления нет; фильтр в `last_message_at` стоил бы чтения журнала на горячем пути.
 4. **Журнал целиком**: агрегатор читает `typed.jsonl` весь (сейчас 91 КБ), но только когда в хвосте транскрипта есть `"."`, и лениво раз за процесс. Ротации у журнала нет; расти будет на ~100 строк в день от extend.
-5. **`quiet: true` вместо «запись не трогать»**: звонок WezTerm даёт сам Claude Code через ~60 с после `stop`, менеджер глушит его только по `quiet` (как при автокомпакте). Следствие то же, что у автокомпакта: непросмотренный громкий результат (`loudAt` новее взгляда) всё равно прозвенит — ребёнок с непросмотренным отчётом звенит раз в период. Принять как у автокомпакта или глушить и такой?
+5. **`quiet: true` вместо «запись не трогать»**: звонит сам Claude Code, менеджер глушит по `quiet` (без `loudAt`). Не глушится: окно с явным «непросмотрено» (`agentUnread`, Mark unread новее фокуса — так решил менеджер) и запись с `quiet: false` при `loudAt < updated` (ставить `quiet` там — сменить просмотренность). Средствами ccfzf это не закрыть; гонка: ключ ложится за ≤2 с после `quiet`, а звонок в конце `.`-хода — через секунды после `start` (проверить вживую по журналу WezTerm `bell mute (quiet)`).
 6. **Статистика под меткой**: `tool-done` внутри `.`-хода не пишет `decisions_up`, `outcomes_pr`, `outcomes_msg` — ребёнок без нового вступления, сделавший на `.` реальную работу, теряет строки статистики. Принимаю (такой ход — сбой, вступление его запрещает).
 7. **ADR?** «Служебный ход по строке-намерению в typed.jsonl» теперь у двух команд (compact, extend) и у хука, и у агрегатора. Предлагаю ADR от head, сам не пишу.
 8. **Порядок**: Task 1 зависит от `agentOf` из #138, Task 4 — от `INTROS` из #138; #140/#141 мои файлы не трогают (ccfzf python — блоки агентов, не разбор транскрипта). Начну после мержа стека и rebase.
