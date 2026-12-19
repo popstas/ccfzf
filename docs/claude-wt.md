@@ -442,6 +442,7 @@ mark and no "own child" check; `session close` keeps those for agents.
   | `unavailable` | 1 | `claude agents` failed and no `agy`/`codex` target or fast history was found |
   | `not-running` | 1 | no live process, but closed history exists: already closed (the picker takes it as ended) |
   | `unknown-session` | 1 | no live process and no history |
+  | `unknown-agent` | 1 | the child record or a state file names an agent `claude-wt` doesn't know; nothing touched |
   | `busy` | 1 | the session is working; nothing touched (`pid` given) |
   | `pid-mismatch` | 1 | the pid could not be verified as the session's process; nothing signalled |
   | `timeout` | 3 | still running 15 s after `SIGINT` / `SIGTERM` (`pid`, `waitedMs`) |
@@ -1052,17 +1053,20 @@ An unknown target is exit 2 with the list in `targets`.
   itself. From codex,
   `--session` is only its own thread. A `--session` id that is a codex bus member
   gets `agent: "codex"` too; a bus record for it that can't be read is exit 1. An agy
-  caller is its `ANTIGRAVITY_CONVERSATION_ID`, gets `agent: "agy"` and acts only as
-  itself too; it counts as live while an `agy` process holds that conversation's
-  `presence/<id>.lock` open, on the bus or not. A `manual` claim
+  caller is its `ANTIGRAVITY_CONVERSATION_ID` (stored lowercase), gets `agent: "agy"`
+  and acts only as itself too; it counts as live while an interactive `agy` process
+  holds that conversation's `presence/<id>.lock` open (`agy -p` doesn't count), on the
+  bus or not. A `manual` claim
   counts as alive always; only `release --force` removes it, from a terminal too.
 - **`claim`**: a free target or your own (the branch and PR are updated, `since`
   kept) is exit 0. A target held by another live session is exit 1 with `holder`
   (`name`, `sessionId`, `branch`, `pr`, `since`, `alive`). A holder that is not
   live (not in `claude agents --json`; for codex - its bus member's process is
-  proven gone; a claim without `agent` whose id is a codex bus member is checked as
-  codex) loses the claim: exit 0 with `replaced`. When `claude agents` fails,
-  or the codex process can't be read, the holder counts as alive
+  proven gone; a claim without `agent` is also checked as a codex bus member and by
+  the agy presence lock, so it is dead only when all three say so) loses the claim:
+  exit 0 with `replaced`. When `claude agents` fails,
+  or the codex or agy process can't be read, or the claim's `agent` is a word
+  `claude-wt` doesn't know, the holder counts as alive
   (`aliveUnknown: true`), better a refusal than a claim overwritten. After `/clear`
   a codex window has a new thread id: the bus's `movedTo` chain leads to it, and
   the claim stays that window's own. A free target (or one whose holder is not
@@ -1964,8 +1968,8 @@ letter is READY without `--reply-to`, and Claude's flags are refused. The differ
 - `head mark` and `session spawn` need a live bus member; mixed identities (Claude or
   codex variables next to agy's) fail. An agy head opens agy children by default, and
   `claude-wt-new` refuses any other kind.
-- `session find` lists live agy bus members by either id or by name, with
-  `kind: "agy"`. Its `status: "alive"` is about the process, not the turn.
+- `session find` lists live agy and codex bus members by either id or by name, with
+  `kind: "agy"` or `"codex"`. Its `status: "alive"` is about the process, not the turn.
 - `session rename` works at once, for the caller or a direct child: the bus name, the
   conversation's title in agy and the window title (`titleUpdated`). `--cancel` is
   refused, nothing is queued.

@@ -3,7 +3,7 @@
 // проверки родства: просит сам Стас, не агент. От session close - сверка pid с реестром/шиной, отказ на
 // работающую, SIGINT (Claude) или SIGTERM (agy, codex) с ожиданием и уборка после выхода; SIGKILL нет.
 // Ответ - одна строка JSON. {ok:true, sessionId, pid, ended:true, waitedMs} - 0; {ok:false, error, why, ...} - 1,
-// error: usage, not-running, unknown-session, busy, pid-mismatch, unavailable; timeout - 3. Контракт согласован
+// error: usage, not-running, unknown-session, unknown-agent, busy, pid-mismatch, unavailable; timeout - 3. Контракт согласован
 // с пикером (.review-keys): not-running для него «уже закрыта».
 import {
   existsSync, readdirSync,

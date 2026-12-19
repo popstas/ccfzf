@@ -62,7 +62,7 @@ Commands:
                                          descendants by creation date), with --until the cost is ? and a warning
   stats spend [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|model|role] [--json]
                                          Claude's money from Loki for [--since, --until) by day, project, model
-                                         family or role (head/coord/executor/codex/other; default role); Loki
+                                         family or role (head/coord/executor/codex/agy/other; default role); Loki
                                          down: exit 0, total null, a warning
   stats decisions [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]
                                          who decided how much: Stas (answers to numbered questions without
@@ -189,7 +189,7 @@ codes are compatible with the skill scripts: one JSON line on stdout, always):
   session end --session-id <id>          end a Claude Code, agy or codex session that is not working, at the human's
                                          request (picker w): no head mark or kinship check; refused if busy;
                                          SIGINT (Claude) / SIGTERM (agy, codex), wait 15 s; JSON {ok, error:
-                                         usage|not-running|unknown-session|busy|pid-mismatch|unavailable|timeout}
+                                         usage|not-running|unknown-session|unknown-agent|busy|pid-mismatch|unavailable|timeout}
   session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
                                          Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
