@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -9,7 +10,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 
 CC = harness.load()
-AGENTS_MJS = pathlib.Path(__file__).resolve().parent.parent / "cli" / "lib" / "agents.mjs"
+LIB = pathlib.Path(__file__).resolve().parent.parent / "cli" / "lib"
+AGENTS_MJS = LIB / "agents.mjs"
+AGY_MJS = LIB / "bus" / "adapters" / "agy.mjs"
 
 
 def js_table():
@@ -60,3 +63,18 @@ def test_matches_js_table():
     for key, rec in agents.items():
         assert rec["label"] == js[key]["label"], key
         assert rec["vendor"] == js[key]["wire"], key
+
+
+def js_set(name):
+    """Слова `const <name> = new Set([...])` из agy.mjs (наружу набор не отдаётся)."""
+    found = re.search(r"^const %s = new Set\(\[(.*?)\]\);" % name, AGY_MJS.read_text(encoding="utf-8"), re.M | re.S)
+    assert found, "в agy.mjs нет набора %s" % name
+    return set(re.findall(r"'([^']*)'", found.group(1)))
+
+
+def test_agy_window_rule_lists_match_the_js_adapter():
+    # windowKind скопирован в ccfzf: новое слово в одной копии делает `agy <слово>`
+    # живым разговором в одном читателе и не живым в другом.
+    for py, js in (("AGY_NOT_WINDOW", "NOT_WINDOW"), ("AGY_PRINT_FLAGS", "PRINT_FLAGS"),
+                   ("AGY_VALUE_FLAGS", "VALUE_FLAGS")):
+        assert set(CC[py]) == js_set(js), (py, js)
