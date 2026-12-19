@@ -1,7 +1,7 @@
 // claude-wt stats models: отчёт по журналу запусков детей ~/.ccfzf/stats/spawn-models.jsonl - доля запусков
 // исполнителей с --model и --no-advisor, модели, --effort; coord и codex отдельно. Спека:
 // docs/superpowers/specs/2026-12-04-model-stats-design.md.
-import { busKinds } from '../agents.mjs';
+import { AGENTS, busKinds, spawnableKinds } from '../agents.mjs';
 import { busSessions } from '../bus-sessions.mjs';
 import { homedir } from 'node:os';
 import { EXIT } from '../out.mjs';
@@ -31,17 +31,17 @@ function overview(s, head) {
   out.push(line('  --effort', s.withEffort, `${pct(s.executors ? s.withEffort / s.executors : null).padStart(4)}  ${list(effortChosen)}`));
   for (const [k, n] of Object.entries(effortUnsure)) out.push(line(`  effort ${k}`, n, '      backfill: chosen or default, cannot tell'));
   out.push(line('coord', s.coord, list(s.coordModels)));
-  out.push(line('codex', s.codex));
-  if (s.agy) out.push(line('agy', s.agy));
+  // Строка codex есть всегда (так было), остальные агенты - только когда запуски есть.
+  for (const k of spawnableKinds()) if (s[k] || k === AGENTS.codex.key) out.push(line(k, s[k]));
   if (s.unknown) out.push(line('unknown outcome', s.unknown));
   if (s.backfill) out.push(line('backfill', s.backfill));
   return out.join('\n');
 }
 
 function table(groups, total, by) {
-  const head = [by, 'exec', '--model', '%', 'no-adv', '%', 'effort', 'coord', 'codex', 'agy', 'models'];
+  const head = [by, 'exec', '--model', '%', 'no-adv', '%', 'effort', 'coord', ...spawnableKinds(), 'models'];
   const cells = (key, s) => [key, s.executors, s.withModel, pct(s.withModelShare), s.noAdvisor, pct(s.noAdvisorShare),
-    s.withEffort, s.coord, s.codex, s.agy, list(s.models)].map(String);
+    s.withEffort, s.coord, ...spawnableKinds().map((k) => s[k]), list(s.models)].map(String);
   const rows = [head, ...groups.map((g) => cells(g.key, g)), cells('total', total)];
   const width = head.map((_, i) => Math.max(...rows.map((r) => r[i].length)));
   return rows.map((r) => r.map((c, i) => {

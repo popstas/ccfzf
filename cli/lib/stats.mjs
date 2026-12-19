@@ -1,6 +1,6 @@
 // Журнал запусков детей (~/.ccfzf/stats/spawn-models.jsonl) и сводка по нему: пишет session spawn и бэкфилл,
 // читает claude-wt stats models. Спека: docs/superpowers/specs/2026-12-04-model-stats-design.md.
-import { agentOf } from './agents.mjs';
+import { agentOf, spawnableKinds } from './agents.mjs';
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
@@ -178,7 +178,8 @@ export function summarize(rows) {
   const s = {
     launches: rows.length, executors: 0, withModel: 0, withModelShare: null, models: {},
     noAdvisor: 0, noAdvisorShare: null, withEffort: 0, effort: {},
-    coord: 0, coordModels: {}, codex: 0, agy: 0, unknownAgent: 0, unknown: 0, backfill: 0,
+    coord: 0, coordModels: {}, ...Object.fromEntries(spawnableKinds().map((k) => [k, 0])),
+    unknownAgent: 0, unknown: 0, backfill: 0,
   };
   for (const r of rows) {
     if (r.ok === 'unknown') s.unknown++;

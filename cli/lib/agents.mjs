@@ -112,6 +112,7 @@ export const AGENTS = Object.freeze({
 export const KINDS = Object.freeze(Object.keys(AGENTS).filter((k) => k !== 'unknown'));
 
 export const busKinds = () => KINDS.filter((k) => AGENTS[k].liveFrom === 'bus');
+export const spawnableKinds = () => KINDS.filter((k) => AGENTS[k].spawnable);
 
 // Запись по слову из файла или окружения. Пустое - Claude (старые записи, провод); незнакомое - unknown со словом.
 export function agentOf(word) {

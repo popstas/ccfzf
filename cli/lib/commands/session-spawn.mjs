@@ -1,4 +1,4 @@
-import { AGENTS, KINDS, agentOf, busKinds, perAgent } from '../agents.mjs';
+import { AGENTS, agentOf, busKinds, perAgent, spawnableKinds } from '../agents.mjs';
 import { busSessions } from '../bus-sessions.mjs';
 // claude-wt session spawn: открыть дочернюю сессию Claude Code в окне claude-wt (POST /claude-wt/session-new).
 //   session spawn --task <slug> --prompt-file <path> [--cwd <dir>] [--dry-run]
@@ -83,7 +83,7 @@ const CHILD_MARK = '.';
 const NOT_HEAD = 'session-spawn только из head-сессии: вызови /head-session';
 // Агенты, которых claude-wt-new умеет запускать вместо claude (тот же список у него). Их модели, effort,
 // sandbox и метки обёртки - в таблице агентов.
-const SPAWNABLE = KINDS.filter((k) => AGENTS[k].spawnable);
+const SPAWNABLE = spawnableKinds();
 const CLAUDE_ONLY = ['fork', 'no-advisor', 'env', 'mcp-config', 'dev-channels', 'permission-mode'];
 
 const fail = (msg, extra = {}) => exit(1, { ok: false, error: msg, ...extra });
