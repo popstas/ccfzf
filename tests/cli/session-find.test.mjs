@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codexHead, legacyWorld, run, runAsync } from './legacy-world.mjs';
+import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 
 const FIND = ['session', 'find'];
 const X = '11111111-1111-4111-8111-111111111111';
@@ -147,4 +148,16 @@ test('Codex rename without a launch record keeps the old bus name', () => {
   const r = run(['session','rename'], ['--session-id', env.CODEX_THREAD_ID, '--to', 'lost'], env);
   assert.equal(r.code, 1);
   assert.equal(run(FIND, ['--name','home-codex'], env).json.agentId, env.CODEX_THREAD_ID);
+});
+
+test('Claude-сессия из оболочки agy (оба id): find берёт agy шины, не claude agents, и не падает', () => {
+  const agyId = '0a1b2c3d-0000-4000-8000-000000000000';
+  const proc = openBus(e.env).procOf(process.pid);
+  e.write(`.ccfzf/bus/members/${agyId}.json`, {
+    id: agyId, name: 'home-agy', tool: 'agy', cwd: '/p/demo', pid: process.pid, boot: proc.boot, pidStarted: proc.started,
+  });
+  e.agents([e.meAgent, agent(X, 'kid')]);
+  const r = run(FIND, ['--list'], { ...e.env, ANTIGRAVITY_CONVERSATION_ID: agyId });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual(r.json.map((s) => [s.name, s.kind]), [['home-agy', 'agy']]);
 });

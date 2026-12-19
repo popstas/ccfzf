@@ -1,43 +1,18 @@
-// Живые agy-сессии шины (сшитые с children/*.json), обновление OSC 0 заголовка и сохранение имени.
+// Живые agy-сессии шины, обновление OSC 0 заголовка и сохранение имени.
 import { closeSync, constants, openSync, readlinkSync, writeSync } from 'node:fs';
-import { join } from 'node:path';
 import { isatty } from 'node:tty';
-import { jsonFiles, readJson } from './sources.mjs';
-import { openBus } from './bus/adapters/index.mjs';
+import { AGENTS } from './agents.mjs';
+import { busSessions } from './bus-sessions.mjs';
 import {
   agy, agyDirOf, sendSocketRequest, wakeSocketPath, writeAnnotationTitle,
 } from './bus/adapters/agy.mjs';
-import { chainEndIn, listMembers, visibleName } from './bus/members.mjs';
 import { processState, procOf } from './bus/proc.mjs';
 import { cleanName } from './bus/render.mjs';
 import { terminalTitle } from './codex-title.mjs';
 
-export const inAgy = (env) => Boolean(env?.ANTIGRAVITY_CONVERSATION_ID || env?.CLAUDE_WT_AGENT === 'agy');
+export const inAgy = (env) => Boolean(env?.[AGENTS.agy.envId] || env?.CLAUDE_WT_AGENT === AGENTS.agy.key);
 
-export function agySessions(p, env) {
-  const bus = openBus(env);
-  const members = listMembers(bus);
-  const byId = new Map(members.map((m) => [m.id, m]));
-  const children = new Map();
-  for (const file of jsonFiles(p.childrenDir)) {
-    const child = readJson(join(p.childrenDir, file));
-    if (child?.agent !== 'agy' || !child.agentId || file !== `${child.sessionId}.json`) continue;
-    const m = chainEndIn(bus, members, byId.get(child.agentId));
-    if (m?.tool === 'agy') children.set(m.id, child);
-  }
-  return members
-    .filter((m) => m.tool === 'agy' && !m.movedTo && processState(m, bus.procOf) === 'alive')
-    .map((m) => ({
-      agentId: m.id,
-      sessionId: children.get(m.id)?.sessionId ?? m.id,
-      child: children.get(m.id),
-      name: visibleName(bus, m),
-      cwd: m.cwd,
-      pid: m.pid,
-      kind: 'agy',
-      status: 'alive',
-    }));
-}
+export const agySessions = (p, env) => busSessions(p, env, 'agy');
 
 // OSC 0 отправляем через Unix-сокет agy-pty.py (атомарно в stdout прокси -> WezTerm);
 // если прокси нет, ищем /dev/pts/N в /proc/<pid>/fd/{1,0,2} (у живого agy fd/1 — лог, PTY на fd/0).

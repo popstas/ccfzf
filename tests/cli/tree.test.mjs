@@ -104,3 +104,15 @@ test('ccfzf --state упал — отказ с текстом stderr', () => {
     w.cleanup();
   }
 });
+
+test('Claude-сессия из оболочки agy (оба id): tree тот же, что у Claude, act видит agy', (t) => {
+  const w = world({ state: loadState(), trackers: trackers(now()), children: CHILDREN, heads: HEADS, caller: HEAD });
+  t.after(w.cleanup);
+  const mixed = { ...w.env, ANTIGRAVITY_CONVERSATION_ID: '0a1b2c3d-0000-4000-8000-000000000000' };
+  const plain = runCli(['tree', '--json'], w.env);
+  const r = runCli(['tree', '--json'], mixed);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), JSON.parse(plain.stdout));
+  assert.equal(picture(mixed).inAgy, true);
+  assert.equal(picture(w.env).inAgy, false);
+});
