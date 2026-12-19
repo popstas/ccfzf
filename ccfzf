@@ -2213,7 +2213,7 @@ def child_edges(children_dir, cache=None, facts=None):
 
     Каталог перечисляется целиком: обратного указателя у головы нет. Разбор
     (несколько сотен записей, ~5 мс) лежит в памятке по mtime каталога, как у
-    codex_heads_by_agent: claude-wt-new и хук пишут записи через rename, и
+    heads_by_agent: claude-wt-new и хук пишут записи через rename, и
     mtime каталога сдвигается. Памятка — под прежним ключом `parent-ids`
     вместе с `ids`: тот же файл читает ccfzf прошлой версии, пока основной
     checkout и рабочая копия живут рядом. В `facts` она кладётся и при
@@ -3150,38 +3150,54 @@ def codex_facts_for(path, mtime, cache, tail=None):
     return {"mtime": mtime, "v": 2, "codex": (tail or codex_tail_facts)(path)}
 
 
-def codex_heads_by_agent(children_dir, chains, cache=None, facts=None):
-    """Голова codex-ребёнка без записи журнала: запись claude-wt-new с agent:
-    codex и agentId из цепочки /clear строки. `chains` — id строки → множество
-    id её цепочки (agentId — первый id, после /clear он не переписывается).
+def record_agent_id(agent, rec):
+    """agentId записи ребёнка: codex - id треда как есть, agy - UUID в нижнем
+    регистре; "" - нет или не та форма."""
+    aid = rec.get("agentId")
+    if agent["id_lower"]:
+        return aid.lower() if isinstance(aid, str) and UUID_RE.match(aid) else ""
+    return bus_id(aid) or ""
 
-    Запасной путь для codex, вступившего до журнала или чья запись в журнал не
-    удалась: перечисляет все записи детей, поэтому зовётся, только когда такие
-    строки есть, и разбор (agentId → голова) лежит в памятке по mtime каталога:
-    claude-wt-new и хук пишут записи через rename, и mtime каталога сдвигается.
+
+def heads_by_agent(kind, children_dir, cache=None, facts=None, chains=None):
+    """Голова ребёнка `kind` по записи claude-wt-new: agent этого вида и agentId.
+
+    Без `chains` ответ - agentId → голова (agy: agentId и есть id строки). С
+    `chains` (codex) - id строки → голова: `chains` это id строки → множество id
+    её цепочки /clear (agentId — первый id, после /clear он не переписывается).
+
+    У codex это запасной путь для вступившего до журнала или чья запись в
+    журнал не удалась: перечисляет все записи детей, поэтому зовётся, только
+    когда такие строки есть. Разбор (agentId → голова) лежит в памятке по mtime
+    каталога: claude-wt-new и хук пишут записи через rename, и mtime каталога
+    сдвигается.
     """
-    if not children_dir or not chains:
+    if not children_dir or (chains is not None and not chains):
         return {}
     d = os.path.expanduser(children_dir)
     try:
         dir_mtime = os.path.getmtime(d)
     except OSError:
         return {}
+    agent = AGENTS[kind]
+    key = agent["heads_cache_key"]
     cache = cache if cache is not None else {}
-    old = cache.get("codex-heads") or {}
+    old = cache.get(key) or {}
     if old.get("dir") == d and old.get("mtime") == dir_mtime and isinstance(old.get("agents"), dict):
         agents = old["agents"]
     else:
         agents = {}
         for _, rec in child_records(d):
-            if rec.get("agent") != "codex":
+            if rec.get("agent") != agent["vendor"]:
                 continue
-            aid = bus_id(rec.get("agentId"))
+            aid = record_agent_id(agent, rec)
             got = child_head(rec)
             if aid and got and aid not in agents:
                 agents[aid] = got
     if facts is not None:
-        facts["codex-heads"] = {"dir": d, "mtime": dir_mtime, "agents": agents}
+        facts[key] = {"dir": d, "mtime": dir_mtime, "agents": agents}
+    if chains is None:
+        return agents
     out = {}
     for sid, ids in chains.items():
         for i in ids:
@@ -3263,7 +3279,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
                     seen.add(old)
                     todo.append(old)
         chains[sid] = seen
-    by_agent = codex_heads_by_agent(children_dir, chains, cache, facts)
+    by_agent = heads_by_agent("codex", children_dir, cache, facts, chains=chains)
     shell_fn = vendor_shells if shells is None else shells
     rows = []
     for sid in ids:
@@ -3318,12 +3334,12 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
     return open_rows + closed_rows
 
 
-def codex_rows_safe(*args, **kw):
-    """codex_sessions, чья ошибка стоит только строк codex, а не всего ответа:
-    журнал и записи участников пишет не ccfzf, и строки Claude от них зависеть
-    не должны."""
+def rows_safe(fn, *args, **kw):
+    """Строки вендора (`fn` - codex_sessions / agy_sessions): ошибка стоит только
+    их, а не всего ответа. Журнал, записи участников и базу agy пишет не ccfzf,
+    и строки Claude от них зависеть не должны."""
     try:
-        return codex_sessions(*args, **kw)
+        return fn(*args, **kw)
     except Exception:
         return []
 
@@ -3360,18 +3376,22 @@ def codex_wide(flags):
     return any(CODEX_WIDE_FLAG.search(f) for f in flags or [])
 
 
-def codex_spawn_agent(arg, children_dir):
-    """agentId записи codex-ребёнка с этим spawn-id, или "" (не ребёнок codex, не вступил)."""
+def spawn_agent(kind, arg, children_dir):
+    """agentId записи ребёнка `kind` с этим spawn-id, или "" (не ребёнок, не вступил)."""
     if not children_dir or not UUID_RE.match(arg):
         return ""
+    agent = AGENTS[kind]
+    # agy пишет id записи в нижнем регистре, codex сверяется буквально.
+    fold = str.lower if agent["id_lower"] else (lambda v: v)
     try:
-        with open(os.path.join(os.path.expanduser(children_dir), arg + ".json"), encoding="utf-8") as fh:
+        with open(os.path.join(os.path.expanduser(children_dir), fold(arg) + ".json"), encoding="utf-8") as fh:
             rec = json.load(fh)
     except (OSError, ValueError):
         return ""
-    if not isinstance(rec, dict) or rec.get("sessionId") != arg or rec.get("agent") != "codex":
+    if (not isinstance(rec, dict) or fold(str(rec.get("sessionId", ""))) != fold(arg)
+            or rec.get("agent") != agent["vendor"]):
         return ""
-    return bus_id(rec.get("agentId")) or ""
+    return record_agent_id(agent, rec)
 
 
 def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sleep=time.sleep,
@@ -3397,7 +3417,7 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
     journal = read_codex_journal(journal_file, firsts)
     members = read_bus_members(bus)
     sid = bus_id(arg) if bus_id(arg) and (arg in journal or arg in members) else None
-    sid = sid or codex_spawn_agent(arg, children_dir)
+    sid = sid or spawn_agent("codex", arg, children_dir)
     if not sid:
         return None
     sid = codex_chain_end(sid, journal)
@@ -3660,49 +3680,6 @@ def agy_resolve_title(sid, db_title, cwd, adir):
     return base or "agy"
 
 
-def agy_heads_by_agent(children_dir, cache=None, facts=None):
-    """Голова agy-ребёнка из children/*.json (agent == "agy" и agentId == sid)."""
-    if not children_dir:
-        return {}
-    d = os.path.expanduser(children_dir)
-    try:
-        dir_mtime = os.path.getmtime(d)
-    except OSError:
-        return {}
-    cache = cache if cache is not None else {}
-    old = cache.get("agy-heads") or {}
-    if old.get("dir") == d and old.get("mtime") == dir_mtime and isinstance(old.get("agents"), dict):
-        agents = old["agents"]
-    else:
-        agents = {}
-        for _, rec in child_records(d):
-            if rec.get("agent") != "agy":
-                continue
-            aid = rec.get("agentId")
-            aid = aid.lower() if isinstance(aid, str) and UUID_RE.match(aid) else ""
-            got = child_head(rec)
-            if aid and got and aid not in agents:
-                agents[aid] = got
-    if facts is not None:
-        facts["agy-heads"] = {"dir": d, "mtime": dir_mtime, "agents": agents}
-    return agents
-
-
-def agy_spawn_agent(arg, children_dir):
-    """agentId записи agy-ребёнка по его spawn-id, или ""."""
-    if not children_dir or not UUID_RE.match(arg):
-        return ""
-    try:
-        with open(os.path.join(os.path.expanduser(children_dir), arg.lower() + ".json"), encoding="utf-8") as fh:
-            rec = json.load(fh)
-    except (OSError, ValueError):
-        return ""
-    if not isinstance(rec, dict) or str(rec.get("sessionId", "")).lower() != arg.lower() or rec.get("agent") != "agy":
-        return ""
-    aid = rec.get("agentId")
-    return aid.lower() if isinstance(aid, str) and UUID_RE.match(aid) else ""
-
-
 def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS, adir=None, proc_dir=None, children_dir="",
                  shells=None):
     """Интерактивные сессии Antigravity CLI (`vendor: "agy"`) из SQLite + `/proc` + `.state.json`."""
@@ -3711,7 +3688,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
     if not db_rows:
         return []
     live_pids = agy_live_pids(proc_dir)
-    by_agent = agy_heads_by_agent(children_dir, cache, facts)
+    by_agent = heads_by_agent("agy", children_dir, cache, facts)
     proc_root = proc_dir or os.environ.get("CCFZF_PROC_DIR") or None
     shell_fn = (lambda p: vendor_shells(p, proc_dir=proc_root)) if shells is None else shells
     rows = []
@@ -3782,14 +3759,6 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
     open_rows = [r for r in rows if r["live"]]
     closed_rows = sorted((r for r in rows if not r["live"]), key=lambda r: -r["mtime"])[:limit]
     return open_rows + closed_rows
-
-
-def agy_rows_safe(*args, **kw):
-    """agy_sessions, чья ошибка стоит только строк agy, а не всего ответа."""
-    try:
-        return agy_sessions(*args, **kw)
-    except Exception:
-        return []
 
 
 def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None, boot=None):
@@ -3877,7 +3846,7 @@ def agy_target(arg, children_dir="", wait=None, sleep=time.sleep, adir=None, pro
     if not db_rows:
         return None
     live_pids = agy_live_pids(proc_dir)
-    spawn_aid = agy_spawn_agent(arg, children_dir)
+    spawn_aid = spawn_agent("agy", arg, children_dir)
     want_uuid = spawn_aid or (arg.lower() if UUID_RE.match(arg) else None)
     matches = []
     for sid_raw, db_title, _preview, _steps, mod_time, uris, _status, parent in db_rows:
@@ -6341,7 +6310,7 @@ def dump_record(s):
     for k in DUMP_OPTIONAL:
         if s.get(k):
             out[k] = s[k]
-    if s.get("vendor") in ("codex", "agy"):
+    if agent_rec(s.get("vendor"))["vendor"]:
         out["vendor"] = s["vendor"]
         if isinstance(s.get("agent"), dict):
             out["agent"] = {k: s["agent"].get(k, d) for k, d in DUMP_CODEX_AGENT.items()}
@@ -7519,8 +7488,8 @@ elif mode == "dump":
                 "leaf": True,  # ниже, когда известны и строки codex
             })
         # Codex-участники шины и интерактивные сессии agy - после Claude.
-        codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
-        agy_rows = agy_rows_safe(now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
+        codex_rows = rows_safe(codex_sessions, now, cache, facts, marks, window_projects, children_dir, limit)
+        agy_rows = rows_safe(agy_sessions, now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
         extra_rows = codex_rows + agy_rows
         # `leaf` — так же, как `headId` и `deploy`: файл пишут оба режима.
         # Закрытый ребёнок голову не держит: нужен `live` и живые строки codex/agy.
@@ -7789,8 +7758,8 @@ elif mode == "state":
 
     # Codex-участники шины (codex_sessions) и интерактивные сессии agy - после Claude.
     # Окно трекера и комментарий - как у Claude: менеджер привязывает окно по заголовку.
-    codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
-    agy_rows = agy_rows_safe(now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
+    codex_rows = rows_safe(codex_sessions, now, cache, facts, marks, window_projects, children_dir, limit)
+    agy_rows = rows_safe(agy_sessions, now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
     extra_rows = codex_rows + agy_rows
     parents = parent_ids(children_dir, cache, facts, edges=edges, live=live,
                          live_heads=live_heads_of(extra_rows))
