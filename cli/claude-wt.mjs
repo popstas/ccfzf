@@ -192,6 +192,11 @@ codes are compatible with the skill scripts: one JSON line on stdout, always):
                                          queue a new name; it applies on the target's next prompt
   session close --session-id <id> [--force] [--kill] [--wait s]
                                          close a child of this head (SIGTERM, wait)
+  session close --self [--wait-idle s] [--wait s] [--force]
+                                         close this Claude Code session itself after its turn ends: answers
+                                         {scheduled:true, watcherPid, log} at once, a detached watcher sends
+                                         SIGINT once the turn is over (up to --wait-idle, 600 s); refused with
+                                         live children unless --force; not for codex and agy yet
   session end --session-id <id>          end a Claude Code, agy or codex session that is not working, at the human's
                                          request (picker w): no head mark or kinship check; refused if busy;
                                          SIGINT (Claude) / SIGTERM (agy, codex), wait 15 s; JSON {ok, error:

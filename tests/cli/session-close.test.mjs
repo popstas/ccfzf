@@ -11,7 +11,7 @@ import { writeJson } from '../../cli/lib/bus/store.mjs';
 import { procOf } from '../../cli/lib/bus/proc.mjs';
 import { spawn } from 'node:child_process';
 import { BAD_RECORDS, fakeBus, journalLines, treeOf } from './bus-fake.mjs';
-import { codexHead, run } from './legacy-world.mjs';
+import { agyHead, codexHead, run } from './legacy-world.mjs';
 import { legacyWorld as makeEnv, runAsync, liveProcess } from './legacy-world.mjs';
 
 // claude-wt session close: закрыть своего ребёнка (SIGTERM, ждать выхода). Вывод и коды — как у close.mjs: 0/1.
@@ -610,4 +610,196 @@ test('close codex: имя берётся с шины, после выхода - 
   assert.equal(r.code, 0, r.stdout);
   assert.deepEqual([r.json.name, r.json.busy], ['bus-name', 'idle']);
   assert.equal(e.exists(`.claude/claude-wt/${c.agentId}.closed.json`), true);
+});
+
+// --- session close --self: сессия закрывает себя сама после конца хода ---
+// «Я» - настоящий процесс sleep в реестре; state хуков и status реестра подменяются файлами. Наблюдатель -
+// отвязанный процесс: тест ждёт строки result в его логе и в конце убивает его сам.
+
+let selfProc;
+const watchers = [];
+afterEach(() => {
+  for (const w of watchers.splice(0)) { try { process.kill(w, 'SIGKILL'); } catch {} }
+  selfProc?.kill(); selfProc = undefined;
+});
+const SELF = (...a) => ['--self', ...a];
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+const setState = (state) => e.write(`.claude/claude-wt/${e.me.sessionId}.state.json`, { state, source: 'claude' });
+const setReg = (o = {}) => e.write(`.claude/sessions/${selfProc.pid}.json`, {
+  pid: selfProc.pid, sessionId: e.me.sessionId, name: 'boss', procStart: selfProc.procStart, status: 'busy', ...o,
+});
+// Свой мир: pid сессии - живой процесс; метки head нет (--self она не нужна).
+function selfWorld({ state = 'active', status = 'busy' } = {}) {
+  selfProc = liveProcess();
+  e.cleanup();
+  e = makeEnv({ pid: selfProc.pid });
+  setReg({ status });
+  setState(state);
+  return { ...e.env, CLAUDE_WT_SELF_CLOSE_POLL_MS: '50', CLAUDE_WT_SELF_CLOSE_SETTLE_MS: '400' };
+}
+const logLines = (r) => { try { return readFileSync(r.json.log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
+async function result(r, ms = 8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const last = logLines(r).find((l) => l.result);
+    if (last) return last;
+    await sleepMs(50);
+  }
+  assert.fail(`no result in the watcher log: ${JSON.stringify(logLines(r))}`);
+}
+async function selfClose(env, args = []) {
+  const r = await runAsync(CLOSE, SELF(...args), env);
+  if (r.json?.watcherPid) watchers.push(r.json.watcherPid);
+  return r;
+}
+
+test('--self: сразу ответ scheduled, Bash-вызов не ждёт наблюдателя', () => {
+  const env = selfWorld();
+  const t0 = Date.now();
+  const r = run(CLOSE, SELF(), env); // spawnSync с каналами: держи наблюдатель их - вызов висел бы до таймаута
+  if (r.json?.watcherPid) watchers.push(r.json.watcherPid);
+  assert.equal(r.timedOut, false);
+  assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0} ms`);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const { watcherPid, ...rest } = r.json;
+  assert.ok(isAlive(watcherPid), 'наблюдатель жив после конца вызова');
+  assert.deepEqual(rest, {
+    ok: true, sessionId: e.me.sessionId, name: 'boss', pid: selfProc.pid, scheduled: true, waitIdle: 600,
+    log: join(e.home, '.ccfzf', 'tmp', `self-close-${e.me.sessionId}.log`),
+  });
+});
+
+test('--self: пока ход идёт (active, question, review при busy) - сигнала нет; review и idle - SIGINT и уборка', async () => {
+  const env = selfWorld();
+  e.write(`.ccfzf/prompts/${e.me.sessionId}.md`, 'x');
+  const r = await selfClose(env);
+  assert.equal(r.code, 0, r.stdout);
+  for (const [state, status] of [['active', 'busy'], ['question', 'idle'], ['review', 'busy'], ['unknown', 'idle'], ['review', 'waiting']]) {
+    setState(state);
+    setReg({ status });
+    await sleepMs(700);
+    assert.ok(isAlive(selfProc.pid), `${state}/${status}: сигнала нет`);
+    assert.equal(logLines(r).find((l) => l.result), undefined, `${state}/${status}`);
+  }
+  setState('review');
+  setReg({ status: 'idle' });
+  const last = await result(r);
+  assert.equal(last.result, 'closed', JSON.stringify(logLines(r)));
+  assert.equal(last.signal, 'SIGINT');
+  assert.deepEqual(await selfProc.exited, { code: null, signal: 'SIGINT' });
+  const sig = logLines(r).find((l) => l.ev === 'signal');
+  assert.equal(sig.state, 'review');
+  assert.equal(sig.status, 'idle');
+  const mark = e.read(`.claude/claude-wt/${e.me.sessionId}.closed.json`);
+  assert.equal(mark.by, e.me.sessionId);
+  assert.equal(e.exists(`.ccfzf/prompts/${e.me.sessionId}.md`), false, 'спутники убраны');
+});
+
+test('--self: фоновая задача (status shell) после конца хода не держит закрытие', async () => {
+  const env = selfWorld({ state: 'idle', status: 'shell' });
+  const r = await selfClose(env, ['--wait-idle', '5']);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.waitIdle, 5);
+  assert.equal((await result(r)).result, 'closed');
+  assert.equal(logLines(r).find((l) => l.ev === 'signal').status, 'shell');
+});
+
+test('--self: ход оборвался на секунду короче SETTLE - сигнала нет, отсчёт заново', async () => {
+  const env = { ...selfWorld({ state: 'review', status: 'idle' }), CLAUDE_WT_SELF_CLOSE_SETTLE_MS: '1500' };
+  const r = await selfClose(env);
+  await sleepMs(700);
+  setState('active'); // Stop-хук с block или письмо шины: ход продолжился
+  await sleepMs(300);
+  setState('review');
+  await sleepMs(1000);
+  assert.ok(isAlive(selfProc.pid), 'review не продержался SETTLE подряд');
+  assert.equal((await result(r)).result, 'closed');
+});
+
+test('--self: таймаут без конца хода - сигнала нет', async () => {
+  const env = selfWorld();
+  const r = await selfClose(env, ['--wait-idle', '1']);
+  const last = await result(r);
+  assert.equal(last.result, 'timeout');
+  assert.equal(last.state, 'active');
+  assert.ok(isAlive(selfProc.pid));
+  assert.equal(e.exists(`.claude/claude-wt/${e.me.sessionId}.closed.json`), false);
+});
+
+test('--self: pid не сходится с реестром - отказ сразу или в наблюдателе, сигнала нет', async () => {
+  let env = selfWorld();
+  setReg({ procStart: '1' });
+  let r = await selfClose(env);
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.why, /does not match the session registry/);
+  assert.equal(r.json.watcherPid, undefined);
+
+  env = selfWorld();
+  r = await selfClose(env);
+  assert.equal(r.code, 0, r.stdout);
+  setReg({ procStart: '1', status: 'idle' });
+  setState('review');
+  assert.equal((await result(r)).result, 'pid-mismatch');
+  assert.ok(isAlive(selfProc.pid));
+});
+
+test('--self: сессия вышла сама до сигнала - gone, уборки нет', async () => {
+  const env = selfWorld();
+  const r = await selfClose(env);
+  selfProc.kill();
+  await selfProc.exited;
+  assert.equal((await result(r)).result, 'gone');
+  assert.equal(e.exists(`.claude/claude-wt/${e.me.sessionId}.closed.json`), false);
+});
+
+test('--self: живые дети - отказ со списком; --force - закрыться всё равно; мёртвые не считаются', async () => {
+  const env = selfWorld();
+  const kid = liveProcess();
+  try {
+    const sid = randomUUID();
+    e.write(`.claude/sessions/${kid.pid}.json`, { pid: kid.pid, sessionId: sid, name: 'kid', procStart: kid.procStart });
+    e.write(`.ccfzf/children/${sid}.json`, { sessionId: sid, name: 'kid', headId: e.me.sessionId });
+    const ghost = randomUUID();
+    e.write(`.ccfzf/children/${ghost}.json`, { sessionId: ghost, name: 'gone', headId: e.me.sessionId });
+    const other = randomUUID();
+    e.write(`.ccfzf/children/${other}.json`, { sessionId: other, name: 'theirs', headId: 'O' });
+    const c = codexChild({ headId: e.me.sessionId });
+    let r = await selfClose(env);
+    assert.equal(r.code, 1, r.stdout);
+    assert.equal(r.json.why, 'live children: close them first, or --force');
+    const byName = (a) => [...a].sort((x, y) => x.name.localeCompare(y.name));
+    assert.deepEqual(byName(r.json.children), [
+      { name: 'kid', sessionId: sid },
+      { name: 'kid-codex', sessionId: c.sid, agent: 'codex' },
+    ]);
+    assert.equal(r.json.watcherPid, undefined);
+    r = await selfClose(env, ['--force']);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.scheduled, true);
+    assert.equal(r.json.children.length, 2);
+  } finally { kid.kill(); }
+});
+
+test('--self: usage - с --session-id, --kill, плохой --wait-idle', () => {
+  const env = selfWorld();
+  for (const args of [['--session-id', e.me.sessionId], ['--kill'], ['--wait-idle', '0'], ['--wait-idle', 'x']]) {
+    const r = run(CLOSE, SELF(...args), env);
+    assert.equal(r.code, 1, args.join(' '));
+    assert.match(r.json.why, /^usage: claude-wt session close --self/, args.join(' '));
+  }
+  assert.ok(isAlive(selfProc.pid));
+});
+
+test('--self: codex и agy - отказ, даже с протёкшим CLAUDE_CODE_SESSION_ID; без него - отказ', () => {
+  selfWorld();
+  for (const [vendor, env] of [['codex', codexHead(e)], ['agy', agyHead(e)]]) {
+    const r = run(CLOSE, SELF(), { ...env, CLAUDE_CODE_SESSION_ID: e.me.sessionId });
+    assert.equal(r.code, 1, r.stdout);
+    assert.deepEqual(r.json, { ok: false, closed: false, why: `self-close is not supported for ${vendor} yet` });
+  }
+  const { CLAUDE_CODE_SESSION_ID, ...bare } = e.env;
+  const r = run(CLOSE, SELF(), bare);
+  assert.equal(r.code, 1);
+  assert.match(r.json.why, /CLAUDE_CODE_SESSION_ID missing/);
+  assert.ok(isAlive(selfProc.pid));
 });
