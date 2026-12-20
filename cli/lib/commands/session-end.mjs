@@ -9,17 +9,17 @@ import {
   existsSync, readdirSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { jsonFiles, paths, readJson, UUID } from '../sources.mjs';
+import { paths, readJson, UUID } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { AGENTS, agentOf } from '../agents.mjs';
 import { agyPresencePid } from '../agy-presence.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
-import { dropSide, leaveBus, markClosed, pidMatches, stop } from '../session-signal.mjs';
+import { dropSide, dropVendorSide, leaveBus, markClosed, pidMatches, stop } from '../session-signal.mjs';
 import { findCodexRollout, isCodexRolloutBusy } from '../codex-busy.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { agyDirOf } from '../bus/adapters/agy.mjs';
 import { readCodexSessions } from '../bus/adapters/codex-sessions.mjs';
-import { chainEnd, chainEndIn, getMember, memberRecords } from '../bus/members.mjs';
+import { chainEnd, getMember } from '../bus/members.mjs';
 import { processState } from '../bus/proc.mjs';
 
 const WAIT_MS = 15000;
@@ -67,35 +67,6 @@ function findVendorTarget(env, sid) {
   return null;
 }
 
-// Уборка спутников после выхода agy / codex: свои файлы (sid и targetId после /clear) плюс спутники
-// записи ребёнка в childrenDir с этим agent/agentId (включая цепочку movedTo для codex). Сама запись
-// children/<spawnId>.json остаётся (она нужна истории пикера).
-function dropVendorSide(p, env, tool, sid, targetId) {
-  dropSide(p, sid);
-  if (targetId !== sid) dropSide(p, targetId);
-  let bus = null;
-  let members = [];
-  let byId = new Map();
-  try {
-    bus = openBus(env);
-    members = memberRecords(bus).members;
-    byId = new Map(members.map((m) => [m.id.toLowerCase(), m]));
-  } catch { /* при сбое шины всё равно чистим прямое совпадение agentId */ }
-  const targetLow = targetId.toLowerCase();
-  for (const file of jsonFiles(p.childrenDir)) {
-    const child = readJson(join(p.childrenDir, file));
-    if (child?.agent !== tool || typeof child.agentId !== 'string' || typeof child.sessionId !== 'string') continue;
-    if (file !== `${child.sessionId}.json`) continue;
-    const aid = child.agentId.toLowerCase();
-    let match = aid === targetLow || aid === sid;
-    if (!match && bus && byId.has(aid)) {
-      const end = chainEndIn(bus, members, byId.get(aid));
-      match = end?.tool === tool && end.id.toLowerCase() === targetLow;
-    }
-    if (match) dropSide(p, child.sessionId);
-  }
-}
-
 function hasAgyHistory(env, sid) {
   const dir = agyDirOf(env);
   if (existsSync(join(dir, 'annotations', `${sid}.pbtxt`))) return true;
@@ -132,7 +103,7 @@ async function endVendorSession(env, p, sessionId, sid, target) {
   const { closed } = await stop(target.pid, { wait: waitMs / 1000, signal });
   const waitedMs = Date.now() - t0;
   if (!closed) no(3, 'timeout', `did not exit ${waitMs / 1000} s after ${signal}`, { sessionId, pid: target.pid, waitedMs });
-  dropVendorSide(p, env, target.tool, sid, target.id);
+  await dropVendorSide(p, env, target.tool, sid, target.id);
   markClosed(env, p, target.id, 'human');
   if (sid !== target.id) markClosed(env, p, sid, 'human');
   await leaveBus(env, target.id);
