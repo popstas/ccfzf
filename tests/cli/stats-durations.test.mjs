@@ -315,6 +315,13 @@ test('дедуп копий истории: берётся самая длинн
   assert.equal(r.units.reduce((n, u) => n + u.work.reduce((m, [a, b]) => m + b - a, 0), 0), 10 * MIN);
 });
 
+test('корень codex: ходы - работа, ожидания Стаса нет', () => {
+  const turns = [{ u: 'a', s: 0, e: 10 * MIN, src: 'other', kind: 'read' }, { u: 'b', s: 60 * MIN, e: 70 * MIN, src: 'other', kind: 'read' }];
+  const r = computeTask({ capMs: 60 * MIN, sessions: [{ id: 'c', role: 'head', speaker: true, sources: [{ born: 0, turns, codex: true }] }] });
+  assert.deepEqual(r.waits.read, []);
+  assert.equal(r.work.reduce((n, [a, b]) => n + b - a, 0), 20 * MIN);
+});
+
 test('по дням: интервалы режутся по полуночи Europe/Belgrade, задача - в день окончания', () => {
   // 22:30 → 00:30 по Белграду (UTC+1) = 21:30 → 23:30 UTC: 90 мин до полуночи, 30 после.
   const s = Date.parse('2026-12-10T21:30:00Z');

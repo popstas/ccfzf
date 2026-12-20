@@ -169,7 +169,8 @@ export function computeTask({ sessions, sleep = [], capMs, merges = [] }) {
     // Пинг продления кеша и ответ на него - не работа и не промпт Стаса.
     const real = kept.get(src).filter((t) => t.src !== 'dot');
     allTurns.push(...real);
-    if (src.session.speaker && !src.sub) speakerTurns = speakerTurns.concat(real);
+    // Промпты Стаса видны только в транскрипте Claude: у codex-корня ожидание не считается.
+    if (src.session.speaker && !src.sub && !src.codex) speakerTurns = speakerTurns.concat(real);
     units.push({ role: src.sub ? (src.role ?? 'subagent') : src.session.role, work: union(real.flatMap(workOf)) });
   }
   if (!allTurns.length) return null;
@@ -497,11 +498,14 @@ export async function durationsReport(args, opts, env, deps = {}) {
   try { hidden = (deps.readHidden ?? readHidden)(env, [...roots]); } catch (e) { warnings.push(`hidden sessions are counted: ${e.message}`); }
 
   const sleepFile = env.CCFZF_SLEEP_LOG ?? join(home, '.local', 'state', 'morning-time', 'sleep.jsonl');
-  const sleepRead = readJsonl(sleepFile, 'at');
+  const journal = (file, what) => {
+    try { return readJsonl(file, 'at'); } catch (e) { warnings.push(`${what} unreadable (${file}): ${e.code ?? e.message}`); return { rows: [], missing: false }; }
+  };
+  const sleepRead = journal(sleepFile, 'sleep journal');
   if (sleepRead.missing) warnings.push(`no sleep journal (${sleepFile}): waits are not cut by sleep`);
   const sleep = sleepWindows(sleepRead.rows);
   const prsPath = prsFile(env);
-  const prs = prsPath ? readJsonl(prsPath, 'at').rows : [];
+  const prs = prsPath ? journal(prsPath, 'PR journal').rows : [];
   const gh = deps.gh ?? ghRunner(env);
 
   const tasks = [];
@@ -534,7 +538,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
       if (agentOf(agent).key === AGENTS.codex.key) {
         const file = rolloutOf(n.id);
         const d = file ? parseRolloutFile(file) : null;
-        if (d) sources.push({ turns: d.turns, born: 0, cwd: d.cwd });
+        if (d) sources.push({ turns: d.turns, born: 0, cwd: d.cwd, codex: true });
       }
       sessions.push({ id: n.id, role, speaker: n.depth === 0, sources });
     }
