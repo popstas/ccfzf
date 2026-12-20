@@ -344,7 +344,10 @@ test('fork: dry-run shows it and writes nothing', () => {
 
 // Точка продления кеша (session extend, решения Стаса 19.12): ребёнок Claude
 // знает, что на `.` отвечают `.` и ничего не делают — и обычный, и форк.
-const EXTEND_LINE = '`.` - продление кеша, ответь `.` и ничего не делай.';
+// Ответ — в своём чате: 20.12 haiku однажды ответил на `.` SendMessage(".") в
+// head, причина не установлена. Такой ответ разбудил бы head и не дал бы ему
+// тускнеть.
+const EXTEND_LINE = 'Исключение: одиночная `.` - продление кеша от пикера, а не сообщение head. Ответь `.` в своём чате, SendMessage не вызывай и ничего не делай.';
 
 test('вступление Claude-ребёнка объясняет точку продления, и у форка тоже', () => {
   wtNew();
@@ -352,10 +355,10 @@ test('вступление Claude-ребёнка объясняет точку �
     const r = dry('--session-id', SID, ...extra);
     assert.equal(r.code, 0, r.stdout);
     assert.ok(r.json.intro.split('\n').includes(EXTEND_LINE), r.json.intro);
-    // До абзаца «отвечай head только через SendMessage»: иначе «ответь `.`»
-    // читается как SendMessage(".") в head.
+    // После абзаца «отвечай head только через SendMessage», исключением из него.
     const lines = r.json.intro.split('\n');
-    assert.ok(lines.indexOf(EXTEND_LINE) < lines.findIndex((l) => l.startsWith('Дальше отвечай head')), r.json.intro);
+    assert.ok(lines.indexOf(EXTEND_LINE) > lines.findIndex((l) => l.startsWith('Дальше отвечай head')), r.json.intro);
+    assert.equal(lines.at(-1), EXTEND_LINE, 'строка точки — последняя во вступлении');
   }
 });
 
