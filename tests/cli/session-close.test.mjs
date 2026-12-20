@@ -705,13 +705,13 @@ test('--self: фоновая задача (status shell) после конца �
 });
 
 test('--self: ход оборвался на секунду короче SETTLE - сигнала нет, отсчёт заново', async () => {
-  const env = { ...selfWorld({ state: 'review', status: 'idle' }), CLAUDE_WT_SELF_CLOSE_SETTLE_MS: '1500' };
+  const env = { ...selfWorld({ state: 'review', status: 'idle' }), CLAUDE_WT_SELF_CLOSE_SETTLE_MS: '3000' };
   const r = await selfClose(env);
-  await sleepMs(700);
+  await sleepMs(1400);
   setState('active'); // Stop-хук с block или письмо шины: ход продолжился
-  await sleepMs(300);
+  await sleepMs(600);
   setState('review');
-  await sleepMs(1000);
+  await sleepMs(2000);
   assert.ok(isAlive(selfProc.pid), 'review не продержался SETTLE подряд');
   assert.equal((await result(r)).result, 'closed');
 });

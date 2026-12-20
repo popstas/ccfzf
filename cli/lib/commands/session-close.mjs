@@ -126,8 +126,10 @@ async function selfClose(args, env, p) {
   if (vendor) out(false, { closed: false, why: `self-close is not supported for ${vendor} yet` });
   const me = env.CLAUDE_CODE_SESSION_ID;
   if (!UUID.test(me ?? '')) out(false, { closed: false, why: 'CLAUDE_CODE_SESSION_ID missing: --self is for a Claude Code session' });
-  const reg = readRegistry(p).find((r) => r.sessionId === me);
-  if (!reg) out(false, { sessionId: me, closed: false, why: 'this session is not in the session registry: not signalling' });
+  // Протухшая запись с тем же id не должна дать ложный отказ: берём ту, что сходится с процессом.
+  const mine = readRegistry(p).filter((r) => r.sessionId === me);
+  if (!mine.length) out(false, { sessionId: me, closed: false, why: 'this session is not in the session registry: not signalling' });
+  const reg = mine.find((r) => pidMatches(p, me, Number(r.pid))) ?? mine[0];
   const pid = Number(reg.pid);
   const name = reg.name ?? null;
   if (!pidMatches(p, me, pid)) out(false, { sessionId: me, name, pid, closed: false, why: `pid ${pid} does not match the session registry: not signalling` });
