@@ -8,6 +8,7 @@ import {
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { post } from '../../manager.mjs';
 import { paths, TRACKER_MAX_AGE_SEC, UUID } from '../../sources.mjs';
 import { sessionsFile } from './codex-sessions.mjs';
@@ -68,7 +69,10 @@ export function onRegisterLocked(bus, member, { existing, giving, moving, at, co
   if (!moving) {
     for (const old of giving) {
       if (!old.movedTo && validId(old.id)) {
-        pending.set(old.id, { id: old.id, turnId: randomUUID(), until: now + ENDPOINT_TTL_MS });
+        const clear = { id: old.id, turnId: randomUUID(), until: now + ENDPOINT_TTL_MS };
+        const generation = bellGeneration(old);
+        if (generation) clear.generation = generation;
+        pending.set(old.id, clear);
       }
     }
   }
@@ -82,7 +86,7 @@ export function bellMailRecipientCurrent(member, env, generation) {
     return registered?.tool === 'codex' && Number.isInteger(registered.pid) &&
       registered.pid > 0 && registered.movedTo == null &&
       // Неизменное невалидное поколение запрещает mute, но не доставку.
-      (!Object.hasOwn(member, 'bellGeneration') || member.bellGeneration === registered.bellGeneration) &&
+      (!Object.hasOwn(member, 'bellGeneration') || isDeepStrictEqual(member.bellGeneration, registered.bellGeneration)) &&
       (generation === undefined || generation === bellGeneration(registered)) &&
       ['pid', 'pidStarted', 'boot', 'registeredAt'].every(
         (field) => member[field] === undefined || member[field] === registered[field],
@@ -259,12 +263,13 @@ async function requestAll(urls, payload, deadline) {
 
 // Таймер в родителе не зависит от open/read/fsync в помощнике. Даже
 // SIGKILL не обязан сразу завершить процесс, ожидающий диск в ядре.
-function runHelper(env, task) {
-  const end = process.hrtime.bigint() + BigInt(BUDGET_MS) * 1000000n;
+function runHelper(env, task, budgetMs = BUDGET_MS) {
+  if (budgetMs < 1) return;
+  const end = process.hrtime.bigint() + BigInt(budgetMs) * 1000000n;
   return new Promise((resolve) => {
     let child;
     let done = false;
-    const timer = setTimeout(finish, BUDGET_MS);
+    const timer = setTimeout(finish, budgetMs);
     function finish(value) {
       if (done) return;
       done = true;
@@ -322,8 +327,13 @@ export async function prepareMailMute(member, letter, queueText, { env, argv, qu
   };
 }
 
-async function helperTask({ member, from, request, urls: cancelUrls }, env, deadline) {
+async function helperTask({ member, from, request, urls: cancelUrls, ancestorsOf }, env, deadline) {
   const bus = busFor(env);
+  if (ancestorsOf) {
+    const { current, previous } = lineage(bus, ancestorsOf);
+    const cleared = await Promise.all([clearReleased(bus, current, deadline), retire(bus, previous, deadline)]);
+    return { current, ok: cleared.every(Boolean) };
+  }
   if (from) {
     await cleanupRegistration(bus, member, from, deadline);
     return {};
@@ -450,12 +460,15 @@ async function retire(bus, previous, deadline, direct = new Set()) {
 async function clearReleased(bus, member, deadline) {
   const pending = member.pendingRegistration;
   if (!pending) return true;
-  const results = await Promise.all(pending.clears.map(async ({ id, turnId, until }) => {
+  const results = await Promise.all(pending.clears.map(async ({ id, turnId, until, generation }) => {
     if (until <= Date.now()) return true;
     if (!validId(id) || !validId(turnId)) return false;
     const { urls, registered, registryOk, complete } = await knownTargets(bus, id, deadline);
     const all = new Set([...urls, ...registered]);
-    const confirmed = !all.size || await requestAll(all, { operation: 'human', sessionId: id, turnId }, deadline);
+    const request = { operation: 'human', sessionId: id, turnId };
+    // Только поколение, сохранённое при /resume. Сейчас UUID мог вернуться.
+    if (Number.isSafeInteger(generation) && generation > 0) request.generation = generation;
+    const confirmed = !all.size || await requestAll(all, request, deadline);
     if (complete && registryOk && confirmed) return true;
     note(bus, 'human', id, 'unconfirmed');
     return false;
@@ -492,18 +505,14 @@ async function syncBellMail(request, env, deadline) {
   const { sessionId, turnId } = request;
   if (!validId(sessionId) || typeof turnId !== 'string' || !turnId.trim() || turnId.length > 128) return false;
   const bus = busFor(env);
-  let lineageOk = false;
-  let current;
-  try {
-    // Даже зависший retire должен оставить время для human текущего UUID.
-    const history = lineage(bus, sessionId);
-    current = history.current;
-    const until = deadline - Math.max(0, remaining(deadline)) / 2;
-    const cleared = await Promise.all([clearReleased(bus, current, until), retire(bus, history.previous, until)]);
-    lineageOk = cleared.every(Boolean);
-  } catch {
-    note(bus, 'hook', sessionId, 'lineage unavailable');
-  }
+  // Даже open блокировки предка может зависнуть. Срок контролирует
+  // родитель, оставляя время на human текущего UUID независимо от результата.
+  const left = remaining(deadline);
+  const budget = Math.min(Math.floor(left / 2), left - CLEAR_RESERVE_MS);
+  const history = await runHelper(env, { ancestorsOf: sessionId }, budget);
+  const current = history?.current;
+  const lineageOk = history?.ok === true;
+  if (!current) note(bus, 'hook', sessionId, 'lineage unavailable');
   // PREPARE мог зарегистрировать новый адрес, пока мы ждали retire.
   const { urls, complete, registered, registryOk } = await knownTargets(bus, sessionId, lookupDeadline(deadline));
   const generation = bellGeneration(current);

@@ -229,6 +229,66 @@ test('bell-mail: неподтверждённый human после resume зап
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).pendingRegistration, undefined);
 });
 
+for (const state of ['pending', 'active']) {
+  test(`bell-mail: поздний resume human при ${state} требует echo прежнего поколения`, async (t) => {
+    const w = world();
+    const file = join(w.env.CCFZF_BUS_DIR, 'members', SID + '.json');
+    const current = JSON.parse(readFileSync(file, 'utf8'));
+    current.pendingRegistration = {
+      token: randomUUID(), clears: [{ id: OLD, turnId: TURN, generation: 122, until: Date.now() + 60000 }],
+    };
+    writeFileSync(file, JSON.stringify(current));
+    let legacy = true;
+    const old = await manager(t, (_path, req) => {
+      const body = ack(req);
+      if (req.operation === 'human') {
+        if (legacy) delete body.generation;
+        else Object.assign(body, { reason: 'superseded', state });
+      }
+      return { body };
+    });
+    const a = await manager(t);
+    w.member(OLD);
+    w.journal([{ id: OLD }, { id: SID }]);
+    w.tracker('old', old.port, { [OLD]: { pid: 42 } });
+    w.tracker('a', a.port);
+    const human = { operation: 'human', sessionId: SID, turnId: 'current' };
+    assert.equal((await w.hook(human)).ok, false);
+    assert.ok(JSON.parse(readFileSync(file, 'utf8')).pendingRegistration);
+    legacy = false;
+    await w.deliver(LETTER, {}, OLD);
+    const prepare = old.requests.at(-1).body;
+    assert.equal(prepare.generation, 123);
+    if (state === 'active') {
+      assert.equal((await w.hook({ ...prepare, operation: 'activate', turnId: 'new' })).ok, true);
+    }
+    assert.equal((await w.hook(human)).ok, true);
+    const scoped = { operation: 'human', sessionId: OLD, turnId: TURN, generation: 122 };
+    assert.deepEqual(old.requests.map((r) => r.body.operation), state === 'active'
+      ? ['human', 'prepare', 'activateV2', 'human'] : ['human', 'prepare', 'human']);
+    assert.deepEqual(old.requests[0].body, scoped);
+    assert.deepEqual(old.requests.at(-1).body, scoped);
+    assert.deepEqual(a.requests.map((r) => r.body), [human, human]);
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).pendingRegistration, undefined);
+  });
+}
+
+test('bell-mail: после TTL прежний resume human не отправляется, обычный human без поколения', async (t) => {
+  const w = world();
+  const file = join(w.env.CCFZF_BUS_DIR, 'members', SID + '.json');
+  const member = JSON.parse(readFileSync(file, 'utf8'));
+  member.pendingRegistration = {
+    token: randomUUID(), clears: [{ id: OLD, turnId: TURN, generation: 122, until: Date.now() - 1 }],
+  };
+  writeFileSync(file, JSON.stringify(member));
+  const a = await manager(t);
+  w.tracker('a', a.port, { [SID]: { pid: 42 }, [OLD]: { pid: 43 } });
+  const human = { operation: 'human', sessionId: SID, turnId: 'current' };
+  assert.equal((await w.hook(human)).ok, true);
+  assert.deepEqual(a.requests.map((r) => r.body), [human]);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).pendingRegistration, undefined);
+});
+
 test('bell-mail: 40 переходов без живых endpoint не блокируют ACT', async (t) => {
   const w = world();
   const a = await manager(t);
@@ -544,6 +604,27 @@ test('bell-mail: цикл lineage запрещает activate и сохраня�
   assert.deepEqual(a.requests.slice(1).map((r) => r.body), [
     { operation: 'human', sessionId: SID, turnId: TURN },
   ]);
+});
+
+test('bell-mail: зависший open registry предка оставляет резерв human текущему UUID без ACT', async (t) => {
+  const w = world();
+  const old = await manager(t);
+  const current = await manager(t);
+  w.member(OLD);
+  w.tracker('old', old.port, { [OLD]: { pid: 42 } });
+  await w.deliver(LETTER, {}, OLD);
+  w.member(OLD, SID);
+  w.journal([{ id: SID, movedFrom: [OLD] }]);
+  w.tracker('current', current.port);
+  await w.deliver();
+  const act = { ...current.requests[0].body, operation: 'activate', turnId: TURN };
+  await leaseFile(t, join(w.env.CLAUDE_WT_STATE_DIR, 'locks', `bell-mail-${OLD}.lock`), 2500);
+  const start = performance.now();
+  assert.equal((await w.hook(act)).ok, false);
+  assert.deepEqual(current.requests.slice(1).map((r) => r.body), [
+    { operation: 'human', sessionId: SID, turnId: TURN },
+  ]);
+  assert.ok(performance.now() - start < 1300);
 });
 
 test('bell-mail: зависший retire оставляет время отправить human текущему менеджеру', async (t) => {

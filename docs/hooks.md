@@ -940,8 +940,15 @@ When `/resume` switches threads, registration sends a human clear to
 the previous thread's current and recorded managers before launching
 delivery. Its mailbox stays with the previous UUID. Unconfirmed
 clears stay in the member record for up to 35 minutes. Registration
-and submit retry them with the original turn ID. Activation stays
-disabled until cleanup succeeds or the retry window expires.
+and submit retry them with the original turn ID. If the released
+registration had a known generation, each retry sends that same
+`generation` on `human`. A manager with a newer generation leaves
+pending and active mail intact and replies with `reason: superseded`
+and the requested generation. Older managers may clear newer state
+and omit the echo, so retries continue until confirmation or expiry.
+An unknown released generation and normal human input use an unscoped
+clear. Activation stays disabled until cleanup succeeds or the retry
+window expires.
 Registration runs the cleanup in a separate process with a one-second
 parent timeout so stalled registry I/O cannot hold up delivery indefinitely.
 
@@ -956,10 +963,12 @@ the bus when restoring state.
 
 The sender bounds optional preparation in a child process. A stalled
 tracker read or registry flush leaves the original text for the parent
-to queue after checking the registration, PID, process start time and
-boot ID again. If the process disappeared or changed, the sender tries
-to cancel preparation and leaves the letter stored. This one-second limit does
-not cover mandatory bus I/O or the queue command itself. The sender
+to queue after checking the owner, PID, process start time and boot ID
+under the members lock. The sender waits up to 250 ms for the lock and
+releases it before cancellation or queueing. If the check fails or times
+out, the sender tries to cancel preparation and leaves the letter stored.
+The one-second preparation limit excludes mandatory bus I/O and the
+queue command itself. The sender
 requires all managers to echo `protocol: 2` and `generation` on
 `prepare`. These fields stay out of the prompt. The hook sends
 `activateV2` with the current generation and an absolute `deadlineAt`
@@ -972,9 +981,11 @@ leave a mute until cleanup or expiry. Follow the
 when changing versions.
 
 Prompt classification, helper startup and synchronization share one
-second. A failed clear or retire can leave a manager's existing mute in
-effect until expiry, up to
-300 seconds after the last activation. Each manager applies the clear
+second. The hook isolates predecessor cleanup in a child process with
+at most half the remaining time and reserves 250 ms for the current
+thread when available. Uncertain cleanup prevents activation. A failed
+clear or retire can leave a manager's existing mute in effect until
+expiry, up to 300 seconds after the last activation. Each manager applies the clear
 independently. If an activation is unconfirmed, the hook uses the time
 remaining to clear the current and recorded managers. Acknowledged
 duplicates preserve the existing state and expiry. The hook proceeds

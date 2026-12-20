@@ -26,7 +26,7 @@ import { put as putLetter } from '../../cli/lib/bus/mailbox.mjs';
 import { deliver as deliverTo } from '../../cli/lib/bus/core.mjs';
 import { PROC_UNKNOWN } from '../../cli/lib/bus/proc.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
-import { withLock } from '../../cli/lib/bus/store.mjs';
+import { tryLock, withLock } from '../../cli/lib/bus/store.mjs';
 import {
   tempDir, spawnChild, procStat, hasEnded,
 } from './bus-guard.mjs';
@@ -1494,15 +1494,48 @@ test('bell-mail: FIFO вместо счётчика не блокирует memb
   assert.equal(other.member.pid, 11);
 });
 
-test('bell-mail: неизменный bellGeneration 0 оставляет обычную доставку без marker', async (t) => {
+for (const value of [0, { bad: [1] }, [{ bad: true }]]) {
+  test(`bell-mail: неизменный bellGeneration ${JSON.stringify(value)} оставляет обычную доставку без marker`, async (t) => {
+    const w = await world(t);
+    const member = await w.enrol(X);
+    writeFileSync(memberPath(w.bus, X), JSON.stringify({ ...member, bellGeneration: value }));
+    const l = await w.put(mid(1), X);
+    const result = await deliverTo(w.bus, { id: X });
+    assert.deepEqual(result.handed, [l.id]);
+    assert.deepEqual(w.stub.calls().map((call) => call.args.at(-1)), [renderLetter(l)]);
+    assert.deepEqual(boxIds(w.bus, X), []);
+  });
+}
+
+test('bell-mail: занятый members после prepare сохраняет письмо и отменяет попытку', async (t) => {
   const w = await world(t);
-  const member = await w.enrol(X);
-  writeFileSync(memberPath(w.bus, X), JSON.stringify({ ...member, bellGeneration: 0 }));
-  const l = await w.put(mid(1), X);
-  const result = await deliverTo(w.bus, { id: X });
-  assert.deepEqual(result.handed, [l.id]);
-  assert.deepEqual(w.stub.calls().map((call) => call.args.at(-1)), [renderLetter(l)]);
-  assert.deepEqual(boxIds(w.bus, X), []);
+  await w.enrol(X);
+  const windows = join(w.stub.dir, 'windows');
+  w.bus.env.CCFZF_WINDOWS_DIR = windows;
+  let release;
+  const manager = await mockManager((_path, req) => {
+    // Регистрация уже держит members, но ещё не сняла процесс со старого UUID.
+    if (req.operation === 'prepare') release = tryLock(w.bus, 'members');
+    return { body: { ...req, ok: true, applied: true } };
+  });
+  t.after(manager.close);
+  mkdirSync(windows);
+  writeFileSync(join(windows, 'box.json'), JSON.stringify({
+    host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
+    windows: { [X]: { pid: CX } },
+  }));
+  await w.put(mid(1), X);
+  const delivery = deliverTo(w.bus, { id: X });
+  try {
+    await until(() => manager.requests.length > 1 || w.stub.calls().length > 0, 2500);
+    assert.ok(release);
+  } finally {
+    release?.();
+  }
+  assert.deepEqual((await delivery).handed, []);
+  assert.deepEqual(w.stub.calls(), []);
+  assert.deepEqual(boxIds(w.bus, X), [mid(1)]);
+  assert.deepEqual(manager.requests.map((r) => r.body.operation), ['prepare', 'cancel']);
 });
 
 for (const reason of ['clear', 'resume']) {
@@ -1629,7 +1662,7 @@ test('bell-mail: /resume очищает предыдущий UUID до deliver �
     host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
     windows: { [X]: { pid: CX } },
   }));
-  await w.enrol(X);
+  const released = await w.enrol(X);
   await w.put(mid(1), X);
   await done(w.hook(startEv(N, 'resume')));
   assert.deepEqual(manager.requests.map(({ body }) => [body.operation, body.sessionId]), [['human', X]]);
@@ -1637,7 +1670,10 @@ test('bell-mail: /resume очищает предыдущий UUID до deliver �
   assert.deepEqual(w.delivers(), [N]);
   assert.equal(getMember(w.bus, X).movedTo, undefined);
   assert.deepEqual(boxes(w.bus), { [X]: [mid(1)] });
-  assert.equal(getMember(w.bus, N).pendingRegistration.clears[0].id, X);
+  const clear = getMember(w.bus, N).pendingRegistration.clears[0];
+  assert.equal(clear.id, X);
+  assert.equal(clear.generation, released.bellGeneration);
+  assert.equal(manager.requests[0].body.generation, released.bellGeneration);
   await done(w.hook(startEv(N, 'compact')));
   assert.equal(manager.requests.length, 2);
   assert.deepEqual(manager.requests[1].body, manager.requests[0].body);
