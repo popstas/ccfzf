@@ -47,17 +47,23 @@ function run(args, { sessions = SESSIONS, children = [], members = [], gh = GH_O
     }
     const ghBin = gh === null ? join(w.dir, 'no-such-gh') : ghStub(w, gh);
     const e = { ...w.env, GH_BIN: ghBin, CLAUDE_WT_CACHE_DIR: join(w.dir, 'cache'), ...env };
+    const from = now();
     const r = runCli(['waiting', ...args], e);
+    const to = now();
     const again = env.AGAIN ? runCli(['waiting', ...args], e) : null;
     const log = existsSync(join(w.dir, 'gh.log')) ? readFileSync(join(w.dir, 'gh.log'), 'utf8').trim().split('\n') : [];
     const cache = existsSync(join(w.dir, 'cache', 'prs.json')) ? JSON.parse(readFileSync(join(w.dir, 'cache', 'prs.json'), 'utf8')) : null;
-    return { ...r, o: args.includes('--json') && r.stdout ? JSON.parse(r.stdout) : null, again, log, cache };
+    return { ...r, o: args.includes('--json') && r.stdout ? JSON.parse(r.stdout) : null, again, log, cache, from, to };
   } finally {
     w.cleanup();
   }
 }
 
 const byName = (o) => Object.fromEntries(o.waiting.map((e) => [e.name, e]));
+
+// CLI считает возраст по своим часам в момент запуска: сверяем с окном запуска, а не с T.
+const assertAge = (r, ageSec, since, what) =>
+  assert.ok(ageSec >= r.from - since && ageSec <= r.to - since, `${what}: ${ageSec}, ждали ${r.from - since}..${r.to - since}`);
 
 test('виды ожидания: разрешение, вопрос, ответ в чате, открытый PR; порядок — по срочности', () => {
   const r = run(['--json']);
@@ -77,7 +83,7 @@ test('виды ожидания: разрешение, вопрос, ответ 
   assert.equal(w['pr-open'].hint, `merge PR ${PR_OPEN}`);
   assert.deepEqual(w['pr-open'].pr, { url: PR_OPEN, state: 'OPEN' });
   assert.equal(w.decide.short, ID(3).slice(0, 8));
-  assert.ok(Math.abs(w.decide.ageSec - 86400 * 2) < 5, 'возраст — от agent.updated');
+  assertAge(r, w.decide.ageSec, T - 86400 * 2, 'возраст — от agent.updated');
   assert.equal(w.decide.since, T - 86400 * 2);
 });
 
@@ -149,7 +155,7 @@ test('--tree: ждущий ребёнок под неждущим head, head —
   assert.equal(r.o.waiting.find((e) => e.name === '└kid').parent, ID(10));
   const t = run(['--tree'], { sessions, children });
   assert.match(t.stdout, /^head {2}cccccccc {2}\(not waiting\)$/m);
-  assert.match(t.stdout, /^ {2}└kid {2}cccccccc {2}permission {2}1m {2}-> approve in its window$/m);
+  assert.match(t.stdout, /^ {2}└kid {2}cccccccc {2}permission {2}\d+m {2}-> approve in its window$/m);
 });
 
 test('--tree: ожидания Codex head и coord сгруппированы по thread ID', () => {
@@ -262,7 +268,7 @@ test('объявленное ожидание: первым, вид declared, п
   const w = byName(r.o);
   assert.equal(w.declared.text, 'ждём ответа Саши');
   assert.equal(w.declared.hint, 'Саша ответит в чате', 'clear-by — подсказка');
-  assert.ok(Math.abs(w.declared.ageSec - 7200) < 5, 'возраст — от setAt');
+  assertAge(r, w.declared.ageSec, T - 7200, 'возраст — от setAt');
   assert.deepEqual(w.declared.wait, { kind: 'external', ask: 'ждём ответа Саши', clearBy: 'Саша ответит в чате', setAt: T - 7200 });
   assert.equal(w['declared-idle'].hint, 'decide and reply in its chat');
   assert.equal(w['perm+wait'].wait.kind, 'review', 'объявленное приложено и к виду из окна');
