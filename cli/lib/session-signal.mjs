@@ -2,7 +2,7 @@
 // по просьбе человека из пикера): сверка pid с реестром, SIGTERM и ожидание выхода, уборка после выхода.
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJson } from './sources.mjs';
+import { jsonFiles, readJson } from './sources.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const SIDE = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'no-advisor', 'env', 'agent', 'sandbox'];
@@ -46,6 +46,43 @@ export async function stop(pid, { wait = 15, kill = false, signal: first = 'SIGT
 }
 
 export const dropSide = (p, sessionId) => { for (const ext of SIDE) rmSync(join(p.promptsDir, `${sessionId}.${ext}`), { force: true }); };
+
+// Уборка спутников после выхода agy / codex: свои файлы (sid и targetId после /clear) плюс спутники
+// записи ребёнка в childrenDir с этим agent/agentId (включая цепочку movedTo для codex). Сама запись
+// children/<spawnId>.json остаётся (она нужна истории пикера). Шина грузится здесь, как в leaveBus:
+// её ошибка загрузки не должна мешать уборке прямых совпадений.
+export async function dropVendorSide(p, env, tool, sid, targetId) {
+  dropSide(p, sid);
+  if (targetId !== sid) dropSide(p, targetId);
+  let bus = null;
+  let members = [];
+  let byId = new Map();
+  let chainEndIn = null;
+  try {
+    const [{ openBus }, { chainEndIn: followChain, memberRecords }] = await Promise.all([
+      import('./bus/adapters/index.mjs'),
+      import('./bus/members.mjs'),
+    ]);
+    bus = openBus(env);
+    members = memberRecords(bus).members;
+    byId = new Map(members.map((m) => [m.id.toLowerCase(), m]));
+    chainEndIn = followChain;
+  } catch { /* при сбое шины всё равно чистим прямое совпадение agentId */ }
+  const sidLow = String(sid).toLowerCase();
+  const targetLow = String(targetId).toLowerCase();
+  for (const file of jsonFiles(p.childrenDir)) {
+    const child = readJson(join(p.childrenDir, file));
+    if (child?.agent !== tool || typeof child.agentId !== 'string' || typeof child.sessionId !== 'string') continue;
+    if (file !== `${child.sessionId}.json`) continue;
+    const aid = child.agentId.toLowerCase();
+    let match = aid === targetLow || aid === sidLow;
+    if (!match && bus && chainEndIn && byId.has(aid)) {
+      const end = chainEndIn(bus, members, byId.get(aid));
+      match = end?.tool === tool && end.id.toLowerCase() === targetLow;
+    }
+    if (match) dropSide(p, child.sessionId);
+  }
+}
 
 // Отметка закрытия рядом с состоянием хуков: ccfzf (closed_marks) перестаёт
 // считать последнюю отметку хука доводом о жизни. Без неё закрытая сессия ещё
