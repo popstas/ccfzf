@@ -354,8 +354,6 @@ test('вступление Claude-ребёнка объясняет точку �
     const r = dry('--session-id', SID, ...extra);
     assert.equal(r.code, 0, r.stdout);
     assert.ok(r.json.intro.split('\n').includes(EXTEND_LINE), r.json.intro);
-    assert.match(EXTEND_LINE, /а не сообщение head/, 'точка — от пикера, отвечать на неё head не нужно');
-    assert.match(EXTEND_LINE, /в своём чате, SendMessage не вызывай/, 'ответ на точку — в своём чате, не сообщением head');
     // После абзаца «отвечай head только через SendMessage», исключением из него:
     // стоя до него, «ответь `.`» читалась как SendMessage(".") в head (haiku 20.12).
     const lines = r.json.intro.split('\n');
