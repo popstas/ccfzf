@@ -446,3 +446,16 @@ test('разбор: close-task - Skill и команда /close-task; упоми
   ].map((r) => JSON.stringify(r)).join('\n'));
   assert.deepEqual(p.closes, [Date.parse(at('10:03')), Date.parse(at('10:05'))]);
 });
+
+test('разбор: маркер /close-task внутри письма, блоков text и tool_result - не команда', () => {
+  const mark = '<command-message>close-task</command-message>\n<command-name>/close-task</command-name>';
+  const p = parseTranscript([
+    human('10:00', `<cross-session-message from="x">пример:\n${mark}</cross-session-message>`),
+    peer('10:01', `пример:\n${mark}`),
+    { ...human('10:02'), message: { role: 'user', content: [{ type: 'text', text: mark }] } },
+    { ...human('10:03'), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: mark }] } },
+    human('10:04', mark, { isMeta: true }),
+    human('10:05', `  \n${mark}`),
+  ].map((r) => JSON.stringify(r)).join('\n'));
+  assert.deepEqual(p.closes, [Date.parse(at('10:05'))]);
+});

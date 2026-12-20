@@ -10,7 +10,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSy
 import { join } from 'node:path';
 import { SERVICE_PREFIXES } from './advisor-usage.mjs';
 
-export const CACHE_VERSION = 3;
+export const CACHE_VERSION = 4;
 const ASK_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
 const WAIT_SET = /claude-wt\s+wait\s+set\b[^\n]*?--kind[ =]+["']?(decision|review|external)\b/g;
 // Пронумерованный вопрос - жирный номер с точкой в начале строки (формат вопросов Стаса, CLAUDE.md).
@@ -101,9 +101,11 @@ export function parseTranscript(text) {
     if (t == null) continue;
     if (!out.cwd && typeof d.cwd === 'string' && d.cwd) out.cwd = d.cwd;
     if (!out.entrypoint && typeof d.entrypoint === 'string') out.entrypoint = d.entrypoint;
-    if (d.type === 'user' && line.includes(CLOSE_CMD)) {
+    // Команда - запись-строка, что сама начинается с <command-…>: письмо другой сессии, tool_result и блоки text с
+    // маркером внутри (пример в задании) - не команда.
+    if (d.type === 'user' && !d.isMeta && line.includes(CLOSE_CMD)) {
       const c = d.message?.content;
-      if ((typeof c === 'string' ? c : Array.isArray(c) ? blocksText(c) : '').includes(CLOSE_CMD)) out.closes.push(t);
+      if (typeof c === 'string' && c.trimStart().startsWith('<command-') && c.includes(CLOSE_CMD)) out.closes.push(t);
     }
     const input = inputOf(d);
     if (input) { close(); open(d, t, input.src); continue; }
