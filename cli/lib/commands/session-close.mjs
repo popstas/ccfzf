@@ -10,12 +10,18 @@ import { isCodexRolloutBusy } from '../codex-busy.mjs';
 // .no-advisor, .agent) удаляются.
 // Вывод и коды — как у close.mjs скилла session-close: {ok, sessionId, name, closed, adopted, why}; 0 — закрыт, 1 — нет.
 // Отказ «не запущен» несёт sideRemoved: стёрты ли спутники (у Claude - только старой своей записи, см. dropStaleSide).
+//   session close --self [--wait-idle 600] [--wait 15] [--force]
+//     своя сессия (CLAUDE_CODE_SESSION_ID) закрывается сама: метка head не нужна. Сразу ответ {ok, sessionId,
+//     name, pid, scheduled:true, waitIdle, watcherPid, log} и отвязанный наблюдатель (self-close-watch.mjs):
+//     конец хода - SIGINT. Живые дети - отказ со списком, --force - всё равно. codex и agy - пока отказ.
 // codex/agy-ребёнок (session spawn --agent, в записи agent): Claude Code о нём не знает, процесс - по agentId из
 // записи ребёнка через запись участника шины. Вывод {ok, sessionId, name, agent, agentId, closed, busy:
 // 'busy'|'idle'|'unknown', pid, signal, why}; занятого без --force не закрываем.
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
-import { paths, readJson, UUID } from '../sources.mjs';
+import { spawn } from 'node:child_process';
+import { closeSync, mkdirSync, openSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { jsonFiles, paths, readJson, UUID } from '../sources.mjs';
+import { WATCH } from '../self-close-watch.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { createdAtMs, ISSUED_NAME_TTL_MS } from './session-spawn.mjs';
@@ -43,6 +49,7 @@ function dropStaleSide(p, sessionId, me) {
 export default async function sessionClose(argv, env) {
   const args = parseLegacyArgs(argv).flags;
   const p = legacyPaths(env);
+  if (args.self) await selfClose(args, env, p);
 
   const sessionId = args['session-id'];
   if (typeof sessionId !== 'string' || !UUID.test(sessionId)) {
@@ -104,6 +111,81 @@ export default async function sessionClose(argv, env) {
   await leaveBus(env, sessionId);
   outC(true, { sessionId, name, pid, closed: true, signal, why });
 }
+
+const SELF_USAGE = 'usage: claude-wt session close --self [--wait-idle 600] [--wait 15] [--force]';
+const SELF_WAIT_IDLE = 600;
+
+// Сессия закрывает себя сама: проверки - здесь, сигнал - наблюдателю после конца хода.
+async function selfClose(args, env, p) {
+  if ('session-id' in args || 'kill' in args || args.self !== true) out(false, { closed: false, why: SELF_USAGE });
+  const waitIdle = args['wait-idle'] === undefined ? SELF_WAIT_IDLE : Number(args['wait-idle']);
+  const wait = args.wait === undefined ? 15 : Number(args.wait);
+  if (!(waitIdle > 0) || !(wait > 0)) out(false, { closed: false, why: SELF_USAGE });
+  // Раньше CLAUDE_CODE_SESSION_ID: переменная может протечь в окружение codex или agy.
+  const vendor = inAgy(env) ? 'agy' : inCodex(env) ? 'codex' : null;
+  if (vendor) out(false, { closed: false, why: `self-close is not supported for ${vendor} yet` });
+  const me = env.CLAUDE_CODE_SESSION_ID;
+  if (!UUID.test(me ?? '')) out(false, { closed: false, why: 'CLAUDE_CODE_SESSION_ID missing: --self is for a Claude Code session' });
+  // Протухшая запись с тем же id не должна дать ложный отказ: берём ту, что сходится с процессом.
+  const mine = readRegistry(p).filter((r) => r.sessionId === me);
+  if (!mine.length) out(false, { sessionId: me, closed: false, why: 'this session is not in the session registry: not signalling' });
+  const reg = mine.find((r) => pidMatches(p, me, Number(r.pid))) ?? mine[0];
+  const pid = Number(reg.pid);
+  const name = reg.name ?? null;
+  if (!pidMatches(p, me, pid)) out(false, { sessionId: me, name, pid, closed: false, why: `pid ${pid} does not match the session registry: not signalling` });
+  const children = await liveChildren(p, env, me);
+  if (children.length && !args.force) {
+    out(false, { sessionId: me, name, pid, closed: false, children, why: 'live children: close them first, or --force' });
+  }
+  const log = join(p.home, '.ccfzf', 'tmp', `self-close-${me}.log`);
+  let watcherPid;
+  try {
+    mkdirSync(dirname(log), { recursive: true });
+    const fd = openSync(log, 'a');
+    // Своя сессия и stdio без каналов Bash-вызова: иначе вызов ждал бы наблюдателя до конца.
+    const child = spawn(process.execPath, [WATCH, JSON.stringify({ sessionId: me, pid, waitIdle, wait })], {
+      detached: true, stdio: ['ignore', fd, fd], env,
+    });
+    closeSync(fd);
+    child.on('error', () => {});
+    child.unref();
+    watcherPid = child.pid;
+  } catch (e) {
+    out(false, { sessionId: me, name, pid, closed: false, why: `cannot start the watcher: ${e.code ?? e.message}` });
+  }
+  if (!watcherPid) out(false, { sessionId: me, name, pid, closed: false, why: 'cannot start the watcher' });
+  out(true, { sessionId: me, name, pid, scheduled: true, waitIdle, watcherPid, log, ...(children.length && { children }) });
+}
+
+// Живые дети сессии me: Claude - по реестру (тот же pid и время запуска), codex/agy - по участнику шины.
+async function liveChildren(p, env, me) {
+  const reg = readRegistry(p);
+  const kids = [];
+  let bus;
+  for (const file of jsonFiles(p.childrenDir)) {
+    const rec = readJson(join(p.childrenDir, file));
+    if (rec?.headId !== me || file !== `${rec.sessionId}.json`) continue;
+    const kind = agentOf(rec.agent);
+    let live = false;
+    if (kind.liveFrom === 'bus') {
+      if (typeof rec.agentId !== 'string' || rec.agentId === '') continue;
+      try {
+        const { openBus } = await import('../bus/adapters/index.mjs');
+        const { currentMember } = await import('../bus/members.mjs');
+        const { processState } = await import('../bus/proc.mjs');
+        bus ??= openBus(env);
+        const member = currentMember(bus, rec.agentId);
+        // Не прочесть процесс - считаем живым: лучше лишний отказ, чем брошенный ребёнок.
+        live = member?.tool === kind.key && processState(member, bus.procOf) !== 'gone';
+      } catch { live = true; }
+    } else {
+      live = reg.some((r) => r.sessionId === rec.sessionId && pidMatches(p, rec.sessionId, Number(r.pid)) && isAlive(Number(r.pid)));
+    }
+    if (live) kids.push({ name: rec.name ?? null, sessionId: rec.sessionId, ...(rec.agent && { agent: rec.agent }) });
+  }
+  return kids;
+}
+const isAlive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // Что в отказе различается по агенту (остальное - по ключу агента).
 const CLOSE_TEXTS = perAgent({
