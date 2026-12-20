@@ -212,7 +212,7 @@ def test_statusline_hook_mode_keeps_numbers():
         h.close()
 
 def compacted_transcript(path, tail="boundary"):
-    """Транскрипт: первый ответ 50k (постоянная часть), ответ 180k, затем
+    """Транскрипт: первый ответ 50k (постоянная часть, меньший из двух), ответ 180k, затем
     граница сжатия с postTokens 30k — либо, при tail="reply", ещё ответ 70k
     после неё (возобновлённая сессия)."""
     def reply(total, **extra):
@@ -245,7 +245,7 @@ def statusline(h, **context_window):
 
 
 def test_statusline_estimates_context_after_compact():
-    """Нули после /compact: процент по транскрипту — postTokens + первый запрос."""
+    """Нули после /compact: процент по транскрипту — postTokens + меньший из первых двух запросов."""
     h = Home()
     try:
         compacted_transcript(h.transcript)
@@ -1022,7 +1022,7 @@ def test_compact_recomputes_tokens_and_both_pct():
     """--compact: токены из границы сжатия, доля по прошлому отношению."""
     h = Home()
     try:
-        compacted_transcript(h.transcript)  # граница: 30k + первый запрос 50k = 80k
+        compacted_transcript(h.transcript)  # граница: 30k + меньший из первых двух запросов 50k = 80k
         h.state_dir.mkdir(parents=True)
         status = h.state_dir / (SID + ".status.json")
         status.write_text(json.dumps({"sessionId": SID, "costUsd": 5, "contextPct": 18,
@@ -1042,6 +1042,173 @@ def test_compact_recomputes_tokens_and_both_pct():
         assert res.returncode == 0, res.stderr
         st = json.loads(status.read_text())
         assert st["contextTokens"] == 80000 and st["compactPct"] == 0, st
+    finally:
+        h.close()
+
+
+def _req(total, mid=None, **extra):
+    """Ответ основной ветки с usage на total токенов контекста."""
+    msg = {"role": "assistant", "model": "claude-opus-5-5", "usage": {
+        "input_tokens": 10, "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": total - 10, "output_tokens": 5}}
+    if mid:
+        msg["id"] = mid
+    return dict({"type": "assistant", "message": msg}, **extra)
+
+
+def _synthetic():
+    """Синтетический ответ Claude Code (прерывание, ошибка API): usage из нулей."""
+    return {"type": "assistant", "message": {"role": "assistant", "model": "<synthetic>",
+            "usage": {"input_tokens": 0, "cache_creation_input_tokens": 0,
+                      "cache_read_input_tokens": 0, "output_tokens": 0}}}
+
+
+def _boundary(post):
+    return {"type": "system", "subtype": "compact_boundary",
+            "compactMetadata": {"trigger": "auto", "preTokens": 900000, "postTokens": post}}
+
+
+def _filler(mb):
+    """Строки без usage и границ: отодвигают начало файла за окно в мегабайт."""
+    line = json.dumps({"type": "user", "message": {"role": "user", "content": "x" * 1000}})
+    return [json.loads(line)] * (mb * 1024)
+
+
+def estimate(h, rows, mode=""):
+    """Сама context_estimate из хука, без остального скрипта."""
+    h.transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    script = ('source <(sed -n "/^context_estimate() {/,/^}/p" "$0"); '
+              'context_estimate "$1" "$2"')
+    res = subprocess.run(["bash", "-c", script, str(HOOKS / "claude-wt-statusline.sh"),
+                          str(h.transcript), mode], capture_output=True, text=True,
+                         env={"PATH": PATH, "LANG": "C.UTF-8"}, timeout=10)
+    assert res.returncode == 0 and res.stderr == "", res.stderr
+    out = res.stdout.strip()
+    return int(out) if out else None
+
+
+Q = {"type": "user", "message": {"role": "user", "content": "q"}}
+
+
+def test_estimate_inflated_first_request_takes_smaller_of_two():
+    """Первый запрос раздут (инструменты до подключения MCP): берётся меньший из двух."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000), _req(50000), _req(300000), _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 80000
+        assert estimate(h, rows) == 80000, "без boundary граница в хвосте - та же оценка"
+    finally:
+        h.close()
+
+
+def test_estimate_previous_boundary_gives_constant_part():
+    """Прошлая граница и ответ после неё: постоянная часть = ответ - её postTokens.
+    Прошлая граница дальше первого и последнего мегабайта - файл читается весь."""
+    h = Home()
+    try:
+        rows = ([Q, _req(90000), _req(80000)] + _filler(2) + [_boundary(20000), Q,
+                _req(65000), _req(70000)] + _filler(2) + [_boundary(30000)])
+        assert estimate(h, rows, "boundary") == 30000 + 45000
+        # берётся самая поздняя прошлая граница
+        rows = [Q, _req(90000), _boundary(10000), _req(60000), _boundary(20000),
+                _req(68000), _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 30000 + 48000
+    finally:
+        h.close()
+
+
+def test_estimate_reads_past_invalid_utf8():
+    """Байт не из UTF-8 в строке с usage: grep без -a выбрасывает эту строку
+    («binary file matches»), и за ответ после прошлой границы шёл следующий."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000), _req(80000), _boundary(20000), _req(65000), _req(90000),
+                _boundary(30000)]
+        lines = [json.dumps(r).encode() for r in rows]
+        lines[4] = lines[4].replace(b'"role": "assistant"', b'"role": "assistant", "x": "\xff"')
+        h.transcript.write_bytes(b"\n".join(lines) + b"\n")
+        script = ('source <(sed -n "/^context_estimate() {/,/^}/p" "$0"); '
+                  'context_estimate "$1" boundary')
+        res = subprocess.run(["bash", "-c", script, str(HOOKS / "claude-wt-statusline.sh"),
+                              str(h.transcript)], capture_output=True, text=True,
+                             env={"PATH": PATH, "LANG": "C.UTF-8"}, timeout=10)
+        assert res.stdout.strip() == str(30000 + 45000), res
+    finally:
+        h.close()
+
+
+def test_estimate_skips_previous_boundary_without_positive_constant():
+    """Ответ после прошлой границы не больше её postTokens или ответа нет вовсе -
+    граница пропускается: берётся более ранняя, а нет её - меньший из первых двух."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000), _req(50000), _boundary(10000), _req(52000),
+                _boundary(70000), _req(60000), _boundary(20000), _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 30000 + 42000
+        rows = [Q, _req(90000), _req(50000), _boundary(70000), _req(60000),
+                _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 30000 + 50000
+    finally:
+        h.close()
+
+
+def test_estimate_same_message_id_is_one_request():
+    """Строки одного ответа (thinking, text, tool_use) - один запрос."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000, "msg_a"), _req(90000, "msg_a"), _req(50000, "msg_b"),
+                _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 80000
+    finally:
+        h.close()
+
+
+def test_estimate_ignores_synthetic_and_sidechain_replies():
+    """Синтетический ответ с нулевым usage и ответ ветки не запросы: иначе
+    меньший из двух был бы нулём, а постоянная часть после границы - минусом."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000), _synthetic(), _req(5000, isSidechain=True), _req(60000),
+                _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 90000
+        rows = [Q, _req(90000), _req(60000), _boundary(20000), _synthetic(),
+                _req(1000, isSidechain=True), _req(65000), _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 30000 + 45000
+    finally:
+        h.close()
+
+
+def test_estimate_reply_in_tail_is_exact_and_not_for_boundary_mode():
+    """Последнее в хвосте - ответ: его счёт как есть; режиму boundary он не годится."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000), _req(50000), _boundary(30000), Q, _req(70000)]
+        assert estimate(h, rows) == 70005
+        assert estimate(h, rows, "boundary") is None
+        assert estimate(h, [Q, _req(90000)], "boundary") is None
+        assert estimate(h, [Q]) is None
+    finally:
+        h.close()
+
+
+def test_inflated_first_request_through_statusline_and_postcompact():
+    """Обе дороги - нули статуслайна и PostCompact - берут новую оценку."""
+    h = Home()
+    try:
+        rows = [Q, _req(150000), _req(50000), _req(300000), _boundary(30000)]
+        h.transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        st = statusline(h, context_window_size=1000000, total_input_tokens=0,
+                        total_output_tokens=0)
+        assert st["contextTokens"] == 80000 and st["contextPct"] == 8, st
+        status = h.state_dir / (SID + ".status.json")
+        status.write_text(json.dumps({"sessionId": SID, "contextTokens": 300000,
+                                      "compactPct": 75, "contextSize": 1000000,
+                                      "updated": 1}))
+        res = h.run("wt-progress.sh", "compact",
+                    stdin=h.stdin(hook_event_name="PostCompact", trigger="auto"))
+        assert res.returncode == 0 and res.stderr == "", res.stderr
+        st = json.loads(status.read_text())
+        assert st["contextTokens"] == 80000 and st["compactPct"] == 20, st
     finally:
         h.close()
 
