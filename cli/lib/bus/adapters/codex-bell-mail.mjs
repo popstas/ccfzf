@@ -5,6 +5,7 @@ import {
   closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, readSync, readdirSync,
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { post } from '../../manager.mjs';
 import { paths, TRACKER_MAX_AGE_SEC, UUID } from '../../sources.mjs';
@@ -53,14 +54,26 @@ function endpoint(raw) {
   }
 }
 
-function trackerTargets(dir, sessionId) {
+// При write lease ядро уведомляет владельца и возвращает EAGAIN.
+// Даём владельцу снять lease, сохраняя O_NONBLOCK на случай подмены FIFO.
+async function readTracker(file, deadline) {
+  for (let attempt = 0; remaining(deadline) > 0; attempt++) {
+    try {
+      return JSON.parse(readSmallFile(file));
+    } catch (error) {
+      if (error.code !== 'EAGAIN' || attempt >= 128) return;
+      await setImmediate();
+    }
+  }
+}
+
+async function trackerTargets(dir, sessionId, deadline) {
   const urls = new Set();
   const hosts = new Map();
   let complete = true;
-  const now = Date.now() / 1000;
   for (const file of readdirSync(dir).filter((name) => name.endsWith('.json'))) {
-    let tracker;
-    try { tracker = JSON.parse(readSmallFile(join(dir, file))); } catch { /* нечитаемый трекер */ }
+    const tracker = await readTracker(join(dir, file), deadline);
+    const now = Date.now() / 1000;
     if (!isObject(tracker) || !isObject(tracker.windows)) {
       complete = false;
       continue;
@@ -86,9 +99,9 @@ function trackerTargets(dir, sessionId) {
   return { urls, complete };
 }
 
-function targets(env, sessionId) {
+async function targets(env, sessionId, deadline) {
   try {
-    return trackerTargets(paths(env).windowsDir, sessionId);
+    return await trackerTargets(paths(env).windowsDir, sessionId, deadline);
   } catch {
     return { urls: new Set(), complete: false };
   }
@@ -198,7 +211,7 @@ export async function prepareMailMute(member, letter, queueText, { env, argv, qu
 
   const bus = busFor(env);
   const deadline = newDeadline();
-  const { urls, complete } = targets(env, member.id);
+  const { urls, complete } = await targets(env, member.id, deadline);
   if (!complete || !urls.size) {
     note(bus, 'prepare', member.id, 'target set unavailable');
     return fallback;
@@ -280,7 +293,7 @@ function lineage(bus, sessionId) {
 }
 
 async function knownTargets(bus, sessionId, deadline) {
-  const current = targets(bus.env, sessionId);
+  const current = await targets(bus.env, sessionId, deadline);
   try {
     const registered = await registry(bus, sessionId, deadline);
     return { ...current, registered, registryOk: true };
