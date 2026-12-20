@@ -46,34 +46,61 @@ jq_replace() {
 #     настоящий;
 #   - граница сжатия (compact_boundary) — тогда compactMetadata.postTokens
 #     (сводка и сохранённые сообщения) плюс постоянная часть: системный промпт,
-#     инструменты, память, скиллы. Её в транскрипте нет, но она входит в первый
-#     запрос сессии, а он — в первом мегабайте файла.
-# Это оценка: /context считает сам, и расхождение — несколько процентов (сессия
-# 07b8e0: 95.4k против 91.8k). Та же логика — в claude-statusline-todo
-# (transcriptContextTokens), откуда пришла.
+#     инструменты, память, скиллы. Её в транскрипте нет, и она выводится из
+#     запросов (запрос — ответ основной ветки с usage; строки с одним message.id
+#     — один запрос; синтетический ответ Claude Code с нулями — не запрос):
+#       - была прошлая граница и запрос после неё — его счёт минус её
+#         postTokens: та же сессия, те же инструменты. Берётся самая поздняя
+#         такая граница; разность не больше нуля (postTokens тоже оценка) —
+#         граница пропускается;
+#       - иначе меньший из первых двух запросов сессии: первый часто раздут
+#         списком инструментов до подключения MCP (p90 ошибки +42%).
+#     Прошлая граница обычно далеко от хвоста, поэтому здесь файл читается
+#     весь, но через grep -F только по строкам с границей или usage: 180 МБ
+#     дают ~12 МБ и ~0.2 с. Путь «последнее — ответ» читает только хвост.
+# Это оценка: /context считает сам. Замер на реальных сжатиях —
+# cli/scripts/compact-estimate-eval.py. Похожая логика (без прошлых границ) —
+# в claude-statusline-todo (transcriptContextTokens), откуда пришла.
 #
 # $2 = boundary — годится только граница сжатия: на PostCompact последний ответ
 # с usage — ещё досжатый, и вместо оценки уехало бы прежнее число.
 context_estimate() {
-  local tp="$1" need="${2:-}"
+  local tp="$1" need="${2:-}" last
   [ -n "$tp" ] && [ -f "$tp" ] || return 0
-  { head -c 1048576 "$tp"; printf '\n\036\n'; tail -c 1048576 "$tp"; } 2>/dev/null \
-    | jq -Rsr --arg need "$need" '
-      def rows: [split("\n")[] | fromjson? | objects];
+  last="$(tail -c 1048576 "$tp" 2>/dev/null | jq -Rsr --arg need "$need" '
       def reply: .type == "assistant" and (.isSidechain | not)
                  and (.message.usage | type) == "object";
-      def toks: (.input_tokens // 0) + (.cache_creation_input_tokens // 0)
-                + (.cache_read_input_tokens // 0);
-      split("\n\u001e\n") as [$head, $tail]
-      | last(($tail | rows)[]
-             | select(reply or (.type == "system" and .subtype == "compact_boundary"))) as $x
+      last(split("\n")[] | fromjson? | objects
+           | select(reply or (.type == "system" and .subtype == "compact_boundary"))) as $x
       | if $x == null then empty
         elif $x.type == "assistant" then
           if $need == "boundary" then empty
-          else $x.message.usage | toks + (.output_tokens // 0) end
-        else ($x.compactMetadata.postTokens | numbers)
-             + (first(($head | rows)[] | select(reply) | .message.usage | toks) // 0)
-        end' 2>/dev/null || true
+          else $x.message.usage
+               | (.input_tokens // 0) + (.cache_creation_input_tokens // 0)
+                 + (.cache_read_input_tokens // 0) + (.output_tokens // 0) end
+        else "boundary" end' 2>/dev/null)" || true
+  [ "$last" = boundary ] || { [ -n "$last" ] && printf '%s\n' "$last"; return 0; }
+  # .cur — последняя граница: postTokens и первый запрос после неё; .base —
+  # постоянная часть по самой поздней годной прошлой; .first — первые два запроса.
+  grep -F -e '"compact_boundary"' -e '"usage"' "$tp" 2>/dev/null \
+    | jq -Rnr '
+      def toks: (.input_tokens // 0) + (.cache_creation_input_tokens // 0)
+                + (.cache_read_input_tokens // 0);
+      reduce (inputs | fromjson? | objects) as $r ({first: [], ids: []};
+        if $r.type == "system" and $r.subtype == "compact_boundary" then
+          (if .cur.r != null and (.cur.pt | type) == "number" and .cur.r > .cur.pt
+           then .base = .cur.r - .cur.pt else . end)
+          | .cur = {pt: $r.compactMetadata.postTokens, r: null}
+        elif $r.type == "assistant" and ($r.isSidechain | not)
+             and ($r.message.usage | type) == "object"
+             and $r.message.model != "<synthetic>" then
+          ($r.message.usage | toks) as $t
+          | (if .cur != null and .cur.r == null then .cur.r = $t else . end)
+          | if (.first | length) < 2 and (($r.message.id // null) as $id
+                | $id == null or (.ids | index([$id]) | not))
+            then .first += [$t] | .ids += [$r.message.id // null] else . end
+        else . end)
+      | (.cur.pt | numbers) + (.base // (.first | min) // 0)' 2>/dev/null || true
 }
 
 # Доля до автокомпакта (compactPct) при токенах $t по прошлой записи: прошлые

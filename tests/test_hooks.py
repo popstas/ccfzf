@@ -1046,6 +1046,131 @@ def test_compact_recomputes_tokens_and_both_pct():
         h.close()
 
 
+def _req(total, mid=None, **extra):
+    """Ответ основной ветки с usage на total токенов контекста."""
+    msg = {"role": "assistant", "model": "claude-opus-5-5", "usage": {
+        "input_tokens": 10, "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": total - 10, "output_tokens": 5}}
+    if mid:
+        msg["id"] = mid
+    return dict({"type": "assistant", "message": msg}, **extra)
+
+
+def _synthetic():
+    """Синтетический ответ Claude Code (прерывание, ошибка API): usage из нулей."""
+    return {"type": "assistant", "message": {"role": "assistant", "model": "<synthetic>",
+            "usage": {"input_tokens": 0, "cache_creation_input_tokens": 0,
+                      "cache_read_input_tokens": 0, "output_tokens": 0}}}
+
+
+def _boundary(post):
+    return {"type": "system", "subtype": "compact_boundary",
+            "compactMetadata": {"trigger": "auto", "preTokens": 900000, "postTokens": post}}
+
+
+def _filler(mb):
+    """Строки без usage и границ: отодвигают начало файла за окно в мегабайт."""
+    line = json.dumps({"type": "user", "message": {"role": "user", "content": "x" * 1000}})
+    return [json.loads(line)] * (mb * 1024)
+
+
+def estimate(h, rows, mode=""):
+    """Сама context_estimate из хука, без остального скрипта."""
+    h.transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    script = ('source <(sed -n "/^context_estimate() {/,/^}/p" "$0"); '
+              'context_estimate "$1" "$2"')
+    res = subprocess.run(["bash", "-c", script, str(HOOKS / "claude-wt-statusline.sh"),
+                          str(h.transcript), mode], capture_output=True, text=True,
+                         env={"PATH": PATH, "LANG": "C.UTF-8"}, timeout=10)
+    assert res.returncode == 0 and res.stderr == "", res.stderr
+    out = res.stdout.strip()
+    return int(out) if out else None
+
+
+Q = {"type": "user", "message": {"role": "user", "content": "q"}}
+
+
+def test_estimate_inflated_first_request_takes_smaller_of_two():
+    """Первый запрос раздут (инструменты до подключения MCP): берётся меньший из двух."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000), _req(50000), _req(300000), _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 80000
+        assert estimate(h, rows) == 80000, "без boundary граница в хвосте - та же оценка"
+    finally:
+        h.close()
+
+
+def test_estimate_previous_boundary_gives_constant_part():
+    """Прошлая граница и ответ после неё: постоянная часть = ответ - её postTokens.
+    Прошлая граница дальше первого и последнего мегабайта - файл читается весь."""
+    h = Home()
+    try:
+        rows = ([Q, _req(90000), _req(80000)] + _filler(2) + [_boundary(20000), Q,
+                _req(65000), _req(70000)] + _filler(2) + [_boundary(30000)])
+        assert estimate(h, rows, "boundary") == 30000 + 45000
+        # берётся самая поздняя прошлая граница
+        rows = [Q, _req(90000), _boundary(10000), _req(60000), _boundary(20000),
+                _req(68000), _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 30000 + 48000
+    finally:
+        h.close()
+
+
+def test_estimate_skips_previous_boundary_without_positive_constant():
+    """Ответ после прошлой границы не больше её postTokens или ответа нет вовсе -
+    граница пропускается: берётся более ранняя, а нет её - меньший из первых двух."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000), _req(50000), _boundary(10000), _req(52000),
+                _boundary(70000), _req(60000), _boundary(20000), _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 30000 + 42000
+        rows = [Q, _req(90000), _req(50000), _boundary(70000), _req(60000),
+                _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 30000 + 50000
+    finally:
+        h.close()
+
+
+def test_estimate_same_message_id_is_one_request():
+    """Строки одного ответа (thinking, text, tool_use) - один запрос."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000, "msg_a"), _req(90000, "msg_a"), _req(50000, "msg_b"),
+                _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 80000
+    finally:
+        h.close()
+
+
+def test_estimate_ignores_synthetic_and_sidechain_replies():
+    """Синтетический ответ с нулевым usage и ответ ветки не запросы: иначе
+    меньший из двух был бы нулём, а постоянная часть после границы - минусом."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000), _synthetic(), _req(5000, isSidechain=True), _req(60000),
+                _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 90000
+        rows = [Q, _req(90000), _req(60000), _boundary(20000), _synthetic(),
+                _req(1000, isSidechain=True), _req(65000), _boundary(30000)]
+        assert estimate(h, rows, "boundary") == 30000 + 45000
+    finally:
+        h.close()
+
+
+def test_estimate_reply_in_tail_is_exact_and_not_for_boundary_mode():
+    """Последнее в хвосте - ответ: его счёт как есть; режиму boundary он не годится."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000), _req(50000), _boundary(30000), Q, _req(70000)]
+        assert estimate(h, rows) == 70005
+        assert estimate(h, rows, "boundary") is None
+        assert estimate(h, [Q, _req(90000)], "boundary") is None
+        assert estimate(h, [Q]) is None
+    finally:
+        h.close()
+
+
 def test_context_tokens_and_compact_pct_reach_state():
     h = Home()
     try:
