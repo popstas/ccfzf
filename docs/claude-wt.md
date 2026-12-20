@@ -976,7 +976,7 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
 * **To main** (`endKind`, `lead_s`) — how long from the task's first turn until its last change reached `main`.
   `merged`: the tree has a merged PR, the end is `mergedAt` of the last one (a task may have several PRs).
   `closed`: no merged PR, but a session of the tree (or its subagent) called `close-task` (the `Skill` tool or the
-  `/close-task` command; the transcript records of both are read), the end is `closedAt` of the last call.
+  `/close-task` command: a non-meta user record whose text is a string starting with `<command-`; a letter of another session or a tool result that merely quotes the tag is not a call), the end is `closedAt` of the last call.
   A merged PR wins over `close-task`, even a later one. `endKind` is `null` when there is neither — such a task
   is out of the metric (`lead_s` is `null`). A merge or a call before the task's first turn is not counted. The
   non-interactive `claude -p` sessions are not tasks, so their calls do not count either.
@@ -993,7 +993,7 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   `projects.md` a sub-item `- Сессия <name>` is labelled with its parent item's text, without the dates; in
   `Log/` with its own line. The vault is `~/projects/text/obsidian/home` (`CCFZF_VAULT_DIR`). No label — the name.
 
-The parse of each transcript and rollout is cached in `~/.ccfzf/stats/cache/durations-v3.json` by path, size
+The parse of each transcript and rollout is cached in `~/.ccfzf/stats/cache/durations-v4.json` by path, size
 and mtime: a second run reads only the files that changed (`cache` in `--json`: hits and misses).
 
 Columns: `tasks` (with a span in the row), `work ∪`, `Σ`, `par`, `wait dec`, `ok`, `read`, `idle`, `span` (the
