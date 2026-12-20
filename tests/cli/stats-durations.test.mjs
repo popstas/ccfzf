@@ -202,6 +202,21 @@ test('--by role: Σ по ролям; --by task: подпись из tasks.md в�
   assert.equal(tasks.tasks.find((x) => x.id === H).labelSource, 'tasks.md');
 }));
 
+test('подпись: старое имя, которое теперь носит другая сессия, не подписывает задачу', () => inWorld(async (w) => {
+  scene(w);
+  // S раньше называлась x-head, теперь s-new; x-head сейчас - имя корня H.
+  w.session(S, [title('x-head'), { ...human('15:00'), cwd: '/work/job' }, say('15:10'), turnEnd('15:10'), title('s-new')], '-work-job');
+  writeFileSync(join(w.vault, 'tasks.md'), '- [x] Задача H\n\t- Сессия x-head\n- [x] Задача S\n\t- Сессия s-old\n');
+  const r = await w.run({ by: 'task', json: true }, { gh: merged });
+  assert.equal(r.tasks.find((x) => x.id === H).label, 'Задача H');
+  assert.equal(r.tasks.find((x) => x.id === S).label, null);
+  // Своё старое имя, никем не занятое, подписывает.
+  writeFileSync(join(w.vault, 'tasks.md'), '- [x] Задача S\n\t- Сессия s-older\n');
+  w.session(S, [title('s-older'), { ...human('15:00'), cwd: '/work/job' }, say('15:10'), turnEnd('15:10'), title('s-new')], '-work-job');
+  const again = await w.run({ by: 'task', json: true }, { gh: merged });
+  assert.equal(again.tasks.find((x) => x.id === S).label, 'Задача S');
+}));
+
 test('кеш: повторный прогон не читает файлы, изменённый файл читается заново', () => inWorld(async (w) => {
   scene(w);
   const a = await w.run({}, { gh: merged });

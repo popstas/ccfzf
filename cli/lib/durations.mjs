@@ -565,9 +565,16 @@ export async function durationsReport(args, opts, env, deps = {}) {
   const agg = aggregate(tasks, { fromMs, toMs, by });
   const vault = env.CCFZF_VAULT_DIR ?? join(home, 'projects', 'text', 'obsidian', 'home');
   const labels = by === 'task' || opts.json ? vaultLabels(vault) : null;
+  // Текущие имена сессий: старое имя задачи, которое сейчас носит другая сессия, подписью не служит - иначе
+  // `Сессия <имя>` в вольте про ту, другую, подписала бы и эту.
+  const holders = new Map();
+  const hold = (name, sid) => { if (name) { if (!holders.has(name)) holders.set(name, new Set()); holders.get(name).add(sid); } };
+  for (const [sid, title] of stateTitles) hold(title, sid);
+  for (const t of tasks) hold(t.name, t.id);
+  const ownName = (t) => (n) => n === t.name || ![...(holders.get(n) ?? [])].some((sid) => sid !== t.id);
   const taskRows = tasks.map((t) => {
     const s = slice(t, fromMs, toMs);
-    const found = labels ? labels([...t.names].reverse()) : null;
+    const found = labels ? labels([...t.names].reverse().filter(ownName(t))) : null;
     return {
       id: t.id, name: t.name, label: found?.label ?? null, labelSource: found?.source ?? null, type: t.type, project: t.project,
       tree: t.tree, sessions: t.sessions, start: new Date(t.start).toISOString(), end: new Date(t.end).toISOString(), done: t.done,

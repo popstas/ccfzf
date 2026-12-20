@@ -981,7 +981,8 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   the closest project of `--state` with a type above its cwd (a worktree counts as its main repo), else `unknown`.
   **Project** is the main repo of the root session.
 * **Label** of a task (`--by task`, `--json`): the line `Сессия <name>` in the vault's `tasks.md`, `projects.md`,
-  then `Log/` (newest first), for any name the root session had (renames included). In `tasks.md` and
+  then `Log/` (newest first), for any name the root session had (renames included), except an old name that
+  another session bears now (its `Сессия` lines are about that one). In `tasks.md` and
   `projects.md` a sub-item `- Сессия <name>` is labelled with its parent item's text, without the dates; in
   `Log/` with its own line. The vault is `~/projects/text/obsidian/home` (`CCFZF_VAULT_DIR`). No label — the name.
 
