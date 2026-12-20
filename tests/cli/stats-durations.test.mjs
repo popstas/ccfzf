@@ -8,7 +8,7 @@ import { runCli } from './helpers.mjs';
 import { TEST_TMP } from './tmp.mjs';
 import { parseTranscript } from '../../cli/lib/durations-parse.mjs';
 import {
-  aggregate, computeTask, dedupTurns, durationsReport, sleepWindows, subtract, typeOfCwd, union, vaultLabels,
+  aggregate, computeTask, dedupTurns, durationsReport, quantile, sleepWindows, subtract, typeOfCwd, union, vaultLabels,
 } from '../../cli/lib/durations.mjs';
 
 const id = (n) => `44444444-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -375,4 +375,74 @@ test('подпись из вольта: подпункт tasks.md - текст �
     assert.equal(label(['a-head-2']).source, join('Log', '2026', '12', '2026-12-10.md'));
     assert.equal(label(['c-head']), null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// --- до main: merged / closed ---
+
+const T0 = Date.parse('2026-12-10T10:00:00Z');
+const lead = (turnMin, { merges = [], closes = [], id = 'x', done = true } = {}) => {
+  const r = computeTask({ capMs: 60 * MIN, merges: merges.map((m) => T0 + m * MIN), sessions: [{ id, role: 'other', speaker: true, sources: [{ born: 0, closes: closes.map((c) => T0 + c * MIN), turns: [{ u: id, s: T0, e: T0 + turnMin * MIN, src: 'human', kind: 'read' }] }] }] });
+  return { id, type: 'home', project: 'p', done, endMs: r.end, ...r };
+};
+const WIN = { fromMs: Date.parse('2026-12-09T23:00:00Z'), toMs: Date.parse('2026-12-20T23:00:00Z'), by: 'type' };
+const mins = (s) => s / 60;
+
+test('до main: merged - последний мерж; два PR берут поздний; близкие и ранние start не считаются', () => {
+  const t = lead(10, { merges: [-5, 30, 90] });
+  assert.equal(t.endKind, 'merged');
+  assert.equal(t.mergedAt, T0 + 90 * MIN);
+  assert.equal(t.endAt, T0 + 90 * MIN);
+  assert.equal(t.end, T0 + 90 * MIN); // срок как раньше: до последнего мержа
+  assert.equal(lead(10, { merges: [-5] }).endKind, null);
+});
+
+test('до main: closed - только close-task; и PR, и close-task - merged; без обоих - вне метрики', () => {
+  const c = lead(10, { closes: [4, 8] });
+  assert.deepEqual([c.endKind, c.closedAt, c.mergedAt, c.end], ['closed', T0 + 8 * MIN, null, T0 + 10 * MIN]);
+  const both = lead(10, { merges: [60], closes: [9] });
+  assert.deepEqual([both.endKind, both.endAt], ['merged', T0 + 60 * MIN]);
+  assert.equal(both.closedAt, T0 + 9 * MIN);
+  const none = lead(10, { closes: [-3] });
+  assert.deepEqual([none.endKind, none.endAt, none.mergedAt, none.closedAt], [null, null, null, null]);
+});
+
+test('до main: агрегаты merged и closed отдельно, незаконченная и без конца - вне метрики', () => {
+  const tasks = [
+    lead(10, { id: 'a', merges: [60] }), lead(10, { id: 'b', merges: [120] }), lead(10, { id: 'c', merges: [600] }),
+    lead(10, { id: 'd', closes: [20] }), lead(10, { id: 'e', closes: [40] }),
+    lead(10, { id: 'f' }), lead(10, { id: 'g', merges: [30], done: false }),
+  ];
+  const { total, days } = aggregate(tasks, WIN);
+  assert.deepEqual([total.tasks_merged, total.tasks_closed], [3, 2]);
+  assert.deepEqual([total.lead_merged_median_s, total.lead_merged_p90_s].map(mins), [120, 504]); // idx 1.8: 120 + 0.8 * 480 = 504
+  assert.deepEqual([total.lead_closed_median_s, total.lead_closed_p90_s].map(mins), [30, 38]);
+  assert.equal(total.span_p90_s, Math.round(quantile(tasks.filter((t) => t.done).map((t) => (t.end - t.start) / 1000), 0.9)));
+  assert.deepEqual([days[0].tasks_merged, days[0].tasks_closed], [3, 2]);
+  assert.equal(aggregate([lead(10, { id: 'f' })], WIN).total.lead_merged_median_s, null);
+});
+
+test('до main: день - по дню конца (endAt), вне окна по endAt не считается', () => {
+  // старт 10 дек, мерж через 2 суток - строка 12 дек; окно, где мержа ещё нет, его не берёт
+  const t = lead(10, { merges: [2 * 24 * 60] });
+  const days = aggregate([t], WIN).days;
+  assert.deepEqual(days.filter((d) => d.tasks_merged).map((d) => d.day), ['2026-12-12']);
+  assert.equal(aggregate([t], { ...WIN, toMs: Date.parse('2026-12-11T23:00:00Z') }).total.tasks_merged, 0);
+});
+
+test('перцентиль: линейная интерполяция как в numpy', () => {
+  assert.equal(quantile([], 0.9), null);
+  assert.equal(quantile([7], 0.9), 7);
+  assert.equal(quantile([1, 2, 3, 4], 0.5), 2.5);
+  assert.equal(quantile([10, 20, 30, 40, 50], 0.9), 46); // idx 3.6: 40 + 0.6 * 10
+  assert.equal(quantile([50, 10, 40, 20, 30], 0.5), 30);
+});
+
+test('разбор: close-task - Skill и команда /close-task; упоминание в тексте не считается', () => {
+  const cmd = (hm) => human(hm, '<command-message>close-task</command-message>\n<command-name>/close-task</command-name>\n<command-args>x</command-args>');
+  const p = parseTranscript([
+    human('10:00', 'закрой close-task и /close-task'), say('10:01', 'вызову close-task'),
+    tool('10:02', 'Skill', { skill: 'commit' }), tool('10:03', 'Skill', { skill: 'close-task', args: 'x' }),
+    cmd('10:05'), say('10:06', 'готово <command-name>/close-task</command-name>'),
+  ].map((r) => JSON.stringify(r)).join('\n'));
+  assert.deepEqual(p.closes, [Date.parse(at('10:03')), Date.parse(at('10:05'))]);
 });
