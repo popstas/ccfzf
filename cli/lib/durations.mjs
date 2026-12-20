@@ -9,6 +9,8 @@
 //              сессии - decision. Из ожидания вычитаются сон, работа ∪ и уже засчитанное; от остатка берутся
 //              первые cap минут на одно ожидание (до промпта Стаса), остальное - простой;
 //   срок     - первый ход → max(последний ход, мерж последнего PR дерева); простой = срок − работа ∪ − ожидание.
+//   до main  - lead: первый ход → последний мерж PR дерева (merged; mergedAt) или, если PR нет, последний вызов
+//              close-task (closed; closedAt); ни того ни другого - вне метрики. Медиана и p90 по законченным задачам.
 // По дням интервалы режутся по полуночи Europe/Belgrade; срок и число задач - в день окончания задачи.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -177,20 +179,26 @@ export function computeTask({ sessions, sleep = [], capMs, merges = [] }) {
   speakerTurns.sort((a, b) => a.s - b.s);
   const start = Math.min(...allTurns.map((t) => t.s));
   const lastTurn = Math.max(...allTurns.map((t) => t.e));
-  const end = Math.max(lastTurn, ...merges.filter((m) => m > start));
+  // Мерж или close-task раньше первого хода - не этой задачи.
+  const lastAfter = (xs) => xs.filter((x) => x > start).reduce((a, x) => Math.max(a ?? x, x), null);
+  const mergedAt = lastAfter(merges);
+  const closedAt = lastAfter(sources.flatMap((s) => s.closes ?? []));
+  const end = Math.max(lastTurn, mergedAt ?? 0);
   const span = [start, Math.max(end, start)];
   const work = union(units.flatMap((u) => u.work));
   const groups = speakerWaits(speakerTurns, span[1]);
   for (const t of allTurns) for (const [a, b] of t.asks ?? []) groups.push([{ a, b, kind: 'decision' }]);
   const waits = settleWaits(groups, { sleep, work, span, capMs });
-  return { start: span[0], end: span[1], lastTurn, work, units, waits };
+  const endKind = mergedAt != null ? 'merged' : closedAt != null ? 'closed' : null;
+  return { start: span[0], end: span[1], lastTurn, work, units, waits, mergedAt, closedAt, endKind, endAt: mergedAt ?? closedAt };
 }
 
 // --- сводка ---
 
 const zero = () => ({
   tasks: 0, work_union_s: 0, work_sum_s: 0, wait_decision_s: 0, wait_ok_s: 0, wait_read_s: 0, idle_s: 0, span_s: 0,
-  tasks_done: 0, span_median_s: null, parallel: null, ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, 0])), spans: [],
+  tasks_done: 0, span_median_s: null, span_p90_s: null, tasks_merged: 0, tasks_closed: 0, parallel: null,
+  ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, 0])), spans: [], leads: { merged: [], closed: [] },
 });
 const sec = (x) => Math.round(x / 1000);
 
@@ -214,14 +222,29 @@ function addSlice(acc, s) {
   for (const r of ROLES) acc[`work_${r}_s`] += s.roles[r] / 1000;
 }
 
+// Квантиль p линейной интерполяцией соседних значений (как numpy); p=0.5 - медиана; пусто - null.
+export function quantile(list, p) {
+  if (!list.length) return null;
+  const s = [...list].sort((a, b) => a - b);
+  const i = (s.length - 1) * p;
+  const lo = Math.floor(i);
+  return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (i - lo);
+}
+const qs = (list, p) => { const v = quantile(list, p); return v == null ? null : Math.round(v); };
+
 function finish(acc) {
   const out = { ...acc };
   for (const k of Object.keys(out)) if (k.endsWith('_s') && out[k] != null) out[k] = Math.round(out[k]);
-  const sorted = [...acc.spans].sort((a, b) => a - b);
-  const n = sorted.length;
-  out.span_median_s = n ? Math.round(n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2) : null;
+  out.span_median_s = qs(acc.spans, 0.5);
+  out.span_p90_s = qs(acc.spans, 0.9);
+  for (const k of ['merged', 'closed']) {
+    out[`tasks_${k}`] = acc.leads[k].length;
+    out[`lead_${k}_median_s`] = qs(acc.leads[k], 0.5);
+    out[`lead_${k}_p90_s`] = qs(acc.leads[k], 0.9);
+  }
   out.parallel = out.work_union_s ? Math.round((acc.work_sum_s / acc.work_union_s) * 100) / 100 : null;
   delete out.spans;
+  delete out.leads;
   return out;
 }
 
@@ -244,14 +267,17 @@ export function aggregate(tasks, { fromMs, toMs, by }) {
   const total = zero();
   const keyOf = { day: null, project: (t) => t.project, type: (t) => t.type, task: (t) => t.id, role: null }[by];
   const group = (k) => { if (!groups.has(k)) groups.set(k, zero()); return groups.get(k); };
+  const dayRow = (day, type) => {
+    const key = `${day}\t${type}`;
+    if (!dayRows.has(key)) dayRows.set(key, { day, type, ...zero() });
+    return dayRows.get(key);
+  };
   for (const t of tasks) {
     let touched = false;
     for (const d of days) {
       if (t.end <= d.lo || t.start >= d.hi) continue;
       const s = slice(t, d.lo, d.hi);
-      const key = `${d.day}\t${t.type}`;
-      if (!dayRows.has(key)) dayRows.set(key, { day: d.day, type: t.type, ...zero() });
-      const row = dayRows.get(key);
+      const row = dayRow(d.day, t.type);
       addSlice(row, s);
       row.tasks++;
       addSlice(total, s);
@@ -262,15 +288,17 @@ export function aggregate(tasks, { fromMs, toMs, by }) {
     if (!touched) continue;
     total.tasks++;
     if (keyOf) group(keyOf(t)).tasks++;
-    if (t.done && t.endMs >= fromMs && t.endMs < toMs) {
-      const endDay = localDate(t.endMs);
-      const row = dayRows.get(`${endDay}\t${t.type}`) ?? (dayRows.set(`${endDay}\t${t.type}`, { day: endDay, type: t.type, ...zero() }), dayRows.get(`${endDay}\t${t.type}`));
-      const spanS = (t.end - t.start) / 1000;
-      for (const acc of [row, total, by === 'day' ? group(endDay) : keyOf ? group(keyOf(t)) : null]) {
-        if (!acc) continue;
+    // День законченной задачи - день её конца: срока (endMs) и «до main» (endAt, мерж или close-task).
+    const finishedIn = (ms) => t.done && ms >= fromMs && ms < toMs;
+    const accs = (day) => [dayRow(day, t.type), total, by === 'day' ? group(day) : keyOf ? group(keyOf(t)) : null].filter(Boolean);
+    if (finishedIn(t.endMs)) {
+      for (const acc of accs(localDate(t.endMs))) {
         acc.tasks_done++;
-        acc.spans.push(spanS);
+        acc.spans.push((t.end - t.start) / 1000);
       }
+    }
+    if (t.endKind && finishedIn(t.endAt)) {
+      for (const acc of accs(localDate(t.endAt))) acc.leads[t.endKind].push((t.endAt - t.start) / 1000);
     }
   }
   const dayList = [...dayRows.values()].map(finish).sort((a, b) => a.day.localeCompare(b.day) || a.type.localeCompare(b.type));
@@ -395,6 +423,7 @@ async function mergesOf(prs, ids, { gh, cacheDir, warnings }) {
   return out;
 }
 
+const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
 const hours = (s) => (s == null ? '-' : `${(s / 3600).toFixed(1)}h`);
 
 function render(by, groups, total, labelOf) {
@@ -402,9 +431,10 @@ function render(by, groups, total, labelOf) {
     return alignTable([['role', 'work Σ', '%'], ...groups.map((g) => [g.key, hours(g.work_sum_s), g.share == null ? '' : `${Math.round(g.share * 100)}%`]),
       ['total', hours(total.work_sum_s), '']]);
   }
-  const head = [by, 'tasks', 'work ∪', 'Σ', 'par', 'wait dec', 'ok', 'read', 'idle', 'span', 'done', 'span med'];
+  const head = [by, 'tasks', 'work ∪', 'Σ', 'par', 'wait dec', 'ok', 'read', 'idle', 'span', 'done', 'span med', 'n m', 'lead m', 'm p90', 'n c', 'lead c', 'c p90'];
   const cells = (key, s) => [key, s.tasks, hours(s.work_union_s), hours(s.work_sum_s), s.parallel ?? '-', hours(s.wait_decision_s),
-    hours(s.wait_ok_s), hours(s.wait_read_s), hours(s.idle_s), hours(s.span_s), s.tasks_done, hours(s.span_median_s)];
+    hours(s.wait_ok_s), hours(s.wait_read_s), hours(s.idle_s), hours(s.span_s), s.tasks_done, hours(s.span_median_s),
+    s.tasks_merged, hours(s.lead_merged_median_s), hours(s.lead_merged_p90_s), s.tasks_closed, hours(s.lead_closed_median_s), hours(s.lead_closed_p90_s)];
   return alignTable([head, ...groups.map((g) => cells(labelOf ? labelOf(g) : g.key, g)), cells('total', total)]);
 }
 
@@ -530,10 +560,10 @@ export async function durationsReport(args, opts, env, deps = {}) {
       else if (names.some((x) => CONSULT.test(x))) role = 'consultant';
       else if (sp?.role === 'coord' || names.some((x) => x.startsWith('co-'))) role = 'coord';
       else role = 'executor';
-      const sources = mainData.map(({ f, d }) => ({ turns: d.turns, born: f.born, entrypoint: d.entrypoint, cwd: d.cwd }));
+      const sources = mainData.map(({ f, d }) => ({ turns: d.turns, closes: d.closes, born: f.born, entrypoint: d.entrypoint, cwd: d.cwd }));
       for (const f of files.filter((x) => x.sub)) {
         const d = parse(f);
-        if (d) sources.push({ turns: d.turns, born: f.born, sub: true, role: 'subagent' });
+        if (d) sources.push({ turns: d.turns, closes: d.closes, born: f.born, sub: true, role: 'subagent' });
       }
       if (agentOf(agent).key === AGENTS.codex.key) {
         const file = rolloutOf(n.id);
@@ -578,7 +608,8 @@ export async function durationsReport(args, opts, env, deps = {}) {
     return {
       id: t.id, name: t.name, label: found?.label ?? null, labelSource: found?.source ?? null, type: t.type, project: t.project,
       tree: t.tree, sessions: t.sessions, start: new Date(t.start).toISOString(), end: new Date(t.end).toISOString(), done: t.done,
-      span_total_s: sec(t.end - t.start), work_union_s: sec(s.work), work_sum_s: sec(s.sum),
+      span_total_s: sec(t.end - t.start), mergedAt: iso(t.mergedAt), closedAt: iso(t.closedAt), endKind: t.endKind,
+      lead_s: t.endKind ? sec(t.endAt - t.start) : null, work_union_s: sec(s.work), work_sum_s: sec(s.sum),
       wait_decision_s: sec(s.w.decision), wait_ok_s: sec(s.w.ok), wait_read_s: sec(s.w.read), idle_s: sec(s.idle),
       ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, sec(s.roles[r])])),
       // Каждое ожидание целиком (до промпта Стаса) и засчитанное из него - для проверки одной задачи.
@@ -594,6 +625,8 @@ export async function durationsReport(args, opts, env, deps = {}) {
   const head = `${t.tasks} task${t.tasks === 1 ? '' : 's'}${periodLabel(period)}: work ∪ ${hours(t.work_union_s)}, Σ ${hours(t.work_sum_s)}`
     + `${t.parallel == null ? '' : ` (×${t.parallel})`}, waiting for Stas ${hours(t.wait_decision_s + t.wait_ok_s + t.wait_read_s)}`
     + `, idle ${hours(t.idle_s)}; done ${t.tasks_done}, median span ${hours(t.span_median_s)}`
+    + `\nto main: merged ${t.tasks_merged}, median ${hours(t.lead_merged_median_s)}, p90 ${hours(t.lead_merged_p90_s)}`
+    + `; closed ${t.tasks_closed}, median ${hours(t.lead_closed_median_s)}, p90 ${hours(t.lead_closed_p90_s)}`
     + `\nwaits are cut by sleep and to ${capRaw} min each; days by Europe/Belgrade`
     + (skippedSdk ? `; ${skippedSdk} non-interactive session${skippedSdk === 1 ? '' : 's'} (claude -p) not counted` : '');
   return {

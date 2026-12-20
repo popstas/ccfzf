@@ -10,12 +10,13 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSy
 import { join } from 'node:path';
 import { SERVICE_PREFIXES } from './advisor-usage.mjs';
 
-export const CACHE_VERSION = 2;
+export const CACHE_VERSION = 3;
 const ASK_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
 const WAIT_SET = /claude-wt\s+wait\s+set\b[^\n]*?--kind[ =]+["']?(decision|review|external)\b/g;
 // Пронумерованный вопрос - жирный номер с точкой в начале строки (формат вопросов Стаса, CLAUDE.md).
 const QUESTION = /^\*\*\d+\.\*\*(.*)$/gm;
 const OK_MARK = /\(ок\)\s*$/;
+const CLOSE_CMD = '<command-name>/close-task</command-name>';
 
 const ms = (at) => {
   const t = Date.parse(at ?? '');
@@ -67,11 +68,12 @@ function inputOf(d) {
 
 const isToolResult = (d) => d?.type === 'user' && Array.isArray(d.message?.content) && d.message.content.some((b) => b?.type === 'tool_result');
 
-// Транскрипт Claude Code -> { names, cwd, entrypoint, turns: [{ u, s, e, src, kind, asks }], bad }.
+// Транскрипт Claude Code -> { names, cwd, entrypoint, turns: [{ u, s, e, src, kind, asks }], closes, bad }.
+// closes - времена (мс) вызовов close-task: tool_use Skill или команда /close-task в записи пользователя.
 // u - uuid записи входа (по нему склеиваются копии истории форка и resume); kind - вид ожидания после хода:
 // decision | ok | read | external (последний `claude-wt wait set --kind` хода важнее текста).
 export function parseTranscript(text) {
-  const out = { names: [], cwd: null, entrypoint: null, turns: [], bad: 0 };
+  const out = { names: [], cwd: null, entrypoint: null, turns: [], closes: [], bad: 0 };
   let cur = null;
   const asks = new Map();
   const close = () => {
@@ -99,6 +101,10 @@ export function parseTranscript(text) {
     if (t == null) continue;
     if (!out.cwd && typeof d.cwd === 'string' && d.cwd) out.cwd = d.cwd;
     if (!out.entrypoint && typeof d.entrypoint === 'string') out.entrypoint = d.entrypoint;
+    if (d.type === 'user' && line.includes(CLOSE_CMD)) {
+      const c = d.message?.content;
+      if ((typeof c === 'string' ? c : Array.isArray(c) ? blocksText(c) : '').includes(CLOSE_CMD)) out.closes.push(t);
+    }
     const input = inputOf(d);
     if (input) { close(); open(d, t, input.src); continue; }
     const work = d.type === 'assistant' || isToolResult(d) || (d.type === 'system' && d.subtype === 'turn_duration');
@@ -117,6 +123,7 @@ export function parseTranscript(text) {
       for (const b of content) {
         if (b?.type !== 'tool_use') continue;
         if (ASK_TOOLS.has(b.name) && b.id) asks.set(b.id, t);
+        if (b.name === 'Skill' && b.input?.skill === 'close-task') out.closes.push(t);
         const cmd = b.name === 'Bash' ? String(b.input?.command ?? '') : '';
         for (const m of cmd.matchAll(WAIT_SET)) cur.wait = m[1] === 'review' ? 'read' : m[1];
       }

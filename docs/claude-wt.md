@@ -973,6 +973,13 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
 * **Span** — the task's first turn → the later of its last turn and the merge of the tree's last PR
   (`prs.jsonl`, merge time from `gh pr view`, cached like `stats outcomes` in `CCFZF_GH_CACHE_DIR`; `gh` down —
   a warning and no merge). **Idle** = span − work ∪ − waits, so the waits by kind + work ∪ + idle = span.
+* **To main** (`endKind`, `lead_s`) — how long from the task's first turn until its last change reached `main`.
+  `merged`: the tree has a merged PR, the end is `mergedAt` of the last one (a task may have several PRs).
+  `closed`: no merged PR, but a session of the tree (or its subagent) called `close-task` (the `Skill` tool or the
+  `/close-task` command; the transcript records of both are read), the end is `closedAt` of the last call.
+  A merged PR wins over `close-task`, even a later one. `endKind` is `null` when there is neither — such a task
+  is out of the metric (`lead_s` is `null`). A merge or a call before the task's first turn is not counted. The
+  non-interactive `claude -p` sessions are not tasks, so their calls do not count either.
 * **Done:** a task is done when its root session is closed (not in `claude agents`) or has had no turn for
   7 days. Its span and count go to the day it ended (the end of its span).
 * **Days** are cut at midnight Europe/Belgrade: a turn from 23:30 to 00:30 gives 30 minutes to each day. A task's
@@ -986,28 +993,33 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   `projects.md` a sub-item `- Сессия <name>` is labelled with its parent item's text, without the dates; in
   `Log/` with its own line. The vault is `~/projects/text/obsidian/home` (`CCFZF_VAULT_DIR`). No label — the name.
 
-The parse of each transcript and rollout is cached in `~/.ccfzf/stats/cache/durations-v2.json` by path, size
+The parse of each transcript and rollout is cached in `~/.ccfzf/stats/cache/durations-v3.json` by path, size
 and mtime: a second run reads only the files that changed (`cache` in `--json`: hits and misses).
 
 Columns: `tasks` (with a span in the row), `work ∪`, `Σ`, `par`, `wait dec`, `ok`, `read`, `idle`, `span` (the
 part of the spans in the row), `done` and `span med` (tasks that ended in the row, the median of their whole
-spans). `--by role` is a table of work Σ by role — `head` (the root of a tree), `coord`, `executor`,
+spans), `n m`, `lead m`, `m p90` (done tasks of kind `merged` that ended in the row: count, median and p90 of
+`lead_s`) and `n c`, `lead c`, `c p90` (the same for `closed`). The first lines also say `to main: merged N, median
+X, p90 Y; closed N, median X, p90 Y`. A task's day for these is the day of `endAt` (the merge or the
+`close-task`), not of the end of its span. The percentile is a linear interpolation between neighbours (as numpy);
+the median is the same function at 0.5. `--by role` is a table of work Σ by role — `head` (the root of a tree), `coord`, `executor`,
 `consultant`, `subagent`, `other` (a lone session) — with shares.
 
 `--json`: `{since, until, by, capWaitMin, total, groups, days, tasks, cache}`. `days` is the contract of the
 export to InfluxDB (claude-otel): a row per day and type, `{day, type, tasks, work_union_s, work_sum_s,
-wait_decision_s, wait_ok_s, wait_read_s, idle_s, span_s, tasks_done, span_median_s, parallel, work_head_s,
+wait_decision_s, wait_ok_s, wait_read_s, idle_s, span_s, tasks_done, span_median_s, span_p90_s, tasks_merged, tasks_closed, lead_merged_median_s, lead_merged_p90_s,
+lead_closed_median_s, lead_closed_p90_s, parallel, work_head_s,
 work_coord_s, work_executor_s, work_consultant_s, work_subagent_s, work_other_s}`; seconds are whole, `parallel`
-is Σ/∪ with two decimals (`null` without work), `span_median_s` is `null` with no task done; the `work_<role>_s`
+is Σ/∪ with two decimals (`null` without work), `span_median_s`, `span_p90_s` and the `lead_*` fields are `null` with no task of the kind; the `work_<role>_s`
 add up to `work_sum_s` within rounding (each field is rounded to a second on its own, so the sum may differ by a few seconds). `total` and `groups` have the same fields (`groups` of `--by role`: `{key, work_sum_s,
 share}`). `tasks` lists the tasks of the period: `{id, name, label, labelSource, type, project, tree, sessions,
-start, end, done, span_total_s, work_union_s, work_sum_s, wait_*_s, idle_s, work_<role>_s}`, times cut to the
+start, end, done, span_total_s, mergedAt, closedAt, endKind, lead_s, work_union_s, work_sum_s, wait_*_s, idle_s, work_<role>_s}`, times cut to the
 period except `span_total_s`; with `--by task` each also has `waits`, every wait whole (`{from, to, kinds,
 counted_s}`: until Stas's prompt, and what of it counted after sleep, work and the cap).
 
 **Rewrite window of the export.** A task is done when its root closes or after 7 quiet days, and then it is
 counted on the day it ended: up to 7 days back, and later still if `gh` reports a merge after the last turn. An
-export that rewrites the last N days loses `tasks_done` and `span_median_s` of tasks that turn done more than
+export that rewrites the last N days loses `tasks_done`, `span_median_s` and the `lead_*` fields of tasks that turn done more than
 N days after their end, so N must be at least 8; rewrite 14 days to also catch late merges and a root left open.
 The other fields of a past day change only when a late merge stretches a span or a late prompt ends a wait.
 
