@@ -55,6 +55,8 @@ def main():
     ap.add_argument('--days', type=int, default=30)
     ap.add_argument('--old', metavar='REF', help='git-ревизия старой функции для сравнения')
     ap.add_argument('--no-shell', action='store_true', help='только варианты на Python')
+    ap.add_argument('--diff', action='store_true',
+                    help='границы, где shell new расходится с py prev|min2')
     a = ap.parse_args()
 
     tmp = tempfile.TemporaryDirectory()
@@ -154,6 +156,12 @@ def main():
             print(f'{name}: no estimate {sum(r[name] is None for r in rows)}, '
                   f'time median {st.median(t for t, _ in ts):.3f}s max {ts[-1][0]:.3f}s '
                   f'({os.path.basename(ts[-1][1])})')
+    if a.diff and 'shell new' in scripts:
+        for r in rows:
+            py = r['pt'] + (r['prev'] or r['min2'])
+            if r['shell new'] != py:
+                print(f"diff {os.path.basename(r['f'])} pt={r['pt']} shell={r['shell new']} "
+                      f"py={py} prev={r['prev']} min2={r['min2']} actual={r['actual']}")
     infl = [v for v in firsts.values() if len(v) > 1 and v[0] > v[1] * 1.2]
     print('files with first > 1.2*second:', len(infl), 'of', sum(len(v) > 1 for v in firsts.values()))
 
