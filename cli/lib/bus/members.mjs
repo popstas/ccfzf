@@ -339,6 +339,18 @@ function dropMoved(bus, id) {
   }
 }
 
+// Подтверждаем завершение работы адаптера только для той же записи.
+// Пока шёл запрос, процесс мог получить другое задание или сменить id.
+export async function acknowledgeRegistration(bus, id, token, waitMs) {
+  return withLock(bus, 'members', () => {
+    const member = getMember(bus, id);
+    if (!token || member?.pendingRegistration?.token !== token) return false;
+    delete member.pendingRegistration;
+    writeMember(bus, member);
+    return true;
+  }, { waitMs });
+}
+
 async function registerLocked(bus, {
   id, tool, name, cwd, proc: procArg, reason, at,
 }) {
@@ -373,6 +385,10 @@ async function registerLocked(bus, {
   };
   // compact с тем же id не двигает начало окна и не заполняет отсутствующее поле.
   if (!(reason === 'compact' && existing)) member.registeredAt = at;
+  bus.adapters?.[tool]?.onRegisterLocked?.(bus, member, {
+    existing, giving, moving: MOVING.has(reason), at,
+    continuing: reason === 'compact' && existing && proc && sameServed(existing, tool, proc),
+  });
   delete member.movedTo;
   delete member.deadSince;
 

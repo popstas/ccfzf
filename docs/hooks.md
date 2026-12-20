@@ -933,6 +933,38 @@ have pending or active mute, for up to 35 minutes after preparation.
 When the bus moves a conversation to a new Codex ID, registration and
 the submit hook use session lineage to retire the earlier ID. This also
 handles a window that keeps its PID and title across `/clear`.
+History traversal checks cycles and conflicting successors. The
+current registration takes precedence over older journal edges.
+Only predecessors with unexpired endpoints need repeated retirement.
+When `/resume` switches threads, registration sends a human clear to
+the previous thread's current and recorded managers before launching
+delivery. Its mailbox stays with the previous UUID. Unconfirmed
+clears stay in the member record for up to 35 minutes. Registration
+and submit retry them with the original turn ID. Activation stays
+disabled until cleanup succeeds or the retry window expires.
+
+Under the members lock the bus persists a counter in
+`codex-bell-generation.json`. A new registration advances the generation,
+including when a UUID returns. Same-thread compaction keeps it.
+Existing members can use their positive integer `registeredAt`. An
+unusable generation disables preparation and activation. A retirement
+without a known generation uses a human clear. Keep the counter with
+the bus when restoring state.
+
+The sender bounds optional preparation in a child process. A stalled
+tracker read or registry flush leaves the original text for the parent
+to queue after checking the recipient again. This one-second limit does
+not cover mandatory bus I/O or the queue command itself. The sender
+requires all managers to echo `protocol: 2` and `generation` on
+`prepare`. These fields stay out of the prompt. The hook sends
+`activateV2` with the current generation and an absolute `deadlineAt`
+in Unix milliseconds, reserving 250 ms for cleanup. Even a duplicate
+must echo all three fields. Hosts need synchronized clocks. Skew can
+reject valid activations or let a late one through. The manager checks
+the connection and deadline at publication, but a lost reply can still
+leave a mute until cleanup or expiry. Follow the
+[version 2 rollout and rollback order](claude-wt.md#quiet-codex-mail)
+when changing versions.
 
 Prompt classification, helper startup and synchronization share one
 second. A failed clear or retire can leave a manager's existing mute in

@@ -18,7 +18,7 @@ import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
 import {
-  bellMailRecipientCurrent, cancelMailMute, prepareMailMute, retireMovedBellMail,
+  bellMailRecipientCurrent, cancelMailMute, onRegisterLocked, prepareMailMute, retireMovedBellMail,
 } from './codex-bell-mail.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, SOURCES, text,
@@ -227,7 +227,7 @@ async function afterRegister(bus, r, reason, opts, spawnId = null, flags = null)
   if (r.ignored) return;
   await linkSpawn(bus, spawnId, r.member.id, opts);
   const from = await recordSession(bus, r.member, flags, spawnId, opts);
-  try { await retireMovedBellMail(r.member.id, from, bus.env); } catch {
+  try { await retireMovedBellMail(r.member, from, bus.env); } catch {
     journal(bus, { ev: 'bell-mail', operation: 'retire', id: r.member.id, reason: 'unconfirmed' });
   }
   const env = cleanEnv(bus.env);
@@ -436,6 +436,7 @@ const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 
 export const codex = {
   tool: TOOL,
+  onRegisterLocked,
   wake: 'push',
   deadlines: false,
   nativePeer: null,

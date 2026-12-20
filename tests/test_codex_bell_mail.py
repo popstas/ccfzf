@@ -32,7 +32,7 @@ def receiver(tmp_path):
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             requests.append((self.path, data))
-            if data['operation'] == 'activate' and data['turnId'] == SLOW_ACT_TURN:
+            if data['operation'] == 'activateV2' and data['turnId'] == SLOW_ACT_TURN:
                 sleep(1.25)
                 return
             self.send_response(200)
@@ -55,7 +55,7 @@ def receiver(tmp_path):
         bus = tmp_path / 'bus'
         members = bus / 'members'
         members.mkdir(parents=True)
-        (members / (SID + '.json')).write_text(json.dumps(dict(id=SID, tool='codex', pid=42)))
+        (members / (SID + '.json')).write_text(json.dumps(dict(id=SID, tool='codex', pid=42, registeredAt=123)))
         journal = tmp_path / 'codex-sessions.jsonl'
         journal.write_text(json.dumps(dict(id=SID)) + '\n')
         root = tmp_path / 'state'
@@ -83,9 +83,13 @@ def test_activate_exact_prompt_hash(receiver):
     (root / (SID + '.bell-mail.json')).write_text(json.dumps({
         f'http://127.0.0.1:{port}': int(time() * 1000) + 2100000,
     }))
+    before = int(time() * 1000)
     run(env, MESSAGE.replace('\0', '\ufffd'))
+    deadline = requests[0][1]['deadlineAt']
+    assert isinstance(deadline, int) and before < deadline <= int(time() * 1000) + 750
     assert requests == [('/claude-wt/bell-mail', dict(
-        operation='activate', sessionId=SID, turnId=TURN, letterId=LETTER,
+        protocol=2, generation=123, deadlineAt=deadline,
+        operation='activateV2', sessionId=SID, turnId=TURN, letterId=LETTER,
         attemptId=ATTEMPT, promptHash=sha256(MESSAGE.replace('\0', '\ufffd').encode()).hexdigest(),
     ))]
 
@@ -103,7 +107,7 @@ def test_slow_node_start_leaves_time_for_clear_after_lost_act_ack(tmp_path, rece
         turn_id=SLOW_ACT_TURN)
     # При медленном старте helper может сразу перейти к human, если
     # на ACT уже нет времени. В обоих случаях clear должен дойти.
-    assert [body['operation'] for _, body in requests] in (['human'], ['activate', 'human'])
+    assert [body['operation'] for _, body in requests] in (['human'], ['activateV2', 'human'])
     assert requests[-1][1]['turnId'] == SLOW_ACT_TURN
 
 

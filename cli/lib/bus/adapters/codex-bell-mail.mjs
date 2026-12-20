@@ -1,5 +1,6 @@
 // Служебный HTTP-протокол для получателя Codex. Этим же модулем
 // пользуется UserPromptSubmit из codex-choices.py, без новой команды CLI.
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, readSync, readdirSync,
@@ -10,15 +11,14 @@ import { fileURLToPath } from 'node:url';
 import { post } from '../../manager.mjs';
 import { paths, TRACKER_MAX_AGE_SEC, UUID } from '../../sources.mjs';
 import { sessionsFile } from './codex-sessions.mjs';
-import { getMember } from '../members.mjs';
-import { isObject, journal, withLock, writeJson } from '../store.mjs';
+import { acknowledgeRegistration, getMember } from '../members.mjs';
+import { isObject, journal, syncDir, withLock, writeJson } from '../store.mjs';
 
 const ROUTE = '/claude-wt/bell-mail';
 const BUDGET_MS = 1000;
 const TRACKER_RETRY_MS = 50;
 const CLEAR_RESERVE_MS = 250;
 const ENDPOINT_TTL_MS = 2100 * 1000;
-const MAX_LINEAGE = 32;
 const MAX_MEMBERS = 2048;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MARKER_LINE = /^\[claude-wt bell-mail [0-9a-f-]{36}\]\r?$/i;
@@ -27,11 +27,62 @@ const newDeadline = () => performance.now() + BUDGET_MS;
 const remaining = (deadline) => Math.floor(deadline - performance.now());
 const busFor = (env) => ({ env, dir: paths(env).busDir, now: Date.now });
 
+// Старые участники уже имеют registeredAt. Отдельный счётчик переживает
+// prune, повторный resume в ту же миллисекунду и перевод часов назад.
+export function bellGeneration(member) {
+  const value = member?.bellGeneration === undefined ? member?.registeredAt : member.bellGeneration;
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function nextBellGeneration(bus, existing, at) {
+  const file = join(bus.dir, 'codex-bell-generation.json');
+  try {
+    let last = 0;
+    try {
+      last = JSON.parse(readFileSync(file, 'utf8'));
+      if (!Number.isSafeInteger(last) || last <= 0) throw new Error('bad generation');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    const generation = Math.max(at, last + 1, (bellGeneration(existing) ?? 0) + 1);
+    if (!Number.isSafeInteger(generation)) throw new Error('bad generation');
+    writeJson(file, generation, { fsync: true });
+    syncDir(bus, bus.dir);
+    return generation;
+  } catch {
+    journal(bus, { ev: 'bell-mail', operation: 'generation', reason: 'counter unavailable' });
+    return null;
+  }
+}
+
+// Сохраняем незавершённую очистку вместе с записью нового владельца
+// процесса. Следующий переход в том же окне наследует её независимо от mailbox.
+export function onRegisterLocked(bus, member, { existing, giving, moving, at, continuing }) {
+  member.bellGeneration = continuing ? bellGeneration(existing) : nextBellGeneration(bus, existing, at);
+  const pending = new Map();
+  const now = Date.now();
+  for (const old of [existing, ...giving]) {
+    for (const item of old?.pendingRegistration?.clears ?? []) {
+      if (item.until > now && item.id !== member.id) pending.set(item.id, item);
+    }
+  }
+  if (!moving) {
+    for (const old of giving) {
+      if (!old.movedTo && validId(old.id)) {
+        pending.set(old.id, { id: old.id, turnId: randomUUID(), until: now + ENDPOINT_TTL_MS });
+      }
+    }
+  }
+  delete member.pendingRegistration;
+  if (pending.size) member.pendingRegistration = { token: randomUUID(), clears: [...pending.values()] };
+}
+
 export function bellMailRecipientCurrent(member, env) {
   try {
     const registered = getMember(busFor(env), member.id);
     return registered?.tool === 'codex' && Number.isInteger(registered.pid) &&
       registered.pid > 0 && registered.movedTo == null &&
+      (!Object.hasOwn(member, 'bellGeneration') || member.bellGeneration === bellGeneration(registered)) &&
       ['pid', 'pidStarted', 'boot', 'registeredAt'].every(
         (field) => member[field] === undefined || member[field] === registered[field],
       );
@@ -199,14 +250,57 @@ async function requestAll(urls, payload, deadline) {
     const { status, body } = await post(url, ROUTE, payload, { timeoutMs: ms, redirect: 'error' });
     if (!(status >= 200 && status < 300 && body?.ok === true &&
         echoes.every((key) => body[key] === payload[key]))) return false;
-    if (payload.operation === 'activate' && body.reason === 'duplicate') return body.applied === false;
+    if (payload.operation === 'activateV2' && body.reason === 'duplicate') return body.applied === false;
     return body.applied === true && body.reason !== 'unconfirmed';
   }));
   return remaining(deadline) >= 0 && results.every(Boolean);
 }
 
+// Таймер в родителе не зависит от open/read/fsync в помощнике. Даже
+// SIGKILL не обязан сразу завершить процесс, ожидающий диск в ядре.
+function runSender(env, task) {
+  const end = process.hrtime.bigint() + BigInt(BUDGET_MS) * 1000000n;
+  return new Promise((resolve) => {
+    let child;
+    let done = false;
+    const timer = setTimeout(finish, BUDGET_MS);
+    function finish(value) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      child?.stdin?.destroy();
+      child?.stdout?.destroy();
+      if (child && child.exitCode === null) {
+        child.kill('SIGKILL');
+        child.unref();
+      }
+      resolve(process.hrtime.bigint() < end ? value : undefined);
+    }
+    try {
+      const { windowsDir, stateDir, busDir } = paths(env);
+      child = spawn(process.execPath, [fileURLToPath(import.meta.url), String(end), 'sender'], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        env: { PATH: process.env.PATH, CCFZF_WINDOWS_DIR: windowsDir,
+          CLAUDE_WT_STATE_DIR: stateDir, CCFZF_BUS_DIR: busDir },
+      });
+      let raw = '';
+      child.on('error', () => finish());
+      child.stdin.on('error', () => finish());
+      child.stdout.on('error', () => finish());
+      child.stdout.setEncoding('utf8').on('data', (data) => {
+        raw += data;
+        if (raw.length > MAX_FILE_BYTES) finish();
+      });
+      child.stdout.on('end', () => {
+        try { finish(JSON.parse(raw)); } catch { finish(); }
+      });
+      child.stdin.end(JSON.stringify(task));
+    } catch { finish(); }
+  });
+}
+
 export async function prepareMailMute(member, letter, queueText, { env, argv, queueEnv }) {
-  const fallback = { queueText, attemptId: null, urls: new Set() };
+  const fallback = { queueText };
   if (!validId(member.id) || !validId(letter?.id) || letter.notice === true) return fallback;
   const [header, ...rest] = queueText.split('\n');
   if (!header.startsWith(`[claude-wt mail ${letter.id}] from `) ||
@@ -215,37 +309,47 @@ export async function prepareMailMute(member, letter, queueText, { env, argv, qu
   const attemptId = randomUUID();
   const candidate = [header, `[claude-wt bell-mail ${attemptId}]`, ...rest].join('\n');
   if (!canAddMarker(argv, candidate, queueEnv)) return fallback;
+  const request = {
+    operation: 'prepare', protocol: 2, sessionId: member.id, letterId: letter.id, attemptId,
+    promptHash: createHash('sha256').update(candidate).digest('hex'),
+  };
+  const result = await runSender(env, { member, request });
+  return {
+    queueText: result?.confirmed ? candidate : queueText, recheck: true,
+    request, urls: result?.urls,
+  };
+}
 
+async function senderTask({ member, request, urls: cancelUrls }, env, deadline) {
   const bus = busFor(env);
-  const deadline = newDeadline();
+  if (request.operation === 'cancel') {
+    if (!await requestAll(new Set(cancelUrls), request, deadline)) note(bus, 'cancel', request.sessionId, 'unconfirmed');
+    return {};
+  }
   const { urls, complete } = await targets(bus, member.id, deadline);
   if (!complete || !urls.size) {
     note(bus, 'prepare', member.id, 'target set unavailable');
-    return fallback;
+    return {};
   }
   try {
-    await registry(bus, member.id, deadline, { member, urls });
+    request.generation = bellGeneration(getMember(bus, member.id));
+    if (!request.generation || (member.bellGeneration !== undefined &&
+        member.bellGeneration !== request.generation)) throw new Error('unknown generation');
+    await registry(bus, member.id, deadline, { member: { ...member, bellGeneration: request.generation }, urls });
   } catch {
     note(bus, 'prepare', member.id, 'registry unavailable');
-    return { ...fallback, recheck: true };
+    return {};
   }
-  const request = {
-    operation: 'prepare', sessionId: member.id, letterId: letter.id, attemptId,
-    promptHash: createHash('sha256').update(candidate).digest('hex'),
-  };
   const confirmed = await requestAll(urls, request, deadline);
   if (!confirmed) note(bus, 'prepare', member.id, 'unconfirmed');
-  return { queueText: confirmed ? candidate : queueText, attemptId, urls, request, recheck: true };
+  return { confirmed, urls: [...urls] };
 }
 
 export async function cancelMailMute(prepared, { env }) {
-  if (!prepared.attemptId) return;
+  if (!prepared.urls?.length) return;
   const { sessionId, letterId, attemptId } = prepared.request;
   const request = { operation: 'cancel', sessionId, letterId, attemptId };
-  try {
-    if (await requestAll(prepared.urls, request, newDeadline())) return;
-  } catch { /* письмо остаётся в шине */ }
-  note(busFor(env), 'cancel', sessionId, 'unconfirmed');
+  await runSender(env, { request, urls: prepared.urls });
 }
 
 function lineage(bus, sessionId) {
@@ -262,12 +366,12 @@ function lineage(bus, sessionId) {
   const membersDir = join(bus.dir, 'members');
   const names = readdirSync(membersDir);
   if (names.length > MAX_MEMBERS) throw new Error('codex members limit');
-  let current;
+  const members = new Map();
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
     const member = getMember(bus, name.slice(0, -5));
     if (member?.tool !== 'codex') continue;
-    if (member.id === sessionId) current = member;
+    members.set(member.id, member);
     if (member.movedTo != null) edge(member.id, member.movedTo);
   }
   let recorded = false;
@@ -278,9 +382,15 @@ function lineage(bus, sessionId) {
     if (record.id === sessionId) recorded = true;
     const from = record.movedFrom ?? [];
     if (!Array.isArray(from)) throw new Error('bad codex lineage');
-    for (const id of from) edge(id, record.id);
+    // Участник после resume снова владеет адресом. Объединённый
+    // movedFrom старых строк журнала не отменяет свежую регистрацию.
+    for (const id of from) {
+      if (!validId(id)) throw new Error('bad codex lineage');
+      if (!members.has(id)) edge(id, record.id);
+    }
   }
 
+  const current = members.get(sessionId);
   if (!recorded || !Number.isInteger(current?.pid) || current.pid <= 0 || next.has(sessionId)) {
     throw new Error('unknown current codex session');
   }
@@ -289,14 +399,14 @@ function lineage(bus, sessionId) {
   while (todo.length) {
     const to = todo.pop();
     for (const from of previous.get(to) ?? []) {
-      if (found.size >= MAX_LINEAGE || found.has(from) || next.get(from).size !== 1) {
+      if (found.has(from) || next.get(from).size !== 1) {
         throw new Error('ambiguous codex lineage');
       }
-      found.set(from, to);
+      found.set(from, { movedTo: to, generation: bellGeneration(members.get(from)) });
       todo.push(from);
     }
   }
-  return found;
+  return { previous: found, current };
 }
 
 async function knownTargets(bus, sessionId, deadline) {
@@ -309,13 +419,22 @@ async function knownTargets(bus, sessionId, deadline) {
   }
 }
 
-async function retire(bus, previous, deadline) {
-  const results = await Promise.all([...previous].map(async ([sessionId, movedTo]) => {
+async function retire(bus, previous, deadline, direct = new Set()) {
+  const results = await Promise.all([...previous].map(async ([sessionId, edge]) => {
+    // Первую очистку синхронизируем с конкурентным prepare под lock.
+    // У исторических UUID без живого registry уже нечего отзывать.
+    if (!direct.has(sessionId)) {
+      const file = join(paths(bus.env).stateDir, `${sessionId}.bell-mail.json`);
+      if (!readRegistry(file, Date.now()).size) return true;
+    }
     const { urls, registered, registryOk } = await knownTargets(bus, sessionId, deadline);
     const all = new Set([...urls, ...registered]);
-    const confirmed = !all.size || await requestAll(all, { operation: 'retire', sessionId, movedTo }, deadline);
+    const request = edge?.generation
+      ? { operation: 'retire', sessionId, ...edge }
+      : { operation: 'human', sessionId, turnId: randomUUID() };
+    const confirmed = !all.size || await requestAll(all, request, deadline);
     if (!registryOk || !confirmed) {
-      note(bus, 'retire', sessionId, 'unconfirmed');
+      note(bus, request.operation, sessionId, 'unconfirmed');
       return false;
     }
     return true;
@@ -323,18 +442,39 @@ async function retire(bus, previous, deadline) {
   return results.every(Boolean);
 }
 
-export async function retireMovedBellMail(sessionId, from, env) {
-  if (!from.length) return;
+async function clearReleased(bus, member, deadline) {
+  const pending = member.pendingRegistration;
+  if (!pending) return true;
+  const results = await Promise.all(pending.clears.map(async ({ id, turnId, until }) => {
+    if (until <= Date.now()) return true;
+    if (!validId(id) || !validId(turnId)) return false;
+    const { urls, registered, registryOk, complete } = await knownTargets(bus, id, deadline);
+    const all = new Set([...urls, ...registered]);
+    const confirmed = !all.size || await requestAll(all, { operation: 'human', sessionId: id, turnId }, deadline);
+    if (complete && registryOk && confirmed) return true;
+    note(bus, 'human', id, 'unconfirmed');
+    return false;
+  }));
+  const ms = remaining(deadline);
+  if (!results.every(Boolean) || ms < 1) return false;
+  return acknowledgeRegistration(bus, member.id, pending.token, ms);
+}
+
+export async function retireMovedBellMail(member, from, env) {
+  if (!from.length && !member.pendingRegistration) return;
+  const sessionId = member.id;
   const bus = busFor(env);
   const deadline = newDeadline();
-  let previous;
-  try {
-    previous = lineage(bus, sessionId);
-  } catch {
-    note(bus, 'retire', sessionId, 'lineage unavailable');
-    previous = new Map(from.filter(validId).map((id) => [id, sessionId]));
+  let previous = new Map();
+  if (from.length) {
+    try {
+      previous = lineage(bus, sessionId).previous;
+    } catch {
+      note(bus, 'retire', sessionId, 'lineage unavailable');
+      for (const id of from.filter(validId)) previous.set(id, null);
+    }
   }
-  await retire(bus, previous, deadline);
+  await Promise.all([clearReleased(bus, member, deadline), retire(bus, previous, deadline, new Set(from))]);
 }
 
 const lookupDeadline = (deadline) => deadline - Math.min(CLEAR_RESERVE_MS / 2, Math.max(0, remaining(deadline)) / 2);
@@ -344,15 +484,21 @@ async function syncBellMail(request, env, deadline) {
   if (!validId(sessionId) || typeof turnId !== 'string' || !turnId.trim() || turnId.length > 128) return false;
   const bus = busFor(env);
   let lineageOk = false;
+  let current;
   try {
     // Даже зависший retire должен оставить время для human текущего UUID.
-    lineageOk = await retire(bus, lineage(bus, sessionId), deadline - Math.max(0, remaining(deadline)) / 2);
+    const history = lineage(bus, sessionId);
+    current = history.current;
+    const until = deadline - Math.max(0, remaining(deadline)) / 2;
+    const cleared = await Promise.all([clearReleased(bus, current, until), retire(bus, history.previous, until)]);
+    lineageOk = cleared.every(Boolean);
   } catch {
     note(bus, 'hook', sessionId, 'lineage unavailable');
   }
   // PREPARE мог зарегистрировать новый адрес, пока мы ждали retire.
   const { urls, complete, registered, registryOk } = await knownTargets(bus, sessionId, lookupDeadline(deadline));
-  const activate = lineageOk && complete && registryOk && urls.size > 0 &&
+  const generation = bellGeneration(current);
+  const activate = lineageOk && generation && bellMailRecipientCurrent(current, env) && complete && registryOk && urls.size > 0 &&
       [...urls].every((url) => registered.has(url)) && request.operation === 'activate' &&
       validId(request.letterId) && validId(request.attemptId) &&
       typeof request.promptHash === 'string' && /^[0-9a-f]{64}$/.test(request.promptHash);
@@ -361,7 +507,12 @@ async function syncBellMail(request, env, deadline) {
   if (activate) {
     // Точный consumed duplicate уже обработан менеджером. При любом
     // неизвестном исходе оставляем время снять mute и на прежних хостах.
-    if (await requestAll(urls, request, deadline - CLEAR_RESERVE_MS)) return true;
+    const until = deadline - CLEAR_RESERVE_MS;
+    const ms = remaining(until);
+    const payload = {
+      ...request, operation: 'activateV2', protocol: 2, generation, deadlineAt: Date.now() + ms,
+    };
+    if (ms > 0 && await requestAll(urls, payload, until)) return true;
     note(bus, 'activate', sessionId, 'unconfirmed');
     const latest = await knownTargets(bus, sessionId, lookupDeadline(deadline));
     for (const url of [...latest.urls, ...latest.registered]) all.add(url);
@@ -373,12 +524,16 @@ async function syncBellMail(request, env, deadline) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  let ok = false;
+  let output = { ok: false };
   try {
     // В Linux hrtime и Python monotonic_ns читают CLOCK_MONOTONIC.
     const ms = Math.min(BUDGET_MS, Number(BigInt(process.argv[2]) - process.hrtime.bigint()) / 1e6);
     const deadline = performance.now() + ms;
-    if (ms > 0) ok = await syncBellMail(JSON.parse(readFileSync(0, 'utf8')), process.env, deadline);
+    if (ms > 0 && process.argv[3] === 'sender') {
+      output = await senderTask(JSON.parse(readFileSync(0, 'utf8')), process.env, deadline);
+    } else if (ms > 0) {
+      output.ok = await syncBellMail(JSON.parse(readFileSync(0, 'utf8')), process.env, deadline);
+    }
   } catch { /* вывод hook не нужен Codex */ }
-  process.stdout.write(JSON.stringify({ ok }));
+  process.stdout.write(JSON.stringify(output));
 }
