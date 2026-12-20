@@ -1,0 +1,611 @@
+// claude-wt stats durations: время на задачу по транскриптам. Задача - дерево head (корень, его coord, исполнители,
+// консультант, их потомки; дерево - как у stats cost: ~/.ccfzf/children и spawn-models.jsonl) или одиночная сессия.
+//   работа ∪ - объединение интервалов работы всех сессий задачи (ходы, cli/lib/durations-parse.mjs; субагенты -
+//              часть задачи с ролью subagent; дети codex - пары task_started → task_complete их rollout);
+//   работа Σ - сумма без склейки (по сессиям и субагентам);
+//   ожидание - говорящая со Стасом сессия (корень) кончила ход и ждёт его промпта; вид - по последнему
+//              закончившемуся ходу: decision (вопрос без «(ок)»), ok (только с «(ок)»), read (отчёт или wait set
+//              --kind review); wait set --kind external - не ожидание. Пауза AskUserQuestion / ExitPlanMode любой
+//              сессии - decision. Из ожидания вычитаются сон, работа ∪ и уже засчитанное; от остатка берутся
+//              первые cap минут на одно ожидание (до промпта Стаса), остальное - простой;
+//   срок     - первый ход → max(последний ход, мерж последнего PR дерева); простой = срок − работа ∪ − ожидание.
+// По дням интервалы режутся по полуночи Europe/Belgrade; срок и число задач - в день окончания задачи.
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import { AGENTS, agentOf } from './agents.mjs';
+import { listRollouts, rolloutsDir } from './codex-rollouts.mjs';
+import { readJsonl } from './decisions.mjs';
+import { ghPr, ghRunner } from './gh-pr.mjs';
+import { prsFile } from './outcomes-log.mjs';
+import { dayStartMs, nextDayKey } from './loki.mjs';
+import { EXIT } from './out.mjs';
+import { alignTable } from './report-table.mjs';
+import { paths, readAgents, readChildren, readHeads, readHidden, readState } from './sources.mjs';
+import { buildTree } from './spend.mjs';
+import { localDate, parsePeriod, periodLabel, projectOf, readStats, statsFile } from './stats.mjs';
+import { listTranscripts, loadCache, parsedFile, parseRollout, parseTranscript, saveCache } from './durations-parse.mjs';
+
+export const ROLES = ['head', 'coord', 'executor', 'consultant', 'subagent', 'other'];
+export const WAIT_KINDS = ['decision', 'ok', 'read'];
+const BY = ['day', 'project', 'type', 'task', 'role'];
+const DAY_MS = 86400000;
+const DONE_QUIET_MS = 7 * DAY_MS;
+const SLEEP_MAX_MS = 16 * 3600000;
+const CONSULT = /^\.consult(-\d+)?$/;
+
+// --- интервалы [a, b), списки отсортированы и не пересекаются ---
+
+export function union(list) {
+  const s = list.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+  const out = [];
+  for (const [a, b] of s) {
+    const last = out.at(-1);
+    if (last && a <= last[1]) { if (b > last[1]) last[1] = b; } else out.push([a, b]);
+  }
+  return out;
+}
+
+export const measure = (list) => list.reduce((n, [a, b]) => n + (b - a), 0);
+
+// a − b; оба - результат union.
+export function subtract(a, b) {
+  const out = [];
+  let j = 0;
+  for (let [s, e] of a) {
+    while (j < b.length && b[j][1] <= s) j++;
+    let k = j;
+    while (k < b.length && b[k][0] < e) {
+      if (b[k][0] > s) out.push([s, b[k][0]]);
+      s = Math.max(s, b[k][1]);
+      if (s >= e) break;
+      k++;
+    }
+    if (s < e) out.push([s, e]);
+  }
+  return out;
+}
+
+export const clip = (list, lo, hi) => list.map(([a, b]) => [Math.max(a, lo), Math.min(b, hi)]).filter(([a, b]) => b > a);
+
+// --- сон ---
+
+// Окна сна из журнала: последний on перед off → первый off после него; без пары, с обратным порядком или
+// длиннее 16 ч - не окно; повторный off без нового on не считается.
+export function sleepWindows(rows) {
+  const ev = rows.map((r) => ({ t: Date.parse(r.at), e: r.event })).filter((x) => Number.isFinite(x.t) && (x.e === 'on' || x.e === 'off'))
+    .sort((a, b) => a.t - b.t);
+  const out = [];
+  let on = null;
+  for (const x of ev) {
+    if (x.e === 'on') { on = x.t; continue; }
+    if (on != null && x.t > on && x.t - on <= SLEEP_MAX_MS) out.push([on, x.t]);
+    on = null;
+  }
+  return union(out);
+}
+
+// --- одна задача ---
+
+// Копии истории (форк, resume) несут те же записи: ход с тем же uuid входа берётся один раз, самая длинная версия
+// (у копии хода, шедшего в момент форка, хвост обрезан); при равной - из файла, созданного раньше.
+export function dedupTurns(sources) {
+  const best = new Map();
+  for (const src of sources) {
+    for (const t of src.turns) {
+      const prev = best.get(t.u);
+      if (!prev || t.e - t.s > prev.t.e - prev.t.s) best.set(t.u, { t, src });
+    }
+  }
+  const out = new Map(sources.map((s) => [s, []]));
+  for (const { t, src } of best.values()) out.get(src).push(t);
+  for (const list of out.values()) list.sort((a, b) => a.s - b.s);
+  return out;
+}
+
+// Работа хода без пауз AskUserQuestion.
+const workOf = (t) => subtract([[t.s, t.e]], union((t.asks ?? []).map(([a, b]) => [a, b])));
+
+// Ожидания говорящей сессии: группа - от конца первого не-external хода после промпта Стаса до следующего его
+// промпта (нет промпта - до конца срока). Отрезки группы - между концами ходов, вид - вид последнего хода.
+export function speakerWaits(turns, spanEnd) {
+  const groups = [];
+  let g = null;
+  const closeAt = (t) => {
+    if (!g) return;
+    const marks = g.sort((a, b) => a.t - b.t);
+    const segs = marks.map((m, i) => ({ a: m.t, b: i + 1 < marks.length ? marks[i + 1].t : t, kind: m.kind }))
+      .filter((s) => s.kind !== 'external' && s.b > s.a);
+    if (segs.length) groups.push(segs);
+    g = null;
+  };
+  for (const t of turns) {
+    if (t.src === 'dot') continue;
+    if (t.src === 'human') closeAt(t.s);
+    if (!g && t.kind === 'external') continue;
+    (g ??= []).push({ t: t.e, kind: t.kind });
+  }
+  closeAt(spanEnd);
+  return groups;
+}
+
+// Ожидания задачи по видам после вычета сна, работы и обрезки: { decision: [[a,b]], ok, read }.
+export function settleWaits(groups, { sleep, work, span, capMs }) {
+  const out = Object.fromEntries(WAIT_KINDS.map((k) => [k, []]));
+  out.groups = [];
+  let taken = [];
+  const sorted = groups.filter((g) => g.length).sort((x, y) => x[0].a - y[0].a);
+  for (const segs of sorted) {
+    const busy = union([...sleep, ...work, ...taken]);
+    let left = capMs;
+    const got = [];
+    for (const s of segs) {
+      for (const [a, b] of subtract(clip([[s.a, s.b]], span[0], span[1]), busy)) {
+        if (left <= 0) break;
+        const end = Math.min(b, a + left);
+        left -= end - a;
+        out[s.kind].push([a, end]);
+        got.push([a, end]);
+      }
+    }
+    taken = union([...taken, ...got]);
+    out.groups.push({ from: segs[0].a, to: segs.at(-1).b, kinds: [...new Set(segs.map((x) => x.kind))], counted: measure(got) });
+  }
+  for (const k of WAIT_KINDS) out[k] = union(out[k]);
+  return out;
+}
+
+// sessions: [{ id, role, speaker, sources: [{ turns, born }] }] - субагент своим источником с role subagent.
+// Ответ: интервалы задачи; null - ходов нет.
+export function computeTask({ sessions, sleep = [], capMs, merges = [] }) {
+  const sources = [];
+  for (const s of sessions) for (const src of s.sources) sources.push({ ...src, session: s });
+  sources.sort((a, b) => (a.born ?? 0) - (b.born ?? 0));
+  const kept = dedupTurns(sources);
+  const units = [];
+  let speakerTurns = [];
+  const allTurns = [];
+  for (const src of sources) {
+    // Пинг продления кеша и ответ на него - не работа и не промпт Стаса.
+    const real = kept.get(src).filter((t) => t.src !== 'dot');
+    allTurns.push(...real);
+    // Промпты Стаса видны только в транскрипте Claude: у codex-корня ожидание не считается.
+    if (src.session.speaker && !src.sub && !src.codex) speakerTurns = speakerTurns.concat(real);
+    units.push({ role: src.sub ? (src.role ?? 'subagent') : src.session.role, work: union(real.flatMap(workOf)) });
+  }
+  if (!allTurns.length) return null;
+  speakerTurns.sort((a, b) => a.s - b.s);
+  const start = Math.min(...allTurns.map((t) => t.s));
+  const lastTurn = Math.max(...allTurns.map((t) => t.e));
+  const end = Math.max(lastTurn, ...merges.filter((m) => m > start));
+  const span = [start, Math.max(end, start)];
+  const work = union(units.flatMap((u) => u.work));
+  const groups = speakerWaits(speakerTurns, span[1]);
+  for (const t of allTurns) for (const [a, b] of t.asks ?? []) groups.push([{ a, b, kind: 'decision' }]);
+  const waits = settleWaits(groups, { sleep, work, span, capMs });
+  return { start: span[0], end: span[1], lastTurn, work, units, waits };
+}
+
+// --- сводка ---
+
+const zero = () => ({
+  tasks: 0, work_union_s: 0, work_sum_s: 0, wait_decision_s: 0, wait_ok_s: 0, wait_read_s: 0, idle_s: 0, span_s: 0,
+  tasks_done: 0, span_median_s: null, parallel: null, ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, 0])), spans: [],
+});
+const sec = (x) => Math.round(x / 1000);
+
+// Вклад задачи в окно [lo, hi): секунды по полям.
+function slice(task, lo, hi) {
+  const span = Math.max(0, Math.min(task.end, hi) - Math.max(task.start, lo));
+  const work = measure(clip(task.work, lo, hi));
+  const w = Object.fromEntries(WAIT_KINDS.map((k) => [k, measure(clip(task.waits[k], lo, hi))]));
+  const roles = Object.fromEntries(ROLES.map((r) => [r, 0]));
+  for (const u of task.units) roles[u.role] += measure(clip(u.work, lo, hi));
+  const sum = ROLES.reduce((n, r) => n + roles[r], 0);
+  return { span, work, sum, w, roles, idle: Math.max(0, span - work - w.decision - w.ok - w.read) };
+}
+
+function addSlice(acc, s) {
+  acc.work_union_s += s.work / 1000;
+  acc.work_sum_s += s.sum / 1000;
+  for (const k of WAIT_KINDS) acc[`wait_${k}_s`] += s.w[k] / 1000;
+  acc.idle_s += s.idle / 1000;
+  acc.span_s += s.span / 1000;
+  for (const r of ROLES) acc[`work_${r}_s`] += s.roles[r] / 1000;
+}
+
+function finish(acc) {
+  const out = { ...acc };
+  for (const k of Object.keys(out)) if (k.endsWith('_s') && out[k] != null) out[k] = Math.round(out[k]);
+  const sorted = [...acc.spans].sort((a, b) => a - b);
+  const n = sorted.length;
+  out.span_median_s = n ? Math.round(n % 2 ? sorted[(n - 1) / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2) : null;
+  out.parallel = out.work_union_s ? Math.round((acc.work_sum_s / acc.work_union_s) * 100) / 100 : null;
+  delete out.spans;
+  return out;
+}
+
+// Дни периода [fromMs, toMs) с границами по Europe/Belgrade.
+function daysOf(fromMs, toMs) {
+  const out = [];
+  for (let day = localDate(fromMs); ; day = nextDayKey(day)) {
+    const lo = dayStartMs(day);
+    if (lo >= toMs) break;
+    out.push({ day, lo: Math.max(lo, fromMs), hi: Math.min(dayStartMs(nextDayKey(day)), toMs) });
+  }
+  return out;
+}
+
+// Строки по дням и типу (контракт --json для выгрузки) и группы по разрезу.
+export function aggregate(tasks, { fromMs, toMs, by }) {
+  const days = daysOf(fromMs, toMs);
+  const dayRows = new Map();
+  const groups = new Map();
+  const total = zero();
+  const keyOf = { day: null, project: (t) => t.project, type: (t) => t.type, task: (t) => t.id, role: null }[by];
+  const group = (k) => { if (!groups.has(k)) groups.set(k, zero()); return groups.get(k); };
+  for (const t of tasks) {
+    let touched = false;
+    for (const d of days) {
+      if (t.end <= d.lo || t.start >= d.hi) continue;
+      const s = slice(t, d.lo, d.hi);
+      const key = `${d.day}\t${t.type}`;
+      if (!dayRows.has(key)) dayRows.set(key, { day: d.day, type: t.type, ...zero() });
+      const row = dayRows.get(key);
+      addSlice(row, s);
+      row.tasks++;
+      addSlice(total, s);
+      if (by === 'day') { addSlice(group(d.day), s); group(d.day).tasks++; }
+      else if (keyOf) addSlice(group(keyOf(t)), s);
+      touched = true;
+    }
+    if (!touched) continue;
+    total.tasks++;
+    if (keyOf) group(keyOf(t)).tasks++;
+    if (t.done && t.endMs >= fromMs && t.endMs < toMs) {
+      const endDay = localDate(t.endMs);
+      const row = dayRows.get(`${endDay}\t${t.type}`) ?? (dayRows.set(`${endDay}\t${t.type}`, { day: endDay, type: t.type, ...zero() }), dayRows.get(`${endDay}\t${t.type}`));
+      const spanS = (t.end - t.start) / 1000;
+      for (const acc of [row, total, by === 'day' ? group(endDay) : keyOf ? group(keyOf(t)) : null]) {
+        if (!acc) continue;
+        acc.tasks_done++;
+        acc.spans.push(spanS);
+      }
+    }
+  }
+  const dayList = [...dayRows.values()].map(finish).sort((a, b) => a.day.localeCompare(b.day) || a.type.localeCompare(b.type));
+  let groupList;
+  if (by === 'role') {
+    const t = finish(total);
+    groupList = ROLES.map((r) => ({ key: r, work_sum_s: t[`work_${r}_s`], share: t.work_sum_s ? Math.round((t[`work_${r}_s`] / t.work_sum_s) * 1000) / 1000 : null }));
+  } else {
+    groupList = [...groups.entries()].map(([key, acc]) => ({ key, ...finish(acc) }));
+    if (by === 'day') groupList.sort((a, b) => a.key.localeCompare(b.key));
+    else groupList.sort((a, b) => b.work_union_s - a.work_union_s || String(a.key).localeCompare(String(b.key)));
+  }
+  return { days: dayList, groups: groupList, total: finish(total) };
+}
+
+// --- подписи и тип ---
+
+function readdirSafe(p) { try { return readdirSync(p); } catch { return null; } }
+
+// Путь проекта-владельца: cwd из git worktree - тот же путь внутри основного репо (как owner_cwd в ccfzf).
+export function mainCwdOf(cwd) {
+  const start = resolve(cwd);
+  for (let d = start; ; d = dirname(d)) {
+    let line = null;
+    try { line = readFileSync(join(d, '.git'), 'utf8').split('\n')[0].trim(); } catch (e) {
+      if (e.code === 'EISDIR') return start; // обычный клон
+    }
+    if (line?.startsWith('gitdir:')) {
+      const gitdir = resolve(d, line.slice('gitdir:'.length).trim());
+      let common = null;
+      try { common = readFileSync(join(gitdir, 'commondir'), 'utf8').trim(); } catch { return start; }
+      const shared = resolve(gitdir, common);
+      if (basename(shared) !== '.git') return start;
+      return join(dirname(shared), relative(d, start));
+    }
+    if (dirname(d) === d) return start;
+  }
+}
+
+// Тип проекта по cwd: ближайший предок среди проектов --state с типом.
+export function typeOfCwd(cwd, projects) {
+  if (!cwd) return 'unknown';
+  const own = mainCwdOf(cwd);
+  let best = null;
+  for (const p of projects) {
+    const root = String(p.path).replace(/\/+$/, '');
+    if (root && (own === root || own.startsWith(`${root}/`)) && (!best || root.length > best.root.length)) best = { root, type: p.type };
+  }
+  return best?.type ?? 'unknown';
+}
+
+// Подписи задач из вольта: строка `Сессия <имя>` в tasks.md, projects.md, Log/ (новые дни первыми). В tasks.md и
+// projects.md подпункт `- Сессия <имя>` подписывается текстом пункта-родителя; в Log/ - своей строкой.
+export function vaultLabels(vault) {
+  const docs = [];
+  const read = (rel) => { try { docs.push({ rel, lines: readFileSync(join(vault, rel), 'utf8').split('\n') }); } catch { /* нет файла */ } };
+  read('tasks.md');
+  read('projects.md');
+  const logs = [];
+  const walk = (dir) => {
+    for (const name of readdirSafe(join(vault, dir)) ?? []) {
+      const rel = join(dir, name);
+      if (name.endsWith('.md')) logs.push(rel); else walk(rel);
+    }
+  };
+  walk('Log');
+  logs.sort().reverse();
+  for (const rel of logs) read(rel);
+  const clean = (s) => s.replace(/^\s*[-*]\s*(\[.\]\s*)?/, '').replace(/\s*[➕✅📅⏳🛫][^➕✅📅⏳🛫]*$/u, '').replace(/\s*[➕✅📅⏳🛫]\s*\d{4}-\d{2}-\d{2}/gu, '').trim();
+  return (names) => {
+    for (const name of names) {
+      if (!name) continue;
+      const re = new RegExp(`Сессия\\s+\`?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`?(?![\\w.-])`, 'u');
+      for (const doc of docs) {
+        const i = doc.lines.findIndex((l) => re.test(l));
+        if (i < 0) continue;
+        const line = doc.lines[i];
+        const indent = line.match(/^\s*/)[0].length;
+        if (!doc.rel.startsWith('Log') && /^\s*[-*]\s*Сессия\s/u.test(line)) {
+          for (let j = i - 1; j >= 0; j--) {
+            const l = doc.lines[j];
+            if (l.trim() && l.match(/^\s*/)[0].length < indent) return { label: clean(l).slice(0, 160), source: doc.rel };
+          }
+        }
+        return { label: clean(line).slice(0, 160), source: doc.rel };
+      }
+    }
+    return null;
+  };
+}
+
+// --- отчёт ---
+
+const shiftDay = (day, days) => {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+};
+const strs = (...xs) => [...new Set(xs.flat().filter((x) => typeof x === 'string' && x))];
+
+async function mapLimit(items, n, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (i < items.length) { const k = i++; out[k] = await fn(items[k]); }
+  }));
+  return out;
+}
+
+// Время мержа PR дерева (prs.jsonl → gh pr view, ответ смерженного PR кешируется). Сбой gh - без мержа.
+async function mergesOf(prs, ids, { gh, cacheDir, warnings }) {
+  const mine = prs.filter((p) => ids.has(p.sessionId) && typeof p.repo === 'string' && Number.isInteger(p.number));
+  const uniq = [...new Map(mine.map((p) => [`${p.repo.toLowerCase()}#${p.number}`, p])).values()];
+  let failed = 0;
+  const res = await mapLimit(uniq, 6, (p) => ghPr(p.repo, p.number, { cacheDir, gh }));
+  const out = [];
+  for (const r of res) {
+    if (!r.ok) { failed++; continue; }
+    const t = Date.parse(r.pr.mergedAt ?? '');
+    if (r.pr.state === 'MERGED' && Number.isFinite(t)) out.push(t);
+  }
+  if (failed) warnings.push(`gh: ${failed} PR${failed === 1 ? '' : 's'} unknown, merge time not counted`);
+  return out;
+}
+
+const hours = (s) => (s == null ? '-' : `${(s / 3600).toFixed(1)}h`);
+
+function render(by, groups, total, labelOf) {
+  if (by === 'role') {
+    return alignTable([['role', 'work Σ', '%'], ...groups.map((g) => [g.key, hours(g.work_sum_s), g.share == null ? '' : `${Math.round(g.share * 100)}%`]),
+      ['total', hours(total.work_sum_s), '']]);
+  }
+  const head = [by, 'tasks', 'work ∪', 'Σ', 'par', 'wait dec', 'ok', 'read', 'idle', 'span', 'done', 'span med'];
+  const cells = (key, s) => [key, s.tasks, hours(s.work_union_s), hours(s.work_sum_s), s.parallel ?? '-', hours(s.wait_decision_s),
+    hours(s.wait_ok_s), hours(s.wait_read_s), hours(s.idle_s), hours(s.span_s), s.tasks_done, hours(s.span_median_s)];
+  return alignTable([head, ...groups.map((g) => cells(labelOf ? labelOf(g) : g.key, g)), cells('total', total)]);
+}
+
+export async function durationsReport(args, opts, env, deps = {}) {
+  if (args.length) return { code: EXIT.REFUSED, error: `stats durations takes no arguments, got: ${args.join(' ')}` };
+  if (opts.file !== undefined || opts['spawns-extra'] !== undefined) {
+    return { code: EXIT.REFUSED, error: 'stats durations takes no --file or --spawns-extra: it reads the transcripts in ~/.claude/projects' };
+  }
+  const by = opts.by ?? 'day';
+  if (!BY.includes(by)) return { code: EXIT.REFUSED, error: `--by must be day, project, type, task or role, got: ${by}` };
+  const capRaw = opts['cap-wait'] ?? '60';
+  if (!/^\d+$/.test(String(capRaw))) return { code: EXIT.REFUSED, error: `--cap-wait must be whole minutes, got: ${capRaw}` };
+  const capMs = Number(capRaw) * 60000;
+  const asked = parsePeriod(opts);
+  if (asked.error) return { code: EXIT.REFUSED, error: asked.error };
+  const now = deps.now ?? Date.now();
+  const since = asked.since ?? shiftDay(asked.until ?? shiftDay(localDate(now), 1), -7);
+  const period = { since, until: asked.until };
+  const fromMs = dayStartMs(since);
+  let toMs = Math.min(asked.until ? dayStartMs(asked.until) : now, now);
+
+  const home = env.HOME || homedir();
+  const p = paths(env);
+  const warnings = [];
+  // Разбор транскриптов - в общем каталоге кеша stats; ответы gh - там же, как у stats outcomes.
+  const cacheDir = join(home, '.ccfzf', 'stats', 'cache');
+  const ghCacheDir = env.CCFZF_GH_CACHE_DIR || cacheDir;
+  const cache = loadCache(cacheDir);
+  const stats = { hits: 0, misses: 0, unreadable: 0, dirty: false };
+  let unreadableDirs = 0;
+  const all = listTranscripts(join(home, '.claude', 'projects'), () => { unreadableDirs++; });
+  const bySid = new Map();
+  for (const f of all) { if (!bySid.has(f.sid)) bySid.set(f.sid, []); bySid.get(f.sid).push(f); }
+
+  // Дерево: записи детей важнее журнала запусков (как buildTree у stats cost).
+  const children = readChildren(p.childrenDir);
+  const { rows: spawns } = readStats(statsFile(home));
+  const heads = readHeads(p.headsDir);
+  const parent = new Map();
+  for (const r of spawns) if (r.sessionId && r.headId && r.headId !== r.sessionId) parent.set(r.sessionId, r.headId);
+  for (const c of children) if (c.sessionId && c.headId && c.headId !== c.sessionId) parent.set(c.sessionId, c.headId);
+  const hasKids = new Set(parent.values());
+  const rootOf = (sid) => {
+    let cur = sid;
+    const seen = new Set([sid]);
+    while (parent.has(cur) && !seen.has(parent.get(cur))) { cur = parent.get(cur); seen.add(cur); }
+    return cur;
+  };
+  const inTree = (sid) => parent.has(sid) || hasKids.has(sid) || heads.has(sid);
+  const childRec = new Map(children.map((c) => [c.sessionId, c]));
+  const spawnRec = new Map();
+  for (const r of spawns) if (r.sessionId && !spawnRec.has(r.sessionId)) spawnRec.set(r.sessionId, r);
+
+  const parse = (f) => parsedFile(f, cache, parseTranscript, stats);
+  // Активные в периоде сессии: файл менялся после начала периода, ход пересекает период.
+  const active = new Set();
+  for (const f of all) {
+    if (f.mtime < fromMs) continue;
+    const d = parse(f);
+    if (d?.turns.some((t) => t.e >= fromMs && t.s < toMs)) active.add(f.sid);
+  }
+  const roots = new Set([...active].map(rootOf));
+
+  let codexFiles = null;
+  const rolloutOf = (id) => {
+    if (!codexFiles) {
+      codexFiles = new Map();
+      for (const file of listRollouts(rolloutsDir(env))) {
+        const m = /-([0-9a-f]{8}-[0-9a-f-]{27,})\.jsonl$/i.exec(file);
+        if (m) codexFiles.set(m[1].toLowerCase(), file);
+      }
+    }
+    return codexFiles.get(String(id).toLowerCase()) ?? null;
+  };
+  const parseRolloutFile = (file) => {
+    let st;
+    try { st = statSync(file); } catch { return null; }
+    return parsedFile({ file, size: st.size, mtime: st.mtimeMs }, cache, parseRollout, stats);
+  };
+
+  let state = null;
+  try { state = (deps.readState ?? readState)({ bin: p.ccfzfBin }); } catch (e) { warnings.push(`project type unknown: ${e.message}`); }
+  const stateTypes = new Map((state?.sessions ?? []).filter((s) => s.projectType).map((s) => [s.id, s.projectType]));
+  const stateTitles = new Map((state?.sessions ?? []).filter((s) => s.title).map((s) => [s.id, s.title]));
+  const typedProjects = (state?.projects ?? []).filter((x) => typeof x.path === 'string' && x.type);
+  let live = null;
+  try { live = new Set((deps.readAgents ?? readAgents)({ bin: p.claudeBin }).map((a) => a?.sessionId).filter(Boolean)); } catch (e) {
+    warnings.push(`open sessions unknown, a task is done after 7 quiet days only: ${e.message}`);
+  }
+  let hidden = new Set();
+  try { hidden = (deps.readHidden ?? readHidden)(env, [...roots]); } catch (e) { warnings.push(`hidden sessions are counted: ${e.message}`); }
+
+  const sleepFile = env.CCFZF_SLEEP_LOG ?? join(home, '.local', 'state', 'morning-time', 'sleep.jsonl');
+  const journal = (file, what) => {
+    try { return readJsonl(file, 'at'); } catch (e) { warnings.push(`${what} unreadable (${file}): ${e.code ?? e.message}`); return { rows: [], missing: false }; }
+  };
+  const sleepRead = journal(sleepFile, 'sleep journal');
+  if (sleepRead.missing) warnings.push(`no sleep journal (${sleepFile}): waits are not cut by sleep`);
+  const sleep = sleepWindows(sleepRead.rows);
+  const prsPath = prsFile(env);
+  const prs = prsPath ? journal(prsPath, 'PR journal').rows : [];
+  const gh = deps.gh ?? ghRunner(env);
+
+  const tasks = [];
+  let skippedSdk = 0;
+  for (const root of [...roots].sort()) {
+    if (hidden.has(root)) continue;
+    const tree = inTree(root);
+    const nodes = tree ? buildTree({ root, children, spawns }).nodes : [{ id: root, depth: 0, name: '' }];
+    const sessions = [];
+    const namesOf = new Map();
+    for (const n of nodes) {
+      const rec = childRec.get(n.id);
+      const sp = spawnRec.get(n.id);
+      const agent = n.agent || rec?.agent || '';
+      const files = bySid.get(n.id) ?? [];
+      const mainData = files.filter((f) => !f.sub).map((f) => ({ f, d: parse(f) })).filter((x) => x.d);
+      // Имена от старых к новым: запуск, запись ребёнка, переименования в транскрипте, текущее из --state.
+      const names = strs(sp?.name, n.name, rec?.name, mainData.flatMap((x) => x.d.names), stateTitles.get(n.id));
+      namesOf.set(n.id, names);
+      let role;
+      if (n.depth === 0) role = tree ? 'head' : 'other';
+      else if (names.some((x) => CONSULT.test(x))) role = 'consultant';
+      else if (sp?.role === 'coord' || names.some((x) => x.startsWith('co-'))) role = 'coord';
+      else role = 'executor';
+      const sources = mainData.map(({ f, d }) => ({ turns: d.turns, born: f.born, entrypoint: d.entrypoint, cwd: d.cwd }));
+      for (const f of files.filter((x) => x.sub)) {
+        const d = parse(f);
+        if (d) sources.push({ turns: d.turns, born: f.born, sub: true, role: 'subagent' });
+      }
+      if (agentOf(agent).key === AGENTS.codex.key) {
+        const file = rolloutOf(n.id);
+        const d = file ? parseRolloutFile(file) : null;
+        if (d) sources.push({ turns: d.turns, born: 0, cwd: d.cwd, codex: true });
+      }
+      sessions.push({ id: n.id, role, speaker: n.depth === 0, sources });
+    }
+    const rootSources = sessions[0].sources.filter((s) => !s.sub);
+    if (!tree && rootSources.length && rootSources.every((s) => s.entrypoint && s.entrypoint !== 'cli')) { skippedSdk++; continue; }
+    const ids = new Set(nodes.map((n) => n.id));
+    const merges = await mergesOf(prs, ids, { gh, cacheDir: ghCacheDir, warnings });
+    const r = computeTask({ sessions, sleep, capMs, merges });
+    if (!r || r.end <= fromMs || r.start >= toMs) continue;
+    const cwd = rootSources.find((s) => s.cwd)?.cwd ?? sessions.flatMap((s) => s.sources).find((s) => s.cwd)?.cwd ?? null;
+    const type = stateTypes.get(root) ?? typeOfCwd(cwd, typedProjects);
+    const isLive = live ? live.has(root) : null;
+    const done = now - r.lastTurn >= DONE_QUIET_MS || isLive === false;
+    tasks.push({
+      id: root, name: namesOf.get(root)?.at(-1) ?? null, names: namesOf.get(root) ?? [], tree, sessions: nodes.length,
+      cwd, project: spawnRec.get(root)?.project ?? (cwd ? projectOf(cwd) : '?'), type, done, endMs: r.end, ...r,
+    });
+  }
+  if (stats.dirty) { const w = saveCache(cacheDir, pruneCache(cache, all, join(home, '.claude', 'projects'))); if (w) warnings.push(w); }
+  if (unreadableDirs + stats.unreadable) warnings.push(`${unreadableDirs + stats.unreadable} transcript files or folders unreadable, the times are partial`);
+
+  // Открытый период кончается не раньше последней записи: транскрипты дописываются, пока идёт отчёт.
+  if (!asked.until) toMs = Math.max(toMs, ...tasks.map((x) => x.end));
+  const agg = aggregate(tasks, { fromMs, toMs, by });
+  const vault = env.CCFZF_VAULT_DIR ?? join(home, 'projects', 'text', 'obsidian', 'home');
+  const labels = by === 'task' || opts.json ? vaultLabels(vault) : null;
+  // Текущие имена сессий: старое имя задачи, которое сейчас носит другая сессия, подписью не служит - иначе
+  // `Сессия <имя>` в вольте про ту, другую, подписала бы и эту.
+  const holders = new Map();
+  const hold = (name, sid) => { if (name) { if (!holders.has(name)) holders.set(name, new Set()); holders.get(name).add(sid); } };
+  for (const [sid, title] of stateTitles) hold(title, sid);
+  for (const t of tasks) hold(t.name, t.id);
+  const ownName = (t) => (n) => n === t.name || ![...(holders.get(n) ?? [])].some((sid) => sid !== t.id);
+  const taskRows = tasks.map((t) => {
+    const s = slice(t, fromMs, toMs);
+    const found = labels ? labels([...t.names].reverse().filter(ownName(t))) : null;
+    return {
+      id: t.id, name: t.name, label: found?.label ?? null, labelSource: found?.source ?? null, type: t.type, project: t.project,
+      tree: t.tree, sessions: t.sessions, start: new Date(t.start).toISOString(), end: new Date(t.end).toISOString(), done: t.done,
+      span_total_s: sec(t.end - t.start), work_union_s: sec(s.work), work_sum_s: sec(s.sum),
+      wait_decision_s: sec(s.w.decision), wait_ok_s: sec(s.w.ok), wait_read_s: sec(s.w.read), idle_s: sec(s.idle),
+      ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, sec(s.roles[r])])),
+      // Каждое ожидание целиком (до промпта Стаса) и засчитанное из него - для проверки одной задачи.
+      ...(by === 'task' ? { waits: t.waits.groups.map((g) => ({ from: new Date(g.from).toISOString(), to: new Date(g.to).toISOString(), kinds: g.kinds, counted_s: sec(g.counted) })) } : {}),
+    };
+  }).sort((a, b) => a.start.localeCompare(b.start));
+  const rowOf = new Map(taskRows.map((t) => [t.id, t]));
+  const labelOf = by === 'task' ? (g) => {
+    const t = rowOf.get(g.key);
+    return `${(t?.label ?? t?.name ?? g.key.slice(0, 8)).slice(0, 60)} (${g.key.slice(0, 8)})`;
+  } : null;
+  const t = agg.total;
+  const head = `${t.tasks} task${t.tasks === 1 ? '' : 's'}${periodLabel(period)}: work ∪ ${hours(t.work_union_s)}, Σ ${hours(t.work_sum_s)}`
+    + `${t.parallel == null ? '' : ` (×${t.parallel})`}, waiting for Stas ${hours(t.wait_decision_s + t.wait_ok_s + t.wait_read_s)}`
+    + `, idle ${hours(t.idle_s)}; done ${t.tasks_done}, median span ${hours(t.span_median_s)}`
+    + `\nwaits are cut by sleep and to ${capRaw} min each; days by Europe/Belgrade`
+    + (skippedSdk ? `; ${skippedSdk} non-interactive session${skippedSdk === 1 ? '' : 's'} (claude -p) not counted` : '');
+  return {
+    code: EXIT.OK, warnings, text: t.tasks ? `${head}\n${render(by, agg.groups, t, labelOf)}` : head,
+    since, until: period.until, by, capWaitMin: Number(capRaw), total: agg.total, groups: agg.groups, days: agg.days, tasks: taskRows,
+    cache: { hits: stats.hits, misses: stats.misses },
+  };
+}
+
+// Кеш - только для файлов, что ещё есть: удалённый транскрипт не держит место.
+function pruneCache(cache, all, projectsDir) {
+  const keep = new Set(all.map((f) => f.file));
+  for (const k of Object.keys(cache.files)) if (k.startsWith(`${projectsDir}/`) && !keep.has(k)) delete cache.files[k];
+  return cache;
+}
