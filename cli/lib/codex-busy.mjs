@@ -40,17 +40,17 @@ export function findCodexRollout(env, id, { fullScan = true } = {}) {
 }
 
 // Хвост rollout-файла codex (до 512 КБ, как codex_tail_facts в ccfzf): последнее событие хода
-// task_started без task_complete / turn_aborted означает, что codex сейчас работает.
-export function isCodexRolloutBusy(env, id) {
+// даёт 'active' (task_started), 'review' (task_complete), 'idle' (turn_aborted) или null.
+export function codexRolloutState(env, id) {
   const file = findCodexRollout(env, id);
-  if (!file) return false;
+  if (!file) return null;
   let fd;
   let buf;
   let start = 0;
   try {
     fd = openSync(file, 'r');
     const size = fstatSync(fd).size;
-    if (size <= 0) return false;
+    if (size <= 0) return null;
     start = Math.max(0, size - CODEX_TAIL);
     const len = size - start;
     buf = Buffer.allocUnsafe(len);
@@ -62,7 +62,7 @@ export function isCodexRolloutBusy(env, id) {
     }
     buf = buf.subarray(0, offset);
   } catch {
-    return false;
+    return null;
   } finally {
     if (fd !== undefined) {
       try { closeSync(fd); } catch {}
@@ -77,8 +77,13 @@ export function isCodexRolloutBusy(env, id) {
     try { o = JSON.parse(raw); } catch { continue; }
     if (!o || typeof o !== 'object' || o.type !== 'event_msg') continue;
     const kind = o.payload?.type;
-    if (kind === 'task_started') return true;
-    if (kind === 'task_complete' || kind === 'turn_aborted') return false;
+    if (kind === 'task_started') return 'active';
+    if (kind === 'task_complete') return 'review';
+    if (kind === 'turn_aborted') return 'idle';
   }
-  return false;
+  return null;
+}
+
+export function isCodexRolloutBusy(env, id) {
+  return codexRolloutState(env, id) === 'active';
 }
