@@ -80,9 +80,11 @@ context_estimate() {
                  + (.cache_read_input_tokens // 0) + (.output_tokens // 0) end
         else "boundary" end' 2>/dev/null)" || true
   [ "$last" = boundary ] || { [ -n "$last" ] && printf '%s\n' "$last"; return 0; }
+  # grep -a: строку с байтом не из UTF-8 grep без него выбрасывает («binary
+  # file matches»), и за ответ после границы шёл следующий.
   # .cur — последняя граница: postTokens и первый запрос после неё; .base —
   # постоянная часть по самой поздней годной прошлой; .first — первые два запроса.
-  grep -F -e '"compact_boundary"' -e '"usage"' "$tp" 2>/dev/null \
+  grep -aF -e '"compact_boundary"' -e '"usage"' "$tp" 2>/dev/null \
     | jq -Rnr '
       def toks: (.input_tokens // 0) + (.cache_creation_input_tokens // 0)
                 + (.cache_read_input_tokens // 0);

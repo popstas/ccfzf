@@ -212,7 +212,7 @@ def test_statusline_hook_mode_keeps_numbers():
         h.close()
 
 def compacted_transcript(path, tail="boundary"):
-    """Транскрипт: первый ответ 50k (постоянная часть), ответ 180k, затем
+    """Транскрипт: первый ответ 50k (постоянная часть, меньший из двух), ответ 180k, затем
     граница сжатия с postTokens 30k — либо, при tail="reply", ещё ответ 70k
     после неё (возобновлённая сессия)."""
     def reply(total, **extra):
@@ -245,7 +245,7 @@ def statusline(h, **context_window):
 
 
 def test_statusline_estimates_context_after_compact():
-    """Нули после /compact: процент по транскрипту — postTokens + первый запрос."""
+    """Нули после /compact: процент по транскрипту — postTokens + меньший из первых двух запросов."""
     h = Home()
     try:
         compacted_transcript(h.transcript)
@@ -1022,7 +1022,7 @@ def test_compact_recomputes_tokens_and_both_pct():
     """--compact: токены из границы сжатия, доля по прошлому отношению."""
     h = Home()
     try:
-        compacted_transcript(h.transcript)  # граница: 30k + первый запрос 50k = 80k
+        compacted_transcript(h.transcript)  # граница: 30k + меньший из первых двух запросов 50k = 80k
         h.state_dir.mkdir(parents=True)
         status = h.state_dir / (SID + ".status.json")
         status.write_text(json.dumps({"sessionId": SID, "costUsd": 5, "contextPct": 18,
@@ -1117,6 +1117,26 @@ def test_estimate_previous_boundary_gives_constant_part():
         h.close()
 
 
+def test_estimate_reads_past_invalid_utf8():
+    """Байт не из UTF-8 в строке с usage: grep без -a выбрасывает эту строку
+    («binary file matches»), и за ответ после прошлой границы шёл следующий."""
+    h = Home()
+    try:
+        rows = [Q, _req(90000), _req(80000), _boundary(20000), _req(65000), _req(90000),
+                _boundary(30000)]
+        lines = [json.dumps(r).encode() for r in rows]
+        lines[4] = lines[4].replace(b'"role": "assistant"', b'"role": "assistant", "x": "\xff"')
+        h.transcript.write_bytes(b"\n".join(lines) + b"\n")
+        script = ('source <(sed -n "/^context_estimate() {/,/^}/p" "$0"); '
+                  'context_estimate "$1" boundary')
+        res = subprocess.run(["bash", "-c", script, str(HOOKS / "claude-wt-statusline.sh"),
+                              str(h.transcript)], capture_output=True, text=True,
+                             env={"PATH": PATH, "LANG": "C.UTF-8"}, timeout=10)
+        assert res.stdout.strip() == str(30000 + 45000), res
+    finally:
+        h.close()
+
+
 def test_estimate_skips_previous_boundary_without_positive_constant():
     """Ответ после прошлой границы не больше её postTokens или ответа нет вовсе -
     граница пропускается: берётся более ранняя, а нет её - меньший из первых двух."""
@@ -1167,6 +1187,28 @@ def test_estimate_reply_in_tail_is_exact_and_not_for_boundary_mode():
         assert estimate(h, rows, "boundary") is None
         assert estimate(h, [Q, _req(90000)], "boundary") is None
         assert estimate(h, [Q]) is None
+    finally:
+        h.close()
+
+
+def test_inflated_first_request_through_statusline_and_postcompact():
+    """Обе дороги - нули статуслайна и PostCompact - берут новую оценку."""
+    h = Home()
+    try:
+        rows = [Q, _req(150000), _req(50000), _req(300000), _boundary(30000)]
+        h.transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        st = statusline(h, context_window_size=1000000, total_input_tokens=0,
+                        total_output_tokens=0)
+        assert st["contextTokens"] == 80000 and st["contextPct"] == 8, st
+        status = h.state_dir / (SID + ".status.json")
+        status.write_text(json.dumps({"sessionId": SID, "contextTokens": 300000,
+                                      "compactPct": 75, "contextSize": 1000000,
+                                      "updated": 1}))
+        res = h.run("wt-progress.sh", "compact",
+                    stdin=h.stdin(hook_event_name="PostCompact", trigger="auto"))
+        assert res.returncode == 0 and res.stderr == "", res.stderr
+        st = json.loads(status.read_text())
+        assert st["contextTokens"] == 80000 and st["compactPct"] == 20, st
     finally:
         h.close()
 
