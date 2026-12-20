@@ -14,7 +14,7 @@ import {
   FLAGS_ENV, parseFlags, recordCodexSession, validFlags,
 } from './codex-sessions.mjs';
 import { currentMember, listMembers, register } from '../members.mjs';
-import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
+import { isFullBoot, PROC_UNKNOWN, processState, sameProcess } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
 import {
@@ -399,7 +399,7 @@ async function retry(bus, raw, opts) {
 // ответа). Достоверный отказ до принятия — ошибка запуска execve.
 const EXEC_FAILED = new Set(['E2BIG', 'EACCES', 'EINVAL', 'ELOOP', 'ENOENT', 'ENOEXEC', 'ENOTDIR', 'ETXTBSY']);
 
-async function deliver(member, letterText, { env = process.env, proc, letter } = {}) {
+async function deliver(member, letterText, { env = process.env, proc, bus, letter } = {}) {
   const ms = timeoutOf(env);
   const binary = codexBinary(proc, env);
   const args = ['queue', '--thread', member.id, '--message'];
@@ -409,7 +409,8 @@ async function deliver(member, letterText, { env = process.env, proc, letter } =
   try {
     prepared = await prepareMailMute(member, letter, original, { env, argv: [binary, ...args], queueEnv });
   } catch { /* сбой подготовки не задерживает исходное письмо */ }
-  if (prepared.recheck && !bellMailRecipientCurrent(member, env)) {
+  if (prepared.recheck && (!bellMailRecipientCurrent(member, env) ||
+      (bus && !sameProcess(member, bus.procOf)))) {
     // /clear мог уже переместить письмо. Обычный drain нового id его увидит.
     await cancelMailMute(prepared, { env });
     return { ok: false, reason: 'codex recipient changed before queue' };

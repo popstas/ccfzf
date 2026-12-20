@@ -942,18 +942,23 @@ delivery. Its mailbox stays with the previous UUID. Unconfirmed
 clears stay in the member record for up to 35 minutes. Registration
 and submit retry them with the original turn ID. Activation stays
 disabled until cleanup succeeds or the retry window expires.
+Registration runs the cleanup in a separate process with a one-second
+parent timeout so stalled registry I/O cannot hold up delivery indefinitely.
 
 Under the members lock the bus persists a counter in
 `codex-bell-generation.json`. A new registration advances the generation,
 including when a UUID returns. Same-thread compaction keeps it.
 Existing members can use their positive integer `registeredAt`. An
-unusable generation disables preparation and activation. A retirement
+non-regular or invalid counter disables muting for the new registration.
+An unchanged invalid generation still allows ordinary delivery. A retirement
 without a known generation uses a human clear. Keep the counter with
 the bus when restoring state.
 
 The sender bounds optional preparation in a child process. A stalled
 tracker read or registry flush leaves the original text for the parent
-to queue after checking the recipient again. This one-second limit does
+to queue after checking the registration, PID, process start time and
+boot ID again. If the process disappeared or changed, the sender tries
+to cancel preparation and leaves the letter stored. This one-second limit does
 not cover mandatory bus I/O or the queue command itself. The sender
 requires all managers to echo `protocol: 2` and `generation` on
 `prepare`. These fields stay out of the prompt. The hook sends

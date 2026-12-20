@@ -32,7 +32,7 @@ import {
 } from './bus-guard.mjs';
 import { CLI, mockManager, now } from './helpers.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, until, treeOf, journalLines, breakFile, lockWaiters, T0, memberPath, ls,
+  fakeBus, fakeProc, gate, leaseFile, soon, until, treeOf, journalLines, breakFile, lockWaiters, T0, memberPath, ls,
 } from './bus-fake.mjs';
 
 const A = 'aaaaaa01-0000'; // отправитель fake (процесс 10), push
@@ -1471,6 +1471,103 @@ test('journal: /clear (новая регистрация того же окна)
   assert.equal(map.get(X).name, 'renamed');
 });
 
+function registerInChild(w) {
+  return spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { register } from '${new URL('../../cli/lib/bus/members.mjs', import.meta.url)}';
+    import { fakeBus, fakeProc } from '${new URL('./bus-fake.mjs', import.meta.url)}';
+    import { codex } from '${new URL('../../cli/lib/bus/adapters/codex.mjs', import.meta.url)}';
+    const { bus } = fakeBus({ dir: process.argv[1] });
+    bus.adapters.codex = codex;
+    await register(bus, { id: process.argv[2], tool: 'codex', reason: 'resume', proc: fakeProc(40), at: 123 });
+  `, w.bus.dir, X], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' });
+}
+
+test('bell-mail: FIFO вместо счётчика не блокирует members и отключает только mute', async (t) => {
+  const w = await world(t);
+  const file = join(w.bus.dir, 'codex-bell-generation.json');
+  assert.equal(spawnSync('mkfifo', [file]).status, 0);
+  const child = registerInChild(w);
+  assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+  assert.equal(getMember(w.bus, X).bellGeneration, null);
+  assert.ok(fs.statSync(file).isFIFO());
+  const other = await register(w.bus, { id: Y, tool: 'fake', proc: fakeProc(11), reason: 'startup' });
+  assert.equal(other.member.pid, 11);
+});
+
+test('bell-mail: неизменный bellGeneration 0 оставляет обычную доставку без marker', async (t) => {
+  const w = await world(t);
+  const member = await w.enrol(X);
+  writeFileSync(memberPath(w.bus, X), JSON.stringify({ ...member, bellGeneration: 0 }));
+  const l = await w.put(mid(1), X);
+  const result = await deliverTo(w.bus, { id: X });
+  assert.deepEqual(result.handed, [l.id]);
+  assert.deepEqual(w.stub.calls().map((call) => call.args.at(-1)), [renderLetter(l)]);
+  assert.deepEqual(boxIds(w.bus, X), []);
+});
+
+for (const reason of ['clear', 'resume']) {
+  test(`bell-mail: зависший open registry при /${reason} ограничен до deliver, очистка повторяется`, async (t) => {
+    const w = await world(t);
+    await w.enrol(X);
+    const windows = join(w.stub.dir, 'windows');
+    const state = join(w.stub.dir, 'state');
+    w.bus.env.CCFZF_WINDOWS_DIR = windows;
+    w.bus.env.CLAUDE_WT_STATE_DIR = state;
+    const manager = await mockManager((_path, req) => ({ body: { ...req, ok: true, applied: true } }));
+    t.after(manager.close);
+    mkdirSync(windows);
+    writeFileSync(join(windows, 'box.json'), JSON.stringify({
+      host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
+      windows: { [X]: { pid: CX } },
+    }));
+    mkdirSync(join(state, 'locks'), { recursive: true });
+    const lock = join(state, 'locks', `bell-mail-${X}.lock`);
+    writeFileSync(lock, '');
+    const release = await leaseFile(t, lock, 3000);
+    const started = performance.now();
+    await done(w.hook(startEv(N, reason)));
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 1800, `SessionStart ${elapsed} ms`);
+    assert.ok(w.delivers().includes(N));
+    assert.deepEqual(manager.requests, []);
+    await release();
+    await done(w.hook(startEv(N, 'compact')));
+    assert.deepEqual(manager.requests.map((r) => [r.body.operation, r.body.sessionId]),
+      [[reason === 'resume' ? 'human' : 'retire', X]]);
+  });
+}
+
+for (const [change, applied] of [['exit', true], ['reuse', true], ['exit', false]]) {
+  test(`bell-mail: ${change} во время prepare (applied=${applied}) отменяет попытку и сохраняет письмо`, async (t) => {
+    const w = await world(t);
+    await w.enrol(X);
+    const windows = join(w.stub.dir, 'windows');
+    w.bus.env.CCFZF_WINDOWS_DIR = windows;
+    const manager = await mockManager((_path, req) => {
+      if (req.operation === 'prepare') {
+        const proc = w.procs.get(CX);
+        if (change === 'exit') w.procs.delete(CX);
+        else w.procs.set(CX, { ...proc, started: proc.started + 1 });
+        return { body: { ...req, ok: true, applied } };
+      }
+      return { body: { ...req, ok: true, applied: true } };
+    });
+    t.after(manager.close);
+    mkdirSync(windows);
+    writeFileSync(join(windows, 'box.json'), JSON.stringify({
+      host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
+      windows: { [X]: { pid: CX } },
+    }));
+    await w.put(mid(1), X);
+    const result = await deliverTo(w.bus, { id: X });
+    assert.deepEqual(result.handed, []);
+    assert.deepEqual(boxIds(w.bus, X), [mid(1)]);
+    assert.deepEqual(w.stub.calls(), []);
+    assert.deepEqual(manager.requests.map((r) => r.body.operation), ['prepare', 'cancel']);
+    assert.equal(manager.requests[0].body.attemptId, manager.requests[1].body.attemptId);
+  });
+}
+
 test('bell-mail: поколение растёт при возврате UUID даже после удаления записи и сохраняется на compact', async (t) => {
   const w = await world(t);
   const start = async (reason) => (await register(w.bus, {
@@ -1482,14 +1579,7 @@ test('bell-mail: поколение растёт при возврате UUID д
   const second = await start('resume');
   assert.ok(second > first);
   unlinkSync(memberPath(w.bus, X));
-  const restarted = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import { register } from '${new URL('../../cli/lib/bus/members.mjs', import.meta.url)}';
-    import { fakeBus, fakeProc } from '${new URL('./bus-fake.mjs', import.meta.url)}';
-    import { codex } from '${new URL('../../cli/lib/bus/adapters/codex.mjs', import.meta.url)}';
-    const { bus } = fakeBus({ dir: process.argv[1] });
-    bus.adapters.codex = codex;
-    await register(bus, { id: process.argv[2], tool: 'codex', reason: 'resume', proc: fakeProc(40), at: 123 });
-  `, w.bus.dir, X], { encoding: 'utf8', timeout: 5000 });
+  const restarted = registerInChild(w);
   assert.equal(restarted.status, 0, restarted.stderr);
   assert.ok(getMember(w.bus, X).bellGeneration > second);
 });

@@ -3,13 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { codex } from '../../cli/lib/bus/adapters/codex.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
-import { gate, soon } from './bus-fake.mjs';
+import { gate, leaseFile, soon } from './bus-fake.mjs';
 import { tempDir } from './bus-guard.mjs';
 import { mockManager, now } from './helpers.mjs';
 
@@ -112,41 +111,13 @@ function original(letter = LETTER) {
   return renderLetter(letter).replaceAll('\0', '\uFFFD');
 }
 
-async function leaseTracker(t, file, releaseMs) {
-  // Настоящий Linux write lease. Читающий open(O_NONBLOCK) получает
-  // EAGAIN, а ядро отправляет SIGIO владельцу lease.
-  const program = `
-import fcntl, os, select, signal, sys
-signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
-fd = os.open(sys.argv[1], os.O_RDWR)
-fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
-print('ready', flush=True)
-if sys.argv[2] != 'hold':
-    signal.sigwait({signal.SIGIO})
-    select.select([sys.stdin], [], [], int(sys.argv[2]) / 1000)
-else:
-    sys.stdin.buffer.read(1)
-os.close(fd)
-`;
-  const child = spawn('python3', ['-c', program, file, String(releaseMs ?? 'hold')], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-  });
-  const exited = once(child, 'close');
-  t.after(async () => {
-    child.kill();
-    await exited;
-  });
-  const output = await soon(Promise.race([once(child.stdout, 'data'), exited.then(() => [])]));
-  assert.equal(output[0]?.toString().trim(), 'ready');
-}
-
 test('bell-mail: regular tracker после снятия lease с EAGAIN входит в набор prepare', async (t) => {
   const w = world();
   const a = await manager(t);
   const b = await manager(t);
   w.tracker('a', a.port);
   w.tracker('b', b.port);
-  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 0);
+  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 0);
   assert.deepEqual(await w.deliver(), { ok: true });
   assert.equal(a.requests[0]?.body.operation, 'prepare');
   assert.equal(b.requests[0]?.body.operation, 'prepare');
@@ -157,7 +128,7 @@ test('bell-mail: tracker со снятием lease через 15 мс участ
   const w = world();
   const a = await manager(t);
   w.tracker('a', a.port);
-  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 15);
+  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 15);
   assert.deepEqual(await w.deliver(), { ok: true });
   assert.equal(a.requests[0]?.body.operation, 'prepare');
   assert.match(w.readQueue()[0].at(-1).split('\n')[1], /^\[claude-wt bell-mail /);
@@ -169,8 +140,8 @@ test('bell-mail: два последовательных lease по 30 мс пр
   const b = await manager(t);
   w.tracker('a', a.port);
   w.tracker('b', b.port);
-  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 30);
-  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'b.json'), 30);
+  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 30);
+  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'b.json'), 30);
   assert.deepEqual(await w.deliver(), { ok: true });
   assert.deepEqual(a.requests, []);
   assert.deepEqual(b.requests, []);
@@ -183,7 +154,7 @@ test('bell-mail: постоянный EAGAIN у одного tracker остав�
   const b = await manager(t);
   w.tracker('a', a.port);
   w.tracker('b', b.port);
-  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'));
+  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'));
   const started = performance.now();
   assert.deepEqual(await w.deliver(), { ok: true });
   assert.ok(performance.now() - started < 1500);
@@ -209,7 +180,7 @@ test('bell-mail: зависший open блокировки registry не зад
   mkdirSync(locks, { recursive: true });
   const lock = join(locks, `bell-mail-${SID}.lock`);
   writeFileSync(lock, '');
-  await leaseTracker(t, lock, 2500);
+  await leaseFile(t, lock, 2500);
   const start = performance.now();
   assert.deepEqual(await w.deliver(), { ok: true });
   const ms = performance.now() - start;

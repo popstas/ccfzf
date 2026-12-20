@@ -23,7 +23,6 @@ const MAX_MEMBERS = 2048;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MARKER_LINE = /^\[claude-wt bell-mail [0-9a-f-]{36}\]\r?$/i;
 const validId = (id) => typeof id === 'string' && UUID.test(id);
-const newDeadline = () => performance.now() + BUDGET_MS;
 const remaining = (deadline) => Math.floor(deadline - performance.now());
 const busFor = (env) => ({ env, dir: paths(env).busDir, now: Date.now });
 
@@ -39,7 +38,7 @@ function nextBellGeneration(bus, existing, at) {
   try {
     let last = 0;
     try {
-      last = JSON.parse(readFileSync(file, 'utf8'));
+      last = JSON.parse(readSmallFile(file));
       if (!Number.isSafeInteger(last) || last <= 0) throw new Error('bad generation');
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
@@ -77,12 +76,14 @@ export function onRegisterLocked(bus, member, { existing, giving, moving, at, co
   if (pending.size) member.pendingRegistration = { token: randomUUID(), clears: [...pending.values()] };
 }
 
-export function bellMailRecipientCurrent(member, env) {
+export function bellMailRecipientCurrent(member, env, generation) {
   try {
     const registered = getMember(busFor(env), member.id);
     return registered?.tool === 'codex' && Number.isInteger(registered.pid) &&
       registered.pid > 0 && registered.movedTo == null &&
-      (!Object.hasOwn(member, 'bellGeneration') || member.bellGeneration === bellGeneration(registered)) &&
+      // Неизменное невалидное поколение запрещает mute, но не доставку.
+      (!Object.hasOwn(member, 'bellGeneration') || member.bellGeneration === registered.bellGeneration) &&
+      (generation === undefined || generation === bellGeneration(registered)) &&
       ['pid', 'pidStarted', 'boot', 'registeredAt'].every(
         (field) => member[field] === undefined || member[field] === registered[field],
       );
@@ -231,7 +232,7 @@ async function registry(bus, sessionId, deadline, update) {
       // После /clear запись старого участника уже movedTo или исчезла.
       // Проверка внутри того же lock, под которым retire читает endpoints:
       // пересекающийся sender либо попадёт в этот снимок, либо не даст prepare.
-      if (!bellMailRecipientCurrent(update.member, bus.env)) throw new Error('bell-mail recipient moved');
+      if (!bellMailRecipientCurrent(update.member, bus.env, update.generation)) throw new Error('bell-mail recipient moved');
       const until = now + ENDPOINT_TTL_MS + remaining(deadline);
       for (const url of update.urls) urls.set(url, Math.max(urls.get(url) || 0, until));
       writeJson(file, Object.fromEntries(urls), { fsync: true });
@@ -258,7 +259,7 @@ async function requestAll(urls, payload, deadline) {
 
 // Таймер в родителе не зависит от open/read/fsync в помощнике. Даже
 // SIGKILL не обязан сразу завершить процесс, ожидающий диск в ядре.
-function runSender(env, task) {
+function runHelper(env, task) {
   const end = process.hrtime.bigint() + BigInt(BUDGET_MS) * 1000000n;
   return new Promise((resolve) => {
     let child;
@@ -278,10 +279,11 @@ function runSender(env, task) {
     }
     try {
       const { windowsDir, stateDir, busDir } = paths(env);
-      child = spawn(process.execPath, [fileURLToPath(import.meta.url), String(end), 'sender'], {
+      child = spawn(process.execPath, [fileURLToPath(import.meta.url), String(end), 'helper'], {
         stdio: ['pipe', 'pipe', 'ignore'],
         env: { PATH: process.env.PATH, CCFZF_WINDOWS_DIR: windowsDir,
-          CLAUDE_WT_STATE_DIR: stateDir, CCFZF_BUS_DIR: busDir },
+          CLAUDE_WT_STATE_DIR: stateDir, CCFZF_BUS_DIR: busDir,
+          CCFZF_CODEX_SESSIONS_FILE: sessionsFile({ env }) },
       });
       let raw = '';
       child.on('error', () => finish());
@@ -313,15 +315,19 @@ export async function prepareMailMute(member, letter, queueText, { env, argv, qu
     operation: 'prepare', protocol: 2, sessionId: member.id, letterId: letter.id, attemptId,
     promptHash: createHash('sha256').update(candidate).digest('hex'),
   };
-  const result = await runSender(env, { member, request });
+  const result = await runHelper(env, { member, request });
   return {
     queueText: result?.confirmed ? candidate : queueText, recheck: true,
     request, urls: result?.urls,
   };
 }
 
-async function senderTask({ member, request, urls: cancelUrls }, env, deadline) {
+async function helperTask({ member, from, request, urls: cancelUrls }, env, deadline) {
   const bus = busFor(env);
+  if (from) {
+    await cleanupRegistration(bus, member, from, deadline);
+    return {};
+  }
   if (request.operation === 'cancel') {
     if (!await requestAll(new Set(cancelUrls), request, deadline)) note(bus, 'cancel', request.sessionId, 'unconfirmed');
     return {};
@@ -333,9 +339,8 @@ async function senderTask({ member, request, urls: cancelUrls }, env, deadline) 
   }
   try {
     request.generation = bellGeneration(getMember(bus, member.id));
-    if (!request.generation || (member.bellGeneration !== undefined &&
-        member.bellGeneration !== request.generation)) throw new Error('unknown generation');
-    await registry(bus, member.id, deadline, { member: { ...member, bellGeneration: request.generation }, urls });
+    if (!request.generation) throw new Error('unknown generation');
+    await registry(bus, member.id, deadline, { member, generation: request.generation, urls });
   } catch {
     note(bus, 'prepare', member.id, 'registry unavailable');
     return {};
@@ -349,7 +354,7 @@ export async function cancelMailMute(prepared, { env }) {
   if (!prepared.urls?.length) return;
   const { sessionId, letterId, attemptId } = prepared.request;
   const request = { operation: 'cancel', sessionId, letterId, attemptId };
-  await runSender(env, { request, urls: prepared.urls });
+  await runHelper(env, { request, urls: prepared.urls });
 }
 
 function lineage(bus, sessionId) {
@@ -462,9 +467,13 @@ async function clearReleased(bus, member, deadline) {
 
 export async function retireMovedBellMail(member, from, env) {
   if (!from.length && !member.pendingRegistration) return;
+  // При таймауте остаются movedTo и неподтверждённые pendingRegistration.
+  // Их повторят следующая регистрация или UserPromptSubmit.
+  await runHelper(env, { member, from });
+}
+
+async function cleanupRegistration(bus, member, from, deadline) {
   const sessionId = member.id;
-  const bus = busFor(env);
-  const deadline = newDeadline();
   let previous = new Map();
   if (from.length) {
     try {
@@ -529,8 +538,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     // В Linux hrtime и Python monotonic_ns читают CLOCK_MONOTONIC.
     const ms = Math.min(BUDGET_MS, Number(BigInt(process.argv[2]) - process.hrtime.bigint()) / 1e6);
     const deadline = performance.now() + ms;
-    if (ms > 0 && process.argv[3] === 'sender') {
-      output = await senderTask(JSON.parse(readFileSync(0, 'utf8')), process.env, deadline);
+    if (ms > 0 && process.argv[3] === 'helper') {
+      output = await helperTask(JSON.parse(readFileSync(0, 'utf8')), process.env, deadline);
     } else if (ms > 0) {
       output.ok = await syncBellMail(JSON.parse(readFileSync(0, 'utf8')), process.env, deadline);
     }
