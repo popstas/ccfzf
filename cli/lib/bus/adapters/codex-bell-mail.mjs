@@ -5,7 +5,7 @@ import {
   closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, readSync, readdirSync,
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { post } from '../../manager.mjs';
 import { paths, TRACKER_MAX_AGE_SEC, UUID } from '../../sources.mjs';
@@ -15,6 +15,7 @@ import { isObject, journal, withLock, writeJson } from '../store.mjs';
 
 const ROUTE = '/claude-wt/bell-mail';
 const BUDGET_MS = 1000;
+const TRACKER_RETRY_MS = 50;
 const CLEAR_RESERVE_MS = 250;
 const ENDPOINT_TTL_MS = 2100 * 1000;
 const MAX_LINEAGE = 32;
@@ -56,23 +57,29 @@ function endpoint(raw) {
 
 // При write lease ядро уведомляет владельца и возвращает EAGAIN.
 // Даём владельцу снять lease, сохраняя O_NONBLOCK на случай подмены FIFO.
-async function readTracker(file, deadline) {
-  for (let attempt = 0; remaining(deadline) > 0; attempt++) {
+async function readTracker(bus, file, deadline) {
+  for (let backoff = 1; remaining(deadline) > 0; backoff = Math.min(8, backoff * 2)) {
     try {
       return JSON.parse(readSmallFile(file));
     } catch (error) {
-      if (error.code !== 'EAGAIN' || attempt >= 128) return;
-      await setImmediate();
+      if (error.code !== 'EAGAIN') return;
+      // Один bus на вызов, включая все проходы retire и human.
+      bus.trackerRetryDeadline ??= performance.now() + TRACKER_RETRY_MS;
+      const until = Math.min(deadline, bus.trackerRetryDeadline);
+      const wait = Math.min(backoff, remaining(until));
+      if (wait < 1) return;
+      await delay(wait);
+      if (remaining(until) < 1) return;
     }
   }
 }
 
-async function trackerTargets(dir, sessionId, deadline) {
+async function trackerTargets(bus, dir, sessionId, deadline) {
   const urls = new Set();
   const hosts = new Map();
   let complete = true;
   for (const file of readdirSync(dir).filter((name) => name.endsWith('.json'))) {
-    const tracker = await readTracker(join(dir, file), deadline);
+    const tracker = await readTracker(bus, join(dir, file), deadline);
     const now = Date.now() / 1000;
     if (!isObject(tracker) || !isObject(tracker.windows)) {
       complete = false;
@@ -99,9 +106,9 @@ async function trackerTargets(dir, sessionId, deadline) {
   return { urls, complete };
 }
 
-async function targets(env, sessionId, deadline) {
+async function targets(bus, sessionId, deadline) {
   try {
-    return await trackerTargets(paths(env).windowsDir, sessionId, deadline);
+    return await trackerTargets(bus, paths(bus.env).windowsDir, sessionId, deadline);
   } catch {
     return { urls: new Set(), complete: false };
   }
@@ -211,7 +218,7 @@ export async function prepareMailMute(member, letter, queueText, { env, argv, qu
 
   const bus = busFor(env);
   const deadline = newDeadline();
-  const { urls, complete } = await targets(env, member.id, deadline);
+  const { urls, complete } = await targets(bus, member.id, deadline);
   if (!complete || !urls.size) {
     note(bus, 'prepare', member.id, 'target set unavailable');
     return fallback;
@@ -293,7 +300,7 @@ function lineage(bus, sessionId) {
 }
 
 async function knownTargets(bus, sessionId, deadline) {
-  const current = await targets(bus.env, sessionId, deadline);
+  const current = await targets(bus, sessionId, deadline);
   try {
     const registered = await registry(bus, sessionId, deadline);
     return { ...current, registered, registryOk: true };

@@ -112,22 +112,23 @@ function original(letter = LETTER) {
   return renderLetter(letter).replaceAll('\0', '\uFFFD');
 }
 
-async function leaseTracker(t, file, releaseOnBreak) {
+async function leaseTracker(t, file, releaseMs) {
   // Настоящий Linux write lease. Читающий open(O_NONBLOCK) получает
   // EAGAIN, а ядро отправляет SIGIO владельцу lease.
   const program = `
-import fcntl, os, signal, sys
+import fcntl, os, select, signal, sys
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
 fd = os.open(sys.argv[1], os.O_RDWR)
 fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
 print('ready', flush=True)
-if sys.argv[2] == 'release':
+if sys.argv[2] != 'hold':
     signal.sigwait({signal.SIGIO})
+    select.select([sys.stdin], [], [], int(sys.argv[2]) / 1000)
 else:
     sys.stdin.buffer.read(1)
 os.close(fd)
 `;
-  const child = spawn('python3', ['-c', program, file, releaseOnBreak ? 'release' : 'hold'], {
+  const child = spawn('python3', ['-c', program, file, String(releaseMs ?? 'hold')], {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const exited = once(child, 'close');
@@ -145,11 +146,35 @@ test('bell-mail: regular tracker после снятия lease с EAGAIN вхо�
   const b = await manager(t);
   w.tracker('a', a.port);
   w.tracker('b', b.port);
-  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), true);
+  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 0);
   assert.deepEqual(await w.deliver(), { ok: true });
   assert.equal(a.requests[0]?.body.operation, 'prepare');
   assert.equal(b.requests[0]?.body.operation, 'prepare');
   assert.match(w.readQueue()[0].at(-1).split('\n')[1], /^\[claude-wt bell-mail /);
+});
+
+test('bell-mail: tracker со снятием lease через 15 мс участвует в prepare', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  w.tracker('a', a.port);
+  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 15);
+  assert.deepEqual(await w.deliver(), { ok: true });
+  assert.equal(a.requests[0]?.body.operation, 'prepare');
+  assert.match(w.readQueue()[0].at(-1).split('\n')[1], /^\[claude-wt bell-mail /);
+});
+
+test('bell-mail: два последовательных lease по 30 мс превышают общие 50 мс, без частичного prepare', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  const b = await manager(t);
+  w.tracker('a', a.port);
+  w.tracker('b', b.port);
+  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 30);
+  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'b.json'), 30);
+  assert.deepEqual(await w.deliver(), { ok: true });
+  assert.deepEqual(a.requests, []);
+  assert.deepEqual(b.requests, []);
+  assert.deepEqual(w.readQueue().map((args) => args.at(-1)), [original()]);
 });
 
 test('bell-mail: постоянный EAGAIN у одного tracker оставляет исходное письмо без prepare', async (t) => {
@@ -158,7 +183,7 @@ test('bell-mail: постоянный EAGAIN у одного tracker остав�
   const b = await manager(t);
   w.tracker('a', a.port);
   w.tracker('b', b.port);
-  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), false);
+  await leaseTracker(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'));
   const started = performance.now();
   assert.deepEqual(await w.deliver(), { ok: true });
   assert.ok(performance.now() - started < 1500);
