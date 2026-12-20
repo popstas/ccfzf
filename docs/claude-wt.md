@@ -999,7 +999,7 @@ export to InfluxDB (claude-otel): a row per day and type, `{day, type, tasks, wo
 wait_decision_s, wait_ok_s, wait_read_s, idle_s, span_s, tasks_done, span_median_s, parallel, work_head_s,
 work_coord_s, work_executor_s, work_consultant_s, work_subagent_s, work_other_s}`; seconds are whole, `parallel`
 is Σ/∪ with two decimals (`null` without work), `span_median_s` is `null` with no task done; the `work_<role>_s`
-add up to `work_sum_s`. `total` and `groups` have the same fields (`groups` of `--by role`: `{key, work_sum_s,
+add up to `work_sum_s` within rounding (each field is rounded to a second on its own, so the sum may differ by a few seconds). `total` and `groups` have the same fields (`groups` of `--by role`: `{key, work_sum_s,
 share}`). `tasks` lists the tasks of the period: `{id, name, label, labelSource, type, project, tree, sessions,
 start, end, done, span_total_s, work_union_s, work_sum_s, wait_*_s, idle_s, work_<role>_s}`, times cut to the
 period except `span_total_s`; with `--by task` each also has `waits`, every wait whole (`{from, to, kinds,
