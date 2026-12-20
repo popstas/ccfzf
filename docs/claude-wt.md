@@ -479,7 +479,7 @@ mark and no "own child" check; `session close` keeps those for agents.
 
 ### The period of the reports
 
-`stats models`, `stats decisions`, `stats codex`, `stats review`, `stats outcomes` and `stats advisor` take
+`stats models`, `stats decisions`, `stats codex`, `stats review`, `stats outcomes`, `stats advisor` and `stats durations` take
 `--since YYYY-MM-DD` and `--until YYYY-MM-DD`: the period is the half-open `[since, until)`, so two neighbouring weeks never
 overlap (a closed last week is `--since 2026-11-30 --until 2026-12-07`, not a difference of two
 totals). A day is a calendar day of **Europe/Belgrade**, whatever the time zone of the process:
@@ -929,6 +929,86 @@ child's transcript, with the socket and the name the child knows it by (only whe
 already in a journal are not written again, so a repeat adds 0. When `choices.py` fails, `up` letters are not
 written at all (their `questions` would be wrong for good) and a warning asks to run it again. It prints `prs added N, messages added M,
 unresolved K` (letters it could not place: an unknown socket, two children with one name) and a JSON line.
+
+### `stats durations`: time per task
+
+```
+claude-wt stats durations [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|type|task|role] [--cap-wait MIN] [--json]
+```
+
+How long tasks take, from the Claude Code transcripts in `~/.claude/projects`; there is no journal of its own.
+Without `--since` the period is 7 days ending today (or the day before `--until`); the default table is
+`--by day`.
+
+* **A task** is a head's tree — the root head, its coord, executors, the consultant (`.consult`, `.consult-N`)
+  and their descendants, closed and adopted ones too, by `~/.ccfzf/children` and `spawn-models.jsonl`, the same
+  tree as [`stats cost`](#stats-cost-cost-of-a-heads-tree) — or a lone session outside any tree. A lone session
+  started by `claude -p` (`entrypoint` other than `cli`) is not a task; the first line says how many were left
+  out. A task whose root session is [hidden by name](state.md#hidden-sessions) is not counted.
+* **Work** is the turns of the task's sessions. A turn runs from an outside input — a typed prompt, a letter of
+  another session (also the `isMeta` user record `Another Claude session sent a message:`), bus mail, a task
+  notification, a prompt queued in the middle of a turn — to its last record of work (a reply, a tool result, the
+  `turn_duration` record) before the next input; a long tool call is covered by its `tool_use` → `tool_result`
+  pair. Records of work after `turn_duration` with no known input start a new turn, so a pause between turns is
+  never work. Subagents (`<session>/subagents/**.jsonl`) are part of the task with the role `subagent`; codex
+  children are their rollout's `task_started` → `task_complete` pairs. agy children are not counted.
+  **Work ∪** merges the intervals of all sessions of the task; **work Σ** adds them up (per session merged);
+  `par` = Σ / ∪.
+* **Not work:** the picker's cache-extension ping (a typed `.` and its `.` reply), and the time between an
+  `AskUserQuestion` or `ExitPlanMode` call and its result — that is a wait for Stas (`decision`) in any session
+  of the task.
+* **A wait for Stas** starts when the session that talks to him (the root head, or the lone session) ends a turn
+  and lasts until his next prompt in it (`origin.kind` `human`; a `.` ping does not end it). Its kind follows the
+  last turn that ended: `decision` — its last message has a numbered question without ` (ок)`, `ok` — only
+  questions with ` (ок)`, `read` — a report with no question or `claude-wt wait set --kind review`. A turn that
+  ran `claude-wt wait set --kind external` (the head waits for children or the consultant) is no wait. Sleep,
+  the task's work ∪ and time already counted as a wait are taken out; of the rest, the first `--cap-wait`
+  minutes (default 60) of one wait — everything until Stas's next prompt — count, the rest is idle.
+* **Sleep** comes from `~/.local/state/morning-time/sleep.jsonl` (`CCFZF_SLEEP_LOG`), lines
+  `{"at": "<ISO>", "event": "on"|"off"}` that the webhook `sleep-on` / `sleep-off` scripts append
+  (`"backfill": true` on the history). A window is the last `on` → the first `off` after it; a second `off` with
+  no new `on`, an `on` with no `off` and a window over 16 h are not windows. No file — no sleep, with a warning.
+  `node cli/scripts/sleep-backfill.mjs [--dry-run]` writes the history once: the webhook's journal and the git
+  history of the vault's `files/morning-time.json` (`from_utc`, `in_bed`), only before the first live line.
+* **Span** — the task's first turn → the later of its last turn and the merge of the tree's last PR
+  (`prs.jsonl`, merge time from `gh pr view`, cached like `stats outcomes` in `CCFZF_GH_CACHE_DIR`; `gh` down —
+  a warning and no merge). **Idle** = span − work ∪ − waits, so the waits by kind + work ∪ + idle = span.
+* **Done:** a task is done when its root session is closed (not in `claude agents`) or has had no turn for
+  7 days. Its span and count go to the day it ended (the end of its span).
+* **Days** are cut at midnight Europe/Belgrade: a turn from 23:30 to 00:30 gives 30 minutes to each day. A task's
+  `work ∪` of a day is its own ∪ cut to the day; the rows add up tasks.
+* **Type** is `work`/`home` of the root session's project: `projectType` of the session in `ccfzf --state`, else
+  the closest project of `--state` with a type above its cwd (a worktree counts as its main repo), else `unknown`.
+  **Project** is the main repo of the root session.
+* **Label** of a task (`--by task`, `--json`): the line `Сессия <name>` in the vault's `tasks.md`, `projects.md`,
+  then `Log/` (newest first), for any name the root session had (renames included). In `tasks.md` and
+  `projects.md` a sub-item `- Сессия <name>` is labelled with its parent item's text, without the dates; in
+  `Log/` with its own line. The vault is `~/projects/text/obsidian/home` (`CCFZF_VAULT_DIR`). No label — the name.
+
+The parse of each transcript and rollout is cached in `~/.ccfzf/stats/cache/durations-v2.json` by path, size
+and mtime: a second run reads only the files that changed (`cache` in `--json`: hits and misses).
+
+Columns: `tasks` (with a span in the row), `work ∪`, `Σ`, `par`, `wait dec`, `ok`, `read`, `idle`, `span` (the
+part of the spans in the row), `done` and `span med` (tasks that ended in the row, the median of their whole
+spans). `--by role` is a table of work Σ by role — `head` (the root of a tree), `coord`, `executor`,
+`consultant`, `subagent`, `other` (a lone session) — with shares.
+
+`--json`: `{since, until, by, capWaitMin, total, groups, days, tasks, cache}`. `days` is the contract of the
+export to InfluxDB (claude-otel): a row per day and type, `{day, type, tasks, work_union_s, work_sum_s,
+wait_decision_s, wait_ok_s, wait_read_s, idle_s, span_s, tasks_done, span_median_s, parallel, work_head_s,
+work_coord_s, work_executor_s, work_consultant_s, work_subagent_s, work_other_s}`; seconds are whole, `parallel`
+is Σ/∪ with two decimals (`null` without work), `span_median_s` is `null` with no task done; the `work_<role>_s`
+add up to `work_sum_s`. `total` and `groups` have the same fields (`groups` of `--by role`: `{key, work_sum_s,
+share}`). `tasks` lists the tasks of the period: `{id, name, label, labelSource, type, project, tree, sessions,
+start, end, done, span_total_s, work_union_s, work_sum_s, wait_*_s, idle_s, work_<role>_s}`, times cut to the
+period except `span_total_s`; with `--by task` each also has `waits`, every wait whole (`{from, to, kinds,
+counted_s}`: until Stas's prompt, and what of it counted after sleep, work and the cap).
+
+**Rewrite window of the export.** A task is done when its root closes or after 7 quiet days, and then it is
+counted on the day it ended: up to 7 days back, and later still if `gh` reports a merge after the last turn. An
+export that rewrites the last N days loses `tasks_done` and `span_median_s` of tasks that turn done more than
+N days after their end, so N must be at least 8; rewrite 14 days to also catch late merges and a root left open.
+The other fields of a past day change only when a late merge stretches a span or a late prompt ends a wait.
 
 ### `decision count`: decisions with no event
 

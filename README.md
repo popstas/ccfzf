@@ -158,9 +158,11 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_LOKI_URL` | `http://127.0.0.1:33100` | Loki of the claude-otel stack: where `claude-wt stats cost`, `stats spend` and `stats outcomes` read Claude's money (`api_request` events, `cost_usd`); down — `stats cost` falls back to `status.json` (an open period) or shows `?`, `stats spend` shows `?`, exit 0 |
 | `CCFZF_DECISIONS_LOG` | `~/.ccfzf/decisions/decisions.jsonl` | journal of decisions: questions up, heads' answers, vetoes (`wt-progress.sh`), ADRs (`claude-wt notify`), `claude-wt decision count`; read by `claude-wt stats decisions` ([hooks.md](docs/hooks.md#decisions-journal)); empty turns writing off |
 | `CCFZF_REVIEWS_LOG` | `~/.ccfzf/stats/reviews.jsonl` | journal of `claude-wt review` runs: outcome, counters, branch, run number, codex session (no prompts, no findings); read by `claude-wt stats review`; empty turns writing off ([docs/claude-wt.md](docs/claude-wt.md#review-a-code-review-of-the-branch-by-codex)) |
-| `CCFZF_PRS_LOG` | `~/.ccfzf/stats/prs.jsonl` | journal of the PRs a session created with `gh pr create`, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#outcomes-journals)); read by `claude-wt stats outcomes` and the fix-PR line of `stats review`; empty turns writing off |
+| `CCFZF_PRS_LOG` | `~/.ccfzf/stats/prs.jsonl` | journal of the PRs a session created with `gh pr create`, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#outcomes-journals)); read by `claude-wt stats outcomes`, the fix-PR line of `stats review` and the span of `stats durations`; empty turns writing off |
 | `CCFZF_MESSAGES_LOG` | `~/.ccfzf/stats/messages.jsonl` | journal of `SendMessage` letters between a head and its child (direction, numbered questions or not, no text), appended by `wt-progress.sh`; read by `claude-wt stats outcomes` (rounds); empty turns writing off |
-| `CCFZF_GH_CACHE_DIR` | `~/.ccfzf/stats/cache` | `gh` answers for merged PRs (and fix-PR lists of closed 7-day windows) cached by `claude-wt stats outcomes` |
+| `CCFZF_GH_CACHE_DIR` | `~/.ccfzf/stats/cache` | `gh` answers for merged PRs (and fix-PR lists of closed 7-day windows) cached by `claude-wt stats outcomes` and `stats durations` |
+| `CCFZF_SLEEP_LOG` | `~/.local/state/morning-time/sleep.jsonl` | sleep windows (`{at, event: on\|off}`) that `claude-wt stats durations` takes out of the waits for Stas ([docs/claude-wt.md](docs/claude-wt.md#stats-durations-time-per-task)) |
+| `CCFZF_VAULT_DIR` | `~/projects/text/obsidian/home` | the vault where `claude-wt stats durations` finds a task's label (`Сессия <name>` in `tasks.md`, `projects.md`, `Log/`) |
 | `CCFZF_DOCK_SKILLS_SEED` | `~/.ccfzf/dock-skills-seed.jsonl` | the same journal seeded from history by `ccfzf --dock-skills-seed` |
 | `CCFZF_DOCK_SKILLS_CONFIG` | `~/.ccfzf/dock-skills-config.json` | `{"ignore": [...], "inbox": [...]}`, command names that override the defaults per key |
 | `CCFZF_HIDE_CONFIG` | `~/.ccfzf/hide-config.json` | `{"names": [...]}`, glob patterns of session names left out of `--state`, the sessions dump and the stats ([hidden sessions](docs/state.md#hidden-sessions)); empty hides nothing |
@@ -220,6 +222,7 @@ claude-wt stats codex --since 2026-12-01 --until 2026-12-08  # codex runs by kin
 claude-wt stats advisor --since 2026-12-01 --by role  # advisor calls and their tokens by day, model, role, session or project (transcripts)
 claude-wt stats review               # codex review runs: clean / issues / failed, findings of a branch's first run, runs 2+
 claude-wt stats outcomes --by model  # merged PRs: cost, time, rounds, review, fix-PR, escalation per model
+claude-wt stats durations --by type  # time per task: work ∪ and Σ, waits for Stas by kind, idle, span (transcripts)
 claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines (--consultant N: the consultant's answers)
 ```
 

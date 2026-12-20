@@ -97,6 +97,13 @@ Commands:
                                          window (executor and descendants, Loki), rounds (a report after the PR
                                          opened → a down → a new commit in the PR), codex review, fix-PR within 7
                                          days, escalation, API errors; executors without a PR apart
+  stats durations [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|type|task|role] [--cap-wait MIN] [--json]
+                                         time per task (a head's tree or a lone session) from the transcripts:
+                                         agents' work merged (∪) and summed (Σ), Σ/∪, waiting for Stas by kind
+                                         (decision/ok/read; sleep cut out, each wait capped at --cap-wait min,
+                                         default 60), idle, span; tasks done and the median span on the day they
+                                         ended. Default: by day, the last 7 days; --json adds rows per day and
+                                         project type and per task (docs/claude-wt.md, "stats durations")
   decision count --self N [--up M] [--veto K] [--consultant C] [--session <id>] [--json]
                                          decisions with no event, as a delta for a head's or coord's report:
                                          --self decided alone (not ADRs, not answers to children - those are
@@ -247,15 +254,17 @@ Options:
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
   --min-idle MIN    session compact, extend: refuse unless idle this many minutes (since cacheAt)
-  --since DATE      stats models, decisions, codex, review, spend, outcomes, advisor: only events on or after this day
-                    (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data; advisor: 7 days);
+  --since DATE      stats models, decisions, codex, review, spend, outcomes, advisor, durations: only events on or after this day
+                    (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data; advisor, durations: 7 days);
                     stats cost: the same, or YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone, unix seconds
   --until DATE      same commands: only events before this day (YYYY-MM-DD, exclusive: the period is
                     [since, until)); stats cost: also the longer forms of --since
   --by day|project  stats models: a table by day or by project (main repo of a worktree);
                     stats decisions: also tree (by the root head); stats codex: also kind;
                     stats spend: also model, role; stats outcomes: day, project, model;
-                    stats advisor: also model, role, session (default day)
+                    stats advisor: also model, role, session (default day); stats durations: day, project,
+                    type (work/home), task, role (default day)
+  --cap-wait MIN    stats durations: count at most MIN minutes of one wait for Stas (default 60), the rest is idle
   --spawns-extra F  stats outcomes: more spawn-models lines (spawn-models-backfill.mjs --out), merged by
                     sessionId, the live journal first
   --file PATH       msg send: read the letter from a regular file (65536 bytes at most);
@@ -300,7 +309,7 @@ const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--ki
 const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
-  stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra'], list: [], bool: [] },
+  stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra', '--cap-wait'], list: [], bool: [] },
   decision: { value: ['--self', '--up', '--veto', '--consultant', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },
   bot: { value: [], list: [], bool: ['--once'] },
@@ -391,6 +400,7 @@ const COMMANDS = {
   'stats advisor': cmd('stats', 'advisor'),
   'stats review': cmd('stats', 'review'),
   'stats outcomes': cmd('stats', 'outcomes'),
+  'stats durations': cmd('stats', 'durations'),
   'decision count': cmd('decision', 'count'),
   notify: cmd('notify'),
   bot: cmd('bot'),

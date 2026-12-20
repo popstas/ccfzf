@@ -269,3 +269,9 @@ export async function review(args, opts, env, deps = {}) {
 export async function outcomes(args, opts, env, deps) {
   return (await import('../outcomes.mjs')).outcomesReport(args, opts, env, deps);
 }
+
+// claude-wt stats durations [--since] [--until] [--by day|project|type|task|role] [--cap-wait MIN] [--json]: время на
+// задачу - работа ∪ и Σ, ожидание Стаса по видам, простой, срок (cli/lib/durations.mjs).
+export async function durations(args, opts, env, deps) {
+  return (await import('../durations.mjs')).durationsReport(args, opts, env, deps);
+}
