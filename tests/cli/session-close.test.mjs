@@ -2,7 +2,7 @@ import './bus-guard.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { put } from '../../cli/lib/bus/mailbox.mjs';
@@ -790,16 +790,182 @@ test('--self: usage - с --session-id, --kill, плохой --wait-idle', () => 
   assert.ok(isAlive(selfProc.pid));
 });
 
-test('--self: codex и agy - отказ, даже с протёкшим CLAUDE_CODE_SESSION_ID; без него - отказ', () => {
+function writeFakeProcEntry(procDir, pid, { comm = 'agy', argv = ['agy'], lockPath = null, boot = 'boot-test' } = {}) {
+  mkdirSync(join(procDir, 'sys', 'kernel', 'random'), { recursive: true });
+  writeFileSync(join(procDir, 'self'), 'self\n');
+  writeFileSync(join(procDir, 'sys', 'kernel', 'random', 'boot_id'), `${boot}\n`);
+  const pdir = join(procDir, String(pid));
+  mkdirSync(join(pdir, 'fd'), { recursive: true });
+  const real = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  writeFileSync(join(pdir, 'stat'), real.replace(/\([^)]*\)/, `(${comm})`));
+  writeFileSync(join(pdir, 'cmdline'), `${argv.join('\0')}\0`);
+  if (lockPath) symlinkSync(lockPath, join(pdir, 'fd', '3'));
+}
+
+function writeVendorMember(tool, id, proc, overrides = {}) {
+  const p = procOf(proc.pid);
+  e.write(`.ccfzf/bus/members/${id}.json`, {
+    id, tool, name: `${tool}-self`, cwd: '/p/demo',
+    pid: p.pid, pidStarted: p.started, boot: p.boot,
+    joinedAt: 1, updatedAt: 1, registeredAt: 1, ...overrides,
+  });
+  return p;
+}
+
+test('--self: без CLAUDE_CODE_SESSION_ID - отказ; конфликт env и неизвестный CLAUDE_WT_AGENT - отказ', () => {
   selfWorld();
-  for (const [vendor, env] of [['codex', codexHead(e)], ['agy', agyHead(e)]]) {
-    const r = run(CLOSE, SELF(), { ...env, CLAUDE_CODE_SESSION_ID: e.me.sessionId });
-    assert.equal(r.code, 1, r.stdout);
-    assert.deepEqual(r.json, { ok: false, closed: false, why: `self-close is not supported for ${vendor} yet` });
-  }
   const { CLAUDE_CODE_SESSION_ID, ...bare } = e.env;
-  const r = run(CLOSE, SELF(), bare);
+  let r = run(CLOSE, SELF(), bare);
   assert.equal(r.code, 1);
   assert.match(r.json.why, /CLAUDE_CODE_SESSION_ID missing/);
+
+  r = run(CLOSE, SELF(), {
+    ...bare,
+    ANTIGRAVITY_CONVERSATION_ID: randomUUID(),
+    CODEX_THREAD_ID: randomUUID(),
+  });
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.why, /conflicting Codex and Antigravity/);
+  assert.equal(r.json.watcherPid, undefined);
+
+  r = run(CLOSE, SELF(), { ...bare, CLAUDE_WT_AGENT: 'gemini' });
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.why, /unknown agent: gemini/);
+  assert.equal(r.json.watcherPid, undefined);
   assert.ok(isAlive(selfProc.pid));
+});
+
+test('--self agy: участник шины (даже с протёкшим CLAUDE_CODE_SESSION_ID) планирует наблюдатель с agent: agy', async () => {
+  const env = selfWorld();
+  const id = randomUUID();
+  writeVendorMember('agy', id, selfProc);
+  const r = await selfClose({
+    ...env,
+    CLAUDE_WT_AGENT: 'agy',
+    ANTIGRAVITY_CONVERSATION_ID: id,
+    CLAUDE_CODE_SESSION_ID: e.me.sessionId,
+  });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const { watcherPid, ...rest } = r.json;
+  assert.ok(isAlive(watcherPid));
+  assert.deepEqual(rest, {
+    ok: true, agent: 'agy', sessionId: id, name: 'agy-self', pid: selfProc.pid,
+    scheduled: true, waitIdle: 600,
+    log: join(e.home, '.ccfzf', 'tmp', `self-close-${id}.log`),
+  });
+});
+
+test('--self agy: сабагент (ROOT_CONVERSATION_ID != CONVERSATION_ID) - отказ без сигнала', () => {
+  const env = selfWorld();
+  const parentId = randomUUID();
+  const subId = randomUUID();
+  writeVendorMember('agy', parentId, selfProc);
+  const r = run(CLOSE, SELF(), {
+    ...env,
+    CLAUDE_WT_AGENT: 'agy',
+    ANTIGRAVITY_CONVERSATION_ID: subId,
+    ANTIGRAVITY_ROOT_CONVERSATION_ID: parentId,
+  });
+  assert.equal(r.code, 1, r.stdout);
+  assert.equal(r.json.why, 'subagent cannot self-close');
+  assert.equal(r.json.watcherPid, undefined);
+  assert.ok(isAlive(selfProc.pid));
+});
+
+test('--self agy: голая сессия вне шины через CCFZF_PROC_DIR + presence/<id>.lock планирует наблюдатель', async () => {
+  const env = selfWorld();
+  const id = randomUUID();
+  const procDir = join(e.home, 'fake-proc');
+  const agyDir = join(e.home, 'agy-home');
+  writeFakeProcEntry(procDir, selfProc.pid, {
+    comm: 'agy',
+    argv: ['/usr/bin/agy', '--resume', id],
+    lockPath: `/home/u/.gemini/antigravity-cli/presence/${id.toUpperCase()}.lock`,
+  });
+  e.write(`agy-home/annotations/${id}.pbtxt`, 'title: "bare-agy"\n');
+  const r = await selfClose({
+    ...env,
+    ANTIGRAVITY_CONVERSATION_ID: id,
+    CCFZF_PROC_DIR: procDir,
+    CCFZF_AGY_DIR: agyDir,
+  });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.agent, 'agy');
+  assert.equal(r.json.name, 'bare-agy');
+  assert.equal(r.json.pid, selfProc.pid);
+  assert.equal(r.json.scheduled, true);
+  assert.ok(isAlive(r.json.watcherPid));
+});
+
+test('--self codex: участник шины (даже с протёкшим CLAUDE_CODE_SESSION_ID) планирует наблюдатель с agent: codex', async () => {
+  const env = selfWorld();
+  const id = randomUUID();
+  writeVendorMember('codex', id, selfProc);
+  const r = await selfClose({
+    ...env,
+    CODEX_THREAD_ID: id,
+    CLAUDE_CODE_SESSION_ID: e.me.sessionId,
+  });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const { watcherPid, ...rest } = r.json;
+  assert.ok(isAlive(watcherPid));
+  assert.deepEqual(rest, {
+    ok: true, agent: 'codex', sessionId: id, name: 'codex-self', pid: selfProc.pid,
+    scheduled: true, waitIdle: 600,
+    log: join(e.home, '.ccfzf', 'tmp', `self-close-${id}.log`),
+  });
+});
+
+test('--self codex: не в шине или processState !== alive (песочница/протухший pid) - отказ без наблюдателя', () => {
+  const env = selfWorld();
+  const missingId = randomUUID();
+  let r = run(CLOSE, SELF(), { ...env, CODEX_THREAD_ID: missingId });
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.why, /not a live bus member/);
+  assert.equal(r.json.watcherPid, undefined);
+
+  const staleId = randomUUID();
+  writeVendorMember('codex', staleId, selfProc, { pidStarted: 1 });
+  r = run(CLOSE, SELF(), { ...env, CODEX_THREAD_ID: staleId });
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.why, /not running|sandbox/);
+  assert.equal(r.json.watcherPid, undefined);
+
+  const emptyProcDir = join(e.home, 'empty-proc');
+  mkdirSync(emptyProcDir, { recursive: true });
+  const liveId = randomUUID();
+  writeVendorMember('codex', liveId, selfProc);
+  r = run(CLOSE, SELF(), { ...env, CODEX_THREAD_ID: liveId, CCFZF_PROC_DIR: emptyProcDir });
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.why, /cannot tell whether codex process/);
+  assert.equal(r.json.watcherPid, undefined);
+  assert.ok(isAlive(selfProc.pid));
+});
+
+test('--self agy/codex: живой ребёнок - отказ без --force, с --force планирует наблюдатель', async () => {
+  for (const tool of ['agy', 'codex']) {
+    const env = selfWorld();
+    const id = randomUUID();
+    writeVendorMember(tool, id, selfProc);
+    const kid = liveProcess();
+    try {
+      const sid = randomUUID();
+      e.write(`.claude/sessions/${kid.pid}.json`, { pid: kid.pid, sessionId: sid, name: 'kid', procStart: kid.procStart });
+      e.write(`.ccfzf/children/${sid}.json`, { sessionId: sid, name: 'kid', headId: id });
+      const vendorEnv = tool === 'agy'
+        ? { ...env, CLAUDE_WT_AGENT: 'agy', ANTIGRAVITY_CONVERSATION_ID: id }
+        : { ...env, CLAUDE_WT_AGENT: 'codex', CODEX_THREAD_ID: id };
+      let r = await selfClose(vendorEnv);
+      assert.equal(r.code, 1, r.stdout);
+      assert.equal(r.json.why, 'live children: close them first, or --force');
+      assert.deepEqual(r.json.children, [{ name: 'kid', sessionId: sid }]);
+      assert.equal(r.json.watcherPid, undefined);
+
+      r = await selfClose(vendorEnv, ['--force']);
+      assert.equal(r.code, 0, r.stdout);
+      assert.equal(r.json.agent, tool);
+      assert.equal(r.json.scheduled, true);
+      assert.equal(r.json.children.length, 1);
+    } finally { kid.kill(); selfProc?.kill(); selfProc = undefined; }
+  }
 });
