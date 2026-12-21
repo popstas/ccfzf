@@ -15,6 +15,7 @@ claude-wt waiting [--tree] [--json]      live sessions waiting for something, an
 claude-wt wait set --kind decision|review|external --ask "..." [--clear-by "..."] [<session>]
 claude-wt wait clear [<session>]         drop the declared wait
 claude-wt wait show [<session>]          the declared wait, if any
+claude-wt mark important                 keep this turn's longest text in the picker's Answer window
 claude-wt window focus <session>         raise the existing window of your session (never opens one)
 claude-wt window layout <head>           lay out the windows of your head's group
 claude-wt window place <session> --zone M:P   move your session's existing window into a FancyZones zone
@@ -161,6 +162,15 @@ agent sessions.
   mid-turn does not start a prompt and clears nothing; neither does the end
   of a session: the file of a closed session is ignored by `waiting` and
   pruned with its state after a week.
+- **`mark important`** — "keep this turn's report": the hook saves the longest
+  text of the current turn to the session's [answers
+  history](hooks.md#answers-history), so the picker's Answer window still shows
+  it (`Ctrl+Up/Down`) after a short closing line or another turn. Questions with
+  variants get there on their own — do not mark them. It writes
+  `<id>.mark.json` `{at}` for the calling session only and prints
+  `{"ok":true,"sessionId":…}`; a mark left by an interrupted turn is dropped.
+  Claude Code only: in Codex and agy it is refused (`only Claude Code sessions
+  keep an answers history`).
 - **`window focus`** only raises a window that exists. A session with no
   window in `--state` is refused with code 2 before anything is sent — an
   older window manager would open a new terminal instead. The request is

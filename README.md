@@ -209,6 +209,7 @@ claude-wt window layout <head>          # lay out the head's group
 claude-wt window place <session> --zone 3:1  # move an existing window into a FancyZones zone (Windows)
 claude-wt snapshot restore last         # restore the newest snapshot of your own sessions
 claude-wt session open <session>        # open a window for your session that has none
+claude-wt mark important                # keep this turn's report in the picker's Answer window (Claude Code only)
 claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge
 claude-wt deploy claim --target nb:windows11-manager --branch <b> --wait  # queue for a held one (run in background)
 claude-wt inbox open --spec <base64>    # one inbox file -> processed/ + claude session (run by windows11-manager, ADR 0004)
