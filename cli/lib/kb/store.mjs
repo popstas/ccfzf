@@ -2,10 +2,10 @@
 // пересобирается из md в любой момент. Грузится только командой kb (лениво, см. claude-wt.mjs).
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { kbDir } from './paths.mjs';
 
-export const kbDir = (env = process.env) => env.CLAUDE_WT_KB_DIR || join(env.HOME || homedir(), '.ccfzf', 'kb');
+export { kbDir };
 
 const SCHEMA = `
 create table if not exists chunks(
