@@ -1646,6 +1646,41 @@ test('bell-mail: битый счётчик отключает mute, не меш�
   assert.equal(Object.hasOwn(other.member, 'bellGeneration'), false);
 });
 
+for (const shape of ['object', 'null entry', 'invalid fields']) {
+  test(`bell-mail: malformed clears (${shape}) не блокируют регистрацию и deliver`, async (t) => {
+    const w = await world(t);
+    const old = await w.enrol(X);
+    const valid = { id: Y, turnId: Z, generation: 12, until: Date.now() + 60000 };
+    const clears = shape === 'object' ? {} : [
+      shape === 'null entry' ? null : { ...valid, id: 'broken' }, valid,
+    ];
+    writeFileSync(memberPath(w.bus, X), JSON.stringify({
+      ...old, pendingRegistration: { token: U, clears },
+    }));
+    await done(w.hook(startEv(N, 'resume')));
+    assert.deepEqual(w.delivers(), [N]);
+    assert.equal(getMember(w.bus, N).pid, CX);
+    assert.equal(getMember(w.bus, X).pid, null);
+    const retained = getMember(w.bus, N).pendingRegistration.clears.filter((item) => item.id !== X);
+    assert.deepEqual(retained, shape === 'object' ? [] : [valid]);
+    assert.ok(ev(w.bus, 'bell-mail').some((r) => r.reason === 'malformed clears'));
+  });
+}
+
+for (const generation of [0, null, { bad: true }]) {
+  test(`bell-mail: malformed clears generation ${JSON.stringify(generation)} сохраняет долг без поколения`, async (t) => {
+    const w = await world(t);
+    const old = await w.enrol(X);
+    const clear = { id: Y, turnId: Z, until: Date.now() + 60000 };
+    writeFileSync(memberPath(w.bus, X), JSON.stringify({
+      ...old, pendingRegistration: { token: U, clears: [{ ...clear, generation }] },
+    }));
+    const member = await w.enrol(N, CX, 'resume');
+    assert.deepEqual(member.pendingRegistration.clears.find((item) => item.id === Y), clear);
+    assert.ok(ev(w.bus, 'bell-mail').some((r) => r.reason === 'malformed clears'));
+  });
+}
+
 test('bell-mail: /resume очищает предыдущий UUID до deliver без переноса ящика', async (t) => {
   const w = await world(t);
   const windows = join(w.stub.dir, 'windows');

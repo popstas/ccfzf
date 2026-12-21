@@ -62,9 +62,27 @@ export function onRegisterLocked(bus, member, { existing, giving, moving, at, co
   const pending = new Map();
   const now = Date.now();
   for (const old of [existing, ...giving]) {
-    for (const item of old?.pendingRegistration?.clears ?? []) {
-      if (item.until > now && item.id !== member.id) pending.set(item.id, item);
+    if (old?.pendingRegistration == null) continue;
+    const clears = old.pendingRegistration.clears;
+    let malformed = !Array.isArray(clears);
+    if (!malformed) {
+      for (const item of clears) {
+        if (!isObject(item) || !validId(item.id) || !validId(item.turnId) ||
+            !Number.isSafeInteger(item.until) || item.until <= 0) {
+          malformed = true;
+          continue;
+        }
+        if (item.until <= now || item.id === member.id) continue;
+        const { generation, ...clear } = item;
+        if (generation !== undefined && (!Number.isSafeInteger(generation) || generation <= 0)) {
+          malformed = true;
+          pending.set(item.id, clear);
+        } else {
+          pending.set(item.id, item);
+        }
+      }
     }
+    if (malformed) note(bus, 'registration', old.id, 'malformed clears');
   }
   if (!moving) {
     for (const old of giving) {
@@ -327,8 +345,11 @@ export async function prepareMailMute(member, letter, queueText, { env, argv, qu
   };
 }
 
-async function helperTask({ member, from, request, urls: cancelUrls, ancestorsOf }, env, deadline) {
+async function helperTask({ member, from, request, urls: cancelUrls, ancestorsOf, registryOf }, env, deadline) {
   const bus = busFor(env);
+  if (registryOf) {
+    return { registered: [...await registry(bus, registryOf, deadline)] };
+  }
   if (ancestorsOf) {
     const { current, previous } = lineage(bus, ancestorsOf);
     const cleared = await Promise.all([clearReleased(bus, current, deadline), retire(bus, previous, deadline)]);
@@ -499,7 +520,16 @@ async function cleanupRegistration(bus, member, from, deadline) {
   await Promise.all([clearReleased(bus, member, deadline), retire(bus, previous, deadline, new Set(from))]);
 }
 
-const lookupDeadline = (deadline) => deadline - Math.min(CLEAR_RESERVE_MS / 2, Math.max(0, remaining(deadline)) / 2);
+// Адреса трекеров остаются у родителя даже при зависшем open файла
+// блокировки registry. После ACT часть резерва оставляем на сам human.
+async function currentTargets(bus, sessionId, deadline, reserveMs) {
+  const left = remaining(deadline);
+  const until = deadline - Math.min(reserveMs, Math.max(0, left) / 2);
+  const current = await targets(bus, sessionId, until);
+  const result = await runHelper(bus.env, { registryOf: sessionId }, remaining(until));
+  const registryOk = Array.isArray(result?.registered);
+  return { ...current, registered: new Set(registryOk ? result.registered : []), registryOk };
+}
 
 async function syncBellMail(request, env, deadline) {
   const { sessionId, turnId } = request;
@@ -514,13 +544,14 @@ async function syncBellMail(request, env, deadline) {
   const lineageOk = history?.ok === true;
   if (!current) note(bus, 'hook', sessionId, 'lineage unavailable');
   // PREPARE мог зарегистрировать новый адрес, пока мы ждали retire.
-  const { urls, complete, registered, registryOk } = await knownTargets(bus, sessionId, lookupDeadline(deadline));
+  const { urls, complete, registered, registryOk } = await currentTargets(bus, sessionId, deadline, CLEAR_RESERVE_MS);
   const generation = bellGeneration(current);
   const activate = lineageOk && generation && bellMailRecipientCurrent(current, env) && complete && registryOk && urls.size > 0 &&
       [...urls].every((url) => registered.has(url)) && request.operation === 'activate' &&
       validId(request.letterId) && validId(request.attemptId) &&
       typeof request.promptHash === 'string' && /^[0-9a-f]{64}$/.test(request.promptHash);
   const all = new Set([...urls, ...registered]);
+  const clear = { operation: 'human', sessionId, turnId };
   let clearComplete = complete && registryOk;
   if (activate) {
     // Точный consumed duplicate уже обработан менеджером. При любом
@@ -530,13 +561,17 @@ async function syncBellMail(request, env, deadline) {
     const payload = {
       ...request, operation: 'activateV2', protocol: 2, generation, deadlineAt: Date.now() + ms,
     };
-    if (ms > 0 && await requestAll(urls, payload, until)) return true;
+    if (ms > 0) {
+      if (await requestAll(urls, payload, until)) return true;
+      // За время ACT UUID мог вернуться другому владельцу.
+      clear.generation = payload.generation;
+    }
     note(bus, 'activate', sessionId, 'unconfirmed');
-    const latest = await knownTargets(bus, sessionId, lookupDeadline(deadline));
+    const latest = await currentTargets(bus, sessionId, deadline, CLEAR_RESERVE_MS / 2);
     for (const url of [...latest.urls, ...latest.registered]) all.add(url);
     clearComplete &&= latest.complete && latest.registryOk;
   }
-  const confirmed = await requestAll(all, { operation: 'human', sessionId, turnId }, deadline);
+  const confirmed = await requestAll(all, clear, deadline);
   if (all.size > 0 && !(clearComplete && confirmed)) note(bus, 'human', sessionId, 'unconfirmed');
   return !activate && lineageOk && clearComplete && confirmed;
 }

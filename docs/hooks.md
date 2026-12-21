@@ -948,14 +948,16 @@ and the requested generation. Older managers may clear newer state
 and omit the echo, so retries continue until confirmation or expiry.
 An unknown released generation and normal human input use an unscoped
 clear. Activation stays disabled until cleanup succeeds or the retry
-window expires.
+window expires. Registration logs malformed cleanup records and
+retains valid entries so a bad record cannot prevent mailbox delivery.
+If only the generation is invalid, the clear survives without that field.
 Registration runs the cleanup in a separate process with a one-second
 parent timeout so stalled registry I/O cannot hold up delivery indefinitely.
 
 Under the members lock the bus persists a counter in
 `codex-bell-generation.json`. A new registration advances the generation,
 including when a UUID returns. Same-thread compaction keeps it.
-Existing members can use their positive integer `registeredAt`. An
+Existing members can use their positive integer `registeredAt`. A
 non-regular or invalid counter disables muting for the new registration.
 An unchanged invalid generation still allows ordinary delivery. A retirement
 without a known generation uses a human clear. Keep the counter with
@@ -986,8 +988,13 @@ at most half the remaining time and reserves 250 ms for the current
 thread when available. Uncertain cleanup prevents activation. A failed
 clear or retire can leave a manager's existing mute in effect until
 expiry, up to 300 seconds after the last activation. Each manager applies the clear
-independently. If an activation is unconfirmed, the hook uses the time
-remaining to clear the current and recorded managers. Acknowledged
+independently. The hook reads the current registry in a separate
+process. If that lookup stalls, it still sends a clear to the known
+tracker targets. After an unconfirmed activation, it repeats discovery
+and clears the union of previously known and newly discovered managers.
+This fallback sends the original activation generation and requires
+its echo, even if the UUID has since changed hands. An ordinary human
+prompt still clears without a generation. Acknowledged
 duplicates preserve the existing state and expiry. The hook proceeds
 with choices handling even if its sound synchronization fails. The
 existing trusted `UserPromptSubmit` hook configuration also runs this

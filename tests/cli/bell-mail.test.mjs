@@ -405,6 +405,73 @@ test('bell-mail: параллельные HTTP цели укладываются
   assert.deepEqual(w.readQueue().map((a) => a.at(-1)), [original()]);
 });
 
+test('bell-mail: зависший текущий registry не мешает human по свежему трекеру', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  w.tracker('a', a.port);
+  await w.deliver();
+  const lock = join(w.env.CLAUDE_WT_STATE_DIR, 'locks', `bell-mail-${SID}.lock`);
+  await leaseFile(t, lock, 2500);
+  const request = { operation: 'human', sessionId: SID, turnId: TURN };
+  const start = performance.now();
+  assert.equal((await w.hook(request)).ok, false);
+  assert.deepEqual(a.requests.slice(1).map((r) => r.body), [request]);
+  assert.ok(performance.now() - start < 1300);
+});
+
+test('bell-mail: зависший повтор registry после ACT сохраняет прежние адреса и новый трекер', async (t) => {
+  const w = world();
+  const earlier = await manager(t);
+  const latest = await manager(t);
+  const calls = [];
+  const port = await gatedManager(t, async (req) => {
+    calls.push(req);
+    if (req.operation === 'activateV2') {
+      w.tracker('current', port, {});
+      w.tracker('latest', latest.port);
+      const lock = join(w.env.CLAUDE_WT_STATE_DIR, 'locks', `bell-mail-${SID}.lock`);
+      await leaseFile(t, lock, 2500);
+      return { ...ack(req), applied: false, reason: 'unconfirmed' };
+    }
+    return ack(req);
+  });
+  w.tracker('earlier', earlier.port);
+  await w.deliver();
+  w.tracker('earlier', earlier.port, {});
+  w.tracker('current', port);
+  await w.deliver();
+  const start = performance.now();
+  const act = { ...calls[0], operation: 'activate', turnId: TURN };
+  assert.equal((await w.hook(act)).ok, false);
+  const clear = { operation: 'human', sessionId: SID, turnId: TURN, generation: 123 };
+  assert.deepEqual(calls.slice(2), [clear]);
+  assert.deepEqual(earlier.requests.slice(1).map((r) => r.body), [clear]);
+  assert.deepEqual(latest.requests.map((r) => r.body), [clear]);
+  assert.ok(performance.now() - start < 1300);
+});
+
+test('bell-mail: fallback после ACT при смене владельца требует echo исходного поколения', async (t) => {
+  const w = world();
+  const a = await manager(t, (_path, req) => {
+    if (req.operation === 'activateV2') {
+      const file = join(w.env.CCFZF_BUS_DIR, 'members', SID + '.json');
+      const member = JSON.parse(readFileSync(file, 'utf8'));
+      writeFileSync(file, JSON.stringify({ ...member, pid: 43, bellGeneration: 124 }));
+      return 'destroy';
+    }
+    const body = ack(req);
+    if (req.operation === 'human') delete body.generation;
+    return { body };
+  });
+  w.tracker('a', a.port);
+  await w.deliver();
+  const act = { ...a.requests[0].body, operation: 'activate', turnId: TURN };
+  assert.equal((await w.hook(act)).ok, false);
+  assert.deepEqual(a.requests[2].body, { operation: 'human', sessionId: SID, turnId: TURN, generation: 123 });
+  const log = readFileSync(join(w.env.CCFZF_BUS_DIR, 'journal.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.ok(log.some((r) => r.operation === 'human' && r.reason === 'unconfirmed'));
+});
+
 test('bell-mail: human при смене хоста очищает прежнюю и текущую цель', async (t) => {
   const w = world();
   const a = await manager(t);
@@ -455,7 +522,7 @@ test('bell-mail: human на новом трекере опережает зад�
   assert.equal((await activate).ok, false);
   assert.equal(appliedAfterHuman, false);
   assert.deepEqual(operations, ['prepare', 'activateV2', 'human', 'human']);
-  assert.deepEqual(current.requests.map((r) => r.body), [human, human]);
+  assert.deepEqual(current.requests.map((r) => r.body), [human, { ...human, generation: 123 }]);
 });
 
 const ACT_REPLIES = [
@@ -495,7 +562,7 @@ for (const [name, reply] of ACT_REPLIES) {
       assert.deepEqual(old.requests.map((r) => r.body.operation), ['prepare', 'activateV2']);
       assert.deepEqual(current.requests.map((r) => r.body.operation), ['prepare', 'activateV2']);
     } else {
-      const clear = { operation: 'human', sessionId: SID, turnId: 'another-turn' };
+      const clear = { operation: 'human', sessionId: SID, turnId: 'another-turn', generation: 123 };
       assert.deepEqual(old.requests.at(-1).body, clear);
       assert.deepEqual(current.requests.at(-1).body, clear);
     }
