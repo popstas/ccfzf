@@ -8,7 +8,7 @@ import { EXIT } from '../out.mjs';
 import { callerSessionId } from '../own.mjs';
 import { chunkMarkdown, parseFront } from '../kb/chunk.mjs';
 import { kbDir } from '../kb/paths.mjs';
-import { groupOf, liveWorktrees, loadProjects, relOf, reportDir, resolveProject, under, worktreeOf } from '../kb/projects.mjs';
+import { groupOf, liveWorktrees, loadProjects, relOf, reportDir, reportOwner, resolveProject, under, worktreeOf } from '../kb/projects.mjs';
 
 const ADD_KINDS = ['fact', 'decision', 'report'];
 
@@ -32,11 +32,14 @@ function context(opts, env, { refresh = false } = {}) {
     if (!set.length) throw new Error(`unknown group ${opts.group}; projects: ${names()}`);
   }
   if (!target && !set) throw new Error(`${cwd} is not in a known project: pass -p <project> (claude-wt kb search -p <project> <query>); projects: ${names()}`);
-  const scope = (target ?? set[0]).scope;
+  // -g задаёт и область: иначе рабочая группа из home-каталога легла бы в home.db.
+  const scope = (typeof opts.group === 'string' ? set[0] : target ?? set[0]).scope;
   if (opts.scope) set = projects.filter((p) => p.scope === scope);
   else if (!set) set = typeof opts.project === 'string' ? [target] : groupOf(projects, target.grp);
   // Отчёты и решения проекта лежат в вольте: их папка - тоже источник проекта.
+  // Папку отчётов группы индексирует только её владелец, иначе куски задвоятся.
   const withReports = (p) => {
+    if (reportOwner(p, projects, { home }).name !== p.name) return p;
     const d = reportDir(p, projects, { home });
     return d ? { ...p, paths: [...(p.paths ?? []), join(d, '*.md')] } : p;
   };
@@ -58,20 +61,25 @@ async function run(cmd, opts, env, fn, { refresh = false, rebuild = false, query
   const k = await engine();
   const db = k.openKb(ctx.scope, kbDir(env));
   try {
-    const sync = k.syncProjects(db, ctx.set, { rebuild, home: ctx.home });
+    const ro = Boolean(db.kbReadOnly);
+    if (ro && cmd === 'index') throw new Error(`kb index: ${kbDir(env)} is not writable, the index cannot be updated here`);
+    const sync = ro ? null : k.syncProjects(db, ctx.set, { rebuild, home: ctx.home });
     const r = await fn({ ...ctx, k, db, sync });
     const text = r.text ?? '';
     logCall(env, { cmd, project: ctx.target?.name ?? null, scope: ctx.scope, query, n: r.n ?? 0, bytes: Buffer.byteLength(text) });
-    return { code: EXIT.OK, ...r, warnings: [...ctx.warnings, ...(r.warnings ?? [])] };
+    // Только чтение - одна строка вместо предупреждений о списке проектов: в песочнице и ssh не ходит.
+    const before = ro ? ['индекс не обновлялся: каталог баз не писаемый'] : ctx.warnings;
+    return { code: EXIT.OK, ...r, warnings: [...before, ...(r.warnings ?? [])] };
   } finally {
     db.close();
   }
 }
 
 const oneLine = (s) => s.replace(/\s+/g, ' ').trim();
-function fragment(body, terms, size = 100) {
+function fragment(body, terms, short, size = 100) {
   const low = body.toLowerCase();
-  const at = Math.min(...terms.map((t) => low.indexOf(t.toLowerCase())).filter((i) => i >= 0), Infinity);
+  const found = [...terms.map((t) => low.indexOf(t.toLowerCase())), ...short.map((re) => body.search(re))];
+  const at = Math.min(...found.filter((i) => i >= 0), Infinity);
   const start = Number.isFinite(at) ? Math.max(0, at - 30) : 0;
   const s = oneLine(body.slice(start, start + size * 2)).slice(0, size);
   return `${start > 0 ? '…' : ''}${s}${start + size < body.length ? '…' : ''}`;
@@ -81,15 +89,16 @@ const posInt = (v, d) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(
 
 export async function search(rest, opts, env) {
   const query = rest.join(' ');
-  const { queryTerms } = await import('../kb/store.mjs');
-  if (!queryTerms(query).length) return { code: EXIT.REFUSED, error: `query needs a word of at least 3 characters (trigram index): "${query}"` };
+  const { queryTerms, shortTerms, wordRe } = await import('../kb/store.mjs');
+  if (!queryTerms(query).length && !shortTerms(query).length) return { code: EXIT.REFUSED, error: `kb search needs a query word, got: "${query}"` };
   return run('search', opts, env, ({ k, db, set }) => {
-    const terms = k.queryTerms(query);
+    const terms = queryTerms(query);
+    const short = shortTerms(query).map(wordRe);
     const rows = k.search(db, {
       query, projects: set.map((p) => p.name), limit: posInt(opts.limit, 8),
       kinds: typeof opts.kind === 'string' ? opts.kind.split(',') : undefined, allKinds: Boolean(opts['all-kinds']),
     });
-    const results = rows.map((r) => ({ id: r.id, project: r.project, path: r.path, heading: r.heading, kind: r.kind, score: r.score, fragment: fragment(r.body, terms) }));
+    const results = rows.map((r) => ({ id: r.id, project: r.project, path: r.path, heading: r.heading, kind: r.kind, score: r.score, fragment: fragment(r.body, terms, short) }));
     const text = results.map((r) => `#${r.id} ${r.project} ${r.path}#${r.heading} - ${r.fragment}`).join('\n');
     return { results, text, n: results.length };
   }, { query });
@@ -154,28 +163,29 @@ export async function add(rest, opts, env) {
     if (here && here.scope !== target.scope) throw new Error(`${target.name} is ${target.scope}, this session is ${here.scope}: kb add writes only within the session's own scope`);
     const wt = worktreeOf(cwd);
     const root = wt && wt.main === target.cwd ? wt.root : target.cwd;
+    const owner = reportOwner(target, projects, { home });
     const reports = reportDir(target, projects, { home });
     const copies = [...new Set([target.cwd, root, ...liveWorktrees(target.cwd)])];
-    // relPath файла факта: docs/kb/<f> от корня своей копии, файл в папке отчётов - от HOME; иначе null - не факт.
-    const factRel = (abs) => {
+    // Файл факта -> {project, relPath}: docs/kb/<f> своей копии; файл папки отчётов - у её владельца; иначе null.
+    const factAt = (abs) => {
       if (!abs.endsWith('.md')) return null;
       const copy = copies.find((c) => /^docs\/kb\/[^/]+\.md$/.test(relative(c, abs)));
-      if (copy) return relative(copy, abs);
-      return reports && dirname(abs) === reports ? relOf(target, abs, home) : null;
+      if (copy) return { project: target, relPath: relative(copy, abs) };
+      return reports && dirname(abs) === reports ? { project: owner, relPath: relOf(owner, abs, home) } : null;
     };
     let file = null;
-    let relPath = null;
+    let at = null;
     let old = {};
     if (typeof opts.replace === 'string') {
       const ref = opts.replace.replace(/^#/, '');
       const [c] = k.getChunks(db, [ref]);
-      if (c && c.project !== target.name) throw new Error(`#${ref} belongs to ${c.project}, not ${target.name}`);
+      if (c && c.project !== target.name && c.project !== owner.name) throw new Error(`#${ref} belongs to ${c.project}, not ${target.name}`);
       if (c && !ADD_KINDS.includes(c.kind)) throw new Error(`#${ref} is not a fact file (${c.kind}: ${c.path}): kb add --replace rewrites only facts, decisions and reports`);
       const cand = c ? k.fileState(db, c.project).get(c.path)?.absPath
         : ref.startsWith('~/') ? join(home, ref.slice(2)) : resolve(root, ref);
       if (!cand || !existsSync(cand)) return { code: EXIT.NOT_FOUND, error: `kb add --replace: no fact ${opts.replace}` };
-      relPath = c ? c.path : factRel(cand);
-      if (!relPath) throw new Error(`${opts.replace} is not a fact file of ${target.name} (docs/kb/*.md of its checkouts${reports ? ` or ${reports}` : ''}): kb add --replace rewrites only facts`);
+      at = factAt(cand);
+      if (!at) throw new Error(`${opts.replace} is not a fact file of ${target.name} (docs/kb/*.md of its checkouts${reports ? ` or ${reports}` : ''}): kb add --replace rewrites only facts`);
       file = cand;
       old = parseFront(readFileSync(file, 'utf8')).front;
     }
@@ -191,11 +201,11 @@ export async function add(rest, opts, env) {
       if (!dir) throw new Error(`no notes vault for ${target.scope} projects (a ${target.scope} project with .obsidian, or a kbPaths entry outside ${target.name}): nowhere to put a ${kind}`);
       mkdirSync(dir, { recursive: true });
       file = writeNew(dir, `${new Date().toLocaleDateString('sv')}-${slugOf(body)}`, md);
-      relPath = factRel(file);
+      at = factAt(file);
     }
-    const p = withReports(target);
+    const { project: p, relPath } = at;
     const chunks = chunkMarkdown(md, relPath, p.name, { vault: !under(root, file) });
-    k.replaceFile(db, { project: p.name, grp: p.grp, relPath, absPath: file, mtime: Math.floor(statSync(file).mtimeMs), hash: createHash('sha1').update(md).digest('hex') }, chunks);
+    if (!db.kbReadOnly) k.replaceFile(db, { project: p.name, grp: p.grp, relPath, absPath: file, mtime: Math.floor(statSync(file).mtimeMs), hash: createHash('sha1').update(md).digest('hex') }, chunks);
     return { id: chunks[0]?.id ?? null, path: relPath, file, text: `#${chunks[0]?.id} ${relPath}`, n: 1 };
   });
 }

@@ -1,9 +1,10 @@
 // Хранилище kb: SQLite (node:sqlite) с FTS5 trigram над кусками markdown. База - индекс,
 // пересобирается из md в любой момент. Грузится только командой kb (лениво, см. claude-wt.mjs).
 import { DatabaseSync } from 'node:sqlite';
-import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
-import { kbDir } from './paths.mjs';
+import { pathToFileURL } from 'node:url';
+import { isReadOnly, kbDir } from './paths.mjs';
 
 export { kbDir };
 
@@ -36,12 +37,37 @@ export function tx(db, fn) {
   }
 }
 
+// Каталог баз не писаемый: читаем, что есть, без догона индекса (db.kbReadOnly).
+export function openReadOnly(file) {
+  let db;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    db.exec('pragma busy_timeout = 5000');
+    db.prepare('select 1 from files limit 1').get();
+  } catch {
+    db?.close();
+    // Базу никто не держит: -wal/-shm нет и создать их нельзя, обычное чтение WAL отказывает.
+    // shortcut: checkpoint писателя во время запроса даст ошибку чтения - повторить команду.
+    const url = pathToFileURL(file);
+    url.search = 'immutable=1';
+    db = new DatabaseSync(url, { readOnly: true });
+  }
+  db.kbReadOnly = true;
+  return db;
+}
+
 export function openKb(scope, dir = kbDir()) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
   const file = join(dir, `${scope}.db`);
-  closeSync(openSync(file, 'a', 0o600));
-  chmodSync(file, 0o600);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    closeSync(openSync(file, 'a', 0o600));
+    chmodSync(file, 0o600);
+  } catch (e) {
+    if (!isReadOnly(e)) throw e;
+    if (!existsSync(file)) throw new Error(`no index ${file} and its folder is not writable (${e.code}): read the docs`);
+    return openReadOnly(file);
+  }
   const db = new DatabaseSync(file);
   db.exec('pragma busy_timeout = 5000');
   db.exec('pragma journal_mode = wal');
@@ -75,26 +101,44 @@ export function fileState(db, project) {
   return new Map(rows.map((r) => [r.path, { mtime: r.mtime, hash: r.hash, absPath: r.abs }]));
 }
 
-// Trigram не ищет короче 3 символов: такие слова отбрасываются.
-export const queryTerms = (q) => String(q).split(/\s+/).map((w) => w.replace(/["*^():]/g, '')).filter((w) => [...w].length >= 3);
+const words = (q) => String(q).split(/\s+/).map((w) => w.replace(/["*^():]/g, '')).filter(Boolean);
+export const queryTerms = (q) => words(q).filter((w) => [...w].length >= 3);
+// Короче 3 символов (nb, ha, ui) trigram не ищет: они проверяются по кускам, по границе слова.
+export const shortTerms = (q) => words(q).filter((w) => [...w].length < 3 && /[\p{L}\p{N}]/u.test(w));
+export const wordRe = (w) => new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu');
 
 const marks = (a) => a.map(() => '?').join(',');
 
 export function search(db, { query, projects, kinds, allKinds = false, limit = 8 }) {
   const terms = queryTerms(query);
-  if (!terms.length) return [];
+  const short = shortTerms(query).map(wordRe);
+  if (!terms.length && !short.length) return [];
   const where = [];
   const args = [];
   if (projects) { where.push(`c.project in (${marks(projects)})`); args.push(...projects); }
   if (kinds?.length) { where.push(`c.kind in (${marks(kinds)})`); args.push(...kinds); }
   else if (!allKinds) where.push("c.kind <> 'history'");
-  const sql = `select c.id, c.project, c.path, c.heading, c.kind, c.body, bm25(chunks_fts, 5, 3, 1) as score
+  const cols = 'c.id, c.project, c.path, c.heading, c.kind, c.tags, c.body';
+  const hits = (text) => short.filter((re) => re.test(text)).length;
+  // Стабильная сортировка: при равном числе коротких слов порядок входа сохраняется.
+  const byShort = (rows) => rows.map((r) => ({ r, n: hits(`${r.heading}\n${r.tags}\n${r.body}`), h: hits(r.heading) }))
+    .sort((a, b) => b.n - a.n || (terms.length ? 0 : b.h - a.h));
+  if (!terms.length) {
+    const all = db.prepare(`select ${cols}, 0 as score from chunks c${where.length ? ` where ${where.join(' and ')}` : ''}`).all(...args);
+    return byShort(all).filter((x) => x.n).slice(0, limit).map((x) => ({ ...x.r }));
+  }
+  const q = db.prepare(`select ${cols}, bm25(chunks_fts, 5, 3, 1) as score
     from chunks_fts join chunks c on c.rowid_ = chunks_fts.rowid
-    where chunks_fts match ?${where.map((w) => ` and ${w}`).join('')} order by score limit ?`;
-  const q = db.prepare(sql);
+    where chunks_fts match ?${where.map((w) => ` and ${w}`).join('')} order by score limit ?`);
   const phrase = (op) => terms.map((t) => `"${t}"`).join(` ${op} `);
-  let rows = q.all(phrase('AND'), ...args, limit);
-  if (!rows.length && terms.length > 1) rows = q.all(phrase('OR'), ...args, limit);
+  const pool = short.length ? -1 : limit; // -1 - все совпадения: короткое слово может быть у далёкого по bm25
+  let rows = q.all(phrase('AND'), ...args, pool);
+  // Все слова, нигде нет всех - любое. С коротким словом кандидаты - и те и другие.
+  if (terms.length > 1 && (short.length || !rows.length)) {
+    const seen = new Set(rows.map((r) => r.id));
+    rows = [...rows, ...q.all(phrase('OR'), ...args, pool).filter((r) => !seen.has(r.id))];
+  }
+  if (short.length) rows = byShort(rows).slice(0, limit).map((x) => x.r);
   return rows.map((r) => ({ ...r }));
 }
 
