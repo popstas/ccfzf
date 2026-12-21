@@ -21,6 +21,9 @@ const BUDGET_MS = 1000;
 const TRACKER_RETRY_MS = 50;
 const CLEAR_RESERVE_MS = 250;
 const ENDPOINT_TTL_MS = 2100 * 1000;
+// Недавно недоступный менеджер получает запрос с коротким сроком.
+const DOWN_TTL_MS = 60 * 1000;
+const DOWN_TIMEOUT_MS = 150;
 const MAX_MEMBERS = 2048;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MARKER_LINE = /^\[claude-wt bell-mail [0-9a-f-]{36}\]\r?$/i;
@@ -298,12 +301,52 @@ async function registry(bus, sessionId, deadline, update) {
   }, { waitMs });
 }
 
-async function requestAll(urls, payload, deadline) {
+// Кеш недоступности - только подсказка о сроке: сбой его чтения или записи
+// оставляет обычный срок, а запрос уходит всегда.
+const downFile = (bus) => join(paths(bus.env).stateDir, 'bell-mail-down.json');
+
+function readDown(bus) {
+  try {
+    const data = JSON.parse(readSmallFile(downFile(bus)));
+    return isObject(data) ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+function markDown(bus, urls, down) {
+  try {
+    const data = readDown(bus);
+    const now = Date.now();
+    if (!urls.length || (!down && !urls.some((url) => Object.hasOwn(data, url)))) return;
+    for (const [key, until] of Object.entries(data)) {
+      if (!Number.isSafeInteger(until) || until <= now) delete data[key];
+    }
+    for (const url of urls) {
+      if (down) data[url] = now + DOWN_TTL_MS;
+      else delete data[url];
+    }
+    writeJson(downFile(bus), data);
+  } catch { /* без кеша - обычный срок */ }
+}
+
+async function requestAll(bus, urls, payload, deadline) {
   const ms = remaining(deadline);
   if (!urls.size || ms < 1) return false;
   const echoes = Object.keys(payload).filter((key) => key !== 'promptHash');
+  const down = readDown(bus);
+  const now = Date.now();
+  const recent = (url) => Object.hasOwn(down, url) && Number.isSafeInteger(down[url]) && down[url] > now;
+  // Отметку ставим до запроса: hook могут убить ровно по сроку, до ответа.
+  // Короткий срок её не продлевает: живой, но медленный менеджер снова
+  // получит полный срок после TTL.
+  if (ms > DOWN_TIMEOUT_MS) markDown(bus, [...urls].filter((url) => !recent(url)), true);
   const results = await Promise.all([...urls].map(async (url) => {
-    const { status, body } = await post(url, ROUTE, payload, { timeoutMs: ms, redirect: 'error' });
+    const timeoutMs = recent(url) ? Math.min(ms, DOWN_TIMEOUT_MS) : ms;
+    const reply = await post(url, ROUTE, payload, { timeoutMs, redirect: 'error' });
+    // Менеджер ответил или принял соединение - он доступен.
+    if (reply.status !== undefined || reply.lost) markDown(bus, [url], false);
+    const { status, body } = reply;
     if (!(status >= 200 && status < 300 && body?.ok === true &&
         echoes.every((key) => body[key] === payload[key]))) return false;
     if (payload.operation === 'activateV2' && body.reason === 'duplicate') return body.applied === false;
@@ -393,7 +436,7 @@ async function helperTask({ member, from, request, urls: cancelUrls, ancestorsOf
     return {};
   }
   if (request.operation === 'cancel') {
-    if (!await requestAll(new Set(cancelUrls), request, deadline)) note(bus, 'cancel', request.sessionId, 'unconfirmed');
+    if (!await requestAll(bus, new Set(cancelUrls), request, deadline)) note(bus, 'cancel', request.sessionId, 'unconfirmed');
     return {};
   }
   const { urls, complete } = await targets(bus, member.id, deadline);
@@ -409,7 +452,7 @@ async function helperTask({ member, from, request, urls: cancelUrls, ancestorsOf
     note(bus, 'prepare', member.id, 'registry unavailable');
     return {};
   }
-  const confirmed = await requestAll(urls, request, deadline);
+  const confirmed = await requestAll(bus, urls, request, deadline);
   if (!confirmed) note(bus, 'prepare', member.id, 'unconfirmed');
   return { confirmed, urls: [...urls] };
 }
@@ -478,14 +521,18 @@ function lineage(bus, sessionId) {
   return { previous: found, current };
 }
 
+// Как sources в hook: долгий обход трекеров не отнимает срок у registry,
+// и на сам запрос остаётся резерв.
 async function knownTargets(bus, sessionId, deadline) {
-  const current = await targets(bus, sessionId, deadline);
-  try {
-    const registered = await registry(bus, sessionId, deadline);
-    return { ...current, registered, registryOk: true };
-  } catch {
-    return { ...current, registered: new Set(), registryOk: false };
-  }
+  const until = deadline - Math.min(CLEAR_RESERVE_MS, Math.max(0, remaining(deadline)) / 2);
+  const [current, known] = await Promise.all([
+    targets(bus, sessionId, until),
+    registry(bus, sessionId, until).then(
+      (registered) => ({ registered, registryOk: true }),
+      () => ({ registered: new Set(), registryOk: false }),
+    ),
+  ]);
+  return { ...current, ...known };
 }
 
 async function retire(bus, previous, deadline, direct = new Set()) {
@@ -503,7 +550,7 @@ async function retire(bus, previous, deadline, direct = new Set()) {
       : { operation: 'human', sessionId, turnId: randomUUID() };
     // Без lineage переход не доказан, но поколение записи с movedTo достоверно.
     if (request.operation === 'human' && edge?.generation) request.generation = edge.generation;
-    const confirmed = !all.size || await requestAll(all, request, deadline);
+    const confirmed = !all.size || await requestAll(bus, all, request, deadline);
     if (!registryOk || !confirmed) {
       note(bus, request.operation, sessionId, 'unconfirmed');
       return false;
@@ -524,7 +571,7 @@ async function clearReleased(bus, member, deadline) {
     const request = { operation: 'human', sessionId: id, turnId };
     // Только поколение, сохранённое при /resume. Сейчас UUID мог вернуться.
     if (Number.isSafeInteger(generation) && generation > 0) request.generation = generation;
-    const confirmed = !all.size || await requestAll(all, request, deadline);
+    const confirmed = !all.size || await requestAll(bus, all, request, deadline);
     if (complete && registryOk && confirmed) return true;
     note(bus, 'human', id, 'unconfirmed');
     return false;
@@ -614,14 +661,14 @@ async function syncBellMail(request, env, deadline) {
     const payload = {
       ...request, operation: 'activateV2', protocol: 2, generation, deadlineAt: Date.now() + ms,
     };
-    if (ms > 0 && await requestAll(urls, payload, until)) return true;
+    if (ms > 0 && await requestAll(bus, urls, payload, until)) return true;
     note(bus, 'activate', sessionId, 'unconfirmed');
     // Известные адреса очищаем сразу, новые - по мере ответа каждого источника.
     const sent = new Set();
     const send = (found) => {
       const fresh = new Set([...found].filter((url) => !sent.has(url)));
       for (const url of fresh) sent.add(url);
-      return fresh.size ? requestAll(fresh, clear, deadline) : true;
+      return fresh.size ? requestAll(bus, fresh, clear, deadline) : true;
     };
     const jobs = [send(all)];
     const latest = sources(bus, sessionId, deadline, CLEAR_RESERVE_MS / 2, (url) => jobs.push(send([url])));
@@ -636,7 +683,7 @@ async function syncBellMail(request, env, deadline) {
     if (sent.size > 0 && !(clearComplete && results.every(Boolean))) note(bus, 'human', sessionId, 'unconfirmed');
     return false;
   }
-  const confirmed = await requestAll(all, clear, deadline);
+  const confirmed = await requestAll(bus, all, clear, deadline);
   if (all.size > 0 && !(clearComplete && confirmed)) note(bus, 'human', sessionId, 'unconfirmed');
   return !marked && lineageOk && clearComplete && confirmed;
 }
@@ -653,5 +700,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       output.ok = await syncBellMail(JSON.parse(readFileSync(0, 'utf8')), process.env, deadline);
     }
   } catch { /* вывод hook не нужен Codex */ }
-  process.stdout.write(JSON.stringify(output));
+  // Брошенный по сроку connect к недоступному менеджеру держит процесс до
+  // своего таймаута. Ответ уже готов: выходим, как только он записан.
+  process.stdout.write(JSON.stringify(output), () => process.exit(0));
 }

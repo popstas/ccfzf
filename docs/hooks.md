@@ -14,7 +14,7 @@ context fill. Most of that is written by Claude Code hooks into
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
 | `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes only under `~/.ccfzf/bus/`, never the files above ([below](#bus-mail-hooks)) |
-| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records. |
+| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records, which can update `bell-mail-down.json` there. |
 | [`agy-progress.py`](../hooks/agy-progress.py) | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | Antigravity CLI (`agy`) lifecycle hook (`source: "agy"`): `<id>.state.json` with state, summary, `turnAt`, `turnId`, `turnFrom`, `quiet`, `loudAt`, `choices`, `freeQuestion`, context tokens/pct; `<id>.asked.json` for numbered `1a` questions and `<id>.answer.json` for the full last answer (reading `transcript_full.jsonl` when `transcript.jsonl` truncates `content`). Publishes data files before `state.json` and clears them on `SessionStart`, human `PreInvocation`, error/empty `Stop`, or quiet external `Stop` (unless `wait.ask == "-"`) |
 
 `wt-progress.sh` folds the numbers from `status.json` into `state.json` on its
@@ -999,7 +999,20 @@ and, at the same time, the trackers itself with non-blocking file I/O
 and a timer. If one source stalls, it still sends a clear to the targets
 the other one found. A stalled open in the I/O thread pool can keep the
 hook process alive after it has sent every clear. The Python hook's
-timeout then ends it. After an
+timeout then ends it. The hook exits as soon as its result is written,
+so an abandoned connection to an unreachable manager does not hold it.
+Predecessor cleanup in the child process also reads trackers and the
+registry concurrently and keeps part of its time for the requests.
+
+A manager that did not answer is recorded in
+`CLAUDE_WT_STATE_DIR/bell-mail-down.json` for 60 seconds. The mark is
+written before each request and removed by any HTTP answer. While it
+holds, requests to that manager still go out but wait at most 150 ms,
+so a sleeping host no longer delays every prompt by the whole budget. A
+short wait never renews the mark. A slow but live manager gets the full
+wait again after the mark expires. Preparation still needs every target
+to confirm, so a marked host only makes it fall back to the original
+prompt. A cache that cannot be read or written leaves the normal wait. After an
 unconfirmed activation, it immediately clears the targets it already
 knows, repeats discovery and clears each newly discovered manager as its
 source answers. A marked prompt that does not activate, including one

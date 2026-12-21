@@ -421,6 +421,87 @@ test('bell-mail: медленный обход tracker не лишает human �
   assert.ok(performance.now() - start < 1300);
 });
 
+test('bell-mail: недоступный менеджер из registry не держит каждый human до конца срока', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  // Менеджер молчит (спит, пакеты теряются), потом отвечает быстро, потом медленно.
+  let mode = 'silent';
+  const seen = [];
+  const port = await gatedManager(t, async (req) => {
+    seen.push(mode);
+    if (mode === 'silent') return new Promise(() => {});
+    if (mode === 'slow') await new Promise((resolve) => setTimeout(resolve, 300));
+    return ack(req);
+  });
+  w.tracker('a', a.port);
+  await w.deliver();
+  const registry = JSON.parse(readFileSync(w.registry(), 'utf8'));
+  registry[`http://127.0.0.1:${port}`] = Date.now() + 60000;
+  writeFileSync(w.registry(), JSON.stringify(registry));
+  const human = { operation: 'human', sessionId: SID, turnId: TURN };
+  const timed = async () => {
+    const start = performance.now();
+    const { ok } = await w.hook(human);
+    return { ok, ms: Math.round(performance.now() - start) };
+  };
+  const first = await timed();
+  const second = await timed();
+  t.diagnostic(JSON.stringify({ first, second }));
+  assert.equal(first.ok, false);
+  assert.equal(second.ok, false);
+  // Запрос всё равно уходит, но с коротким сроком.
+  assert.deepEqual(seen, ['silent', 'silent']);
+  assert.ok(second.ms < 600, `повторный human ${second.ms} мс`);
+  assert.equal(a.requests.length, 3);
+  // Вернувшийся менеджер получает human, успех снимает отметку.
+  mode = 'fast';
+  assert.equal((await timed()).ok, true);
+  mode = 'slow';
+  assert.equal((await timed()).ok, true);
+  assert.deepEqual(seen, ['silent', 'silent', 'fast', 'slow']);
+});
+
+test('bell-mail: сбой кеша недоступности не мешает human', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  const seen = [];
+  const port = await gatedManager(t, (req) => { seen.push(req); return new Promise(() => {}); });
+  w.tracker('a', a.port);
+  await w.deliver();
+  const registry = JSON.parse(readFileSync(w.registry(), 'utf8'));
+  registry[`http://127.0.0.1:${port}`] = Date.now() + 60000;
+  writeFileSync(w.registry(), JSON.stringify(registry));
+  // Кеш нельзя ни прочитать, ни записать.
+  const cache = join(w.env.CLAUDE_WT_STATE_DIR, 'bell-mail-down.json');
+  if (existsSync(cache)) unlinkSync(cache);
+  mkdirSync(cache);
+  const human = { operation: 'human', sessionId: SID, turnId: TURN };
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await w.hook(human)).ok, false);
+    assert.deepEqual(a.requests.at(-1).body, human);
+  }
+  assert.deepEqual(seen, [human, human]);
+});
+
+test('bell-mail: долгий обход трекеров не оставляет предка без очистки по registry', async (t) => {
+  const w = world();
+  const old = await manager(t);
+  w.member(OLD);
+  w.tracker('old', old.port, { [OLD]: { pid: 42 } });
+  await w.deliver(LETTER, {}, OLD);
+  // Адрес предка остаётся только в его registry.
+  w.tracker('old', old.port, {});
+  w.member(OLD, SID);
+  w.journal([{ id: SID, movedFrom: [OLD] }]);
+  const file = join(w.env.CCFZF_WINDOWS_DIR, 'slow.json');
+  writeFileSync(file, JSON.stringify({ windows: {}, padding: 'x'.repeat(2000000) }));
+  for (let i = 0; i < 512; i++) linkSync(file, join(w.env.CCFZF_WINDOWS_DIR, i + '.json'));
+  const human = { operation: 'human', sessionId: SID, turnId: TURN };
+  assert.equal((await w.hook(human)).ok, false);
+  assert.deepEqual(old.requests.slice(1).map((r) => r.body.operation), ['retire']);
+  assert.deepEqual(old.requests[1].body, { operation: 'retire', sessionId: OLD, movedTo: SID, generation: 123 });
+});
+
 test('bell-mail: смена поколения во время retire до ACT сохраняет поколение исходной регистрации', async (t) => {
   const w = world();
   const old = await manager(t, (_path, req) => {
