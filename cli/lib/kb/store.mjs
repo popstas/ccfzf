@@ -45,6 +45,7 @@ export function openKb(scope, dir = kbDir()) {
   const db = new DatabaseSync(file);
   db.exec('pragma busy_timeout = 5000');
   db.exec('pragma journal_mode = wal');
+  db.exec('pragma synchronous = normal'); // индекс пересобирается из md: fsync на каждый файл не нужен
   tx(db, () => db.exec(SCHEMA));
   return db;
 }
