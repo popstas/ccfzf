@@ -20,7 +20,7 @@ Commands:
   window place <session> --zone M:P      move your session's existing window into FancyZones zone P of monitor M
   window icon <session> <name>|--clear   set your session's window icon from the icons folder of its machine
   window badge <session> <name>|--clear  set the badge on your session's taskbar button (beats project and head badges)
-  window taskbar <session> hide|show|auto  hide or show your session's taskbar button (show beats the picker's auto-hiding)
+  window taskbar <session> hide|show|auto|background  hide or show your session's taskbar button (show beats the picker's auto-hiding; background keeps the window minimized and hidden until it needs you)
   window icons [--machine HOST]          names you can use with window icon/badge (.ico in the icons folder)
   snapshot list [--json]                 snapshots of trackers that have an http manager
   snapshot restore <id|last> [--sessions a,b]

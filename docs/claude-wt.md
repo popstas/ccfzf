@@ -20,7 +20,7 @@ claude-wt window layout <head>           lay out the windows of your head's grou
 claude-wt window place <session> --zone M:P   move your session's existing window into a FancyZones zone
 claude-wt window icon <session> <name>|--clear    window icon from the icons folder of the window's machine
 claude-wt window badge <session> <name>|--clear   badge on the taskbar button (beats project and head badges)
-claude-wt window taskbar <session> hide|show|auto  hide or show the taskbar button of the window
+claude-wt window taskbar <session> hide|show|auto|background  hide or show the taskbar button of the window
 claude-wt window icons [--machine HOST]  names usable with window icon/badge
 claude-wt snapshot list [--json]         snapshots of trackers that have an http manager
 claude-wt snapshot restore <id|last> [--sessions a,b]
@@ -238,18 +238,26 @@ agent sessions.
   claude-wt window icons`) or a manager without the icons folder. All machines
   of the session's windows get it, like `session unread`; no window is code 2
   unless `--machine`/`--url` names one.
-- **`window taskbar <session> hide|show|auto`** hides or shows the taskbar
+- **`window taskbar <session> hide|show|auto|background`** hides or shows the taskbar
   button of your session's window. `show` keeps it visible even when the
   picker would hide it automatically (dimmed sessions); `hide` hides it and
   drops itself on the session's next turn and when its window closes; `auto`
   gives the decision back to the manager. A signal (a question, an unseen
-  finished turn, the cache blink) keeps the button whatever the mode. `POST
-  /claude-wt/window-taskbar {id, taskbar: 'hide'|'show'|null}` answers
+  finished turn, the cache blink) keeps the button whatever the mode.
+  `background` is for a session nobody should see: the manager minimizes the
+  window and keeps its button hidden while it stays minimized, until a question,
+  a permission request, an API error or the session's own unseen result (not a
+  child's; the cache blink does not count). The next turn does not drop it, only
+  `auto`, `show` or closing the window do. Children that a `background` head
+  opens with `session spawn` start the same way (Claude only). `POST
+  /claude-wt/window-taskbar {id, taskbar: 'hide'|'show'|'background'|null}` answers
   `applied: true`, or `applied: false` with `reason` (saved anyway, code 0);
   `auto` sends an explicit `null`, a missing key is refused. All machines of
   the session's windows get it; no window is code 2. Any other mode is code 1,
-  `need hide, show or auto`. A manager without the route answers 404, shown as
-  `manager has no /claude-wt/window-taskbar (old manager?)`.
+  `need hide, show, auto or background`. A manager without the route answers 404,
+  shown as `manager has no /claude-wt/window-taskbar (old manager?)`; one that
+  has the route but not the mode refuses `background` with its own text
+  (`need hide, show or null`).
 - **`window icons`** asks the machine of your session's first window
   (`--machine`/`--url` — another one, and no caller session is needed); prints
   a name per line, `--json` — `{host, dir, names}`.
