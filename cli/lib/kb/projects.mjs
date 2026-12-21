@@ -66,7 +66,7 @@ export function loadProjects({ env = process.env, now = Date.now(), fetchRemote 
   }
 }
 
-const under = (dir, p) => p === dir || p.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+export const under = (dir, p) => p === dir || p.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
 // Worktree, в котором лежит p: .git-файл `gitdir: <main>/.git/worktrees/<x>` у ближайшего предка.
 export function worktreeOf(p) {
@@ -93,12 +93,18 @@ export function liveWorktrees(main) {
     .filter((w) => w && existsSync(w));
 }
 
-export function resolveProject(projects, cwd) {
-  const wt = worktreeOf(cwd);
-  const p = wt ? join(wt.main, relative(wt.root, resolve(cwd))) : resolve(cwd);
+function longest(projects, p) {
   let best = null;
   for (const x of projects) if (under(x.cwd, p) && (!best || x.cwd.length > best.cwd.length)) best = x;
   return best;
+}
+
+// Сам путь (проект может быть и worktree - стенд), иначе тот же путь в основном репо worktree.
+export function resolveProject(projects, cwd) {
+  const own = longest(projects, resolve(cwd));
+  if (own) return own;
+  const wt = worktreeOf(cwd);
+  return wt ? longest(projects, join(wt.main, relative(wt.root, resolve(cwd)))) : null;
 }
 
 // Члены группы: name - имя группы или проекта (тогда его группа). Группа - в одной области.
@@ -141,4 +147,16 @@ export function sourcesOf(project, { home = process.env.HOME || homedir() } = {}
     }
   }
   return [...out.values()];
+}
+
+const globBase = (p) => { const i = p.search(/[*?[{]/); return i < 0 ? p : dirname(p.slice(0, i + 1)); };
+
+// Куда kb add пишет отчёты и решения (и факты вольта): первый путь вне проекта из kbPaths + kb/,
+// иначе Notes/kb/<проект>/ вольта своей области (проект области с .obsidian в cwd). null - вольта нет.
+export function reportDir(project, projects, { home = process.env.HOME || homedir() } = {}) {
+  const ext = (project.paths ?? []).map((x) => (x.startsWith('~/') ? join(home, x.slice(2)) : x))
+    .find((x) => isAbsolute(x) && !under(project.cwd, x));
+  if (ext) return join(globBase(ext), 'kb');
+  const vault = [project, ...projects].find((v) => v.scope === project.scope && existsSync(join(v.cwd, '.obsidian')));
+  return vault ? join(vault.cwd, 'Notes', 'kb', project.name) : null;
 }

@@ -24,6 +24,7 @@
 | `deploy claim` | `docs/claude-wt.md` (`deploy`), ADR 0002, 0003 |
 | `stats` | `docs/claude-wt.md` (`stats *`), ADR 0005 |
 | ревью между агентами, `claude-wt review` | `docs/agent-review.md`, `docs/claude-wt.md` (`review`) |
+| базы знаний `claude-wt kb` | `docs/claude-wt.md` (`kb`), ADR 0008 |
 
 ## Для ревьюера
 

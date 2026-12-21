@@ -142,6 +142,21 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
   nb:streamdock-http-button (both OpenDeck plugins of the board: one target for the repo);
   an unknown target - exit 2 with the list
 
+Knowledge base of the agents (docs/claude-wt.md, "kb"; pc-virt only; markdown is the truth, SQLite in ~/.ccfzf/kb/ an index):
+  kb search <query> [-p <project> | -g <group> | --scope] [--kind k[,k]] [--all-kinds] [--limit 8] [--json]
+                                         ranked chunks "#<id> <project> <path>#<heading> - <fragment>"; default:
+                                         the group of the cwd's project; --scope: its whole area (home or work);
+                                         history (old specs, plans, Log/) only with --kind history or --all-kinds
+  kb get <id>... [--context]             one chunk whole (--context: with its neighbours in the file)
+  kb toc [-p <project>]                  headings of the project's rules (CLAUDE.md, AGENTS.md, docs/rules/)
+  kb add [-p <project>] [--kind fact|decision|report] [--tags a,b] [--source s] [--replace <id|path>] (<text> | --stdin)
+                                         write a fact file (repo: docs/kb/ of this checkout; report, decision:
+                                         the project's notes in the vault) and index it at once
+  kb index [-p <project> | -g <group> | --scope] [--rebuild]
+                                         catch the index up (search, get, toc do it themselves); --rebuild: all files
+  CLAUDE_WT_KB_OFF=1 - every kb command refuses; CLAUDE_WT_KB_PROJECTS=<file.json> - the project list from this file;
+  CLAUDE_WT_KB_DIR=<dir> - where the databases are (default ~/.ccfzf/kb)
+
 Code review of the branch by codex (docs/claude-wt.md, "review"; run from the branch's working copy):
   review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--ignore-limit] [--json]
   review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--ignore-limit] [--json]
@@ -271,7 +286,7 @@ Options:
                     stats models, decisions, review: the journal to read
   --dry-run         session compact, extend: every check and the probe, nothing typed or logged
   --to MEMBER       msg send: a recipient; repeat for more
-  --stdin           msg send: read the letter from stdin; say: read the text from stdin
+  --stdin           msg send: read the letter from stdin; say, kb add: read the text from stdin
   --id ID           say: the id the manager logs (default: this session's id)
   --voice NAME      say: try a Silero ru voice once (aidar, baya, kseniya, eugene, xenia); unknown
                     voice or failed synthesis - exit 1, nothing spoken (no SAPI fallback)
@@ -284,6 +299,16 @@ Options:
   --name N          msg join, agent codex: the name other members see (Claude shows its own session name first)
   --resume ID       agent codex: run codex resume ID
   --prompt-file F   agent codex: the first prompt from this file instead of READY (session spawn's intro)
+  -p, --project P   kb: this project instead of the cwd's
+  -g, --group G     kb: this group (kbGroup of the manager config, or a project name)
+  --scope           kb search, index: the whole area (home or work) of the project, never both
+  --all-kinds       kb search: history chunks too
+  --limit N         kb search: at most N chunks (default 8)
+  --context         kb get: the chunks before and after too
+  --tags a,b        kb add: tags in the frontmatter
+  --source S        kb add: where the fact is known from (PR, note, ADR)
+  --replace ID|PATH kb add: rewrite this fact file instead of a new one
+  --rebuild         kb index: reindex every file (ids stay)
   --                the rest are positional (a text starting with "-")
   -h, --help        this help
 
@@ -315,6 +340,7 @@ const GROUP_FLAGS = {
   bot: { value: [], list: [], bool: ['--once'] },
   say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
   deploy: { value: ['--target', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },
+  kb: { value: ['--project', '--group', '--limit', '--tags', '--source', '--replace'], list: [], bool: ['--scope', '--all-kinds', '--context', '--stdin', '--rebuild'], alias: { '-p': '--project', '-g': '--group' } },
 };
 // Группы, чей вывод — JSON-строка всегда, без --json: их читают скрипты выкатки.
 const ALWAYS_JSON = new Set(['deploy']);
@@ -331,7 +357,7 @@ function parseArgs(argv) {
     else opts[k] = v;
   };
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+    const a = group().alias?.[argv[i]] ?? argv[i];
     if (a === '--') { pos.push(...argv.slice(i + 1)); break; }
     if (GLOBAL_BOOL.has(a)) opts[a.slice(2)] = true;
     else if (a === '-h' || a === '--help') opts.help = true;
@@ -409,6 +435,11 @@ const COMMANDS = {
   'deploy release': cmd('deploy', 'release'),
   'deploy check': cmd('deploy', 'check'),
   'deploy status': cmd('deploy', 'status'),
+  'kb search': cmd('kb', 'search'),
+  'kb get': cmd('kb', 'get'),
+  'kb toc': cmd('kb', 'toc'),
+  'kb add': cmd('kb', 'add'),
+  'kb index': cmd('kb', 'index'),
 };
 
 // Команды, переехавшие из скриптов скиллов: argv им — как скрипту, мимо общего
