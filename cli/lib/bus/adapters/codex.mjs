@@ -13,10 +13,13 @@ import { paths } from '../../sources.mjs';
 import {
   FLAGS_ENV, parseFlags, recordCodexSession, validFlags,
 } from './codex-sessions.mjs';
-import { currentMember, listMembers, register } from '../members.mjs';
-import { isFullBoot, PROC_UNKNOWN, processState } from '../proc.mjs';
+import { currentMember, listMembers, register, servedBy } from '../members.mjs';
+import { isFullBoot, PROC_UNKNOWN, processState, sameProcess } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
+import {
+  bellGeneration, bellMailRecipientCurrent, cancelMailMute, onRegisterLocked, prepareMailMute, retireMovedBellMail,
+} from './codex-bell-mail.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, SOURCES, text,
 } from './common.mjs';
@@ -197,23 +200,29 @@ function launch(bus, args, env, opts) {
 // от обёртки. Сбой - строка журнала шины, регистрация от него не срывается и не повторяется.
 // movedFrom - id, которые этот id сменил (/clear, compact с новым id): записи участников удаляются на выходе, а
 // ccfzf по журналу показывает только конец цепочки.
+// Поколение берём из той же записи, что и movedTo: её писали под members при переносе,
+// и после resume предка оно уже было бы другим.
 function movedFrom(bus, id) {
   try {
-    return listMembers(bus).filter((m) => m.movedTo === id).map((m) => m.id).sort();
+    return listMembers(bus).filter((m) => m.movedTo === id)
+      .map((m) => ({ id: m.id, generation: bellGeneration(m) }))
+      .sort((a, b) => (a.id < b.id ? -1 : 1));
   } catch {
     return [];
   }
 }
 
 async function recordSession(bus, member, flags, spawnId, opts) {
+  const from = movedFrom(bus, member.id);
   try {
-    const from = movedFrom(bus, member.id);
     await recordCodexSession(bus, {
-      id: member.id, name: member.name, cwd: member.cwd, flags, spawnId, at: member.registeredAt ?? bus.now(), movedFrom: from,
+      id: member.id, name: member.name, cwd: member.cwd, flags, spawnId, at: member.registeredAt ?? bus.now(),
+      movedFrom: from.map((m) => m.id),
     }, { waitMs: opts.waitMs });
   } catch (e) {
     journal(bus, { ev: 'codex-session-failed', id: member.id, error: errorCode(e) });
   }
+  return from;
 }
 
 // После регистрации: запоздалый compact (ignored) - ничего. Иначе строка журнала codex-сессий, накопленное
@@ -222,7 +231,10 @@ async function recordSession(bus, member, flags, spawnId, opts) {
 async function afterRegister(bus, r, reason, opts, spawnId = null, flags = null) {
   if (r.ignored) return;
   await linkSpawn(bus, spawnId, r.member.id, opts);
-  await recordSession(bus, r.member, flags, spawnId, opts);
+  const from = await recordSession(bus, r.member, flags, spawnId, opts);
+  try { await retireMovedBellMail(r.member, from, bus.env); } catch {
+    journal(bus, { ev: 'bell-mail', operation: 'retire', id: r.member.id, reason: 'unconfirmed' });
+  }
   const env = cleanEnv(bus.env);
   const ids = new Set([r.member.id]);
   launch(bus, ['msg', 'deliver', r.member.id], env, opts);
@@ -388,17 +400,52 @@ async function retry(bus, raw, opts) {
 // `codex queue` (SIGTERM он мог бы не слушать), spawnSync ждёт его конца. stdio закрыты: вывод не нужен и в
 // причину не попадает. Причина - только код выхода, сигнал или код ошибки: ни текста письма, ни argv, ни пути.
 // NUL в argv не передать: он заменяется на U+FFFD.
-async function deliver(member, letterText, { env = process.env, proc } = {}) {
+// Ненулевой exit тоже может случиться после принятия сервером (потеря
+// ответа). Достоверный отказ до принятия — ошибка запуска execve.
+const EXEC_FAILED = new Set(['E2BIG', 'EACCES', 'EINVAL', 'ELOOP', 'ENOENT', 'ENOEXEC', 'ENOTDIR', 'ETXTBSY']);
+
+// Как в core: под блокировкой доставки берём members с обычным сроком шины.
+// Во время передачи ящика старый UUID ещё может указывать на тот же процесс.
+// Итог - причина отказа или null. Занятый members - не смена получателя.
+async function recipientBeforeQueue(member, bus, proc, env) {
+  const changed = 'codex recipient changed before queue';
+  try {
+    const store = bus ?? { dir: paths(env).busDir, env, now: Date.now };
+    return await withLock(store, 'members', () =>
+      bellMailRecipientCurrent(member, env) &&
+      (!bus || (servedBy(bus, member.tool, proc)?.id === member.id && sameProcess(member, bus.procOf))),
+    ) ? null : changed;
+  } catch (e) {
+    return e?.message === 'lock timeout' ? 'members lock timeout before queue' : changed;
+  }
+}
+
+async function deliver(member, letterText, { env = process.env, proc, bus, letter } = {}) {
   const ms = timeoutOf(env);
+  const binary = codexBinary(proc, env);
+  const args = ['queue', '--thread', member.id, '--message'];
+  const queueEnv = cleanEnv(env);
+  const original = String(letterText).replaceAll('\0', '\uFFFD');
+  let prepared = { queueText: original };
+  try {
+    prepared = await prepareMailMute(member, letter, original, { env, argv: [binary, ...args], queueEnv });
+  } catch { /* сбой подготовки не задерживает исходное письмо */ }
+  const refused = (bus || prepared.recheck) ? await recipientBeforeQueue(member, bus, proc, env) : null;
+  if (refused) {
+    // /clear мог уже переместить письмо. Обычный drain нового id его увидит.
+    await cancelMailMute(prepared, { env });
+    return { ok: false, reason: refused };
+  }
   let r;
   try {
-    r = spawnSync(codexBinary(proc, env), ['queue', '--thread', member.id, '--message', String(letterText).replaceAll('\0', '\uFFFD')], {
-      shell: false, stdio: 'ignore', env: cleanEnv(env), timeout: ms, killSignal: 'SIGKILL',
+    r = spawnSync(binary, [...args, prepared.queueText], {
+      shell: false, stdio: 'ignore', env: queueEnv, timeout: ms, killSignal: 'SIGKILL',
     });
   } catch (e) {
     return { ok: false, reason: `cannot run codex: ${codeOf(e)}` };
   }
   if (r.error) {
+    if (EXEC_FAILED.has(r.error.code)) await cancelMailMute(prepared, { env });
     return { ok: false, reason: r.error.code === 'ETIMEDOUT' ? `codex queue timed out after ${ms} ms` : `cannot run codex: ${codeOf(r.error)}` };
   }
   if (r.signal) return { ok: false, reason: `codex queue ended by ${r.signal}` };
@@ -411,6 +458,7 @@ const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 
 export const codex = {
   tool: TOOL,
+  onRegisterLocked,
   wake: 'push',
   deadlines: false,
   nativePeer: null,

@@ -20,18 +20,19 @@ import { FLAGS_ENV, readCodexSessions, sessionsFile } from '../../cli/lib/bus/ad
 import { claude, RETRY_PAUSES_MS } from '../../cli/lib/bus/adapters/claude.mjs';
 import { ADAPTERS, openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { caller } from '../../cli/lib/bus/identity.mjs';
+import { bellGeneration } from '../../cli/lib/bus/adapters/codex-bell-mail.mjs';
 import { register, getMember } from '../../cli/lib/bus/members.mjs';
 import { put as putLetter } from '../../cli/lib/bus/mailbox.mjs';
 import { deliver as deliverTo } from '../../cli/lib/bus/core.mjs';
 import { PROC_UNKNOWN } from '../../cli/lib/bus/proc.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
-import { withLock } from '../../cli/lib/bus/store.mjs';
+import { tryLock, withLock } from '../../cli/lib/bus/store.mjs';
 import {
   tempDir, spawnChild, procStat, hasEnded,
 } from './bus-guard.mjs';
-import { CLI } from './helpers.mjs';
+import { CLI, mockManager, now } from './helpers.mjs';
 import {
-  fakeBus, fakeProc, gate, soon, until, treeOf, journalLines, breakFile, lockWaiters, T0, memberPath, ls,
+  fakeBus, fakeProc, gate, leaseFile, soon, until, treeOf, journalLines, breakFile, lockWaiters, T0, memberPath, ls,
 } from './bus-fake.mjs';
 
 const A = 'aaaaaa01-0000'; // отправитель fake (процесс 10), push
@@ -1468,6 +1469,325 @@ test('journal: /clear (новая регистрация того же окна)
   assert.deepEqual([...map.keys()].sort(), [X, N].sort());
   assert.equal(map.get(X).name, getMember(w.bus, X).name);
   assert.equal(map.get(X).name, 'renamed');
+});
+
+function registerInChild(w) {
+  return spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { register } from '${new URL('../../cli/lib/bus/members.mjs', import.meta.url)}';
+    import { fakeBus, fakeProc } from '${new URL('./bus-fake.mjs', import.meta.url)}';
+    import { codex } from '${new URL('../../cli/lib/bus/adapters/codex.mjs', import.meta.url)}';
+    const { bus } = fakeBus({ dir: process.argv[1] });
+    bus.adapters.codex = codex;
+    await register(bus, { id: process.argv[2], tool: 'codex', reason: 'resume', proc: fakeProc(40), at: 123 });
+  `, w.bus.dir, X], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' });
+}
+
+test('bell-mail: FIFO вместо счётчика не блокирует members и отключает только mute', async (t) => {
+  const w = await world(t);
+  const file = join(w.bus.dir, 'codex-bell-generation.json');
+  assert.equal(spawnSync('mkfifo', [file]).status, 0);
+  const child = registerInChild(w);
+  assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+  assert.equal(getMember(w.bus, X).bellGeneration, null);
+  assert.ok(fs.statSync(file).isFIFO());
+  const other = await register(w.bus, { id: Y, tool: 'fake', proc: fakeProc(11), reason: 'startup' });
+  assert.equal(other.member.pid, 11);
+});
+
+for (const value of [0, { bad: [1] }, [{ bad: true }]]) {
+  test(`bell-mail: неизменный bellGeneration ${JSON.stringify(value)} оставляет обычную доставку без marker`, async (t) => {
+    const w = await world(t);
+    const member = await w.enrol(X);
+    writeFileSync(memberPath(w.bus, X), JSON.stringify({ ...member, bellGeneration: value }));
+    const l = await w.put(mid(1), X);
+    const result = await deliverTo(w.bus, { id: X });
+    assert.deepEqual(result.handed, [l.id]);
+    assert.deepEqual(w.stub.calls().map((call) => call.args.at(-1)), [renderLetter(l)]);
+    assert.deepEqual(boxIds(w.bus, X), []);
+  });
+}
+
+for (const timeout of [false, true]) {
+  test(`bell-mail: занятый members после prepare — ${timeout ? 'таймаут без смены владельца' : 'одна доставка после освобождения'}`, async (t) => {
+    const w = await world(t);
+    await w.enrol(X);
+    const windows = join(w.stub.dir, 'windows');
+    w.bus.env.CCFZF_WINDOWS_DIR = windows;
+    if (timeout) w.bus.env.CCFZF_BUS_LOCK_WAIT_MS = '150';
+    let release;
+    const manager = await mockManager((_path, req) => {
+      // Регистрация уже держит members, но ещё не сняла процесс со старого UUID.
+      if (req.operation === 'prepare') release = tryLock(w.bus, 'members');
+      return { body: { ...req, ok: true, applied: true } };
+    });
+    t.after(manager.close);
+    mkdirSync(windows);
+    writeFileSync(join(windows, 'box.json'), JSON.stringify({
+      host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
+      windows: { [X]: { pid: CX } },
+    }));
+    await w.put(mid(1), X);
+    const delivery = deliverTo(w.bus, { id: X });
+    try {
+      await until(() => release);
+      if (timeout) await until(() => manager.requests.length > 1, 2500);
+      else await new Promise((resolve) => setTimeout(resolve, 600));
+    } finally {
+      release?.();
+    }
+    const result = await delivery;
+    if (!timeout) {
+      assert.deepEqual(result.handed, [mid(1)]);
+      assert.equal(w.stub.calls().length, 1);
+      assert.deepEqual(boxIds(w.bus, X), []);
+      assert.deepEqual(manager.requests.map((r) => r.body.operation), ['prepare']);
+      return;
+    }
+    assert.match(result.reason, /lock timeout/);
+    assert.deepEqual(result.handed, []);
+    assert.deepEqual(w.stub.calls(), []);
+    assert.deepEqual(boxIds(w.bus, X), [mid(1)]);
+    assert.deepEqual(manager.requests.map((r) => r.body.operation), ['prepare', 'cancel']);
+  });
+}
+
+test('bell-mail: /clear при ошибке lineage использует поколение предка до его resume', async (t) => {
+  const w = await world(t);
+  const old = await w.enrol(X);
+  const windows = join(w.stub.dir, 'windows');
+  w.bus.env.CCFZF_WINDOWS_DIR = windows;
+  const manager = await mockManager((_path, req) => ({ body: { ...req, ok: true, applied: true } }));
+  t.after(manager.close);
+  mkdirSync(windows);
+  writeFileSync(join(windows, 'box.json'), JSON.stringify({
+    host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
+    windows: { [X]: { pid: CX } },
+  }));
+  mkdirSync(sessionsFile(w.bus), { recursive: true });
+  const release = await hold({ ...w.bus, dir: dirname(sessionsFile(w.bus)) }, 'codex-sessions');
+  t.after(release);
+  const hook = w.hook(startEv(N, 'clear'), { waitMs: 3000 });
+  await until(() => getMember(w.bus, X)?.movedTo === N);
+  w.procs.set(45, codexProc(45, WINDOW, { exe: w.stub.bin }));
+  const resumed = await w.enrol(X, 45, 'resume');
+  assert.ok(resumed.bellGeneration > old.bellGeneration);
+  await release();
+  await done(hook);
+  assert.equal(manager.requests.length, 1);
+  const req = manager.requests[0].body;
+  assert.deepEqual([req.operation, req.sessionId, req.generation], ['human', X, old.bellGeneration]);
+});
+
+for (const reason of ['clear', 'resume']) {
+  test(`bell-mail: зависший open registry при /${reason} ограничен до deliver, очистка повторяется`, async (t) => {
+    const w = await world(t);
+    await w.enrol(X);
+    const windows = join(w.stub.dir, 'windows');
+    const state = join(w.stub.dir, 'state');
+    w.bus.env.CCFZF_WINDOWS_DIR = windows;
+    w.bus.env.CLAUDE_WT_STATE_DIR = state;
+    const manager = await mockManager((_path, req) => ({ body: { ...req, ok: true, applied: true } }));
+    t.after(manager.close);
+    mkdirSync(windows);
+    writeFileSync(join(windows, 'box.json'), JSON.stringify({
+      host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
+      windows: { [X]: { pid: CX } },
+    }));
+    mkdirSync(join(state, 'locks'), { recursive: true });
+    const lock = join(state, 'locks', `bell-mail-${X}.lock`);
+    writeFileSync(lock, '');
+    const release = await leaseFile(t, lock, 3000);
+    const started = performance.now();
+    await done(w.hook(startEv(N, reason)));
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 1800, `SessionStart ${elapsed} ms`);
+    assert.ok(w.delivers().includes(N));
+    assert.deepEqual(manager.requests, []);
+    await release();
+    await done(w.hook(startEv(N, 'compact')));
+    assert.deepEqual(manager.requests.map((r) => [r.body.operation, r.body.sessionId]),
+      [[reason === 'resume' ? 'human' : 'retire', X]]);
+  });
+}
+
+for (const [change, applied] of [['exit', true], ['reuse', true], ['exit', false]]) {
+  test(`bell-mail: ${change} во время prepare (applied=${applied}) отменяет попытку и сохраняет письмо`, async (t) => {
+    const w = await world(t);
+    await w.enrol(X);
+    const windows = join(w.stub.dir, 'windows');
+    w.bus.env.CCFZF_WINDOWS_DIR = windows;
+    const manager = await mockManager((_path, req) => {
+      if (req.operation === 'prepare') {
+        const proc = w.procs.get(CX);
+        if (change === 'exit') w.procs.delete(CX);
+        else w.procs.set(CX, { ...proc, started: proc.started + 1 });
+        return { body: { ...req, ok: true, applied } };
+      }
+      return { body: { ...req, ok: true, applied: true } };
+    });
+    t.after(manager.close);
+    mkdirSync(windows);
+    writeFileSync(join(windows, 'box.json'), JSON.stringify({
+      host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
+      windows: { [X]: { pid: CX } },
+    }));
+    await w.put(mid(1), X);
+    const result = await deliverTo(w.bus, { id: X });
+    assert.deepEqual(result.handed, []);
+    assert.deepEqual(boxIds(w.bus, X), [mid(1)]);
+    assert.deepEqual(w.stub.calls(), []);
+    assert.deepEqual(manager.requests.map((r) => r.body.operation), ['prepare', 'cancel']);
+    assert.equal(manager.requests[0].body.attemptId, manager.requests[1].body.attemptId);
+  });
+}
+
+test('bell-mail: поколение растёт при возврате UUID даже после удаления записи и сохраняется на compact', async (t) => {
+  const w = await world(t);
+  const start = async (reason) => (await register(w.bus, {
+    id: X, tool: 'codex', reason, proc: w.procs.get(CX), at: 123,
+  })).member.bellGeneration;
+  const first = await start('startup');
+  assert.ok(first > 0);
+  assert.equal(await start('compact'), first);
+  const second = await start('resume');
+  assert.ok(second > first);
+  unlinkSync(memberPath(w.bus, X));
+  const restarted = registerInChild(w);
+  assert.equal(restarted.status, 0, restarted.stderr);
+  assert.ok(getMember(w.bus, X).bellGeneration > second);
+});
+
+test('bell-mail: legacy registeredAt задаёт нижнюю границу даже при переводе часов назад', async (t) => {
+  const w = await world(t);
+  const legacy = { id: X, tool: 'codex', registeredAt: T0, pid: null };
+  writeFileSync(memberPath(w.bus, X), JSON.stringify(legacy));
+  assert.equal(bellGeneration(getMember(w.bus, X)), T0);
+  const { member } = await register(w.bus, {
+    id: X, tool: 'codex', reason: 'resume', proc: w.procs.get(CX), at: T0 - 100,
+  });
+  assert.equal(member.bellGeneration, T0 + 1);
+});
+
+test('bell-mail: битый счётчик отключает mute, не мешает compact и регистрации других агентов', async (t) => {
+  const w = await world(t);
+  const file = join(w.bus.dir, 'codex-bell-generation.json');
+  for (const bad of ['{', '0', 'null', String(Number.MAX_SAFE_INTEGER)]) {
+    writeFileSync(file, bad);
+    await w.enrol(X, CX, 'resume');
+    const m = getMember(w.bus, X);
+    assert.ok(m.registeredAt > 0);
+    assert.equal(m.bellGeneration, null);
+    assert.equal(bellGeneration(m), null);
+    assert.equal(bellGeneration(await w.enrol(X, CX, 'compact')), null);
+    assert.equal(readFileSync(file, 'utf8'), bad);
+  }
+  const other = await register(w.bus, { id: Y, tool: 'fake', proc: fakeProc(11), reason: 'startup' });
+  assert.equal(other.member.pid, 11);
+  assert.equal(Object.hasOwn(other.member, 'bellGeneration'), false);
+});
+
+for (const shape of ['object', 'null entry', 'invalid fields']) {
+  test(`bell-mail: malformed clears (${shape}) не блокируют регистрацию и deliver`, async (t) => {
+    const w = await world(t);
+    const old = await w.enrol(X);
+    const valid = { id: Y, turnId: Z, generation: 12, until: Date.now() + 60000 };
+    const clears = shape === 'object' ? {} : [
+      shape === 'null entry' ? null : { ...valid, id: 'broken' }, valid,
+    ];
+    writeFileSync(memberPath(w.bus, X), JSON.stringify({
+      ...old, pendingRegistration: { token: U, clears },
+    }));
+    await done(w.hook(startEv(N, 'resume')));
+    assert.deepEqual(w.delivers(), [N]);
+    assert.equal(getMember(w.bus, N).pid, CX);
+    assert.equal(getMember(w.bus, X).pid, null);
+    const retained = getMember(w.bus, N).pendingRegistration.clears.filter((item) => item.id !== X);
+    assert.deepEqual(retained, shape === 'object' ? [] : [valid]);
+    assert.ok(ev(w.bus, 'bell-mail').some((r) => r.reason === 'malformed clears'));
+  });
+}
+
+for (const generation of [0, null, { bad: true }]) {
+  test(`bell-mail: malformed clears generation ${JSON.stringify(generation)} сохраняет долг без поколения`, async (t) => {
+    const w = await world(t);
+    const old = await w.enrol(X);
+    const clear = { id: Y, turnId: Z, until: Date.now() + 60000 };
+    writeFileSync(memberPath(w.bus, X), JSON.stringify({
+      ...old, pendingRegistration: { token: U, clears: [{ ...clear, generation }] },
+    }));
+    const member = await w.enrol(N, CX, 'resume');
+    assert.deepEqual(member.pendingRegistration.clears.find((item) => item.id === Y), clear);
+    assert.ok(ev(w.bus, 'bell-mail').some((r) => r.reason === 'malformed clears'));
+  });
+}
+
+test('bell-mail: /resume очищает предыдущий UUID до deliver без переноса ящика', async (t) => {
+  const w = await world(t);
+  const windows = join(w.stub.dir, 'windows');
+  w.bus.env.CCFZF_WINDOWS_DIR = windows;
+  const deliveries = [];
+  const manager = await mockManager((_path, req) => {
+    deliveries.push(w.delivers().length);
+    if (deliveries.length === 1) return { status: 503 };
+    return { body: { ...req, ok: true, applied: true } };
+  });
+  t.after(manager.close);
+  mkdirSync(windows);
+  writeFileSync(join(windows, 'box.json'), JSON.stringify({
+    host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
+    windows: { [X]: { pid: CX } },
+  }));
+  const released = await w.enrol(X);
+  await w.put(mid(1), X);
+  await done(w.hook(startEv(N, 'resume')));
+  assert.deepEqual(manager.requests.map(({ body }) => [body.operation, body.sessionId]), [['human', X]]);
+  assert.deepEqual(deliveries, [0]);
+  assert.deepEqual(w.delivers(), [N]);
+  assert.equal(getMember(w.bus, X).movedTo, undefined);
+  assert.deepEqual(boxes(w.bus), { [X]: [mid(1)] });
+  const clear = getMember(w.bus, N).pendingRegistration.clears[0];
+  assert.equal(clear.id, X);
+  assert.equal(clear.generation, released.bellGeneration);
+  assert.equal(manager.requests[0].body.generation, released.bellGeneration);
+  await done(w.hook(startEv(N, 'compact')));
+  assert.equal(manager.requests.length, 2);
+  assert.deepEqual(manager.requests[1].body, manager.requests[0].body);
+  assert.equal(getMember(w.bus, N).pendingRegistration, undefined);
+  await done(w.hook(startEv(N, 'compact')));
+  assert.equal(manager.requests.length, 2);
+});
+
+test('bell-mail: /clear отзывает старый UUID до detached deliver при прежних PID и title', async (t) => {
+  const w = await world(t);
+  const windows = join(w.stub.dir, 'windows');
+  w.bus.env.CCFZF_WINDOWS_DIR = windows;
+  const detachCounts = [];
+  const manager = await mockManager((_path, req) => {
+    detachCounts.push(w.delivers().length);
+    return { body: { ...req, ok: true, applied: true } };
+  });
+  t.after(manager.close);
+  mkdirSync(windows);
+  const dump = (at) => writeFileSync(join(windows, 'box.json'), JSON.stringify({
+    host: 'box', generated: at, http: { host: '127.0.0.1', port: manager.port },
+    windows: { [X]: { pid: CX, title: 'proj-codex' } },
+  }));
+  dump(now());
+  await done(w.hook(startEv(X, 'startup')));
+  await w.put(mid(1), X);
+  await w.flush();
+  assert.match(w.stub.calls()[0].args.at(-1).split('\n')[1], /^\[claude-wt bell-mail /);
+  dump(now() - 901);
+  await done(w.hook(startEv(N, 'clear')));
+  assert.equal(getMember(w.bus, N).pid, CX);
+  assert.deepEqual(manager.requests.map((r) => r.body.operation), ['prepare', 'retire']);
+  assert.deepEqual(manager.requests[1].body, { operation: 'retire', sessionId: X, movedTo: N, generation: getMember(w.bus, X).bellGeneration });
+  assert.deepEqual(detachCounts, [0, 0]);
+  assert.ok(w.delivers().includes(N));
+  dump(now());
+  const delayed = letter(mid(2), X);
+  await codex.deliver({ id: X }, renderLetter(delayed), { env: w.bus.env, letter: delayed });
+  assert.equal(manager.requests.length, 2, 'старый отправитель не возобновил prepare');
 });
 
 test('journal: сбой записи - строка журнала шины codex-session-failed, регистрация успешна', async (t) => {

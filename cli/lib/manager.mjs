@@ -37,7 +37,7 @@ const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EAI_NO
 
 // {status, body} | {timeout: true} | {error} (соединение не случилось) |
 // {lost} (соединение было, ответа нет — исход неизвестен).
-export async function post(url, path, body, { timeoutMs: ms = DEFAULT_TIMEOUT_MS } = {}) {
+export async function post(url, path, body, { timeoutMs: ms = DEFAULT_TIMEOUT_MS, redirect = 'follow' } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
   let res;
@@ -47,6 +47,7 @@ export async function post(url, path, body, { timeoutMs: ms = DEFAULT_TIMEOUT_MS
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal: ctl.signal,
+      redirect,
     });
   } catch (e) {
     clearTimeout(timer);

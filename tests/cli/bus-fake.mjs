@@ -1,5 +1,8 @@
 // Помощник тестов шины (не тест): шина во временном каталоге и полноценный адаптер fake.
 // procs - таблица «процессов» для procOf, calls - вызовы deliver.
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
 import { removeTree, spawnChild, tempDir } from './bus-guard.mjs';
 import fs, {
   readFileSync, readdirSync, readlinkSync, realpathSync, openSync, fstatSync, statSync, chmodSync, mkdirSync, renameSync, rmdirSync,
@@ -59,6 +62,36 @@ export function fakeBus({ wake = 'push', dir = tempDir('bus-fake-'), ...override
     procOf: (pid) => procs.get(pid) ?? null,
   };
   return { bus, procs, calls, cleanup: () => removeTree(dir) };
+}
+
+export async function leaseFile(t, file, releaseMs) {
+  // Настоящий Linux write lease. Читающий open(O_NONBLOCK) получает
+  // EAGAIN, а ядро отправляет SIGIO владельцу lease.
+  const program = `
+import fcntl, os, select, signal, sys
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
+fd = os.open(sys.argv[1], os.O_RDWR)
+fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+print('ready', flush=True)
+if sys.argv[2] != 'hold':
+    signal.sigwait({signal.SIGIO})
+    select.select([sys.stdin], [], [], int(sys.argv[2]) / 1000)
+else:
+    sys.stdin.buffer.read(1)
+os.close(fd)
+`;
+  const child = spawn('python3', ['-c', program, file, String(releaseMs ?? 'hold')], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const exited = once(child, 'close');
+  const release = async () => {
+    child.kill();
+    await exited;
+  };
+  t.after(release);
+  const output = await soon(Promise.race([once(child.stdout, 'data'), exited.then(() => [])]));
+  assert.equal(output[0]?.toString().trim(), 'ready');
+  return release;
 }
 
 export const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });

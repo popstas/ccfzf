@@ -14,7 +14,7 @@ context fill. Most of that is written by Claude Code hooks into
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
 | `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes only under `~/.ccfzf/bus/`, never the files above ([below](#bus-mail-hooks)) |
-| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)) |
+| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records, which can update `bell-mail-down.json` there. |
 | [`agy-progress.py`](../hooks/agy-progress.py) | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | Antigravity CLI (`agy`) lifecycle hook (`source: "agy"`): `<id>.state.json` with state, summary, `turnAt`, `turnId`, `turnFrom`, `quiet`, `loudAt`, `choices`, `freeQuestion`, context tokens/pct; `<id>.asked.json` for numbered `1a` questions and `<id>.answer.json` for the full last answer (reading `transcript_full.jsonl` when `transcript.jsonl` truncates `content`). Publishes data files before `state.json` and clears them on `SessionStart`, human `PreInvocation`, error/empty `Stop`, or quiet external `Stop` (unless `wait.ask == "-"`) |
 
 `wt-progress.sh` folds the numbers from `status.json` into `state.json` on its
@@ -960,3 +960,119 @@ preserved, and an occupied data path prevents publishing a new state.
 
 The labels in the dock frame and the terminal input checks are separate.
 Sending a key still requires the manager to recognize the terminal prompt.
+
+### Codex mail bell muting
+
+The existing choices hook uses Codex's `turn_id` on `UserPromptSubmit`.
+It verifies the position and shape of the mail attempt marker and sends a
+SHA-256 hash of the exact prompt bytes through the [Codex mail adapter
+helper](../cli/lib/bus/adapters/codex-bell-mail.mjs). A manager activates mute only
+for a matching pending delivery. A human prompt or an ordinary letter
+delivered without the marker clears active mute and every pending attempt
+the manager has already prepared for that session. Those queued letters
+can sound later, even in a different turn. Human input takes priority if
+it and a letter share a turn.
+
+The sender saves the prepared targets in
+`CLAUDE_WT_STATE_DIR/<sessionId>.bell-mail.json` (default
+`~/.claude/claude-wt/`) before contacting their managers. The hook sends
+human clear to the current targets and to recorded targets that can still
+have pending or active mute, for up to 35 minutes after preparation.
+When the bus moves a conversation to a new Codex ID, registration and
+the submit hook use session lineage to retire the earlier ID. This also
+handles a window that keeps its PID and title across `/clear`.
+History traversal checks cycles and conflicting successors. The
+current registration takes precedence over older journal edges.
+Only predecessors with unexpired endpoints need repeated retirement.
+When `/resume` switches threads, registration sends a human clear to
+the previous thread's current and recorded managers before launching
+delivery. Its mailbox stays with the previous UUID. Unconfirmed
+clears stay in the member record for up to 35 minutes. Registration
+and submit retry them with the original turn ID. If the released
+registration had a known generation, each retry sends that same
+`generation` on `human`. A manager with a newer generation leaves
+pending and active mail intact and replies with `reason: superseded`
+and the requested generation. Older managers may clear newer state
+and omit the echo, so retries continue until confirmation or expiry.
+An unknown released generation and normal human input use an unscoped
+clear. If `/clear` recorded a predecessor and the lineage lookup then fails,
+registration sends that predecessor a human clear scoped to the
+generation stored in its moved record, so a later resume of the same UUID
+keeps its own mute. Activation stays disabled until cleanup succeeds or the retry
+window expires. Registration logs malformed cleanup records and
+retains valid entries so a bad record cannot prevent mailbox delivery.
+If only the generation is invalid, the clear survives without that field.
+Registration runs the cleanup in a separate process with a one-second
+parent timeout so stalled registry I/O cannot hold up delivery indefinitely.
+
+Under the members lock the bus persists a counter in
+`codex-bell-generation.json`. A new registration advances the generation,
+including when a UUID returns. Same-thread compaction keeps it.
+Existing members can use their positive integer `registeredAt`. A
+non-regular or invalid counter disables muting for the new registration.
+An unchanged invalid generation still allows ordinary delivery. A retirement
+without a known generation uses a human clear. Keep the counter with
+the bus when restoring state.
+
+The sender bounds optional preparation in a child process. A stalled
+tracker read or registry flush leaves the original text for the parent
+to queue after checking the owner, PID, process start time and boot ID
+under the members lock. The sender waits for the lock as long as other
+bus operations do (`CCFZF_BUS_LOCK_WAIT_MS`) and releases it before
+cancellation or queueing. If the check fails or times out, the sender
+tries to cancel preparation and leaves the letter stored. A lock timeout
+is reported as `members lock timeout before queue`, distinct from a
+confirmed recipient change.
+The one-second preparation limit excludes mandatory bus I/O and the
+queue command itself. The sender
+requires all managers to echo `protocol: 2` and `generation` on
+`prepare`. These fields stay out of the prompt. The hook sends
+`activateV2` with the current generation and an absolute `deadlineAt`
+in Unix milliseconds, reserving 250 ms for cleanup. Even a duplicate
+must echo all three fields. Hosts need synchronized clocks. Skew can
+reject valid activations or let a late one through. The manager checks
+the connection and deadline at publication, but a lost reply can still
+leave a mute until cleanup or expiry. Follow the
+[version 2 rollout and rollback order](claude-wt.md#quiet-codex-mail)
+when changing versions.
+
+Prompt classification, helper startup and synchronization share one
+second. The hook isolates predecessor cleanup in a child process with
+at most half the remaining time and reserves 250 ms for the current
+thread when available. Uncertain cleanup prevents activation. A failed
+clear or retire can leave a manager's existing mute in effect until
+expiry, up to 300 seconds after the last activation. Each manager applies the clear
+independently. The hook reads the current registry in a child process
+and, at the same time, the trackers itself with non-blocking file I/O
+and a timer. If one source stalls, it still sends a clear to the targets
+the other one found. A stalled open in the I/O thread pool can keep the
+hook process alive after it has sent every clear. The Python hook's
+timeout then ends it. The hook exits as soon as its result is written,
+so an abandoned connection to an unreachable manager does not hold it.
+Predecessor cleanup in the child process also reads trackers and the
+registry concurrently and keeps part of its time for the requests.
+
+A manager that did not answer is recorded in
+`CLAUDE_WT_STATE_DIR/bell-mail-down.json`. The mark is written before
+each request, because the Python hook may end the process right at the
+deadline, and any HTTP answer removes it. It takes effect only when the
+wait of the request that wrote it has ended, and lasts 60 seconds from
+then, so a request still in flight does not shorten anyone's wait. An
+existing mark is never moved forward. While it holds, requests to that
+manager still go out but wait at most 150 ms, so a sleeping host no
+longer delays every prompt by the whole budget. A short wait never
+renews the mark. A slow but live manager gets the full
+wait again after the mark expires. Preparation still needs every target
+to confirm, so a marked host only makes it fall back to the original
+prompt. A cache that cannot be read or written leaves the normal wait. After an
+unconfirmed activation, it immediately clears the targets it already
+knows, repeats discovery and clears each newly discovered manager as its
+source answers. A marked prompt that does not activate, including one
+whose UUID changed hands before activation, clears with the generation
+the hook read for that prompt and requires its echo. Without a known
+generation it clears unscoped. An ordinary human
+prompt still clears without a generation. Acknowledged
+duplicates preserve the existing state and expiry. The hook proceeds
+with choices handling even if its sound synchronization fails. The
+existing trusted `UserPromptSubmit` hook configuration also runs this
+helper.

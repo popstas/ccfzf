@@ -1,4 +1,5 @@
 """Итог и вопросы Codex для Answer и StreamDock."""
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,12 @@ def main():
     sid = event.get('session_id')
     if not isinstance(sid, str) or str(uuid.UUID(sid)) != sid:
         return
+    if event['hook_event_name'] == 'UserPromptSubmit':
+        try:
+            import_module('codex-bell-mail').sync_bell_mail(event, dict(os.environ))
+        except Exception:
+            # Ошибка вспомогательного звука не меняет обработку вопросов.
+            pass
     root = Path(os.environ.get('CLAUDE_WT_STATE_DIR') or Path.home() / '.claude/claude-wt')
     state = root / (sid + '.state.json')
     asked = root / (sid + '.asked.json')
