@@ -57,6 +57,17 @@ test('несколько слов: сначала все, нет - любое; l
   db.close();
 });
 
+test('rule, adr, fact, decision выше заметки при сопоставимой релевантности, буст - до limit', () => {
+  const db = openKb('home', tmp());
+  // Дока короче и по bm25 чуть выше правила.
+  put(db, 'p', 'notes.md', '## Заметка\nдеплой скриптом\n');
+  put(db, 'p', 'AGENTS.md', '## Правило\nдеплой скриптом с ноутбука\n');
+  for (let i = 0; i < 5; i++) put(db, 'p', `other${i}.md`, '## Другое\nпро совсем иное\n');
+  assert.deepEqual(search(db, { query: 'деплой' }).map((r) => r.kind), ['rule', 'doc']);
+  assert.deepEqual(search(db, { query: 'деплой', limit: 1 }).map((r) => r.kind), ['rule']);
+  db.close();
+});
+
 test('queryTerms: слова короче 3 символов отброшены, кавычки не ломают MATCH', () => {
   assert.deepEqual(queryTerms('на nb деплой'), ['деплой']);
   assert.deepEqual(queryTerms('a b'), []);

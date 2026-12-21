@@ -1433,7 +1433,10 @@ busy timeout: sessions indexing one database at once wait for each other, no
 `database is locked`. Databases are 600 in a 700 folder.
 
 **Search.** FTS5 with the trigram tokenizer (Cyrillic, any case), bm25 with the heading
-weighted 5, tags 3, body 1. All words first, any word when none has all. Words shorter
+weighted 5, tags 3, body 1. The score of `rule`, `adr`, `fact` and `decision` chunks is
+multiplied by 1.3, so a rule or a decision goes above a note or a doc of comparable
+relevance: it may be up to 1.3 times weaker by bm25. All words first, any word when none
+has all. Words shorter
 than 3 characters (`nb`, `ha`, `ui`) are too short for trigrams: they are matched against
 the chunks as whole words, any case. With longer words, the chunks of all words and of any
 word are both candidates and those holding more of the short words come first, the rest

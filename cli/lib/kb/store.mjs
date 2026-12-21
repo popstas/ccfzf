@@ -123,6 +123,10 @@ export const wordRe = (w) => new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^$
 
 const marks = (a) => a.map(() => '?').join(',');
 
+// Множитель bm25 (он отрицательный: меньше - лучше): правило или решение идёт выше заметки,
+// пока проигрывает ей по bm25 меньше чем в 1.3 раза.
+const KIND_BOOST = 1.3;
+
 export function search(db, { query, projects, kinds, allKinds = false, limit = 8 }) {
   const terms = queryTerms(query);
   const short = shortTerms(query).map(wordRe);
@@ -141,7 +145,8 @@ export function search(db, { query, projects, kinds, allKinds = false, limit = 8
     const all = db.prepare(`select ${cols}, 0 as score from chunks c${where.length ? ` where ${where.join(' and ')}` : ''}`).all(...args);
     return byShort(all).filter((x) => x.n).slice(0, limit).map((x) => ({ ...x.r }));
   }
-  const q = db.prepare(`select ${cols}, bm25(chunks_fts, 5, 3, 1) as score
+  const q = db.prepare(`select ${cols},
+      bm25(chunks_fts, 5, 3, 1) * iif(c.kind in ('rule', 'adr', 'fact', 'decision'), ${KIND_BOOST}, 1) as score
     from chunks_fts join chunks c on c.rowid_ = chunks_fts.rowid
     where chunks_fts match ?${where.map((w) => ` and ${w}`).join('')} order by score limit ?`);
   const phrase = (op) => terms.map((t) => `"${t}"`).join(` ${op} `);
