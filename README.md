@@ -224,6 +224,8 @@ claude-wt stats review               # codex review runs: clean / issues / faile
 claude-wt stats outcomes --by model  # merged PRs: cost, time, rounds, review, fix-PR, escalation per model
 claude-wt stats durations --by type  # time per task: work ∪ and Σ, waits for Stas by kind, idle, span (transcripts)
 claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines (--consultant N: the consultant's answers)
+claude-wt kb search deploy             # ranked chunks of the project's docs and facts instead of reading them whole (pc-virt)
+claude-wt kb add --tags deploy "Deploy goes through deploy.sh"  # a fact for the next agent: docs/kb/<date>-<slug>.md, indexed at once
 ```
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.

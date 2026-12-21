@@ -1362,6 +1362,112 @@ Read-decide-write is under a per-target `flock` (`~/.ccfzf/deploy/locks/`, the b
 lock helper), the write is a temp file and a rename: of two `claim`s at once exactly
 one wins.
 
+### `kb`: the knowledge base of the agents
+
+Agents read a project's docs whole: CLAUDE.md and AGENTS.md on every start, notes by
+grep. `claude-wt kb` gives them ranked small chunks instead, and a place to leave a fact
+for the next agent ([ADR 0008](adr/0008-kb.md)). Markdown stays the truth: the SQLite
+databases in `~/.ccfzf/kb/` are an index over it and can be thrown away (`kb index --rebuild`).
+
+```
+claude-wt kb search <query> [-p <project> | -g <group> | --scope] [--kind k[,k]] [--all-kinds] [--limit 8] [--json]
+claude-wt kb get <id>... [--context]
+claude-wt kb toc [-p <project>]
+claude-wt kb add [-p <project>] [--kind fact|decision|report] [--tags a,b] [--source s] [--replace <id|path>] (<text> | --stdin)
+claude-wt kb index [-p <project> | -g <group> | --scope] [--rebuild]
+```
+
+Hosts: pc-virt only, where the vaults and almost all sessions live. Elsewhere an agent
+reads the docs as before.
+
+**Projects.** The list is `claudeWt.projects` of the windows11-manager config on nb
+(`name`, `cwd`, `type`, and for kb `kbGroup`, `kbPaths`). The config is yaml and the CLI
+has no parser, so `kb` runs `ssh nb.popstas.pro node -` with a short script that parses
+it with the manager's own `yaml` package and prints JSON (~0.4 s). The answer is kept in
+`~/.ccfzf/kb/projects.json`; the next ssh is no sooner than 10 minutes after the last try,
+failed or not, so a sleeping nb costs one timeout, not one per search. ssh fails - the
+cached list with a warning; no cache either - refused. `kb index` always asks nb.
+The tracker file `~/.ccfzf/windows/<host>.json` has projects too, but without `kbGroup`
+and `kbPaths`.
+
+The project is the one with the longest `cwd` containing the current directory; a git
+worktree (beside the repo or in `.worktrees/`) belongs to its main repo through its `.git`
+file, unless the worktree itself is a project. `-p` names one. No project and no `-p` -
+refused with the list.
+
+**Groups and areas.** `kbGroup` joins projects (default: the project's own name).
+`type: work` is the work area, `~/.ccfzf/kb/work.db`, anything else home, `home.db`. A group
+mixing both - refused with the names. A search covers the group of the project by default,
+`-p` that project only, `-g` a group, `--scope` the whole area of the project, never both.
+The database is the target project's area: `-p <work project>` from a home session reads
+`work.db`, which is an explicit ask, not a leak.
+
+**What is indexed.** In a repo: `CLAUDE.md`, `AGENTS.md`, `README.md`, `docs/**/*.md`, plus
+`kbPaths` (globs from `cwd`, `~/...` or absolute). `node_modules`, `.git`, `vendor`, `files`,
+`.obsidian`, `.worktrees` are skipped. `docs/kb/*.md` of the repo's live worktrees too, under
+the same path as in the main copy (the main copy wins), so a fact written in a worktree is
+found before the merge and keeps its id after it; the worktree gone without a merge - the
+fact is gone. Each project also indexes its report folder (below).
+
+Chunks are cut at `#`, `##`, `###` (not inside code blocks); one over 2 KB is cut by
+paragraphs. The id is the first 10 hex of sha1 of `<project>:<path>#<headings>[#<part>]`:
+stable across `--rebuild`, but a renamed heading is a new id, so long-lived links name the
+file. `kind` comes from the path: `rule` (CLAUDE.md, AGENTS.md, `docs/rules/`), `adr`
+(`docs/adr/`), `history` (`docs/superpowers/{specs,plans}`, `docs/plans/`, `Log/`), `fact`,
+`decision`, `report` (files in a `kb/` folder, from their frontmatter), `note` (vault files),
+`doc` (the rest).
+
+**Lazy indexing.** `search`, `get`, `toc` first stat the files of their projects: same mtime -
+skipped; else sha1 - same content updates the mtime only; else the file's chunks are
+replaced; a file gone - its chunks too. Invalid UTF-8, a binary or a symlink loop - skipped
+with a line on stderr, once per change of the file (its old chunks go). A file that fails to index
+does not stop the others. Writes are short `BEGIN IMMEDIATE` transactions on WAL with a 5 s
+busy timeout: sessions indexing one database at once wait for each other, no
+`database is locked`. Databases are 600 in a 700 folder.
+
+**Search.** FTS5 with the trigram tokenizer (Cyrillic, any case), bm25 with the heading
+weighted 5, tags 3, body 1. Query words shorter than 3 characters are dropped, a query of
+only those is refused; all words first, any word when none has all. One line per chunk,
+`#<id> <project> <path>#<heading> - <~100 characters around the first match>`; `--json`:
+`results` with `id, project, path, heading, kind, score, fragment`.
+
+**Facts.** `kb add` writes one file per fact, so parallel worktrees don't conflict:
+
+```markdown
+---
+kind: fact            # fact | decision | report
+tags: [deploy, nb]
+by: <session name>
+date: 2026-12-21
+source: ccfzf#152     # PR, note, ADR - where it is known from
+---
+Deploy goes through deploy.sh.
+```
+
+A `fact` goes to `docs/kb/YYYY-MM-DD-<slug>.md` of the current checkout (a worktree - its
+own, and it leaves with the PR). A `report` or `decision` - and a fact of a vault project -
+goes to the notes: the first `kbPaths` entry outside the project plus `kb/`, else
+`Notes/kb/<project>/` of the area's vault (the project of the same area with `.obsidian` in
+its `cwd`). `--replace <id|path>` rewrites that file (kind, tags, source kept unless given) and
+only a fact file of the project: `docs/kb/*.md` of one of its checkouts or a file of its report
+folder; a rule, a doc, a note or any other path is refused. A new file is created exclusively,
+so two `kb add` with the same slug get two files.
+`kb add` refuses a project of the other area than the session's.
+
+**Stats.** Every call appends `{t, cmd, project, scope, query, n, bytes}` to
+`~/.ccfzf/stats/kb.jsonl` (with `CLAUDE_WT_KB_DIR` - `<dir>/kb.jsonl`, so bench runs stay out of it):
+chunks and bytes given out, to see whether agents read less.
+
+**Environment.**
+
+| Variable | Meaning |
+|---|---|
+| `CLAUDE_WT_KB_OFF=1` | every `kb` command refuses with one line, `kb выключена, читай доки` (the comparison bench's condition without kb) |
+| `CLAUDE_WT_KB_PROJECTS` | a JSON file `[{name, cwd, type, kbGroup?, kbPaths?}]` used instead of nb and the cache: no ssh, no `projects.json` |
+| `CLAUDE_WT_KB_DIR` | where the databases, the project cache and the `kb.jsonl` log are (default `~/.ccfzf/kb`, log in `~/.ccfzf/stats`), created when missing |
+
+`node:sqlite` is loaded only by `kb`; other commands and the hooks never load it.
+
 ### `review`: a code review of the branch by codex
 
 ```
