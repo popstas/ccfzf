@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { codex } from '../../cli/lib/bus/adapters/codex.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
-import { gate, leaseFile, soon } from './bus-fake.mjs';
+import { gate, leaseFile, soon, until } from './bus-fake.mjs';
 import { tempDir } from './bus-guard.mjs';
 import { mockManager, now } from './helpers.mjs';
 
@@ -427,12 +427,26 @@ test('bell-mail: недоступный менеджер из registry не де
   // Менеджер молчит (спит, пакеты теряются), потом отвечает быстро, потом медленно.
   let mode = 'silent';
   const seen = [];
-  const port = await gatedManager(t, async (req) => {
+  // Сколько клиент держал молчащий запрос: это и есть его срок, без учёта запуска процессов.
+  const held = [];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
     seen.push(mode);
-    if (mode === 'silent') return new Promise(() => {});
+    if (mode === 'silent') {
+      const start = performance.now();
+      res.on('close', () => held.push(Math.round(performance.now() - start)));
+      return;
+    }
     if (mode === 'slow') await new Promise((resolve) => setTimeout(resolve, 300));
-    return ack(req);
+    res.end(JSON.stringify(ack(JSON.parse(raw))));
   });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections?.();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  const { port } = server.address();
   w.tracker('a', a.port);
   await w.deliver();
   const registry = JSON.parse(readFileSync(w.registry(), 'utf8'));
@@ -446,12 +460,14 @@ test('bell-mail: недоступный менеджер из registry не де
   };
   const first = await timed();
   const second = await timed();
-  t.diagnostic(JSON.stringify({ first, second }));
+  await until(() => held.length === 2);
+  t.diagnostic(JSON.stringify({ first, second, held }));
   assert.equal(first.ok, false);
   assert.equal(second.ok, false);
   // Запрос всё равно уходит, но с коротким сроком.
   assert.deepEqual(seen, ['silent', 'silent']);
-  assert.ok(second.ms < 600, `повторный human ${second.ms} мс`);
+  assert.ok(held[0] > 400, `первый запрос ждал полный срок: ${held[0]} мс`);
+  assert.ok(held[1] < 400, `повторный запрос с коротким сроком: ${held[1]} мс`);
   assert.equal(a.requests.length, 3);
   // Вернувшийся менеджер получает human, успех снимает отметку.
   mode = 'fast';
@@ -459,6 +475,27 @@ test('bell-mail: недоступный менеджер из registry не де
   mode = 'slow';
   assert.equal((await timed()).ok, true);
   assert.deepEqual(seen, ['silent', 'silent', 'fast', 'slow']);
+});
+
+test('bell-mail: запрос в полёте к медленному живому менеджеру не укорачивает срок другим', async (t) => {
+  const w = world();
+  const arrived = gate();
+  let humans = 0;
+  const port = await gatedManager(t, async (req) => {
+    if (req.operation === 'human' && ++humans === 1) arrived.open();
+    // Живой, но медленнее короткого срока 150 мс.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return ack(req);
+  });
+  w.tracker('a', port);
+  await w.deliver();
+  const human = { operation: 'human', sessionId: SID, turnId: TURN };
+  const first = w.hook(human);
+  await soon(arrived.opened);
+  const second = await w.hook(human);
+  assert.equal(second.ok, true, 'второй human получил полный срок');
+  assert.equal((await first).ok, true);
+  assert.equal(humans, 2);
 });
 
 test('bell-mail: сбой кеша недоступности не мешает human', async (t) => {

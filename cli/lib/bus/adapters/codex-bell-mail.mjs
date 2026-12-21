@@ -314,17 +314,24 @@ function readDown(bus) {
   }
 }
 
-function markDown(bus, urls, down) {
+// Значение - момент, с которого отметка действует: конец срока запроса,
+// который её поставил. До него запрос ещё может получить ответ.
+const live = (from, now) => Number.isSafeInteger(from) && now < from + DOWN_TTL_MS;
+const recentDown = (data, url, now) => Object.hasOwn(data, url) && live(data[url], now) && data[url] <= now;
+
+// from - момент начала отметки, null - снять отметки urls.
+function markDown(bus, urls, from) {
   try {
     const data = readDown(bus);
     const now = Date.now();
-    if (!urls.length || (!down && !urls.some((url) => Object.hasOwn(data, url)))) return;
-    for (const [key, until] of Object.entries(data)) {
-      if (!Number.isSafeInteger(until) || until <= now) delete data[key];
+    if (!urls.length || (from === null && !urls.some((url) => Object.hasOwn(data, url)))) return;
+    for (const [key, value] of Object.entries(data)) {
+      if (!live(value, now)) delete data[key];
     }
     for (const url of urls) {
-      if (down) data[url] = now + DOWN_TTL_MS;
-      else delete data[url];
+      // Действующую отметку не переписываем: частые запросы не сдвигают её начало.
+      if (from === null) delete data[url];
+      else if (!Object.hasOwn(data, url)) data[url] = from;
     }
     writeJson(downFile(bus), data);
   } catch { /* без кеша - обычный срок */ }
@@ -336,16 +343,16 @@ async function requestAll(bus, urls, payload, deadline) {
   const echoes = Object.keys(payload).filter((key) => key !== 'promptHash');
   const down = readDown(bus);
   const now = Date.now();
-  const recent = (url) => Object.hasOwn(down, url) && Number.isSafeInteger(down[url]) && down[url] > now;
+  const recent = (url) => recentDown(down, url, now);
   // Отметку ставим до запроса: hook могут убить ровно по сроку, до ответа.
-  // Короткий срок её не продлевает: живой, но медленный менеджер снова
-  // получит полный срок после TTL.
-  if (ms > DOWN_TIMEOUT_MS) markDown(bus, [...urls].filter((url) => !recent(url)), true);
+  // Действует она только после этого срока. Короткий срок её не продлевает:
+  // живой, но медленный менеджер снова получит полный срок после TTL.
+  if (ms > DOWN_TIMEOUT_MS) markDown(bus, [...urls].filter((url) => !recent(url)), now + ms);
   const results = await Promise.all([...urls].map(async (url) => {
     const timeoutMs = recent(url) ? Math.min(ms, DOWN_TIMEOUT_MS) : ms;
     const reply = await post(url, ROUTE, payload, { timeoutMs, redirect: 'error' });
     // Менеджер ответил или принял соединение - он доступен.
-    if (reply.status !== undefined || reply.lost) markDown(bus, [url], false);
+    if (reply.status !== undefined || reply.lost) markDown(bus, [url], null);
     const { status, body } = reply;
     if (!(status >= 200 && status < 300 && body?.ok === true &&
         echoes.every((key) => body[key] === payload[key]))) return false;

@@ -1005,11 +1005,15 @@ Predecessor cleanup in the child process also reads trackers and the
 registry concurrently and keeps part of its time for the requests.
 
 A manager that did not answer is recorded in
-`CLAUDE_WT_STATE_DIR/bell-mail-down.json` for 60 seconds. The mark is
-written before each request and removed by any HTTP answer. While it
-holds, requests to that manager still go out but wait at most 150 ms,
-so a sleeping host no longer delays every prompt by the whole budget. A
-short wait never renews the mark. A slow but live manager gets the full
+`CLAUDE_WT_STATE_DIR/bell-mail-down.json`. The mark is written before
+each request, because the Python hook may end the process right at the
+deadline, and any HTTP answer removes it. It takes effect only when the
+wait of the request that wrote it has ended, and lasts 60 seconds from
+then, so a request still in flight does not shorten anyone's wait. An
+existing mark is never moved forward. While it holds, requests to that
+manager still go out but wait at most 150 ms, so a sleeping host no
+longer delays every prompt by the whole budget. A short wait never
+renews the mark. A slow but live manager gets the full
 wait again after the mark expires. Preparation still needs every target
 to confirm, so a marked host only makes it fall back to the original
 prompt. A cache that cannot be read or written leaves the normal wait. After an
