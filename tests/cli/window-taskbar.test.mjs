@@ -49,7 +49,7 @@ test('плохой режим или его отсутствие — код 1 д
   for (const args of [['window', 'taskbar', CHILD1, 'nope'], ['window', 'taskbar', CHILD1]]) {
     const r = await run([...args, '--json'], ok({ ok: true, applied: true }));
     assert.equal(r.status, 1, args.join(' '));
-    assert.equal(r.o.error, 'need hide, show or auto');
+    assert.equal(r.o.error, 'need hide, show, auto or background');
     assert.equal(r.requests.length, 0);
   }
 });
@@ -65,4 +65,17 @@ test('404 без reason — текст про старый менеджер', as
   const r = await run(['window', 'taskbar', CHILD1, 'hide', '--json'], () => ({ status: 404, body: {} }));
   assert.notEqual(r.status, 0);
   assert.equal(r.o.error, 'manager has no /claude-wt/window-taskbar (old manager?)');
+});
+
+test('background шлёт режим и печатает taskbar background', async () => {
+  const r = await run(['window', 'taskbar', CHILD1, 'background'], ok({ ok: true, id: CHILD1, taskbar: 'background', applied: true }));
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.requests[0].body, { id: CHILD1, taskbar: 'background' });
+  assert.equal(r.stdout.trim(), 'taskbar background for └child-one on box-a');
+});
+
+test('отказ старого менеджера на background доходит с его текстом', async () => {
+  const r = await run(['window', 'taskbar', CHILD1, 'background', '--json'], ok({ ok: false, reason: 'need hide, show or null' }));
+  assert.notEqual(r.status, 0);
+  assert.match(r.o.error, /need hide, show or null/);
 });
