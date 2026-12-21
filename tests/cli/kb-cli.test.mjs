@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -80,9 +80,9 @@ test('отказы: cwd вне проектов, короткие слова, н
   assert.equal(out.code, 1);
   assert.match(out.err, /not in a known project.*-p <project>/s);
   assert.match(out.err, /repo2/);
-  const short = kb(['search', 'на nb']);
-  assert.equal(short.code, 1);
-  assert.match(short.err, /3 characters/);
+  const empty = kb(['search', '*']);
+  assert.equal(empty.code, 1);
+  assert.match(empty.err, /needs a query word/);
   assert.equal(kb(['search', 'x', '-p', 'nope']).code, 1);
   writeFileSync(projects, JSON.stringify([...list, { name: 'jobx', cwd: '/nowhere', type: 'work', kbGroup: 'chain' }]));
   const mixed = kb(['search', 'деплой']);
@@ -267,4 +267,73 @@ test('ревью: перевод строки в --source и --tags не лом�
   const text = readFileSync(f, 'utf8');
   assert.match(text, /^---\nkind: fact\ntags: \[x y\]\n/);
   assert.match(text, /\nsource: a kind: report\n/);
+});
+
+test('короткие слова: по границе слова, выше остальных; без находки выдача по длинным не пустеет', () => {
+  const { kb, repo } = fixture();
+  write(join(repo, 'docs', 'hosts.md'), '## Build\nquiet build, деплой не тут\n## Ноутбук\ndeploy на NB вручную\n');
+  const lines = kb(['search', 'деплой deploy nb']).out.trim().split('\n');
+  assert.match(lines[0], /hosts\.md#Ноутбук/, lines.join('\n'));
+  assert.ok(lines.length > 1, 'куски без nb остаются ниже');
+  assert.match(kb(['search', 'деплой zz']).out, /README\.md#Деплой/);
+  const only = kb(['search', 'nb']);
+  assert.equal(only.code, 0, only.err);
+  assert.match(only.out, /hosts\.md#Ноутбук/);
+  assert.equal(only.out.trim().split('\n').length, 1);
+  assert.equal(kb(['search', 'ui']).out, '', 'ui внутри build и quiet - не слово');
+  assert.equal(kb(['search', 'на', '--kind', 'history']).out, '');
+});
+
+test('-g чужой области: пишет и читает только базу группы', () => {
+  const { kb, home, P } = fixture();
+  const dir = join(home, '.ccfzf', 'kb');
+  assert.match(kb(['search', 'деплой', '-g', 'job']).out, / job README\.md/);
+  assert.equal(kb(['index', '-g', 'job', '--rebuild']).code, 0);
+  assert.ok(existsSync(join(dir, 'work.db')));
+  assert.ok(!existsSync(join(dir, 'home.db')), 'work-группа из home не трогает home.db');
+  const back = fixture();
+  assert.match(back.kb(['search', 'деплой', '-g', 'chain'], { cwd: join(back.P, 'job') }).out, /repo2/);
+  assert.ok(!existsSync(join(back.home, '.ccfzf', 'kb', 'work.db')), 'home-группа из work не трогает work.db');
+  assert.match(kb(['search', 'деплой', '-g', 'job', '--scope'], { cwd: join(P, 'repo') }).out, / job /);
+  assert.ok(!existsSync(join(dir, 'home.db')));
+});
+
+test('отчёт из второго проекта группы - в папке нот владельца, в выдаче один раз и после sync', () => {
+  const { kb, home, projects, list } = fixture();
+  const notes = join(home, 'group-notes');
+  writeFileSync(projects, JSON.stringify(list.map((p) => (p.name === 'repo' ? { ...p, kbPaths: [`${notes}/**/*.md`] } : p))));
+  const cwd = join(home, 'projects', 'repo2');
+  const r = kb(['add', '--kind', 'report', 'итог: шлюз починен'], { cwd });
+  assert.equal(r.code, 0, r.err);
+  assert.equal(readdirSync(join(notes, 'kb')).length, 1);
+  assert.match(r.out, / ~\/group-notes\/kb\//);
+  for (const args of [['search', 'шлюз'], ['search', 'шлюз'], ['index', '--rebuild'], ['search', 'шлюз']]) {
+    const s = kb(args, { cwd });
+    if (args[0] === 'search') assert.match(s.out, /^#\w+ repo ~\/group-notes\/kb\/[^\n]+\n$/, args.join(' '));
+  }
+  const id = /^#(\w+)/.exec(r.out)[1];
+  const rep = kb(['add', '--replace', id, 'итог: шлюз заменён'], { cwd });
+  assert.equal(rep.code, 0, rep.err);
+  assert.equal(rep.out.split(' ')[0], `#${id}`);
+});
+
+test('база не писаемая: search и add работают с предупреждением, index отказывает', { skip: process.getuid() === 0 }, () => {
+  const { kb, home, repo } = fixture();
+  kb(['index']);
+  const db = join(home, '.ccfzf', 'kb', 'home.db');
+  chmodSync(db, 0o400);
+  write(join(repo, 'README.md'), '# Repo\n## Новое\nкалибровка\n');
+  const s = kb(['search', 'деплой']);
+  assert.equal(s.code, 0, s.err);
+  assert.match(s.err, /индекс не обновлялся/);
+  assert.equal(s.err.trim().split('\n').length, 1);
+  assert.equal(kb(['search', 'калибровка']).out, '', 'догона нет');
+  assert.equal(kb(['toc']).code, 0);
+  const a = kb(['add', 'факт из песочницы']);
+  assert.equal(a.code, 0, a.err);
+  assert.match(a.err, /индекс не обновлялся/);
+  assert.ok(existsSync(join(repo, /^#\w+ (\S+)/.exec(a.out)[1])));
+  const i = kb(['index']);
+  assert.equal(i.code, 1);
+  assert.match(i.err, /not writable/);
 });

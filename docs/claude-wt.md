@@ -1399,7 +1399,8 @@ refused with the list.
 `type: work` is the work area, `~/.ccfzf/kb/work.db`, anything else home, `home.db`. A group
 mixing both - refused with the names. A search covers the group of the project by default,
 `-p` that project only, `-g` a group, `--scope` the whole area of the project, never both.
-The database is the target project's area: `-p <work project>` from a home session reads
+The database is the area of what was asked for: the group of `-g`, else the target
+project's. `-p <work project>` or `-g <work group>` from a home session reads and indexes
 `work.db`, which is an explicit ask, not a leak.
 
 **What is indexed.** In a repo: `CLAUDE.md`, `AGENTS.md`, `README.md`, `docs/**/*.md`, plus
@@ -1426,8 +1427,13 @@ busy timeout: sessions indexing one database at once wait for each other, no
 `database is locked`. Databases are 600 in a 700 folder.
 
 **Search.** FTS5 with the trigram tokenizer (Cyrillic, any case), bm25 with the heading
-weighted 5, tags 3, body 1. Query words shorter than 3 characters are dropped, a query of
-only those is refused; all words first, any word when none has all. One line per chunk,
+weighted 5, tags 3, body 1. All words first, any word when none has all. Words shorter
+than 3 characters (`nb`, `ha`, `ui`) are too short for trigrams: they are matched against
+the chunks as whole words, any case. With longer words, the chunks of all words and of any
+word are both candidates and those holding more of the short words come first, the rest
+stay below. A query of short words only goes through every chunk of the projects searched.
+`--kind` and the `history` filter apply in every case. Docs are often in English: give the
+words in both languages. One line per chunk,
 `#<id> <project> <path>#<heading> - <~100 characters around the first match>`; `--json`:
 `results` with `id, project, path, heading, kind, score, fragment`.
 
@@ -1446,13 +1452,20 @@ Deploy goes through deploy.sh.
 
 A `fact` goes to `docs/kb/YYYY-MM-DD-<slug>.md` of the current checkout (a worktree - its
 own, and it leaves with the PR). A `report` or `decision` - and a fact of a vault project -
-goes to the notes: the first `kbPaths` entry outside the project plus `kb/`, else
-`Notes/kb/<project>/` of the area's vault (the project of the same area with `.obsidian` in
+goes to the notes: the first `kbPaths` entry outside the project plus `kb/`; a project
+without one takes it from a member of its group, and the chunk is stored and indexed under
+that owner (so `-p <other member>` does not show it, the group does). No such entry in the
+group - `Notes/kb/<project>/` of the area's vault (the project of the same area with `.obsidian` in
 its `cwd`). `--replace <id|path>` rewrites that file (kind, tags, source kept unless given) and
 only a fact file of the project: `docs/kb/*.md` of one of its checkouts or a file of its report
 folder; a rule, a doc, a note or any other path is refused. A new file is created exclusively,
 so two `kb add` with the same slug get two files.
 `kb add` refuses a project of the other area than the session's.
+
+**Read-only.** Where `~/.ccfzf/kb/` cannot be written (the codex sandbox), `search`, `get`
+and `toc` read the database as it is, without catching the index up, and say so in one
+warning; `add` still writes the fact file (if its folder is writable) and leaves indexing
+to the next writable call; `index` is refused.
 
 **Stats.** Every call appends `{t, cmd, project, scope, query, n, bytes}` to
 `~/.ccfzf/stats/kb.jsonl` (with `CLAUDE_WT_KB_DIR` - `<dir>/kb.jsonl`, so bench runs stay out of it):

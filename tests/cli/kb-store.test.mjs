@@ -1,10 +1,10 @@
 // Хранилище kb: схема, WAL, права, поиск bm25 с весами, фильтры, замена файла без дублей.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync } from 'node:fs';
+import { chmodSync, mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openKb, replaceFile, dropFile, touchFile, fileState, search, getChunks, toc, queryTerms } from '../../cli/lib/kb/store.mjs';
+import { openKb, openReadOnly, replaceFile, dropFile, touchFile, fileState, search, getChunks, toc, queryTerms } from '../../cli/lib/kb/store.mjs';
 import { chunkMarkdown } from '../../cli/lib/kb/chunk.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'kb-store-'));
@@ -97,4 +97,17 @@ test('getChunks по id и с --context; toc - заголовки rule-куск�
   assert.deepEqual(getChunks(db, ['nope']), []);
   assert.deepEqual(toc(db, 'p').map((r) => r.heading), ['Тесты', 'Коммиты', 'Ревью']);
   db.close();
+});
+
+test('openReadOnly: закрытая WAL-база в каталоге без записи читается', { skip: process.getuid() === 0 }, () => {
+  const dir = tmp();
+  const db = openKb('home', dir);
+  put(db, 'p', 'README.md', '## Деплой\nскриптом\n');
+  db.close();
+  chmodSync(dir, 0o500);
+  try {
+    const ro = openReadOnly(join(dir, 'home.db'));
+    assert.equal(search(ro, { query: 'деплой' }).length, 1);
+    ro.close();
+  } finally { chmodSync(dir, 0o700); }
 });

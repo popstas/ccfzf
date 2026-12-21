@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { kbDir } from './paths.mjs';
+import { isReadOnly, kbDir } from './paths.mjs';
 
 export const TTL_MS = 10 * 60e3;
 const CONFIG_HOST = 'nb.popstas.pro';
@@ -44,6 +44,11 @@ function writeJson(f, v) {
   renameSync(tmp, f);
 }
 
+// Кеш не записать (песочница) - не беда: список всё равно есть.
+function writeCache(f, v) {
+  try { writeJson(f, v); } catch (e) { if (!isReadOnly(e)) throw e; }
+}
+
 // {projects, warnings}. Кеш живёт TTL с последней попытки: спящий nb не держит каждый вызов на ssh.
 export function loadProjects({ env = process.env, now = Date.now(), fetchRemote = fetchFromManager, refresh = false } = {}) {
   if (env.CLAUDE_WT_KB_PROJECTS) {
@@ -57,12 +62,12 @@ export function loadProjects({ env = process.env, now = Date.now(), fetchRemote 
   if (cached && !refresh && now - (cached.triedAt ?? 0) < TTL_MS) return { projects: normalizeProjects(cached.projects), warnings: [] };
   try {
     const projects = fetchRemote();
-    writeJson(file, { triedAt: now, fetchedAt: now, projects });
+    writeCache(file, { triedAt: now, fetchedAt: now, projects });
     return { projects: normalizeProjects(projects), warnings: [] };
   } catch (e) {
     const why = String(e.stderr || e.message || e).trim().split('\n')[0];
     if (!cached) throw new Error(`no project list: windows11-manager config on ${CONFIG_HOST} unreachable (${why}) and no cache ${file}`);
-    writeJson(file, { ...cached, triedAt: now });
+    writeCache(file, { ...cached, triedAt: now });
     return { projects: normalizeProjects(cached.projects), warnings: [`cached project list from ${new Date(cached.fetchedAt).toISOString()}: ${why}`] };
   }
 }
@@ -152,11 +157,20 @@ export function sourcesOf(project, { home = process.env.HOME || homedir() } = {}
 
 const globBase = (p) => { const i = p.search(/[*?[{]/); return i < 0 ? p : dirname(p.slice(0, i + 1)); };
 
-// Куда kb add пишет отчёты и решения (и факты вольта): первый путь вне проекта из kbPaths + kb/,
+// Путь kbPaths вне проекта (папка нот) или undefined.
+const externalOf = (project, home) => (project.paths ?? []).map((x) => (x.startsWith('~/') ? join(home, x.slice(2)) : x))
+  .find((x) => isAbsolute(x) && !under(project.cwd, x));
+
+// Под каким проектом лежат отчёты и решения: свой внешний kbPaths, иначе участник группы с ним.
+export function reportOwner(project, projects, { home = process.env.HOME || homedir() } = {}) {
+  const group = projects.filter((x) => x.grp === project.grp && x.scope === project.scope);
+  return [project, ...group].find((p) => externalOf(p, home)) ?? project;
+}
+
+// Куда kb add пишет отчёты и решения (и факты вольта): внешний путь владельца + kb/,
 // иначе Notes/kb/<проект>/ вольта своей области (проект области с .obsidian в cwd). null - вольта нет.
 export function reportDir(project, projects, { home = process.env.HOME || homedir() } = {}) {
-  const ext = (project.paths ?? []).map((x) => (x.startsWith('~/') ? join(home, x.slice(2)) : x))
-    .find((x) => isAbsolute(x) && !under(project.cwd, x));
+  const ext = externalOf(reportOwner(project, projects, { home }), home);
   if (ext) return join(globBase(ext), 'kb');
   const vault = [project, ...projects].find((v) => v.scope === project.scope && existsSync(join(v.cwd, '.obsidian')));
   return vault ? join(vault.cwd, 'Notes', 'kb', project.name) : null;

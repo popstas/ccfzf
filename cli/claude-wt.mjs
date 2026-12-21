@@ -144,6 +144,7 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
 
 Knowledge base of the agents (docs/claude-wt.md, "kb"; pc-virt only; markdown is the truth, SQLite in ~/.ccfzf/kb/ an index):
   kb search <query> [-p <project> | -g <group> | --scope] [--kind k[,k]] [--all-kinds] [--limit 8] [--json]
+                                         (words under 3 characters are whole-word matches that rank chunks up)
                                          ranked chunks "#<id> <project> <path>#<heading> - <fragment>"; default:
                                          the group of the cwd's project; --scope: its whole area (home or work);
                                          history (old specs, plans, Log/) only with --kind history or --all-kinds
