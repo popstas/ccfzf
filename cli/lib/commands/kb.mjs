@@ -125,9 +125,10 @@ export async function toc(rest, opts, env) {
 }
 
 export async function index(rest, opts, env) {
-  return run('index', opts, env, ({ sync }) => ({
-    ...sync, text: `scanned ${sync.scanned}, changed ${sync.changed}, dropped ${sync.dropped} in ${sync.ms} ms`, n: sync.changed,
-  }), { refresh: true, rebuild: Boolean(opts.rebuild) });
+  return run('index', opts, env, ({ k, db, sync }) => {
+    const busy = opts.rebuild ? k.compact(db) : null;
+    return { ...sync, text: `scanned ${sync.scanned}, changed ${sync.changed}, dropped ${sync.dropped} in ${sync.ms} ms`, n: sync.changed, warnings: busy ? [busy] : [] };
+  }, { refresh: true, rebuild: Boolean(opts.rebuild) });
 }
 
 // Имя автора факта: видимое имя участника шины, иначе id сессии.

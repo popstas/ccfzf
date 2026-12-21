@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openKb, openReadOnly, replaceFile, dropFile, touchFile, fileState, search, getChunks, toc, queryTerms } from '../../cli/lib/kb/store.mjs';
+import { openKb, openReadOnly, replaceFile, dropFile, touchFile, fileState, search, getChunks, toc, queryTerms, compact } from '../../cli/lib/kb/store.mjs';
 import { chunkMarkdown } from '../../cli/lib/kb/chunk.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'kb-store-'));
@@ -110,4 +110,29 @@ test('openReadOnly: закрытая WAL-база в каталоге без з�
     assert.equal(search(ro, { query: 'деплой' }).length, 1);
     ro.close();
   } finally { chmodSync(dir, 0o700); }
+});
+
+test('compact: свободные страницы и WAL уходят; занятая база - предупреждение', () => {
+  const dir = tmp();
+  const db = openKb('home', dir);
+  for (let i = 0; i < 40; i++) put(db, 'p', `${i}.md`, `## Раздел ${i}\n${'слово '.repeat(150)}\n`);
+  for (let i = 0; i < 39; i++) dropFile(db, 'p', `${i}.md`);
+  const free = () => db.prepare('pragma freelist_count').get().freelist_count;
+  assert.ok(free() > 0);
+  assert.equal(compact(db), null);
+  assert.equal(free(), 0);
+  assert.equal(statSync(join(dir, 'home.db-wal')).size, 0);
+  assert.equal(search(db, { query: 'слово' }).length, 1, 'индекс цел');
+
+  const other = openKb('home', dir);
+  db.exec('pragma busy_timeout = 0');
+  other.exec('begin immediate'); // чужой писатель
+  assert.match(compact(db), /not compacted/);
+  other.exec('commit');
+  other.exec('begin');
+  other.prepare('select count(*) from chunks').get(); // чужой читатель держит снимок
+  put(db, 'p', 'new.md', '## Новое\nтекст\n');
+  assert.match(compact(db), /not compacted/);
+  other.close();
+  db.close();
 });

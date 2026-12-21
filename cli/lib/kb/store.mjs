@@ -76,6 +76,20 @@ export function openKb(scope, dir = kbDir()) {
   return db;
 }
 
+// После --rebuild база распухает вдвое: сжать FTS и файл. Занята другим процессом - предупреждение, не отказ.
+export function compact(db) {
+  const skipped = 'database is busy, not compacted: run kb index --rebuild again later';
+  try {
+    db.exec("insert into chunks_fts(chunks_fts) values ('optimize')");
+    db.exec('vacuum');
+    // В WAL файл базы ужимает только checkpoint; чужой читатель не даёт его без ошибки, busy = 1.
+    return db.prepare('pragma wal_checkpoint(truncate)').get().busy ? skipped : null;
+  } catch (e) {
+    if ((e.errcode & 0xff) !== 5) throw e; // не SQLITE_BUSY
+    return skipped;
+  }
+}
+
 export function replaceFile(db, { project, grp, relPath, absPath, mtime, hash }, chunks) {
   tx(db, () => {
     db.prepare('delete from chunks where project = ? and path = ?').run(project, relPath);

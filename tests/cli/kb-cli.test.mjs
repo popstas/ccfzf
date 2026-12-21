@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const CLI = new URL('../../cli/claude-wt.mjs', import.meta.url).pathname;
 const write = (f, s) => { mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, s); };
@@ -336,4 +337,22 @@ test('база не писаемая: search и add работают с пред
   const i = kb(['index']);
   assert.equal(i.code, 1);
   assert.match(i.err, /not writable/);
+});
+
+test('index --rebuild ужимает базу, index без него - нет', () => {
+  const { kb, repo, home } = fixture();
+  const big = join(repo, 'docs', 'big.md');
+  write(big, `## Большое\n${'длинный абзац\n\n'.repeat(4000)}`);
+  kb(['index']);
+  rmSync(big);
+  const free = () => {
+    const db = new DatabaseSync(join(home, '.ccfzf', 'kb', 'home.db'));
+    try { return db.prepare('pragma freelist_count').get().freelist_count; } finally { db.close(); }
+  };
+  assert.equal(kb(['index']).code, 0);
+  assert.ok(free() > 0);
+  const r = kb(['index', '--rebuild']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.err, '');
+  assert.equal(free(), 0);
 });
