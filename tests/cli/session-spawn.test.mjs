@@ -324,6 +324,7 @@ test('fork: same body, fork file with the head id, own intro', async () => {
     const intro = readFileSync(join(e.home, `.ccfzf/prompts/${SID}.md`), 'utf8');
     assert.match(intro.split('\n')[0], /^Ты НЕ head/, 'роль - первой строкой');
     assert.match(intro, /не вызывай head-mark, session-spawn/);
+    assert.match(intro, /claude-wt kb search/);
     assert.match(intro, /SendMessage на "boss" с одной строкой "готов, cwd/);
   } finally { m.close(); }
 });
@@ -340,6 +341,7 @@ test('fork: dry-run shows it and writes nothing', () => {
   assert.deepEqual(plain.json.body, r.json.body);
   assert.ok(!('fork' in plain.json) && !('forkFile' in plain.json));
   assert.match(plain.json.intro, /^Ты дочерняя сессия head-сессии/);
+  assert.match(plain.json.intro, /claude-wt kb search/);
 });
 
 // Точка продления кеша (session extend, решения Стаса 19.12): ребёнок Claude
@@ -1742,6 +1744,7 @@ test('вступление codex: ответ отдельной простой �
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> '<текст>'`), intro);
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> --file <файл>`), intro);
   assert.match(intro, /ОТДЕЛЬНОЙ командой/);
+  assert.match(intro, /claude-wt kb search/);
   assert.match(intro, /--stdin[^.]*не бери/, 'прямо сказано не брать --stdin из подвала письма');
   assert.deepEqual(intro.split('\n').filter(line => /^claude-wt msg send /.test(line)), [
     `claude-wt msg send --to ${e.me.sessionId} READY`,
