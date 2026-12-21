@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, readSync, readdirSync,
 } from 'node:fs';
+import { open, readdir } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -134,7 +135,7 @@ function endpoint(raw) {
 async function readTracker(bus, file, deadline) {
   for (let backoff = 1; remaining(deadline) > 0; backoff = Math.min(8, backoff * 2)) {
     try {
-      return JSON.parse(readSmallFile(file));
+      return JSON.parse(await readSmallFileAsync(file));
     } catch (error) {
       if (error.code !== 'EAGAIN') return;
       // Один bus на вызов, включая все проходы retire и human.
@@ -148,15 +149,20 @@ async function readTracker(bus, file, deadline) {
   }
 }
 
-async function trackerTargets(bus, dir, sessionId, deadline) {
-  const urls = new Set();
+// found заполняется по мере чтения: при истёкшем сроке вызывающий берёт
+// уже найденное. onUrl получает каждый новый адрес сразу.
+async function trackerTargets(bus, dir, sessionId, deadline, found, onUrl) {
+  const { urls } = found;
   const hosts = new Map();
-  let complete = true;
-  for (const file of readdirSync(dir).filter((name) => name.endsWith('.json'))) {
+  for (const file of (await readdir(dir)).filter((name) => name.endsWith('.json'))) {
+    if (found.stopped || remaining(deadline) < 1) {
+      found.complete = false;
+      break;
+    }
     const tracker = await readTracker(bus, join(dir, file), deadline);
     const now = Date.now() / 1000;
     if (!isObject(tracker) || !isObject(tracker.windows)) {
-      complete = false;
+      found.complete = false;
       continue;
     }
     if (!Object.hasOwn(tracker.windows, sessionId)) continue;
@@ -169,23 +175,36 @@ async function trackerTargets(bus, dir, sessionId, deadline) {
       ? endpoint(`http://${address}:${port}`) : null;
     if (!url || typeof host !== 'string' || !host || !isObject(tracker.windows[sessionId]) ||
         !(generated > 0 && generated <= now && now - generated < TRACKER_MAX_AGE_SEC)) {
-      complete = false;
+      found.complete = false;
       continue;
     }
     const key = host.toLowerCase();
-    if (hosts.has(key) && hosts.get(key) !== url) complete = false;
+    if (hosts.has(key) && hosts.get(key) !== url) found.complete = false;
     hosts.set(key, url);
-    urls.add(url);
+    if (!urls.has(url) && !found.stopped) {
+      urls.add(url);
+      onUrl?.(url);
+    }
   }
-  return { urls, complete };
 }
 
-async function targets(bus, sessionId, deadline) {
+// Неблокирующий обход в том же процессе: зависший open уходит в пул
+// потоков libuv и не держит цикл событий, срок отсчитывает таймер.
+async function targets(bus, sessionId, deadline, onUrl) {
+  const found = { urls: new Set(), complete: true, stopped: false };
+  const ac = new AbortController();
+  const late = delay(Math.max(0, remaining(deadline)), 'late', { signal: ac.signal, ref: false }).catch(() => {});
   try {
-    return await trackerTargets(bus, paths(bus.env).windowsDir, sessionId, deadline);
+    if (await Promise.race([trackerTargets(bus, paths(bus.env).windowsDir, sessionId, deadline, found, onUrl), late]) === 'late') {
+      found.complete = false;
+    }
   } catch {
-    return { urls: new Set(), complete: false };
+    found.complete = false;
+  } finally {
+    ac.abort();
   }
+  found.stopped = true;
+  return { urls: new Set(found.urls), complete: found.complete };
 }
 
 function canAddMarker(argv, message, env) {
@@ -220,6 +239,20 @@ function readSmallFile(file) {
     return data.toString('utf8', 0, length);
   } finally {
     closeSync(fd);
+  }
+}
+
+async function readSmallFileAsync(file) {
+  const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) throw new Error('bad bell-mail file');
+    const data = Buffer.alloc(stat.size + 1);
+    const { bytesRead } = await handle.read(data, 0, data.length, 0);
+    if (bytesRead !== stat.size) throw new Error('bell-mail file changed');
+    return data.toString('utf8', 0, bytesRead);
+  } finally {
+    await handle.close();
   }
 }
 
@@ -465,9 +498,11 @@ async function retire(bus, previous, deadline, direct = new Set()) {
     }
     const { urls, registered, registryOk } = await knownTargets(bus, sessionId, deadline);
     const all = new Set([...urls, ...registered]);
-    const request = edge?.generation
+    const request = edge?.movedTo && edge.generation
       ? { operation: 'retire', sessionId, ...edge }
       : { operation: 'human', sessionId, turnId: randomUUID() };
+    // Без lineage переход не доказан, но поколение записи с movedTo достоверно.
+    if (request.operation === 'human' && edge?.generation) request.generation = edge.generation;
     const confirmed = !all.size || await requestAll(all, request, deadline);
     if (!registryOk || !confirmed) {
       note(bus, request.operation, sessionId, 'unconfirmed');
@@ -506,29 +541,43 @@ export async function retireMovedBellMail(member, from, env) {
   await runHelper(env, { member, from });
 }
 
+// from - предки из записей с movedTo на этот id: { id, generation } на момент переноса.
 async function cleanupRegistration(bus, member, from, deadline) {
   const sessionId = member.id;
+  const moved = from.filter((item) => validId(item?.id));
   let previous = new Map();
-  if (from.length) {
+  if (moved.length) {
     try {
       previous = lineage(bus, sessionId).previous;
     } catch {
       note(bus, 'retire', sessionId, 'lineage unavailable');
-      for (const id of from.filter(validId)) previous.set(id, null);
+      for (const { id, generation } of moved) {
+        previous.set(id, Number.isSafeInteger(generation) && generation > 0 ? { generation } : null);
+      }
     }
   }
-  await Promise.all([clearReleased(bus, member, deadline), retire(bus, previous, deadline, new Set(from))]);
+  const direct = new Set(moved.map((item) => item.id));
+  await Promise.all([clearReleased(bus, member, deadline), retire(bus, previous, deadline, direct)]);
 }
 
-// Адреса трекеров остаются у родителя даже при зависшем open файла
-// блокировки registry. После ACT часть резерва оставляем на сам human.
-async function currentTargets(bus, sessionId, deadline, reserveMs) {
+// Трекеры читаем здесь неблокирующе, registry - в помощнике: зависший
+// open или долгий разбор одного источника не отнимает адреса другого.
+// Часть резерва оставляем на сам human.
+function sources(bus, sessionId, deadline, reserveMs, onUrl) {
   const left = remaining(deadline);
   const until = deadline - Math.min(reserveMs, Math.max(0, left) / 2);
-  const current = await targets(bus, sessionId, until);
-  const result = await runHelper(bus.env, { registryOf: sessionId }, remaining(until));
-  const registryOk = Array.isArray(result?.registered);
-  return { ...current, registered: new Set(registryOk ? result.registered : []), registryOk };
+  const ms = remaining(until);
+  const trackers = targets(bus, sessionId, until, onUrl);
+  const registered = runHelper(bus.env, { registryOf: sessionId }, ms).then((result) => {
+    const registryOk = Array.isArray(result?.registered);
+    return { registered: new Set(registryOk ? result.registered : []), registryOk };
+  });
+  return { trackers, registered };
+}
+
+async function currentTargets(bus, sessionId, deadline, reserveMs) {
+  const { trackers, registered } = sources(bus, sessionId, deadline, reserveMs);
+  return { ...await trackers, ...await registered };
 }
 
 async function syncBellMail(request, env, deadline) {
@@ -552,6 +601,10 @@ async function syncBellMail(request, env, deadline) {
       typeof request.promptHash === 'string' && /^[0-9a-f]{64}$/.test(request.promptHash);
   const all = new Set([...urls, ...registered]);
   const clear = { operation: 'human', sessionId, turnId };
+  // Помеченный ввод без ACT: UUID мог уже перейти к новой регистрации.
+  // Очищаем только доказанное поколение; неизвестное не угадываем.
+  const marked = request.operation === 'activate';
+  if (marked && generation) clear.generation = generation;
   let clearComplete = complete && registryOk;
   if (activate) {
     // Точный consumed duplicate уже обработан менеджером. При любом
@@ -561,19 +614,31 @@ async function syncBellMail(request, env, deadline) {
     const payload = {
       ...request, operation: 'activateV2', protocol: 2, generation, deadlineAt: Date.now() + ms,
     };
-    if (ms > 0) {
-      if (await requestAll(urls, payload, until)) return true;
-      // За время ACT UUID мог вернуться другому владельцу.
-      clear.generation = payload.generation;
-    }
+    if (ms > 0 && await requestAll(urls, payload, until)) return true;
     note(bus, 'activate', sessionId, 'unconfirmed');
-    const latest = await currentTargets(bus, sessionId, deadline, CLEAR_RESERVE_MS / 2);
-    for (const url of [...latest.urls, ...latest.registered]) all.add(url);
-    clearComplete &&= latest.complete && latest.registryOk;
+    // Известные адреса очищаем сразу, новые - по мере ответа каждого источника.
+    const sent = new Set();
+    const send = (found) => {
+      const fresh = new Set([...found].filter((url) => !sent.has(url)));
+      for (const url of fresh) sent.add(url);
+      return fresh.size ? requestAll(fresh, clear, deadline) : true;
+    };
+    const jobs = [send(all)];
+    const latest = sources(bus, sessionId, deadline, CLEAR_RESERVE_MS / 2, (url) => jobs.push(send([url])));
+    await Promise.all([
+      latest.trackers.then(({ complete: done }) => { clearComplete &&= done; }),
+      latest.registered.then(({ registered: found, registryOk: done }) => {
+        clearComplete &&= done;
+        jobs.push(send(found));
+      }),
+    ]);
+    const results = await Promise.all(jobs);
+    if (sent.size > 0 && !(clearComplete && results.every(Boolean))) note(bus, 'human', sessionId, 'unconfirmed');
+    return false;
   }
   const confirmed = await requestAll(all, clear, deadline);
   if (all.size > 0 && !(clearComplete && confirmed)) note(bus, 'human', sessionId, 'unconfirmed');
-  return !activate && lineageOk && clearComplete && confirmed;
+  return !marked && lineageOk && clearComplete && confirmed;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

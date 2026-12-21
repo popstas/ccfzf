@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { codex } from '../../cli/lib/bus/adapters/codex.mjs';
@@ -405,6 +405,49 @@ test('bell-mail: параллельные HTTP цели укладываются
   assert.deepEqual(w.readQueue().map((a) => a.at(-1)), [original()]);
 });
 
+test('bell-mail: медленный обход tracker не лишает human адреса из registry', async (t) => {
+  const w = world();
+  const a = await manager(t);
+  w.tracker('a', a.port);
+  await w.deliver();
+  // Один файл на диске, много чтений и разборов JSON в пределах лимита 2 МиБ.
+  const file = join(w.env.CCFZF_WINDOWS_DIR, 'a.json');
+  writeFileSync(file, JSON.stringify({ windows: {}, padding: 'x'.repeat(2000000) }));
+  for (let i = 0; i < 512; i++) linkSync(file, join(w.env.CCFZF_WINDOWS_DIR, i + '.json'));
+  const request = { operation: 'human', sessionId: SID, turnId: TURN };
+  const start = performance.now();
+  assert.equal((await w.hook(request)).ok, false);
+  assert.deepEqual(a.requests.slice(1).map((r) => r.body), [request]);
+  assert.ok(performance.now() - start < 1300);
+});
+
+test('bell-mail: смена поколения во время retire до ACT сохраняет поколение исходной регистрации', async (t) => {
+  const w = world();
+  const old = await manager(t, (_path, req) => {
+    if (req.operation === 'retire') {
+      const file = join(w.env.CCFZF_BUS_DIR, 'members', SID + '.json');
+      const member = JSON.parse(readFileSync(file, 'utf8'));
+      writeFileSync(file, JSON.stringify({ ...member, pid: 43, bellGeneration: 124 }));
+    }
+    return { body: ack(req) };
+  });
+  const current = await manager(t);
+  w.member(OLD);
+  w.tracker('old', old.port, { [OLD]: { pid: 42 } });
+  await w.deliver(LETTER, {}, OLD);
+  w.member(OLD, SID);
+  w.journal([{ id: SID, movedFrom: [OLD] }]);
+  w.tracker('current', current.port);
+  await w.deliver();
+  const { letterId, attemptId, promptHash } = current.requests[0].body;
+  const act = { operation: 'activate', sessionId: SID, turnId: TURN, letterId, attemptId, promptHash };
+  assert.equal((await w.hook(act)).ok, false);
+  assert.equal(old.requests.at(-1).body.operation, 'retire');
+  assert.deepEqual(current.requests.slice(1).map((r) => r.body), [
+    { operation: 'human', sessionId: SID, turnId: TURN, generation: 123 },
+  ]);
+});
+
 test('bell-mail: зависший текущий registry не мешает human по свежему трекеру', async (t) => {
   const w = world();
   const a = await manager(t);
@@ -421,16 +464,26 @@ test('bell-mail: зависший текущий registry не мешает huma
 
 test('bell-mail: зависший повтор registry после ACT сохраняет прежние адреса и новый трекер', async (t) => {
   const w = world();
-  const earlier = await manager(t);
-  const latest = await manager(t);
+  // Журнал стадий: по нему отличаем «срок истёк до ACT» от «clear пропал после ACT».
+  const stages = [];
+  let start = performance.now();
+  const stage = (who, req, extra) => stages.push({ ms: Math.round(performance.now() - start), who, op: req.operation, ...extra });
+  const observe = (who) => (_path, req) => {
+    stage(who, req);
+    return { body: ack(req) };
+  };
+  const earlier = await manager(t, observe('earlier'));
+  const latest = await manager(t, observe('latest'));
   const calls = [];
   const port = await gatedManager(t, async (req) => {
     calls.push(req);
+    stage('current', req);
     if (req.operation === 'activateV2') {
       w.tracker('current', port, {});
       w.tracker('latest', latest.port);
       const lock = join(w.env.CLAUDE_WT_STATE_DIR, 'locks', `bell-mail-${SID}.lock`);
       await leaseFile(t, lock, 2500);
+      stage('current', req, { reply: 'unconfirmed' });
       return { ...ack(req), applied: false, reason: 'unconfirmed' };
     }
     return ack(req);
@@ -440,14 +493,37 @@ test('bell-mail: зависший повтор registry после ACT сохр�
   w.tracker('earlier', earlier.port, {});
   w.tracker('current', port);
   await w.deliver();
-  const start = performance.now();
+  start = performance.now();
+  stages.length = 0;
   const act = { ...calls[0], operation: 'activate', turnId: TURN };
-  assert.equal((await w.hook(act)).ok, false);
+  const result = await w.hook(act);
+  stage('hook', { operation: 'exit' }, { ok: result.ok });
   const clear = { operation: 'human', sessionId: SID, turnId: TURN, generation: 123 };
-  assert.deepEqual(calls.slice(2), [clear]);
-  assert.deepEqual(earlier.requests.slice(1).map((r) => r.body), [clear]);
-  assert.deepEqual(latest.requests.map((r) => r.body), [clear]);
-  assert.ok(performance.now() - start < 1300);
+  const log = () => {
+    const file = join(w.env.CCFZF_BUS_DIR, 'journal.jsonl');
+    const notes = existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse)
+      .filter((r) => r.ev === 'bell-mail').map((r) => `${r.operation}:${r.reason}`) : [];
+    return JSON.stringify({ stages, notes });
+  };
+  t.diagnostic(log());
+  assert.ok(stages.some((s) => s.op === 'activateV2'), `ACT не отправлен: ${log()}`);
+  try {
+    assert.equal(result.ok, false);
+    assert.deepEqual(calls.slice(2), [clear]);
+    assert.deepEqual(earlier.requests.slice(1).map((r) => r.body), [clear]);
+    assert.deepEqual(latest.requests.map((r) => r.body), [clear]);
+    const humans = stages.filter((s) => s.op === 'human');
+    assert.equal(humans.length, 3);
+    assert.ok(Math.max(...humans.map((s) => s.ms)) < 1000, 'все три адреса получили human в общем бюджете');
+    // Известные до ACT адреса не ждут повторного поиска: registry висит до конца бюджета.
+    const exit = stages.find((s) => s.who === 'hook').ms;
+    const known = humans.filter((s) => s.who !== 'latest').map((s) => s.ms);
+    assert.ok(exit - Math.max(...known) > 250, 'human на известные адреса до повторного поиска');
+    assert.ok(performance.now() - start < 1300);
+  } catch (error) {
+    error.message += `\nстадии: ${log()}`;
+    throw error;
+  }
 });
 
 test('bell-mail: fallback после ACT при смене владельца требует echo исходного поколения', async (t) => {
@@ -522,7 +598,11 @@ test('bell-mail: human на новом трекере опережает зад�
   assert.equal((await activate).ok, false);
   assert.equal(appliedAfterHuman, false);
   assert.deepEqual(operations, ['prepare', 'activateV2', 'human', 'human']);
-  assert.deepEqual(current.requests.map((r) => r.body), [human, { ...human, generation: 123 }]);
+  const clears = current.requests.map((r) => r.body);
+  t.diagnostic(JSON.stringify({ operations, pending, appliedAfterHuman, clears: clears.map((c) => c.generation ?? 'plain') }));
+  assert.equal(pending, null);
+  assert.equal(clears.length, 2);
+  assert.deepEqual(new Set(clears), new Set([human, { ...human, generation: 123 }]));
 });
 
 const ACT_REPLIES = [

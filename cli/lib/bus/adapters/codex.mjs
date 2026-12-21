@@ -18,7 +18,7 @@ import { isFullBoot, PROC_UNKNOWN, processState, sameProcess } from '../proc.mjs
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
 import {
-  bellMailRecipientCurrent, cancelMailMute, onRegisterLocked, prepareMailMute, retireMovedBellMail,
+  bellGeneration, bellMailRecipientCurrent, cancelMailMute, onRegisterLocked, prepareMailMute, retireMovedBellMail,
 } from './codex-bell-mail.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, SOURCES, text,
@@ -200,9 +200,13 @@ function launch(bus, args, env, opts) {
 // от обёртки. Сбой - строка журнала шины, регистрация от него не срывается и не повторяется.
 // movedFrom - id, которые этот id сменил (/clear, compact с новым id): записи участников удаляются на выходе, а
 // ccfzf по журналу показывает только конец цепочки.
+// Поколение берём из той же записи, что и movedTo: её писали под members при переносе,
+// и после resume предка оно уже было бы другим.
 function movedFrom(bus, id) {
   try {
-    return listMembers(bus).filter((m) => m.movedTo === id).map((m) => m.id).sort();
+    return listMembers(bus).filter((m) => m.movedTo === id)
+      .map((m) => ({ id: m.id, generation: bellGeneration(m) }))
+      .sort((a, b) => (a.id < b.id ? -1 : 1));
   } catch {
     return [];
   }
@@ -212,7 +216,8 @@ async function recordSession(bus, member, flags, spawnId, opts) {
   const from = movedFrom(bus, member.id);
   try {
     await recordCodexSession(bus, {
-      id: member.id, name: member.name, cwd: member.cwd, flags, spawnId, at: member.registeredAt ?? bus.now(), movedFrom: from,
+      id: member.id, name: member.name, cwd: member.cwd, flags, spawnId, at: member.registeredAt ?? bus.now(),
+      movedFrom: from.map((m) => m.id),
     }, { waitMs: opts.waitMs });
   } catch (e) {
     journal(bus, { ev: 'codex-session-failed', id: member.id, error: errorCode(e) });
@@ -399,17 +404,19 @@ async function retry(bus, raw, opts) {
 // ответа). Достоверный отказ до принятия — ошибка запуска execve.
 const EXEC_FAILED = new Set(['E2BIG', 'EACCES', 'EINVAL', 'ELOOP', 'ENOENT', 'ENOEXEC', 'ENOTDIR', 'ETXTBSY']);
 
-// Как в core: под блокировкой доставки ненадолго берём members.
+// Как в core: под блокировкой доставки берём members с обычным сроком шины.
 // Во время передачи ящика старый UUID ещё может указывать на тот же процесс.
+// Итог - причина отказа или null. Занятый members - не смена получателя.
 async function recipientBeforeQueue(member, bus, proc, env) {
+  const changed = 'codex recipient changed before queue';
   try {
     const store = bus ?? { dir: paths(env).busDir, env, now: Date.now };
     return await withLock(store, 'members', () =>
       bellMailRecipientCurrent(member, env) &&
       (!bus || (servedBy(bus, member.tool, proc)?.id === member.id && sameProcess(member, bus.procOf))),
-    { waitMs: 250 });
-  } catch {
-    return false;
+    ) ? null : changed;
+  } catch (e) {
+    return e?.message === 'lock timeout' ? 'members lock timeout before queue' : changed;
   }
 }
 
@@ -423,10 +430,11 @@ async function deliver(member, letterText, { env = process.env, proc, bus, lette
   try {
     prepared = await prepareMailMute(member, letter, original, { env, argv: [binary, ...args], queueEnv });
   } catch { /* сбой подготовки не задерживает исходное письмо */ }
-  if ((bus || prepared.recheck) && !await recipientBeforeQueue(member, bus, proc, env)) {
+  const refused = (bus || prepared.recheck) ? await recipientBeforeQueue(member, bus, proc, env) : null;
+  if (refused) {
     // /clear мог уже переместить письмо. Обычный drain нового id его увидит.
     await cancelMailMute(prepared, { env });
-    return { ok: false, reason: 'codex recipient changed before queue' };
+    return { ok: false, reason: refused };
   }
   let r;
   try {

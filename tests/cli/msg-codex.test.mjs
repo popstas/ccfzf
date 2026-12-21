@@ -1507,35 +1507,75 @@ for (const value of [0, { bad: [1] }, [{ bad: true }]]) {
   });
 }
 
-test('bell-mail: занятый members после prepare сохраняет письмо и отменяет попытку', async (t) => {
+for (const timeout of [false, true]) {
+  test(`bell-mail: занятый members после prepare — ${timeout ? 'таймаут без смены владельца' : 'одна доставка после освобождения'}`, async (t) => {
+    const w = await world(t);
+    await w.enrol(X);
+    const windows = join(w.stub.dir, 'windows');
+    w.bus.env.CCFZF_WINDOWS_DIR = windows;
+    if (timeout) w.bus.env.CCFZF_BUS_LOCK_WAIT_MS = '150';
+    let release;
+    const manager = await mockManager((_path, req) => {
+      // Регистрация уже держит members, но ещё не сняла процесс со старого UUID.
+      if (req.operation === 'prepare') release = tryLock(w.bus, 'members');
+      return { body: { ...req, ok: true, applied: true } };
+    });
+    t.after(manager.close);
+    mkdirSync(windows);
+    writeFileSync(join(windows, 'box.json'), JSON.stringify({
+      host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
+      windows: { [X]: { pid: CX } },
+    }));
+    await w.put(mid(1), X);
+    const delivery = deliverTo(w.bus, { id: X });
+    try {
+      await until(() => release);
+      if (timeout) await until(() => manager.requests.length > 1, 2500);
+      else await new Promise((resolve) => setTimeout(resolve, 600));
+    } finally {
+      release?.();
+    }
+    const result = await delivery;
+    if (!timeout) {
+      assert.deepEqual(result.handed, [mid(1)]);
+      assert.equal(w.stub.calls().length, 1);
+      assert.deepEqual(boxIds(w.bus, X), []);
+      assert.deepEqual(manager.requests.map((r) => r.body.operation), ['prepare']);
+      return;
+    }
+    assert.match(result.reason, /lock timeout/);
+    assert.deepEqual(result.handed, []);
+    assert.deepEqual(w.stub.calls(), []);
+    assert.deepEqual(boxIds(w.bus, X), [mid(1)]);
+    assert.deepEqual(manager.requests.map((r) => r.body.operation), ['prepare', 'cancel']);
+  });
+}
+
+test('bell-mail: /clear при ошибке lineage использует поколение предка до его resume', async (t) => {
   const w = await world(t);
-  await w.enrol(X);
+  const old = await w.enrol(X);
   const windows = join(w.stub.dir, 'windows');
   w.bus.env.CCFZF_WINDOWS_DIR = windows;
-  let release;
-  const manager = await mockManager((_path, req) => {
-    // Регистрация уже держит members, но ещё не сняла процесс со старого UUID.
-    if (req.operation === 'prepare') release = tryLock(w.bus, 'members');
-    return { body: { ...req, ok: true, applied: true } };
-  });
+  const manager = await mockManager((_path, req) => ({ body: { ...req, ok: true, applied: true } }));
   t.after(manager.close);
   mkdirSync(windows);
   writeFileSync(join(windows, 'box.json'), JSON.stringify({
     host: 'box', generated: now(), http: { host: '127.0.0.1', port: manager.port },
     windows: { [X]: { pid: CX } },
   }));
-  await w.put(mid(1), X);
-  const delivery = deliverTo(w.bus, { id: X });
-  try {
-    await until(() => manager.requests.length > 1 || w.stub.calls().length > 0, 2500);
-    assert.ok(release);
-  } finally {
-    release?.();
-  }
-  assert.deepEqual((await delivery).handed, []);
-  assert.deepEqual(w.stub.calls(), []);
-  assert.deepEqual(boxIds(w.bus, X), [mid(1)]);
-  assert.deepEqual(manager.requests.map((r) => r.body.operation), ['prepare', 'cancel']);
+  mkdirSync(sessionsFile(w.bus), { recursive: true });
+  const release = await hold({ ...w.bus, dir: dirname(sessionsFile(w.bus)) }, 'codex-sessions');
+  t.after(release);
+  const hook = w.hook(startEv(N, 'clear'), { waitMs: 3000 });
+  await until(() => getMember(w.bus, X)?.movedTo === N);
+  w.procs.set(45, codexProc(45, WINDOW, { exe: w.stub.bin }));
+  const resumed = await w.enrol(X, 45, 'resume');
+  assert.ok(resumed.bellGeneration > old.bellGeneration);
+  await release();
+  await done(hook);
+  assert.equal(manager.requests.length, 1);
+  const req = manager.requests[0].body;
+  assert.deepEqual([req.operation, req.sessionId, req.generation], ['human', X, old.bellGeneration]);
 });
 
 for (const reason of ['clear', 'resume']) {

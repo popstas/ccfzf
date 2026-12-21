@@ -947,7 +947,10 @@ pending and active mail intact and replies with `reason: superseded`
 and the requested generation. Older managers may clear newer state
 and omit the echo, so retries continue until confirmation or expiry.
 An unknown released generation and normal human input use an unscoped
-clear. Activation stays disabled until cleanup succeeds or the retry
+clear. If `/clear` recorded a predecessor and the lineage lookup then fails,
+registration sends that predecessor a human clear scoped to the
+generation stored in its moved record, so a later resume of the same UUID
+keeps its own mute. Activation stays disabled until cleanup succeeds or the retry
 window expires. Registration logs malformed cleanup records and
 retains valid entries so a bad record cannot prevent mailbox delivery.
 If only the generation is invalid, the clear survives without that field.
@@ -966,9 +969,12 @@ the bus when restoring state.
 The sender bounds optional preparation in a child process. A stalled
 tracker read or registry flush leaves the original text for the parent
 to queue after checking the owner, PID, process start time and boot ID
-under the members lock. The sender waits up to 250 ms for the lock and
-releases it before cancellation or queueing. If the check fails or times
-out, the sender tries to cancel preparation and leaves the letter stored.
+under the members lock. The sender waits for the lock as long as other
+bus operations do (`CCFZF_BUS_LOCK_WAIT_MS`) and releases it before
+cancellation or queueing. If the check fails or times out, the sender
+tries to cancel preparation and leaves the letter stored. A lock timeout
+is reported as `members lock timeout before queue`, distinct from a
+confirmed recipient change.
 The one-second preparation limit excludes mandatory bus I/O and the
 queue command itself. The sender
 requires all managers to echo `protocol: 2` and `generation` on
@@ -988,12 +994,18 @@ at most half the remaining time and reserves 250 ms for the current
 thread when available. Uncertain cleanup prevents activation. A failed
 clear or retire can leave a manager's existing mute in effect until
 expiry, up to 300 seconds after the last activation. Each manager applies the clear
-independently. The hook reads the current registry in a separate
-process. If that lookup stalls, it still sends a clear to the known
-tracker targets. After an unconfirmed activation, it repeats discovery
-and clears the union of previously known and newly discovered managers.
-This fallback sends the original activation generation and requires
-its echo, even if the UUID has since changed hands. An ordinary human
+independently. The hook reads the current registry in a child process
+and, at the same time, the trackers itself with non-blocking file I/O
+and a timer. If one source stalls, it still sends a clear to the targets
+the other one found. A stalled open in the I/O thread pool can keep the
+hook process alive after it has sent every clear. The Python hook's
+timeout then ends it. After an
+unconfirmed activation, it immediately clears the targets it already
+knows, repeats discovery and clears each newly discovered manager as its
+source answers. A marked prompt that does not activate, including one
+whose UUID changed hands before activation, clears with the generation
+the hook read for that prompt and requires its echo. Without a known
+generation it clears unscoped. An ordinary human
 prompt still clears without a generation. Acknowledged
 duplicates preserve the existing state and expiry. The hook proceeds
 with choices handling even if its sound synchronization fails. The

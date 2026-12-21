@@ -142,4 +142,5 @@ def test_bad_registry_does_not_authorize_activate(receiver, registry):
     if registry == 'corrupt':
         (root / (SID + '.bell-mail.json')).write_text('{')
     run(env, MESSAGE.replace('\0', '\ufffd'))
-    assert requests == [('/claude-wt/bell-mail', dict(operation='human', sessionId=SID, turnId=TURN))]
+    # Помеченный ввод без ACT снимает только своё поколение регистрации.
+    assert requests == [('/claude-wt/bell-mail', dict(operation='human', sessionId=SID, turnId=TURN, generation=123))]
