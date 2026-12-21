@@ -73,7 +73,7 @@
 - `adr` - `docs/adr/`;
 - `fact`, `decision`, `report` - файлы фактов (ниже);
 - `note` - ноты вольта;
-- `history` - `docs/superpowers/{specs,plans}`, `docs/plans/`, `Log/`.
+- `history` - `docs/specs/`, `docs/plans/`, `docs/superpowers/{specs,plans}` на любой глубине, `Log/`.
 
 `history` по умолчанию не выдаётся (`--kind history` или `--all-kinds` - выдаётся): там старые планы, которые иначе забьют выдачу.
 

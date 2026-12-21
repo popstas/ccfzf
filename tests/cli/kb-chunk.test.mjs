@@ -57,6 +57,10 @@ test('kindOf по пути', () => {
   assert.equal(kindOf('docs/superpowers/plans/a.md'), 'history');
   assert.equal(kindOf('docs/superpowers/specs/a.md'), 'history');
   assert.equal(kindOf('docs/plans/a.md'), 'history');
+  assert.equal(kindOf('docs/specs/a.md'), 'history');
+  assert.equal(kindOf('packages/x/docs/specs/a.md'), 'history');
+  assert.equal(kindOf('~/projects/js/other/docs/plans/a.md', undefined, { vault: true }), 'history');
+  assert.equal(kindOf('docs/specsheet.md'), 'doc');
   assert.equal(kindOf('Log/2026/12/x.md'), 'history');
   assert.equal(kindOf('AGENTS.md'), 'rule');
   assert.equal(kindOf('CLAUDE.md'), 'rule');

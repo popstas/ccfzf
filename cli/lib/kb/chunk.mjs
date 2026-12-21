@@ -10,7 +10,7 @@ const FACT_KINDS = new Set(['fact', 'decision', 'report']);
 export function kindOf(relPath, frontKind, { vault = false } = {}) {
   const p = relPath.replaceAll('\\', '/');
   if (/(^|\/)kb\//.test(p)) return FACT_KINDS.has(frontKind) ? frontKind : 'fact';
-  if (/^(docs\/superpowers\/(specs|plans)|docs\/plans|Log)\//.test(p)) return 'history';
+  if (/(^|\/)docs\/(superpowers\/)?(specs|plans)\/|^Log\//.test(p)) return 'history';
   if (/^docs\/adr\//.test(p)) return 'adr';
   if (/^(CLAUDE|AGENTS)\.md$/.test(p) || /^docs\/rules\//.test(p)) return 'rule';
   return vault ? 'note' : 'doc';
