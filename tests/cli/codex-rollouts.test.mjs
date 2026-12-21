@@ -1,10 +1,11 @@
 // Чтение rollout-файлов codex (cli/lib/codex-rollouts.mjs): фикстуры - синтетические, tests/cli/codex-fixtures.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TEST_TMP } from './tmp.mjs';
 import { findRolloutById, listRollouts, readRollout, rolloutsDir } from '../../cli/lib/codex-rollouts.mjs';
+import { codexRolloutState, isCodexRolloutBusy } from '../../cli/lib/codex-busy.mjs';
 import { idN, planPromptText, reviewPromptText, writeRollout } from './codex-fixtures.mjs';
 
 function withDir(fn) {
@@ -164,4 +165,39 @@ test('readRollout: обрезанная последняя запись, кон�
   const g = writeRollout(dir, { id: idN(51), start: '2026-12-02T11:00:00Z' });
   appendFileSync(g, '{"timestamp":"2026-12-02T11:30:00.000Z","type":"event_msg","payload":{"type":"x"}}');
   assert.equal(readRollout(g).endAt, '2026-12-02T11:30:00.000Z');
+}));
+
+test('codexRolloutState: task_started -> active, task_complete -> review, turn_aborted -> idle, иначе null', () => withDir((dir) => {
+  const env = { CODEX_HOME: dir };
+  const sessions = join(dir, 'sessions');
+  const writeEvent = (n, kind) => {
+    const id = idN(n);
+    const f = writeRollout(sessions, { id, start: '2026-12-02T10:00:00Z', snaps: [] });
+    if (kind) appendFileSync(f, `${JSON.stringify({ type: 'event_msg', payload: { type: kind } })}\n`);
+    return id;
+  };
+  const started = writeEvent(60, 'task_started');
+  assert.equal(codexRolloutState(env, started), 'active');
+  assert.equal(isCodexRolloutBusy(env, started), true);
+
+  const completed = writeEvent(61, 'task_complete');
+  assert.equal(codexRolloutState(env, completed), 'review');
+  assert.equal(isCodexRolloutBusy(env, completed), false);
+
+  const aborted = writeEvent(62, 'turn_aborted');
+  assert.equal(codexRolloutState(env, aborted), 'idle');
+  assert.equal(isCodexRolloutBusy(env, aborted), false);
+
+  assert.equal(codexRolloutState(env, idN(99)), null);
+  assert.equal(isCodexRolloutBusy(env, idN(99)), false);
+
+  const cleanId = idN(66);
+  const cleanDir = join(sessions, '2026', '12', '03');
+  mkdirSync(cleanDir, { recursive: true });
+  writeFileSync(
+    join(cleanDir, `rollout-2026-12-03T11-00-00-${cleanId}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: cleanId } })}\n${JSON.stringify({ type: 'event_msg', payload: { type: 'token_count' } })}\n`,
+  );
+  assert.equal(codexRolloutState(env, cleanId), null);
+  assert.equal(isCodexRolloutBusy(env, cleanId), false);
 }));

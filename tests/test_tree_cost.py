@@ -24,6 +24,7 @@ EX1 = "11111111-0000-0000-0000-000000000003"
 EX2 = "11111111-0000-0000-0000-000000000004"
 CODEX = "11111111-0000-0000-0000-000000000005"
 CODEX_THREAD = "11111111-0000-0000-0000-000000000006"
+AGY_CONVERSATION = "11111111-0000-0000-0000-000000000007"
 
 
 def child(d, sid, head_id, name, created=1000, **extra):
@@ -267,3 +268,31 @@ def test_tree_cost_mode():
                     ["--tree-cost", A, "--state"]):
             r = subprocess.run(["bash", SRC, *bad], capture_output=True, text=True, env=env)
             assert r.returncode == 2, (bad, r.returncode, r.stdout, r.stderr)
+
+
+def test_a_child_is_tagged_with_its_own_agent():
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        child(w.kids, EX1, HEAD, ".cx", agent="codex", agentId=CODEX_THREAD)
+        child(w.kids, EX2, HEAD, ".ag", agent="agy", agentId=AGY_CONVERSATION)
+        child(w.kids, COORD, HEAD, ".new", agent="gemini", agentId=CODEX)
+        by = {n["id"]: n for n in w.cost(HEAD)["nodes"]}
+        assert by[EX1]["agent"] == "codex" and by[EX2]["agent"] == "agy", by
+        assert "agent" not in by[COORD] and "agent" not in by[HEAD], by
+        # Ребро - по-прежнему четыре элемента: памятку читает и прошлая версия ccfzf.
+        edges = sorted(child_edges(w.kids)[HEAD])
+        assert [e[3] for e in edges] == ["", CODEX_THREAD, "agy:" + AGY_CONVERSATION], edges
+
+
+def test_an_agy_child_cost_is_not_looked_up_under_its_conversation():
+    """Хуки agy пишут costUsd: 0 - ответ `--state` от этого числа не меняется."""
+    with tempfile.TemporaryDirectory() as tmp:
+        w = World(tmp)
+        child(w.kids, EX2, HEAD, ".ag", agent="agy", agentId=AGY_CONVERSATION)
+        status(w.status, HEAD, costUsdExact=6.1)
+        status(w.status, AGY_CONVERSATION, costUsd=0)
+        rows = [{"id": HEAD}]
+        CC["put_tree_cost"](rows, child_edges(w.kids))
+        assert rows == [{"id": HEAD, "treeCostUsd": 6.1, "treeCostLowerBound": True}], rows
+        t = w.cost(HEAD)
+        assert t["missing"] == [EX2] and t["totalCents"] == 610, t

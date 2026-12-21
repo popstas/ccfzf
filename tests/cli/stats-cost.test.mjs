@@ -10,6 +10,7 @@ import { TEST_TMP } from './tmp.mjs';
 import { buildReport, modelShort, parseSince, renderReport, roleOf } from '../../cli/lib/tree-cost.mjs';
 import { cost } from '../../cli/lib/commands/stats.mjs';
 import { fakeLoki } from './loki-fake.mjs';
+import { procOf } from '../../cli/lib/bus/proc.mjs';
 
 const CCFZF = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'ccfzf');
 const HEAD = '11111111-0000-0000-0000-000000000001';
@@ -299,4 +300,41 @@ test('buildReport: ребёнок codex при деньгах из Loki - не �
   const none = buildReport(tree, { source: 'none' });
   assert.equal(none.totalUsd, null);
   assert.match(renderReport(none), /^total \?$/m);
+});
+
+test('buildReport: ребёнок agy - не в сумме Loki, своя пометка; open - по участнику шины', () => {
+  const tree = { root: HEAD, since: null, heads: [HEAD], nodes: [
+    { id: HEAD, parentId: '', depth: 0, name: 'h', createdAt: 0, counted: true },
+    { id: EX1, parentId: HEAD, depth: 1, name: '.ag', createdAt: 5, counted: true, agent: 'agy' },
+  ] };
+  const live = new Map([[HEAD, {}], [EX1, {}]]);
+  const costs = { byId: new Map([[HEAD, 2], [EX1, 7]]), rows: [] };
+  const r = buildReport(tree, { live, costs, source: 'loki' });
+  assert.equal(r.totalUsd, 2);
+  assert.deepEqual(r.excluded, [{ id: EX1, name: '.ag', reason: 'agy' }]);
+  assert.deepEqual([r.sessions[1].agent, r.sessions[1].open], ['agy', null]);
+  assert.match(renderReport(r), /agy: not in Loki, not counted/);
+  assert.equal(buildReport(tree, { live, liveBus: new Set([EX1]), source: 'none' }).sessions[1].open, true);
+  assert.equal(buildReport(tree, { live, liveBus: new Set(), source: 'none' }).sessions[1].open, false);
+});
+
+test('stats cost: открытость codex-ребёнка - по живому участнику шины', () => {
+  const h = home();
+  try {
+    const kid = '11111111-0000-0000-0000-00000000000c';
+    writeFileSync(join(h.env.CCFZF_CHILDREN_DIR, `${kid}.json`),
+      JSON.stringify({ sessionId: kid, name: '.cx', head: 'h', headId: HEAD, createdAt: 1, agent: 'codex', agentId: kid }));
+    const proc = procOf(process.pid);
+    mkdirSync(join(h.dir, '.ccfzf', 'bus', 'members'), { recursive: true });
+    writeFileSync(join(h.dir, '.ccfzf', 'bus', 'members', `${kid}.json`), JSON.stringify({
+      id: kid, tool: 'codex', name: '.cx', cwd: '/w', pid: process.pid, pidStarted: proc.started, boot: proc.boot,
+      joinedAt: 1, updatedAt: 1, registeredAt: 1,
+    }));
+    const r = runCli(['stats', 'cost', HEAD, '--json'], h.env);
+    assert.equal(r.status, 0, r.stderr);
+    const node = JSON.parse(r.stdout).sessions.find((s) => s.id === kid);
+    assert.deepEqual([node.agent, node.open], ['codex', true]);
+  } finally {
+    h.cleanup();
+  }
 });

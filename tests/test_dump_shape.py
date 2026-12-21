@@ -64,3 +64,12 @@ def test_dump_record_keeps_the_task_only_when_there_is_one():
     assert CC["dump_record"]({**FULL, "task": task})["task"] == task
     assert "task" not in CC["dump_record"]({**FULL, "task": None})
     assert "task" not in CC["dump_record"](FULL)
+
+
+def test_a_row_of_an_unknown_vendor_keeps_it_and_the_full_agent():
+    # Сегодня ccfzf таких строк не делает; если появятся, дамп не должен выдать
+    # их за Claude: vendor копируется как есть, agent - полной проекцией.
+    row = dict(FULL, vendor="gemini", live=False, agent={"state": "review", "summary": "s"})
+    out = CC["dump_record"](row)
+    assert out["vendor"] == "gemini", out
+    assert out["agent"] == dict(CC["DUMP_CODEX_AGENT"], state="review", summary="s"), out

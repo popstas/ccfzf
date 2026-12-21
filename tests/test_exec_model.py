@@ -260,7 +260,9 @@ def test_model_does_not_go_to_the_dump():
         make_live(tmp, A)
         status_files(tmp, A, status={"model": "claude-opus-5-5"}, state={})
         for who, rows in zip(("dump/state", "dump/dump"), both(tmp)[1:]):
-            assert "model" not in rows[A] and "agent" not in rows[A], (who, rows[A])
+            # `agent` у Claude-строки дампа — только контекст и метка сжатия.
+            assert "model" not in rows[A], (who, rows[A])
+            assert rows[A].get("agent") == {"contextPct": 10}, (who, rows[A])
 
 
 def test_model_and_leaf_change_the_fingerprint():

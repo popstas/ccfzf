@@ -1542,3 +1542,57 @@ test('agy: умерший процесс освобождает захват, н
     assert.equal(take.json.claim.sessionId, B);
   } finally { x.w.cleanup(); }
 });
+
+test('agy: захват без agent у живого agy (замок presence) чужой сессии не отдаётся', () => {
+  const x = env({ live: [B] });
+  try {
+    const agyDir = join(x.w.dir, 'agy');
+    x.proc.agy(410, A, agyDir);
+    x.put({ sessionId: A, name: 'agy-old', branch: 'feat/old', pr: null, since: OLD, updated: OLD });
+    const r = dep(['claim', '--target', T, '--branch', 'feat/b'], { ...x.as(B), CCFZF_AGY_DIR: agyDir });
+    assert.equal(r.status, 1, r.stdout);
+    assert.equal(r.json.holder.sessionId, A);
+    assert.equal(r.json.holder.alive, true);
+    x.proc.gone(410);
+    const take = dep(['claim', '--target', T, '--branch', 'feat/b'], { ...x.as(B), CCFZF_AGY_DIR: agyDir });
+    assert.equal(take.status, 0, take.stdout);
+  } finally { x.w.cleanup(); }
+});
+
+test('claude agents не знает сессию, а /proc не прочитать - держатель без agent живой (aliveUnknown)', () => {
+  const x = env({ live: [B] });
+  try {
+    x.put({ sessionId: A, name: 'x', branch: 'feat/old', pr: null, since: OLD, updated: OLD });
+    const r = dep(['status', '--target', T], { ...x.as(B), CCFZF_PROC_DIR: join(x.w.dir, 'missing-proc') });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual([r.json.targets[0].holder.alive, r.json.targets[0].holder.aliveUnknown], [true, true]);
+  } finally { x.w.cleanup(); }
+});
+
+test('захват незнакомого агента не отдаётся без --force', () => {
+  const x = env({ live: [B] });
+  try {
+    x.put({ sessionId: A, agent: 'gemini', name: 'gem', branch: 'feat/old', pr: null, since: OLD, updated: OLD });
+    const r = dep(['claim', '--target', T, '--branch', 'feat/b'], x.as(B));
+    assert.equal(r.status, 1, r.stdout);
+    assert.deepEqual([r.json.holder.agent, r.json.holder.alive, r.json.holder.aliveUnknown], ['gemini', true, true]);
+    assert.equal(x.record().sessionId, A);
+  } finally { x.w.cleanup(); }
+});
+
+test('agy с id в верхнем регистре: захват строчными, держатель жив и снимает свой', () => {
+  const x = env({ live: [B] });
+  try {
+    const agyDir = join(x.w.dir, 'agy');
+    x.proc.agy(411, A, agyDir);
+    const agyEnv = { ...x.env, CCFZF_AGY_DIR: agyDir, ANTIGRAVITY_CONVERSATION_ID: A.toUpperCase() };
+    const c = dep(['claim', '--target', T, '--branch', 'feat/agy'], agyEnv);
+    assert.equal(c.status, 0, c.stderr);
+    assert.deepEqual([c.json.claim.agent, c.json.claim.sessionId], ['agy', A]);
+    const blocked = dep(['claim', '--target', T, '--branch', 'feat/b'], { ...x.as(B), CCFZF_AGY_DIR: agyDir });
+    assert.equal(blocked.status, 1, blocked.stdout);
+    const rel = dep(['release', '--target', T, '--session', A.toUpperCase()], agyEnv);
+    assert.equal(rel.status, 0, rel.stderr);
+    assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
+  } finally { x.w.cleanup(); }
+});

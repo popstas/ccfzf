@@ -5,9 +5,11 @@ import assert from 'node:assert/strict';
 import { readFileSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { legacyWorld, run } from './legacy-world.mjs';
+import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 
 const RENAME = ['session', 'rename'];
 const X = '11111111-1111-4111-8111-111111111111';
+const Y = '22222222-2222-4222-8222-222222222222';
 const HOOKED = { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: '~/.claude/skills/session-rename/pending-title-hook.sh' }] }] } };
 let e;
 const queueDir = () => join(e.home, '.claude/hooks/state/session-rename');
@@ -84,4 +86,37 @@ test('хук не подключён — ничего в очереди; --setti
   e.write('.claude/settings.local.json', HOOKED);
   r = run(RENAME, ['--session-id', X, '--to', 'n2'], e.env);
   assert.equal(r.code, 0, 'settings.local.json тоже читается');
+});
+
+function vendorKid(spawnId, headId) {
+  const agentId = '019abb00-2000-7000-8000-123456789abc';
+  const proc = openBus(e.env).procOf(process.pid);
+  e.write(`.ccfzf/bus/members/${agentId}.json`, {
+    id: agentId, name: 'kid-codex', tool: 'codex', cwd: '/p/demo', pid: process.pid, boot: proc.boot, pidStarted: proc.started,
+  });
+  e.write(`.ccfzf/children/${spawnId}.json`, { sessionId: spawnId, agent: 'codex', agentId, headId, name: 'kid-codex' });
+  // Имя codex хранится в журнале запусков: без записи переименование отменяется.
+  e.write('.ccfzf/codex-sessions.jsonl', `${JSON.stringify({ id: agentId, name: 'kid-codex', cwd: '/p/demo', flags: [], at: Date.now() })}\n`);
+  return agentId;
+}
+
+test('head Claude переименовывает своего codex-ребёнка сразу, по шине', () => {
+  const agentId = vendorKid(Y, e.me.sessionId);
+  const r = run(RENAME, ['--session-id', Y, '--to', 'new-kid'], e.env);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual([r.json.sessionId, r.json.agentId, r.json.name, r.json.scope], [Y, agentId, 'new-kid', 'bus']);
+  assert.equal(e.read(`.ccfzf/bus/members/${agentId}.json`).name, 'new-kid');
+});
+
+test('codex-ребёнок чужой head не переименовывается; без своего id - тоже', () => {
+  const agentId = vendorKid(Y, 'other-head');
+  const r = run(RENAME, ['--session-id', agentId, '--to', 'new-kid'], e.env);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.deepEqual(r.json, { ok: false, error: 'expected a live child of this session' });
+  vendorKid(Y, undefined);
+  const { CLAUDE_CODE_SESSION_ID, ...human } = e.env;
+  const h = run(RENAME, ['--session-id', agentId, '--to', 'new-kid'], human);
+  assert.equal(h.code, 1, h.stdout + h.stderr);
+  assert.equal(h.json.error, 'expected a live child of this session');
+  assert.equal(e.read(`.ccfzf/bus/members/${agentId}.json`).name, 'kid-codex');
 });

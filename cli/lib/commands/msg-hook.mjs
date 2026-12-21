@@ -3,6 +3,7 @@
 // Остальное - hook из msg.mjs с тем же stdin и тем же временем начала. Граф шины отсюда только динамическим импортом.
 import { lstatSync, readSync } from 'node:fs';
 import { EXIT } from '../out.mjs';
+import { AGENTS } from '../agents.mjs';
 import { busDir, checkId, memberFile } from '../bus/store.mjs';
 
 // Вход хука целиком: в Stop есть последний ответ модели, он бывает больше письма.
@@ -42,8 +43,7 @@ function lstatCode(path) {
 // SessionStart (там регистрация) и любой другой ответ lstat - дальше, в msg.mjs. codex сюда не попадает: его хук
 // регистрирует и создаёт каталог шины сам.
 export async function hook(rest, opts, env, ctx = {}) {
-  const isAgy = rest.length === 1 && rest[0] === 'agy';
-  const quiet = { code: EXIT.OK, text: isAgy ? '{}' : '' };
+  const quiet = { code: EXIT.OK, text: (rest.length === 1 ? AGENTS[rest[0]]?.hookQuietStdout : null) ?? '' };
   try {
     let next = ctx;
     if (!ctx.bus && rest.length === 1 && rest[0] === 'claude') {

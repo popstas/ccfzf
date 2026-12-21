@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { basename } from 'node:path';
 import { EXIT } from '../out.mjs';
+import { AGENTS, perAgent } from '../agents.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { liveClaudeNames } from '../bus/adapters/claude.mjs';
 import {
@@ -74,23 +75,37 @@ function runWrapped(bin, args, runEnv, name, label) {
   return { code: Number.isInteger(r.status) ? r.status : EXIT.REFUSED };
 }
 
-function runAgy(flags, opts, env, ctx) {
+// Возобновление разговора по агенту: отказ на неверный id и откуда взять имя.
+const RESUME = perAgent({
+  codex: { needsId: '--resume needs a codex session id', name: resumedName },
+  agy: { needsId: '--resume needs an agy session id', name: resumedAgyName },
+}, (r) => r.spawnable);
+
+// Общее начало запуска: --resume, --name, --prompt-file, имя в шине (без --name - из разговора, каталога или ключа
+// агента) и spawn-id окна. {refusal} или {prompt, name, spawnId}; prompt - null без --prompt-file.
+function prelude(tool, opts, env, ctx) {
+  const resume = RESUME[tool];
   if (opts.resume !== undefined) {
-    try { checkId(opts.resume); } catch { return refused('--resume needs an agy session id'); }
+    try { checkId(opts.resume); } catch { return { refusal: refused(resume.needsId) }; }
   }
-  if (opts.name !== undefined && cleanName(opts.name) === '') return refused('--name must not be empty');
-  // Ручной запуск (без --prompt-file) идёт без -i (решение 4a); дети от session-spawn передают --prompt-file.
+  if (opts.name !== undefined && cleanName(opts.name) === '') return { refusal: refused('--name must not be empty') };
   let prompt = null;
   if (opts['prompt-file'] !== undefined) {
     try { prompt = readFileSync(opts['prompt-file'], 'utf8'); } catch (e) {
-      return refused(`--prompt-file: cannot read ${opts['prompt-file']}: ${typeof e?.code === 'string' ? e.code : 'error'}`);
+      return { refusal: refused(`--prompt-file: cannot read ${opts['prompt-file']}: ${typeof e?.code === 'string' ? e.code : 'error'}`) };
     }
-    if (prompt.trim() === '') return refused(`--prompt-file: ${opts['prompt-file']} is empty`);
+    if (prompt.trim() === '') return { refusal: refused(`--prompt-file: ${opts['prompt-file']} is empty`) };
   }
-  const asked = cleanName(opts.name ?? (opts.resume === undefined ? null : resumedAgyName(env, opts.resume))
-    ?? (basename(ctx.cwd ?? process.cwd()) || 'agy')) || 'agy';
-  const name = finalName(env, asked, opts.resume);
+  const asked = cleanName(opts.name ?? (opts.resume === undefined ? null : resume.name(env, opts.resume))
+    ?? (basename(ctx.cwd ?? process.cwd()) || tool)) || tool;
   const spawnId = typeof env[SPAWN_ENV] === 'string' && env[SPAWN_ENV] !== '' ? env[SPAWN_ENV] : null;
+  return { prompt, name: finalName(env, asked, opts.resume), spawnId };
+}
+
+function runAgy(flags, opts, env, ctx) {
+  // Ручной запуск (без --prompt-file) идёт без -i (решение 4a); дети от session-spawn передают --prompt-file.
+  const { refusal, prompt, name, spawnId } = prelude('agy', opts, env, ctx);
+  if (refusal) return refusal;
   const runEnv = {
     ...cleanAgyEnv(env),
     [AGENT_ENV]: 'agy',
@@ -116,33 +131,17 @@ function runAgy(flags, opts, env, ctx) {
   return runWrapped('python3', ptyArgs, runEnv, name, 'agy');
 }
 
-// rest: [tool, ...флаги агента] (флаги агента - после --). ctx (тесты): cwd.
-export default async function agent(rest, opts, env, ctx = {}) {
-  const [tool, ...flags] = rest;
-  if (tool === undefined) return refused('agent needs a tool: claude-wt agent codex|agy');
-  if (tool === 'agy') return runAgy(flags, opts, env, ctx);
-  if (tool !== 'codex') return refused(`unknown agent tool: ${tool} (only codex, agy)`);
-  if (opts.resume !== undefined) {
-    try { checkId(opts.resume); } catch { return refused('--resume needs a codex session id'); }
-  }
-  if (opts.name !== undefined && cleanName(opts.name) === '') return refused('--name must not be empty');
+function runCodex(flags, opts, env, ctx) {
   // Первый промпт из файла: вступление codex-ребёнку от session spawn (claude-wt-new передаёт <sid>.md). Он должен
   // сам просить ответ READY: SessionStart приходит только после первого промпта.
-  let prompt = FIRST_PROMPT;
-  if (opts['prompt-file'] !== undefined) {
-    try { prompt = readFileSync(opts['prompt-file'], 'utf8'); } catch (e) {
-      return refused(`--prompt-file: cannot read ${opts['prompt-file']}: ${typeof e?.code === 'string' ? e.code : 'error'}`);
-    }
-    if (prompt.trim() === '') return refused(`--prompt-file: ${opts['prompt-file']} is empty`);
-  }
-  const asked = cleanName(opts.name ?? (opts.resume === undefined ? null : resumedName(env, opts.resume))
-    ?? (basename(ctx.cwd ?? process.cwd()) || 'codex')) || 'codex';
-  const name = finalName(env, asked, opts.resume);
+  const start = prelude('codex', opts, env, ctx);
+  if (start.refusal) return start.refusal;
+  const { name, spawnId } = start;
+  const prompt = start.prompt ?? FIRST_PROMPT;
   // Имя и метка ставятся всегда: унаследованные от внешней сессии в codex не пройдут.
   // Без входных данных повтора хука (cleanEnv); бинарник - CODEX_BIN, иначе codex (процесса codex ещё нет).
   // spawn-id окна от claude-wt-new (session spawn --agent codex) cleanEnv снимает: его возвращаем, хук codex по нему
   // свяжет запись ребёнка со своим id.
-  const spawnId = typeof env[SPAWN_ENV] === 'string' && env[SPAWN_ENV] !== '' ? env[SPAWN_ENV] : null;
   const runEnv = {
     ...cleanEnv(env),
     [AGENT_ENV]: 'codex',
@@ -158,4 +157,14 @@ export default async function agent(rest, opts, env, ctx = {}) {
     return refused(`with these codex flags the window would not join the bus: ${flags.join(' ')} (give a flag value as --flag=value)`);
   }
   return runWrapped(bin, args, runEnv, name, 'codex');
+}
+
+const RUN = perAgent({ codex: runCodex, agy: runAgy }, (r) => r.spawnable);
+
+// rest: [tool, ...флаги агента] (флаги агента - после --). ctx (тесты): cwd.
+export default async function agent(rest, opts, env, ctx = {}) {
+  const [tool, ...flags] = rest;
+  if (tool === undefined) return refused('agent needs a tool: claude-wt agent codex|agy');
+  if (!AGENTS[tool]?.spawnable) return refused(`unknown agent tool: ${tool} (only codex, agy)`);
+  return RUN[tool](flags, opts, env, ctx);
 }

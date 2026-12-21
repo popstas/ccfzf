@@ -1,4 +1,5 @@
 // claude-wt tree: сессии, окна, head/дети, снимки; «свои» помечены.
+import { inAgy } from '../agents.mjs';
 import { EXIT } from '../out.mjs';
 import { paths, readState, readChildren, readHeads } from '../sources.mjs';
 import { callerSessionId, ownSet } from '../own.mjs';
@@ -27,7 +28,7 @@ export function picture(env, { callerId = callerSessionId(env) } = {}) {
     const ids = (x.sessions ?? []).map((s) => s.id).filter(Boolean);
     return { id: x.id, created: x.created ?? null, host: x.host ?? null, sessions: ids, own: ids.length > 0 && ids.every((id) => own.has(id)) };
   });
-  return { p, caller: callerId, inAgy: Boolean(env?.ANTIGRAVITY_CONVERSATION_ID || env?.CLAUDE_WT_AGENT === 'agy'), state, children, own, sessions, snapshots };
+  return { p, caller: callerId, inAgy: inAgy(env), state, children, own, sessions, snapshots };
 }
 
 // Для человека — только живые, свои и с окном: закрытых в --state сотни.

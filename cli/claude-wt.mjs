@@ -38,6 +38,11 @@ Commands:
                                          (the picker's auto-compact; any session, no caller needed; WezTerm
                                          over ssh; refused if auto-compact is off for it, or it was idle less
                                          than <min> minutes since its last cached reply). Logged to typed.jsonl
+  session extend <session> [--min-idle <min>] [--dry-run]
+                                         type "." into an idle session's empty input box and press Enter: the
+                                         picker keeps a live project's child's prompt cache warm instead of
+                                         compacting it; checks as session compact, Claude Code sessions only.
+                                         The hook keeps that turn quiet. Logged to typed.jsonl
   say (<text> | --stdin) [--machine HOST | --url URL] [--id <id>] [--voice <name>]
                                          speak the text on a machine: Silero synthesizes it here (one ru
                                          voice, English written in Cyrillic; voice and mode in
@@ -62,13 +67,13 @@ Commands:
                                          descendants by creation date), with --until the cost is ? and a warning
   stats spend [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|model|role] [--json]
                                          Claude's money from Loki for [--since, --until) by day, project, model
-                                         family or role (head/coord/executor/codex/other; default role); Loki
+                                         family or role (head/coord/executor/codex/agy/other; default role); Loki
                                          down: exit 0, total null, a warning
   stats decisions [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|tree] [--file <path>] [--json]
                                          who decided how much: Stas (answers to numbered questions without
                                          oks, from ~/.ccfzf/decisions/divergence.jsonl), autopilot (ADR), head,
-                                         coord and executors (self, answered children, asked up), Stas's share,
-                                         vetoes; from ~/.ccfzf/decisions/decisions.jsonl that the hooks,
+                                         coord and executors (self, answered children, asked up), consultant,
+                                         Stas's share, vetoes (the consultant's apart); from ~/.ccfzf/decisions/decisions.jsonl that the hooks,
                                          notify and decision count write
   stats codex [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|kind] [--json]
                                          codex runs by kind (review, child, exec, tui): tokens, ≈ quota of the 5 h
@@ -92,11 +97,19 @@ Commands:
                                          window (executor and descendants, Loki), rounds (a report after the PR
                                          opened → a down → a new commit in the PR), codex review, fix-PR within 7
                                          days, escalation, API errors; executors without a PR apart
-  decision count --self N [--up M] [--veto K] [--session <id>] [--json]
+  stats durations [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|type|task|role] [--cap-wait MIN] [--json]
+                                         time per task (a head's tree or a lone session) from the transcripts:
+                                         agents' work merged (∪) and summed (Σ), Σ/∪, waiting for Stas by kind
+                                         (decision/ok/read; sleep cut out, each wait capped at --cap-wait min,
+                                         default 60), idle, span; tasks done and the median span on the day they
+                                         ended. Default: by day, the last 7 days; --json adds rows per day and
+                                         project type and per task (docs/claude-wt.md, "stats durations")
+  decision count --self N [--up M] [--veto K] [--consultant C] [--session <id>] [--json]
                                          decisions with no event, as a delta for a head's or coord's report:
                                          --self decided alone (not ADRs, not answers to children - those are
                                          logged already), --up and --veto self-reported, shown apart from the
-                                         hook's; role and tree from ~/.ccfzf/children; default session: this one
+                                         hook's; --consultant: answers of head-session's consultant, a role
+                                         of their own; role and tree from ~/.ccfzf/children; default session: this one
 
 Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; state in ~/.ccfzf/deploy/):
   deploy claim --target <t> --branch <b> [--pr N] [--session <id>]
@@ -129,9 +142,25 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
   nb:streamdock-http-button (both OpenDeck plugins of the board: one target for the repo);
   an unknown target - exit 2 with the list
 
+Knowledge base of the agents (docs/claude-wt.md, "kb"; pc-virt only; markdown is the truth, SQLite in ~/.ccfzf/kb/ an index):
+  kb search <query> [-p <project> | -g <group> | --scope] [--kind k[,k]] [--all-kinds] [--limit 8] [--json]
+                                         (words under 3 characters are whole-word matches that rank chunks up)
+                                         ranked chunks "#<id> <project> <path>#<heading> - <fragment>"; default:
+                                         the group of the cwd's project; --scope: its whole area (home or work);
+                                         history (old specs, plans, Log/) only with --kind history or --all-kinds
+  kb get <id>... [--context]             one chunk whole (--context: with its neighbours in the file)
+  kb toc [-p <project>]                  headings of the project's rules (CLAUDE.md, AGENTS.md, docs/rules/)
+  kb add [-p <project>] [--kind fact|decision|report] [--tags a,b] [--source s] [--replace <id|path>] (<text> | --stdin)
+                                         write a fact file (repo: docs/kb/ of this checkout; report, decision:
+                                         the project's notes in the vault) and index it at once
+  kb index [-p <project> | -g <group> | --scope] [--rebuild]
+                                         catch the index up (search, get, toc do it themselves); --rebuild: all files
+  CLAUDE_WT_KB_OFF=1 - every kb command refuses; CLAUDE_WT_KB_PROJECTS=<file.json> - the project list from this file;
+  CLAUDE_WT_KB_DIR=<dir> - where the databases are (default ~/.ccfzf/kb)
+
 Code review of the branch by codex (docs/claude-wt.md, "review"; run from the branch's working copy):
-  review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--json]
-  review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--json]
+  review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--ignore-limit] [--json]
+  review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--ignore-limit] [--json]
                                          codex exec --sandbox read-only on git diff <base>...HEAD (base: the default
                                          branch of origin). Findings on stdout as codex printed them, one per line
                                          "SEVERITY: file:line - description"; --json: one line {verdict, counts,
@@ -149,6 +178,10 @@ Code review of the branch by codex (docs/claude-wt.md, "review"; run from the br
                                          rejected, with reasons - codex does not repeat them while the reason holds, else
                                          tags the finding [REPEAT] (no effect on the code); a bad file is exit 2.
                                          Reports: stats review
+                                         Before codex starts, the account's quota is read with "llm-usage codex
+                                         --json" (from PATH): under 10% of the week or 15% of the 5 h window left - no
+                                         run, exit 2, reason limit. No command, no data or data older than 60 min - a
+                                         warning and the review runs. --ignore-limit skips the check
 
 Inbox sessions (docs/claude-wt.md, "inbox open"; run by windows11-manager in a terminal window, cwd = the vault):
   inbox open --spec <base64-JSON>        open the session for one inbox file: check the spec (v1: file, inbox, name,
@@ -182,10 +215,15 @@ codes are compatible with the skill scripts: one JSON line on stdout, always):
                                          queue a new name; it applies on the target's next prompt
   session close --session-id <id> [--force] [--kill] [--wait s]
                                          close a child of this head (SIGTERM, wait)
+  session close --self [--wait-idle s] [--wait s] [--force]
+                                         close this Claude Code session itself after its turn ends: answers
+                                         {scheduled:true, watcherPid, log} at once, a detached watcher sends
+                                         SIGINT once the turn is over (up to --wait-idle, 600 s); refused with
+                                         live children unless --force; not for codex and agy yet
   session end --session-id <id>          end a Claude Code, agy or codex session that is not working, at the human's
                                          request (picker w): no head mark or kinship check; refused if busy;
                                          SIGINT (Claude) / SIGTERM (agy, codex), wait 15 s; JSON {ok, error:
-                                         usage|not-running|unknown-session|busy|pid-mismatch|unavailable|timeout}
+                                         usage|not-running|unknown-session|unknown-agent|busy|pid-mismatch|unavailable|timeout}
   session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
                                          Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
@@ -231,23 +269,25 @@ Options:
   --tree            waiting: group by head -> children
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
-  --min-idle MIN    session compact: refuse unless idle this many minutes (since cacheAt)
-  --since DATE      stats models, decisions, codex, review, spend, outcomes, advisor: only events on or after this day
-                    (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data; advisor: 7 days);
+  --min-idle MIN    session compact, extend: refuse unless idle this many minutes (since cacheAt)
+  --since DATE      stats models, decisions, codex, review, spend, outcomes, advisor, durations: only events on or after this day
+                    (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data; advisor, durations: 7 days);
                     stats cost: the same, or YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone, unix seconds
   --until DATE      same commands: only events before this day (YYYY-MM-DD, exclusive: the period is
                     [since, until)); stats cost: also the longer forms of --since
   --by day|project  stats models: a table by day or by project (main repo of a worktree);
                     stats decisions: also tree (by the root head); stats codex: also kind;
                     stats spend: also model, role; stats outcomes: day, project, model;
-                    stats advisor: also model, role, session (default day)
+                    stats advisor: also model, role, session (default day); stats durations: day, project,
+                    type (work/home), task, role (default day)
+  --cap-wait MIN    stats durations: count at most MIN minutes of one wait for Stas (default 60), the rest is idle
   --spawns-extra F  stats outcomes: more spawn-models lines (spawn-models-backfill.mjs --out), merged by
                     sessionId, the live journal first
   --file PATH       msg send: read the letter from a regular file (65536 bytes at most);
                     stats models, decisions, review: the journal to read
-  --dry-run         session compact: every check and the probe, nothing typed or logged
+  --dry-run         session compact, extend: every check and the probe, nothing typed or logged
   --to MEMBER       msg send: a recipient; repeat for more
-  --stdin           msg send: read the letter from stdin; say: read the text from stdin
+  --stdin           msg send: read the letter from stdin; say, kb add: read the text from stdin
   --id ID           say: the id the manager logs (default: this session's id)
   --voice NAME      say: try a Silero ru voice once (aidar, baya, kseniya, eugene, xenia); unknown
                     voice or failed synthesis - exit 1, nothing spoken (no SAPI fallback)
@@ -260,6 +300,16 @@ Options:
   --name N          msg join, agent codex: the name other members see (Claude shows its own session name first)
   --resume ID       agent codex: run codex resume ID
   --prompt-file F   agent codex: the first prompt from this file instead of READY (session spawn's intro)
+  -p, --project P   kb: this project instead of the cwd's
+  -g, --group G     kb: this group (kbGroup of the manager config, or a project name)
+  --scope           kb search, index: the whole area (home or work) of the project, never both
+  --all-kinds       kb search: history chunks too
+  --limit N         kb search: at most N chunks (default 8)
+  --context         kb get: the chunks before and after too
+  --tags a,b        kb add: tags in the frontmatter
+  --source S        kb add: where the fact is known from (PR, note, ADR)
+  --replace ID|PATH kb add: rewrite this fact file instead of a new one
+  --rebuild         kb index: reindex every file (ids stay)
   --                the rest are positional (a text starting with "-")
   -h, --help        this help
 
@@ -285,12 +335,13 @@ const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--ki
 const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
-  stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra'], list: [], bool: [] },
-  decision: { value: ['--self', '--up', '--veto', '--session'], list: [], bool: [] },
+  stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra', '--cap-wait'], list: [], bool: [] },
+  decision: { value: ['--self', '--up', '--veto', '--consultant', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },
   bot: { value: [], list: [], bool: ['--once'] },
   say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
   deploy: { value: ['--target', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },
+  kb: { value: ['--project', '--group', '--limit', '--tags', '--source', '--replace'], list: [], bool: ['--scope', '--all-kinds', '--context', '--stdin', '--rebuild'], alias: { '-p': '--project', '-g': '--group' } },
 };
 // Группы, чей вывод — JSON-строка всегда, без --json: их читают скрипты выкатки.
 const ALWAYS_JSON = new Set(['deploy']);
@@ -307,7 +358,7 @@ function parseArgs(argv) {
     else opts[k] = v;
   };
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
+    const a = group().alias?.[argv[i]] ?? argv[i];
     if (a === '--') { pos.push(...argv.slice(i + 1)); break; }
     if (GLOBAL_BOOL.has(a)) opts[a.slice(2)] = true;
     else if (a === '-h' || a === '--help') opts.help = true;
@@ -358,6 +409,7 @@ const COMMANDS = {
   'session seen': cmd('session-mark', 'seen'),
   'session type': cmd('session-type'),
   'session compact': cmd('session-compact'),
+  'session extend': cmd('session-extend'),
   'msg join': cmd('msg', 'join'),
   'msg leave': cmd('msg', 'leave'),
   'msg members': cmd('msg', 'members'),
@@ -375,6 +427,7 @@ const COMMANDS = {
   'stats advisor': cmd('stats', 'advisor'),
   'stats review': cmd('stats', 'review'),
   'stats outcomes': cmd('stats', 'outcomes'),
+  'stats durations': cmd('stats', 'durations'),
   'decision count': cmd('decision', 'count'),
   notify: cmd('notify'),
   bot: cmd('bot'),
@@ -383,6 +436,11 @@ const COMMANDS = {
   'deploy release': cmd('deploy', 'release'),
   'deploy check': cmd('deploy', 'check'),
   'deploy status': cmd('deploy', 'status'),
+  'kb search': cmd('kb', 'search'),
+  'kb get': cmd('kb', 'get'),
+  'kb toc': cmd('kb', 'toc'),
+  'kb add': cmd('kb', 'add'),
+  'kb index': cmd('kb', 'index'),
 };
 
 // Команды, переехавшие из скриптов скиллов: argv им — как скрипту, мимо общего
@@ -412,6 +470,8 @@ async function main(argv) {
   // review: свои коды выхода (1 - есть находки, а не отказ), разбор и вывод - в самой команде.
   // inbox open: свои коды выхода (2 - файла нет), вывод для окна терминала, не JSON.
   if (argv[0] === 'inbox') return (await cmd('inbox-open')())(argv.slice(1), process.env, { usage: USAGE });
+  // kb выключена (стенд сравнения): любой вызов kb - одна строка, без справки.
+  if (argv[0] === 'kb' && process.env.CLAUDE_WT_KB_OFF === '1') { process.stderr.write('claude-wt: kb выключена, читай доки\n'); return EXIT.REFUSED; }
   if (argv[0] === 'review') return (await cmd('review')())(argv.slice(1), process.env, { usage: USAGE });
   if (argv.length >= 2 && Object.hasOwn(LEGACY, `${argv[0]} ${argv[1]}`)) return legacy(argv);
   const parsed = parseArgs(argv);

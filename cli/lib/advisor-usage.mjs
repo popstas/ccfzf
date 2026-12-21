@@ -12,7 +12,7 @@ import { dayStartMs } from './loki.mjs';
 import { EXIT } from './out.mjs';
 import { alignTable, groupBy, human } from './report-table.mjs';
 import { paths, readChildren, readHeads, readHidden, readJson } from './sources.mjs';
-import { projectsOf, rolesOf, SPEND_ROLES } from './spend.mjs';
+import { projectsOf, rolesOf } from './spend.mjs';
 import { inPeriod, localDate, parsePeriod, periodLabel, projectOf, readStats, statsFile } from './stats.mjs';
 import { modelShort } from './tree-cost.mjs';
 
@@ -49,7 +49,8 @@ export function isRound(d) {
   return text != null && !d.isCompactSummary && !SERVICE_PREFIXES.some((p) => text.startsWith(p));
 }
 
-const ROLE_ORDER = [...SPEND_ROLES.filter((r) => r !== 'other'), 'subagent', 'other'];
+// Ключи ролей отчёта. Вызывающие здесь - транскрипты Claude, поэтому роли agy из SPEND_ROLES тут нет.
+const ROLE_ORDER = ['head', 'coord', 'executor', 'codex', 'subagent', 'other'];
 const TOP_SESSIONS = 20;
 const BY = ['day', 'model', 'role', 'session', 'project'];
 

@@ -21,6 +21,7 @@ import { registryRecord } from '../type.mjs';
 import { resolveSession, resolveError } from '../resolve.mjs';
 import { typeSession } from '../type-session.mjs';
 import { picture } from './tree.mjs';
+import { agentOf } from '../agents.mjs';
 import { loadConfig } from '../bot/config.mjs';
 import { apiBase, createApi } from '../bot/api.mjs';
 import { botDir, createStore } from '../bot/store.mjs';
@@ -65,6 +66,9 @@ export function liveDeps(env, config) {
   };
 }
 
+// Записи очереди без tool - сессии Claude; прочих ищем в шине.
+const onClaude = (rec) => agentOf(rec?.tool).liveFrom === 'claude-agents';
+
 // Зависимости обхода очереди: состояние сессии - файлы хука, живость - реестр Claude Code,
 // а у записи с tool (Codex, agy) - участник шины.
 export function heldDeps(env, { api, store, config }) {
@@ -74,12 +78,12 @@ export function heldDeps(env, { api, store, config }) {
     read: {
       state: (id) => readJson(join(p.stateDir, `${id}.state.json`)),
       asked: (id) => existsSync(join(p.stateDir, `${id}.asked.json`)),
-      live: (id, rec) => (rec?.tool ? heldPeer(env, id).live : registry(id) !== null),
+      live: (id, rec) => (onClaude(rec) ? registry(id) !== null : heldPeer(env, id).live),
     },
     away: () => isAway(p.windowsDir, config.awayAfterSec, Math.floor(Date.now() / 1000)),
     // Отказ Telegram: op возвращает в `held` обход (sweepHeld), release не нужен.
     send: (rec) => {
-      const r = rec.tool ? heldPeer(env, rec.sessionId) : registry(rec.sessionId);
+      const r = onClaude(rec) ? registry(rec.sessionId) : heldPeer(env, rec.sessionId);
       return sendNotification({
         api, store, config, env, op: rec.op, session: rec.sessionId, text: rec.text, cwd: r?.cwd,
         name: r?.name || rec.sessionId.slice(0, 8),

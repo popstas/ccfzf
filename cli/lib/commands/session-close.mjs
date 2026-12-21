@@ -1,6 +1,6 @@
 import { currentHead } from '../current-head.mjs';
-import { inCodex } from '../codex-sessions.mjs';
-import { inAgy } from '../agy-sessions.mjs';
+import { AGENTS, agentOf, inAgy, inCodex, perAgent } from '../agents.mjs';
+import { isCodexRolloutBusy } from '../codex-busy.mjs';
 // claude-wt session close: закрыть дочернюю сессию этого head — SIGTERM её claude, дождаться выхода.
 //   session close --session-id <uuid> [--wait 15] [--force] [--kill]
 //     --force  закрыть и занятого ребёнка
@@ -10,12 +10,18 @@ import { inAgy } from '../agy-sessions.mjs';
 // .no-advisor, .agent) удаляются.
 // Вывод и коды — как у close.mjs скилла session-close: {ok, sessionId, name, closed, adopted, why}; 0 — закрыт, 1 — нет.
 // Отказ «не запущен» несёт sideRemoved: стёрты ли спутники (у Claude - только старой своей записи, см. dropStaleSide).
-// codex-ребёнок (session spawn --agent codex, в записи agent: codex): Claude Code о нём не знает, процесс - по
-// agentId из записи ребёнка через запись участника шины. Вывод {ok, sessionId, name, agent, agentId, closed, busy:
-// 'unknown', pid, signal, why}: признака «занят» у codex нет, --force ему не нужен.
-import { statSync } from 'node:fs';
-import { join } from 'node:path';
-import { paths, readJson, UUID } from '../sources.mjs';
+//   session close --self [--wait-idle 600] [--wait 15] [--force]
+//     своя сессия (Claude Code, agy или codex) закрывается сама: метка head не нужна. Сразу ответ {ok, [agent,]
+//     sessionId, name, pid, scheduled:true, waitIdle, watcherPid, log} и отвязанный наблюдатель (self-close-watch.mjs):
+//     конец хода - SIGINT (Claude) или SIGTERM (agy, codex). Живые дети - отказ со списком, --force - всё равно.
+// codex/agy-ребёнок (session spawn --agent, в записи agent): Claude Code о нём не знает, процесс - по agentId из
+// записи ребёнка через запись участника шины. Вывод {ok, sessionId, name, agent, agentId, closed, busy:
+// 'busy'|'idle'|'unknown', pid, signal, why}; занятого без --force не закрываем.
+import { spawn } from 'node:child_process';
+import { closeSync, mkdirSync, openSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { jsonFiles, paths, readJson, UUID } from '../sources.mjs';
+import { WATCH } from '../self-close-watch.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { createdAtMs, ISSUED_NAME_TTL_MS } from './session-spawn.mjs';
@@ -43,6 +49,7 @@ function dropStaleSide(p, sessionId, me) {
 export default async function sessionClose(argv, env) {
   const args = parseLegacyArgs(argv).flags;
   const p = legacyPaths(env);
+  if (args.self) await selfClose(args, env, p);
 
   const sessionId = args['session-id'];
   if (typeof sessionId !== 'string' || !UUID.test(sessionId)) {
@@ -63,8 +70,9 @@ export default async function sessionClose(argv, env) {
 
   // codex/agy-ребёнок - до liveAgents: среди сессий Claude Code его нет.
   const record = readJson(join(p.childrenDir, `${sessionId}.json`));
-  if (record?.agent === 'codex') await closeCodex(p, env, args, me, sessionId, record);
-  if (record?.agent === 'agy') await closeAgy(p, env, args, me, sessionId, record);
+  const kind = agentOf(record?.agent);
+  if (kind.key === 'unknown') out(false, { sessionId, closed: false, why: `unknown agent: ${kind.word}` });
+  if (kind.liveFrom === 'bus') await closeVendor(kind.key, p, env, args, me, sessionId, record);
 
   if (codex) out(false, { sessionId, closed: false, why: 'expected a Codex child launch ID' });
   if (agy) out(false, { sessionId, closed: false, why: 'expected an agy child launch ID' });
@@ -104,60 +112,212 @@ export default async function sessionClose(argv, env) {
   outC(true, { sessionId, name, pid, closed: true, signal, why });
 }
 
-// codex-ребёнок: своя запись (headId) - до всего остального; затем участник шины по agentId (конец цепочки movedTo:
-// после clear у окна другой id) и его процесс. Сигнал - только доказанно живому процессу участника (тот же pid,
-// время запуска и загрузка); не вступил, закрылся или процесс не прочитать - отказ, никого не трогаем.
-async function closeCodex(p, env, args, me, sessionId, record) {
-  const name = record.name;
-  const base = { sessionId, name, agent: 'codex', ...(typeof record.agentId === 'string' && { agentId: record.agentId }) };
-  const no = (why, extra = {}) => out(false, { ...base, closed: false, busy: 'unknown', ...extra, why });
-  if (record.headId !== me) no(`not your child (head: ${record.head ?? record.headId})`);
-  if (typeof record.agentId !== 'string' || record.agentId === '') {
-    no('codex has not joined the bus yet: no agentId in its record, nothing to signal');
-  }
-  let bus;
-  let member;
-  let state;
-  try {
-    const { openBus } = await import('../bus/adapters/index.mjs');
-    const { currentMember } = await import('../bus/members.mjs');
-    const { processState } = await import('../bus/proc.mjs');
-    bus = openBus(env);
-    member = currentMember(bus, record.agentId);
+const SELF_USAGE = 'usage: claude-wt session close --self [--wait-idle 600] [--wait 15] [--force]';
+const SELF_WAIT_IDLE = 600;
 
-    state = member?.tool === 'codex' ? processState(member, bus.procOf) : 'gone';
+function callerSelfAgent(env) {
+  if (env.CLAUDE_WT_AGENT) return agentOf(env.CLAUDE_WT_AGENT);
+  if (inAgy(env) && inCodex(env)) out(false, { closed: false, why: 'conflicting Codex and Antigravity session identities' });
+  if (inAgy(env)) return AGENTS.agy;
+  if (inCodex(env)) return AGENTS.codex;
+  return AGENTS.claude;
+}
+
+const SELF_RESOLVERS = perAgent({
+  claude: async (env, p) => {
+    const me = env[AGENTS.claude.envId];
+    if (!UUID.test(me ?? '')) out(false, { closed: false, why: 'CLAUDE_CODE_SESSION_ID missing: --self is for a Claude Code session' });
+    // Протухшая запись с тем же id не должна дать ложный отказ: берём ту, что сходится с процессом.
+    const mine = readRegistry(p).filter((r) => r.sessionId === me);
+    if (!mine.length) out(false, { sessionId: me, closed: false, why: 'this session is not in the session registry: not signalling' });
+    const reg = mine.find((r) => pidMatches(p, me, Number(r.pid))) ?? mine[0];
+    const pid = Number(reg.pid);
+    const name = reg.name ?? null;
+    if (!pidMatches(p, me, pid)) out(false, { sessionId: me, name, pid, closed: false, why: `pid ${pid} does not match the session registry: not signalling` });
+    return { sessionId: me, targetId: me, name, pid };
+  },
+  agy: async (env) => {
+    const raw = env[AGENTS.agy.envId] ?? '';
+    if (!UUID.test(raw)) out(false, { closed: false, why: `${AGENTS.agy.envId} missing: --self needs a valid conversation id` });
+    const me = raw.toLowerCase();
+    const rootId = env.ANTIGRAVITY_ROOT_CONVERSATION_ID?.trim();
+    if (rootId && rootId.toLowerCase() !== me) out(false, { sessionId: me, closed: false, why: 'subagent cannot self-close' });
+    const [{ openBus }, { getMember, visibleName }, { isFullProc, processState, procOf }, { agyPresencePid }, { agyDirOf, readAnnotationTitle }] = await Promise.all([
+      import('../bus/adapters/index.mjs'),
+      import('../bus/members.mjs'),
+      import('../bus/proc.mjs'),
+      import('../agy-presence.mjs'),
+      import('../bus/adapters/agy.mjs'),
+    ]);
+    let bus;
+    let member = null;
+    try {
+      bus = openBus(env);
+      member = getMember(bus, me);
+    } catch (e) {
+      out(false, { sessionId: me, closed: false, why: `cannot read the bus member ${me}: ${e.code ?? e.message}; not signalling` });
+    }
+    if (member?.tool === AGENTS.agy.key) {
+      const state = processState(member, bus.procOf);
+      if (state === 'alive') {
+        return {
+          sessionId: me, targetId: me, name: visibleName(bus, member),
+          pid: member.pid, pidStarted: member.pidStarted, boot: member.boot,
+        };
+      }
+      if (state === 'unknown') {
+        out(false, { sessionId: me, pid: member.pid, closed: false, why: `cannot tell whether ${AGENTS.agy.key} process ${member.pid} is still the same: not signalling` });
+      }
+    }
+    const procDir = env.CCFZF_PROC_DIR || '/proc';
+    const pid = agyPresencePid(me, { procDir });
+    if (pid === 'unreadable') out(false, { sessionId: me, closed: false, why: 'cannot read /proc to verify agy process: not signalling' });
+    if (typeof pid === 'number') {
+      const proc = procOf(pid, procDir);
+      if (!isFullProc(proc)) out(false, { sessionId: me, pid, closed: false, why: `cannot read /proc to verify agy process ${pid}: not signalling` });
+      const name = readAnnotationTitle(agyDirOf(env), me) ?? null;
+      return { sessionId: me, targetId: me, name, pid, pidStarted: proc.started, boot: proc.boot };
+    }
+    out(false, { sessionId: me, closed: false, why: 'current agy session is not running: not signalling' });
+  },
+  codex: async (env) => {
+    const me = env[AGENTS.codex.envId] ?? '';
+    if (!UUID.test(me)) out(false, { closed: false, why: `${AGENTS.codex.envId} missing: --self needs a valid thread id` });
+    const [{ openBus }, { currentMember, visibleName }, { processState }] = await Promise.all([
+      import('../bus/adapters/index.mjs'),
+      import('../bus/members.mjs'),
+      import('../bus/proc.mjs'),
+    ]);
+    let bus;
+    let member = null;
+    try {
+      bus = openBus(env);
+      member = currentMember(bus, me);
+    } catch (e) {
+      out(false, { sessionId: me, closed: false, why: `cannot read the bus member ${me}: ${e.code ?? e.message}; not signalling` });
+    }
+    if (member?.tool !== AGENTS.codex.key) {
+      out(false, { sessionId: me, closed: false, why: 'current codex thread is not a live bus member: not signalling' });
+    }
+    const state = processState(member, bus.procOf);
+    if (state === 'gone') {
+      out(false, { sessionId: me, pid: member.pid, closed: false, why: 'current codex thread is not running (or inside sandbox): not signalling' });
+    }
+    if (state !== 'alive') {
+      out(false, { sessionId: me, pid: member.pid, closed: false, why: `cannot tell whether ${AGENTS.codex.key} process ${member.pid} is still the same: not signalling` });
+    }
+    return {
+      sessionId: me, targetId: member.id, name: visibleName(bus, member),
+      pid: member.pid, pidStarted: member.pidStarted, boot: member.boot,
+    };
+  },
+});
+
+// Сессия закрывает себя сама: проверки - здесь, сигнал - наблюдателю после конца хода.
+async function selfClose(args, env, p) {
+  if ('session-id' in args || 'kill' in args || args.self !== true) out(false, { closed: false, why: SELF_USAGE });
+  const waitIdle = args['wait-idle'] === undefined ? SELF_WAIT_IDLE : Number(args['wait-idle']);
+  const wait = args.wait === undefined ? 15 : Number(args.wait);
+  if (!(waitIdle > 0) || !(wait > 0)) out(false, { closed: false, why: SELF_USAGE });
+  const kind = callerSelfAgent(env);
+  if (kind.key === 'unknown') out(false, { closed: false, why: `unknown agent: ${kind.word}` });
+  const self = await SELF_RESOLVERS[kind.key](env, p);
+  const isVendor = kind.key !== AGENTS.claude.key;
+  const agentField = isVendor ? { agent: kind.key } : {};
+  const headIds = self.targetId === self.sessionId ? [self.sessionId] : [self.sessionId, self.targetId];
+  const children = await liveChildren(p, env, headIds);
+  if (children.length && !args.force) {
+    out(false, {
+      ...agentField, sessionId: self.sessionId, name: self.name, pid: self.pid,
+      closed: false, children, why: 'live children: close them first, or --force',
+    });
+  }
+  const log = join(p.home, '.ccfzf', 'tmp', `self-close-${self.targetId}.log`);
+  const payload = {
+    agent: kind.key,
+    sessionId: self.sessionId,
+    targetId: self.targetId,
+    pid: self.pid,
+    ...(isVendor && { pidStarted: self.pidStarted, boot: self.boot }),
+    waitIdle,
+    wait,
+  };
+  let watcherPid;
+  try {
+    mkdirSync(dirname(log), { recursive: true });
+    const fd = openSync(log, 'a');
+    // Своя сессия и stdio без каналов Bash-вызова: иначе вызов ждал бы наблюдателя до конца.
+    const child = spawn(process.execPath, [WATCH, JSON.stringify(payload)], {
+      detached: true, stdio: ['ignore', fd, fd], env,
+    });
+    closeSync(fd);
+    child.on('error', () => {});
+    child.unref();
+    watcherPid = child.pid;
   } catch (e) {
-    no(`cannot read the bus member ${record.agentId}: ${e.code ?? e.message}; not signalling`);
+    out(false, { ...agentField, sessionId: self.sessionId, name: self.name, pid: self.pid, closed: false, why: `cannot start the watcher: ${e.code ?? e.message}` });
   }
-  if (member?.id === me) no('a head does not close itself');
-  // Запись есть, но процесс её отдал (resume другого треда, startup в том же окне): agentId в записи ребёнка не
-  // переписывается (переменная могла протечь), и окна по нему уже не найти.
-  if (state === 'gone' && member?.tool === 'codex' && member.pid === null && member.movedTo == null) {
-    no(`codex member ${member.id} is no longer served by a process: the window may still be open (it resumed another thread) - the user closes it`);
-  }
-  // agentId есть - codex вступал в шину, значит, свои спутники уже прочёл: процесса нет - их больше никто не прочтёт.
-  if (state === 'gone') {
-    dropSide(p, sessionId);
-    no(NOT_RUNNING, { sideRemoved: true });
-  }
-  if (state !== 'alive') no(`cannot tell whether codex process ${member.pid} is still the same: not signalling`);
-  const pid = member.pid;
-  const { closed, signal, why } = await stop(pid, args);
-  if (!closed) no(`did not exit after ${signal}; SIGKILL only on an explicit request of the user (--kill)`, { pid });
-  dropSide(p, sessionId);
-  await leaveBus(env, member.id);
+  if (!watcherPid) out(false, { ...agentField, sessionId: self.sessionId, name: self.name, pid: self.pid, closed: false, why: 'cannot start the watcher' });
   out(true, {
-    ...base, closed: true, busy: 'unknown', pid, signal, why,
+    ...agentField, sessionId: self.sessionId, name: self.name, pid: self.pid,
+    scheduled: true, waitIdle, watcherPid, log, ...(children.length && { children }),
   });
 }
 
-async function closeAgy(p, env, args, me, sessionId, record) {
-  const name = record.name;
-  const base = { sessionId, name, agent: 'agy', ...(typeof record.agentId === 'string' && { agentId: record.agentId }) };
+// Живые дети сессии me (один id или пара после /clear codex): Claude - по реестру, codex/agy - по участнику шины.
+async function liveChildren(p, env, me) {
+  const headIds = new Set(Array.isArray(me) ? me : [me]);
+  const reg = readRegistry(p);
+  const kids = [];
+  let bus;
+  for (const file of jsonFiles(p.childrenDir)) {
+    const rec = readJson(join(p.childrenDir, file));
+    if (!headIds.has(rec?.headId) || file !== `${rec.sessionId}.json`) continue;
+    const kind = agentOf(rec.agent);
+    let live = false;
+    if (kind.liveFrom === 'bus') {
+      if (typeof rec.agentId !== 'string' || rec.agentId === '') continue;
+      try {
+        const { openBus } = await import('../bus/adapters/index.mjs');
+        const { currentMember } = await import('../bus/members.mjs');
+        const { processState } = await import('../bus/proc.mjs');
+        bus ??= openBus(env);
+        const member = currentMember(bus, rec.agentId);
+        // Не прочесть процесс - считаем живым: лучше лишний отказ, чем брошенный ребёнок.
+        live = member?.tool === kind.key && processState(member, bus.procOf) !== 'gone';
+      } catch { live = true; }
+    } else {
+      live = reg.some((r) => r.sessionId === rec.sessionId && pidMatches(p, rec.sessionId, Number(r.pid)) && isAlive(Number(r.pid)));
+    }
+    if (live) kids.push({ name: rec.name ?? null, sessionId: rec.sessionId, ...(rec.agent && { agent: rec.agent }) });
+  }
+  return kids;
+}
+const isAlive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+// Что в отказе различается по агенту (остальное - по ключу агента).
+const CLOSE_TEXTS = perAgent({
+  codex: { resumed: ' (it resumed another thread)' },
+  agy: { resumed: '' },
+}, (r) => r.liveFrom === 'bus');
+
+// Занят ли участник: state.json в ходу, у codex - ещё и хвост rollout (хуки codex пишут не всегда).
+function memberBusy(kind, env, id) {
+  const st = readJson(join(paths(env).stateDir, `${id}.state.json`));
+  if (st?.state === 'active') return 'busy';
+  if (AGENTS[kind].busyFrom === 'state+rollout' && isCodexRolloutBusy(env, id)) return 'busy';
+  return st?.state ? 'idle' : 'unknown';
+}
+
+// codex/agy-ребёнок: своя запись (headId) - до всего остального; затем участник шины по agentId (конец цепочки
+// movedTo: после clear у окна другой id) и его процесс. Сигнал - только доказанно живому процессу участника (тот
+// же pid, время запуска и загрузка); не вступил, закрылся или процесс не прочитать - отказ, никого не трогаем.
+async function closeVendor(kind, p, env, args, me, sessionId, record) {
+  const base = { sessionId, name: record.name, agent: kind, ...(typeof record.agentId === 'string' && { agentId: record.agentId }) };
   const no = (why, extra = {}) => out(false, { ...base, closed: false, busy: 'unknown', ...extra, why });
   if (record.headId !== me) no(`not your child (head: ${record.head ?? record.headId})`);
   if (typeof record.agentId !== 'string' || record.agentId === '') {
-    no('agy has not joined the bus yet: no agentId in its record, nothing to signal');
+    no(`${kind} has not joined the bus yet: no agentId in its record, nothing to signal`);
   }
   let bus;
   let member;
@@ -170,24 +330,24 @@ async function closeAgy(p, env, args, me, sessionId, record) {
     member = currentMember(bus, record.agentId);
     const liveName = member ? visibleName(bus, member) : null;
     if (liveName) base.name = liveName;
-    state = member?.tool === 'agy' ? processState(member, bus.procOf) : 'gone';
+    state = member?.tool === kind ? processState(member, bus.procOf) : 'gone';
   } catch (e) {
     no(`cannot read the bus member ${record.agentId}: ${e.code ?? e.message}; not signalling`);
   }
   if (member?.id === me) no('a head does not close itself');
-  if (state === 'gone' && member?.tool === 'agy' && member.pid === null && member.movedTo == null) {
-    no(`agy member ${member.id} is no longer served by a process: the window may still be open - the user closes it`);
+  // Запись есть, но процесс её отдал (resume другого треда, startup в том же окне): agentId в записи ребёнка не
+  // переписывается (переменная могла протечь), и окна по нему уже не найти.
+  if (state === 'gone' && member?.tool === kind && member.pid === null && member.movedTo == null) {
+    no(`${kind} member ${member.id} is no longer served by a process: the window may still be open${CLOSE_TEXTS[kind].resumed} - the user closes it`);
   }
+  // agentId есть - агент вступал в шину, значит, свои спутники уже прочёл: процесса нет - их больше никто не прочтёт.
   if (state === 'gone') {
     dropSide(p, sessionId);
     no(NOT_RUNNING, { sideRemoved: true });
   }
-  if (state !== 'alive') no(`cannot tell whether agy process ${member.pid} is still the same: not signalling`);
-  const st = readJson(join(paths(env).stateDir, `${member.id}.state.json`));
-  const busy = st?.state === 'active' ? 'busy' : (st?.state ? 'idle' : 'unknown');
-  if (busy === 'busy' && !args.force) {
-    no('child is busy (working): ask the user, then --force', { busy: 'busy' });
-  }
+  if (state !== 'alive') no(`cannot tell whether ${kind} process ${member.pid} is still the same: not signalling`);
+  const busy = memberBusy(kind, env, member.id);
+  if (busy === 'busy' && !args.force) no('child is busy (working): ask the user, then --force', { busy });
   const pid = member.pid;
   const { closed, signal, why } = await stop(pid, args);
   if (!closed) no(`did not exit after ${signal}; SIGKILL only on an explicit request of the user (--kill)`, { pid, busy });
@@ -198,4 +358,3 @@ async function closeAgy(p, env, args, me, sessionId, record) {
     ...base, closed: true, busy, pid, signal, why,
   });
 }
-

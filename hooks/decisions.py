@@ -13,7 +13,8 @@ wt-progress.sh зовёт его только на редких событиях
         `--asked`, вопросами финального ответа); строка `kind: answer` от имени
         head — решил он, ребёнок в `childId`.
     decisions.py veto --session <id> --cwd <cwd>  < промпт
-        промпт человека «вето [NNNN]»: строка `kind: veto`, `by: stas`.
+        промпт человека «вето [NNNN]»: строка `kind: veto`, `by: stas`;
+        «вето K<N>» — вето ответа консультанта head-session: `of: consultant`, `k: N`.
 
 Каталоги — `--children`, `--heads`, `--sessions`, журнал — `--log` (хук
 передаёт свои, тесты — копии). Одна строка — одна запись O_APPEND. Ошибки
@@ -60,6 +61,8 @@ ESCALATION = re.compile(r"(?i)(?<!\w)стасу(?!\w)")
 # Граница фразы для эскалации: «…ушло Стасу. 3b - сам» — 3b уже решение head.
 SENTENCE = re.compile(r"[.;!?](?=\s)")
 VETO = re.compile(r"^\s*вето(?:\s+(\d{1,4}))?(?:\s|$)", re.I)
+# K латиницей или кириллицей; дальше может идти текст или знак («вето K3, не то»).
+VETO_CONSULTANT = re.compile(r"^\s*вето\s+[kк](\d{1,4})(?!\w)", re.I)
 WRAPPER = re.compile(r"^\s*<cross-session-message[^>]*>\s*")
 
 
@@ -449,11 +452,16 @@ def cmd_answer(args, stdin, tree):
 
 
 def cmd_veto(args, stdin, tree):
-    m = VETO.match(stdin)
-    if not m:
-        return
+    k = VETO_CONSULTANT.match(stdin)
+    if k:
+        extra = {"of": "consultant", "k": int(k.group(1))}
+    else:
+        m = VETO.match(stdin)
+        if not m:
+            return
+        extra = {"adr": m.group(1)}
     sid = args["--session"]
-    append(args["--log"], tree.row(sid, args.get("--cwd"), "veto", 1, by="stas", adr=m.group(1)))
+    append(args["--log"], tree.row(sid, args.get("--cwd"), "veto", 1, by="stas", **extra))
 
 
 COMMANDS = {"up": cmd_up, "answer": cmd_answer, "veto": cmd_veto}

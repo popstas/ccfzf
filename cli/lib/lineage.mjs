@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   jsonFiles, readJson, readChildren, UUID,
 } from './sources.mjs';
+import { agentOf } from './agents.mjs';
 
 // Родитель, дед, … сессии. Стоп: нет записи, нет headId или повтор.
 export function ancestors(sessionId, childrenDir) {
@@ -31,8 +32,7 @@ export function kidsByParent(children) {
 
 
 // id сессии codex/agy-ребёнка: его строка и окно ключуются по agentId, а sessionId записи - spawn-id.
-export const codexAgentId = (c) => (c?.agent === 'codex' && typeof c.agentId === 'string' && UUID.test(c.agentId) ? c.agentId : null);
-export const vendorAgentId = (c) => ((c?.agent === 'codex' || c?.agent === 'agy') && typeof c.agentId === 'string' && UUID.test(c.agentId) ? c.agentId : null);
+export const vendorAgentId = (c) => (agentOf(c?.agent).agentIdInRecord && typeof c.agentId === 'string' && UUID.test(c.agentId) ? c.agentId : null);
 
 // Все потомки вглубь, без самой сессии. У codex/agy-ребёнка - и spawn-id, и agentId; вглубь идём
 // по обоим (у 3-уровневой цепочки head -> coord -> executor дети coord ссылаются на его agentId).

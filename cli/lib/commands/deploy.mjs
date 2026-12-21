@@ -28,7 +28,7 @@
 // Ждущему держатель мёртв только на втором опросе подряд (один неполный снимок claude agents не в счёт).
 // Обычный claim свободной цели при живой очереди — отказ: иначе он обходил бы ждущих в окне между
 // release и их опросом.
-import { mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -36,6 +36,9 @@ import { EXIT } from '../out.mjs';
 import { paths } from '../sources.mjs';
 import { liveAgents } from '../legacy.mjs';
 import { descendants } from '../lineage.mjs';
+import { agentOf, perAgent } from '../agents.mjs';
+import { agyPresencePid } from '../agy-presence.mjs';
+import { agyDirOf, readAnnotationTitle } from '../bus/adapters/agy.mjs';
 import { lockWaitMs, withLock } from '../bus/store.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { asSelf, whoAmI } from '../bus/identity.mjs';
@@ -222,55 +225,16 @@ function codexMember(ctx, id) {
 
 const hasCodexSigns = (env) => Boolean(env.CODEX_THREAD_ID) || env.CLAUDE_WT_AGENT === CODEX;
 
-const agyDirOf = (env) => (env.CCFZF_AGY_DIR?.trim()
-  ? env.CCFZF_AGY_DIR.trim()
-  : join(env.HOME || homedir(), '.gemini', 'antigravity-cli'));
+// Имя agy-сессии из annotations/<id>.pbtxt, fallback - короткий id.
+const agyName = (env, id) => readAnnotationTitle(agyDirOf(env), id) ?? id.slice(0, 8);
 
-// Имя agy-сессии из annotations/<id>.pbtxt (title:"..."), fallback — короткий id.
-function agyName(env, id) {
-  try {
-    const raw = readFileSync(join(agyDirOf(env), 'annotations', `${id}.pbtxt`), 'utf8');
-    const m = raw.match(/(?:^|\n)\s*title\s*:\s*"((?:\\.|[^"\\])*)"/);
-    if (m && m[1].trim()) return m[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
-  } catch { /* нет аннотации */ }
-  return id.slice(0, 8);
-}
+const procDirOf = (env) => env.CCFZF_PROC_DIR || '/proc';
 
-// Жив ли держатель-agy: открытый fd .../presence/<sessionId>.lock у процесса `agy` в /proc.
+// Жив ли держатель-agy: интерактивный процесс agy держит presence-замок сессии. /proc не прочитать - живой.
 function agyLiveness(rec, ctx) {
-  const procDir = ctx.env.CCFZF_PROC_DIR || '/proc';
-  let entries;
-  try {
-    entries = readdirSync(procDir);
-  } catch {
-    return { alive: true, aliveUnknown: true };
-  }
-  const suffix = `/presence/${rec.sessionId}.lock`;
-  for (const name of entries) {
-    if (!/^[0-9]+$/.test(name)) continue;
-    let isAgy = false;
-    try {
-      const comm = readFileSync(join(procDir, name, 'comm'), 'utf8').trim();
-      if (comm === 'agy') isAgy = true;
-    } catch { /* процесс мог уйти */ }
-    if (!isAgy) {
-      try {
-        const argv0 = readFileSync(join(procDir, name, 'cmdline'), 'utf8').split('\0')[0];
-        if (argv0.split('/').pop() === 'agy') isAgy = true;
-      } catch { continue; }
-    }
-    if (!isAgy) continue;
-    let fds;
-    try {
-      fds = readdirSync(join(procDir, name, 'fd'));
-    } catch { continue; }
-    for (const fd of fds) {
-      try {
-        const target = readlinkSync(join(procDir, name, 'fd', fd));
-        if (target.endsWith(suffix)) return { alive: true, name: agyName(ctx.env, rec.sessionId) };
-      } catch { /* fd закрыт */ }
-    }
-  }
+  const r = agyPresencePid(rec.sessionId, { procDir: procDirOf(ctx.env) });
+  if (r === 'unreadable') return { alive: true, aliveUnknown: true };
+  if (r !== null) return { alive: true, name: agyName(ctx.env, rec.sessionId) };
   if (Date.parse(rec.updated) >= ctx.at) return { alive: true };
   return { alive: false };
 }
@@ -304,8 +268,9 @@ async function caller(opts, ctx) {
     if (c) return c;
   }
   if (!env.CLAUDE_CODE_SESSION_ID && env.ANTIGRAVITY_CONVERSATION_ID) {
-    const id = env.ANTIGRAVITY_CONVERSATION_ID.trim();
-    if (explicit && explicit !== id) return { fail: `--session ${explicit} from agy session ${id}: agy acts only as itself` };
+    // Строчными, как участника шины: presence-замок и захват сверяются без учёта регистра.
+    const id = env.ANTIGRAVITY_CONVERSATION_ID.trim().toLowerCase();
+    if (explicit && explicit.toLowerCase() !== id) return { fail: `--session ${explicit} from agy session ${id}: agy acts only as itself` };
     return { id, agent: AGY, name: agyName(env, id) };
   }
   if (explicit) {
@@ -350,21 +315,35 @@ function codexLiveness(rec, ctx) {
   return { alive: false };
 }
 
-// Жив ли держатель. Захват моложе начала вызова — держатель только что был жив, не судим.
-function liveness(rec, ctx) {
-  if (rec.sessionId === MANUAL) return { alive: true };
-  if (rec.agent === CODEX) return codexLiveness(rec, ctx);
-  if (rec.agent === AGY) return agyLiveness(rec, ctx);
+// Захват без agent: Claude или то, что взяли через --session или до этой версии, - участник codex или agy.
+// Мёртв, только когда все трое ясно ответили «нет»; не узнали хоть у одного - живой.
+function claudeLiveness(rec, ctx) {
   const snap = snapOf(ctx);
   if (!snap.agents) return { alive: true, aliveUnknown: true };
   const a = snap.agents.find((x) => x.sessionId === rec.sessionId);
   if (a) return { alive: true, name: a.name ?? rec.name };
-  // Без agent, но id — участник codex (захват через --session или до этой версии): живость codex.
   let m = null;
   try { m = codexMember(ctx, rec.sessionId); } catch { return { alive: true, aliveUnknown: true }; }
-  if (m) return codexLiveness(rec, ctx);
+  if (m) {
+    const c = codexLiveness(rec, ctx);
+    if (c.alive) return c;
+  }
+  const r = agyPresencePid(rec.sessionId, { procDir: procDirOf(ctx.env) });
+  if (r === 'unreadable') return { alive: true, aliveUnknown: true };
+  if (r !== null) return { alive: true, name: agyName(ctx.env, rec.sessionId) };
   if (Date.parse(rec.updated) >= snap.at) return { alive: true };
   return { alive: false };
+}
+
+const LIVENESS = perAgent({ claude: claudeLiveness, codex: codexLiveness, agy: agyLiveness });
+
+// Жив ли держатель. Захват моложе начала вызова — держатель только что был жив, не судим.
+// Незнакомый agent проверить нечем: живой, снимается только --force.
+function liveness(rec, ctx) {
+  if (rec.sessionId === MANUAL) return { alive: true };
+  const kind = agentOf(rec.agent);
+  if (kind.key === 'unknown') return { alive: true, aliveUnknown: true };
+  return LIVENESS[kind.key](rec, ctx);
 }
 
 const holderOf = (rec, live = {}) => ({

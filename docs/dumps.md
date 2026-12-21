@@ -53,7 +53,8 @@ it needs — nothing else:
 }
 ```
 
-`total` is how many sessions exist, `shown` how many made it into the file.
+`total` is how many sessions exist (Claude, codex and agy rows alike, whichever mode
+wrote the file), `shown` how many made it into the file.
 `activityAt` is when this session's hook last wrote, in epoch seconds, or 0 if it
 never did — the reader ranks same-titled candidates by it, and computing it here
 saves it a network `stat` per candidate. `kind` is `interactive` or `background`,
@@ -96,13 +97,37 @@ modes write it, reading `CCFZF_DEPLOY_DIR` (default `~/.ccfzf/deploy`).
 windows11-manager draws the deploy mark in the context circle by it; it does
 not read the claims directory itself.
 
+`cacheAt` is the time, in whole epoch seconds, of the last response that touched
+the prompt cache of a live Claude session — the same value as `agent.cacheAt` in
+[`--state`](state.md), taken from the session's own transcript, never from a
+background descendant. The key is absent, never `0`: on a closed session, on a
+session whose transcript tail has no such response (a turn that has only just
+started, a compacted session not continued yet), and on every codex and agy row.
+Both modes write it from the facts memo, so it costs no extra read of the
+transcript. windows11-manager marks by it the cards whose cache is about to go
+cold. A new mark alone does not force a rewrite: `--state` replaces the file
+only once it is older than `CCFZF_STATE_DUMP_MAX_AGE` (30 s), and when nothing
+calls `--state` or `--dump`, the mark in the file does not move.
+
 A codex row (`vendor: "codex"`, a codex member of the claude-wt bus, see
 [codex in ccfzf](claude-wt.md#codex-in-ccfzf)) and an Antigravity row
 (`vendor: "agy"`) have every field above — for codex, `title` is its bus name
 and `activityAt` and `mtime` are the mtime of its rollout file — plus two more:
 `vendor` and `agent: {state, summary, turnAt, contextPct, contextTokens,
 compactPct}`, since codex has no hook files the tracker could read its state
-from. Claude rows have neither key.
+from. Claude rows never carry `vendor`.
+
+A live Claude row carries `agent: {contextPct, contextTokens, compactPct,
+compactAt}` — the same values as in `agent` of [`--state`](state.md): context
+from the status line over `state.json`, and `compactAt` (whole epoch seconds)
+only while the session is compacted and not continued since. A key is absent
+when its value is missing or zero, and `agent` is absent when all four are; a
+closed Claude row never has it. There is no `state`, `summary` or `updated`
+here: windows11-manager reads those from the hook files itself, and takes from
+the dump the context that `state.json` stops updating after a compaction, and
+the mark to dim the compacted session by. Both modes write it; like `cacheAt`,
+it reaches the file only as often as the file is rewritten (`--state` at most
+once per `CCFZF_STATE_DUMP_MAX_AGE`).
 
 `shell` is `true` while a live session's turn is over (`review` or `idle`) but
 a background command it started is still running. For Claude Code — Bash with

@@ -1057,3 +1057,14 @@ test('writeAll: пишет до последнего байта, EAGAIN повт
   assert.deepEqual(pauses, [10]);
   await assert.rejects(writeAll(2, 'x', { write: () => { throw Object.assign(new Error('EPIPE'), { code: 'EPIPE' }); } }), /EPIPE/);
 });
+
+test('msg hook agy без каталога шины: {} и код 0', () => {
+  const home = tempDir('claude-wt-agyhook-');
+  for (const input of ['', JSON.stringify({ hook_event_name: 'Stop', conversationId: X })]) {
+    const r = spawnSync(process.execPath, [CLI, 'msg', 'hook', 'agy'], {
+      encoding: 'utf8', timeout: 20000, input,
+      env: { PATH: process.env.PATH, LANG: 'C.UTF-8', HOME: home, CCFZF_BUS_DIR: join(home, 'nobus') },
+    });
+    assert.deepEqual([r.status, r.stdout.trim()], [0, '{}'], r.stderr);
+  }
+});

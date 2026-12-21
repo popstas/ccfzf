@@ -107,6 +107,8 @@ test('Task 4: session spawn из agy head (dry-run): авто --agent agy, --mod
   assert.equal(r.json.model, 'gemini-4-neon');
   assert.equal(r.json.effort, 'low');
   assert.match(r.json.intro, new RegExp(`claude-wt msg send --to ${env.ANTIGRAVITY_CONVERSATION_ID} READY`));
+  assert.ok(!r.json.intro.includes('продление кеша'), 'agy не продлевается');
+  assert.match(r.json.intro, /claude-wt kb search/);
   assert.equal(r.json.trustWouldWrite, undefined);
   assert.equal(r.json.busRuleWouldAdd, undefined);
 

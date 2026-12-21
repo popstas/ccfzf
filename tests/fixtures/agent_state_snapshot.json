@@ -1,0 +1,284 @@
+{
+ "dump": {
+  "generated": "*",
+  "sessions": [
+   {
+    "activityAt": 0,
+    "cwd": "<tmp>/proj",
+    "id": "bbbbbbbb-1111-2222-3333-444444444444",
+    "kind": "interactive",
+    "leaf": true,
+    "live": false,
+    "mtime": 2001.0,
+    "parent": "",
+    "shell": false,
+    "title": "t1"
+   },
+   {
+    "activityAt": 0,
+    "cwd": "<tmp>/proj",
+    "id": "aaaaaaaa-1111-2222-3333-444444444444",
+    "kind": "interactive",
+    "leaf": false,
+    "live": false,
+    "mtime": 2000.0,
+    "parent": "",
+    "shell": false,
+    "title": "t0"
+   },
+   {
+    "activityAt": 1796500100,
+    "agent": {
+     "compactPct": 0,
+     "contextPct": 20,
+     "contextTokens": 50000,
+     "state": "review",
+     "summary": "Готово: тесты зелёные",
+     "turnAt": 1796500100
+    },
+    "cwd": "<tmp>/proj",
+    "headId": "aaaaaaaa-1111-2222-3333-444444444444",
+    "id": "01a247be-8d00-7000-8000-00000000000a",
+    "kind": "interactive",
+    "leaf": true,
+    "live": true,
+    "mtime": 1796500100.0,
+    "parent": "",
+    "shell": false,
+    "title": "proj-codex",
+    "vendor": "codex"
+   },
+   {
+    "activityAt": 1797177600,
+    "agent": {
+     "compactPct": 0,
+     "contextPct": 12,
+     "contextTokens": 0,
+     "state": "review",
+     "summary": "",
+     "turnAt": 1796500095
+    },
+    "cwd": "<tmp>/proj",
+    "headId": "aaaaaaaa-1111-2222-3333-444444444444",
+    "id": "79f7a294-9a12-41cb-8a0c-cdf78582e273",
+    "kind": "interactive",
+    "leaf": true,
+    "live": true,
+    "mtime": 1797177600.0,
+    "parent": "",
+    "shell": false,
+    "title": "agy-live",
+    "vendor": "agy"
+   },
+   {
+    "activityAt": 1797177600,
+    "agent": {
+     "compactPct": 0,
+     "contextPct": 0,
+     "contextTokens": 0,
+     "state": "review",
+     "summary": "",
+     "turnAt": 1797177600.0
+    },
+    "cwd": "<tmp>/proj",
+    "id": "821d84c1-8794-4c6a-8ff5-bc1c7c9d154f",
+    "kind": "interactive",
+    "leaf": true,
+    "live": false,
+    "mtime": 1797177600.0,
+    "parent": "",
+    "shell": false,
+    "title": "agy-closed",
+    "vendor": "agy"
+   }
+  ],
+  "shown": 5,
+  "total": 5
+ },
+ "state": {
+  "fingerprint": "*",
+  "generated": "*",
+  "projectOwners": true,
+  "projects": [],
+  "sessions": [
+   {
+    "cwd": "<tmp>/proj",
+    "id": "bbbbbbbb-1111-2222-3333-444444444444",
+    "kind": "interactive",
+    "leaf": true,
+    "live": false,
+    "mtime": 2001.0,
+    "prompts": 1,
+    "title": "t1"
+   },
+   {
+    "cwd": "<tmp>/proj",
+    "id": "aaaaaaaa-1111-2222-3333-444444444444",
+    "kind": "interactive",
+    "leaf": false,
+    "live": false,
+    "mtime": 2000.0,
+    "prompts": 1,
+    "title": "t0",
+    "treeCostLowerBound": true
+   },
+   {
+    "agent": {
+     "contextPct": 20,
+     "contextTokens": 50000,
+     "source": "codex",
+     "state": "review",
+     "summary": "Готово: тесты зелёные",
+     "turnAt": 1796500100,
+     "updated": 1796500100
+    },
+    "cwd": "<tmp>/proj",
+    "head": "t0",
+    "headId": "aaaaaaaa-1111-2222-3333-444444444444",
+    "id": "01a247be-8d00-7000-8000-00000000000a",
+    "kind": "interactive",
+    "leaf": true,
+    "live": true,
+    "mtime": 1796500100.0,
+    "pid": "<pid>",
+    "title": "proj-codex",
+    "vendor": "codex"
+   },
+   {
+    "agent": {
+     "contextPct": 12,
+     "state": "review",
+     "turnAt": 1796500095,
+     "updated": 1796500100
+    },
+    "cwd": "<tmp>/proj",
+    "head": "t0",
+    "headId": "aaaaaaaa-1111-2222-3333-444444444444",
+    "id": "79f7a294-9a12-41cb-8a0c-cdf78582e273",
+    "kind": "interactive",
+    "leaf": true,
+    "live": true,
+    "mtime": 1797177600.0,
+    "pid": 4242,
+    "title": "agy-live",
+    "vendor": "agy"
+   },
+   {
+    "agent": {
+     "source": "agy",
+     "state": "review",
+     "turnAt": 1797177600.0,
+     "updated": 1797177600
+    },
+    "cwd": "<tmp>/proj",
+    "id": "821d84c1-8794-4c6a-8ff5-bc1c7c9d154f",
+    "kind": "interactive",
+    "leaf": true,
+    "live": false,
+    "mtime": 1797177600.0,
+    "title": "agy-closed",
+    "vendor": "agy"
+   }
+  ],
+  "snapshots": [],
+  "windowHost": "",
+  "windowHosts": [],
+  "windowPid": 0
+ },
+ "stateDump": {
+  "generated": "*",
+  "sessions": [
+   {
+    "activityAt": 0,
+    "cwd": "<tmp>/proj",
+    "id": "bbbbbbbb-1111-2222-3333-444444444444",
+    "kind": "interactive",
+    "leaf": true,
+    "live": false,
+    "mtime": 2001.0,
+    "parent": "",
+    "shell": false,
+    "title": "t1"
+   },
+   {
+    "activityAt": 0,
+    "cwd": "<tmp>/proj",
+    "id": "aaaaaaaa-1111-2222-3333-444444444444",
+    "kind": "interactive",
+    "leaf": false,
+    "live": false,
+    "mtime": 2000.0,
+    "parent": "",
+    "shell": false,
+    "title": "t0"
+   },
+   {
+    "activityAt": 1796500100,
+    "agent": {
+     "compactPct": 0,
+     "contextPct": 20,
+     "contextTokens": 50000,
+     "state": "review",
+     "summary": "Готово: тесты зелёные",
+     "turnAt": 1796500100
+    },
+    "cwd": "<tmp>/proj",
+    "headId": "aaaaaaaa-1111-2222-3333-444444444444",
+    "id": "01a247be-8d00-7000-8000-00000000000a",
+    "kind": "interactive",
+    "leaf": true,
+    "live": true,
+    "mtime": 1796500100.0,
+    "parent": "",
+    "shell": false,
+    "title": "proj-codex",
+    "vendor": "codex"
+   },
+   {
+    "activityAt": 1797177600,
+    "agent": {
+     "compactPct": 0,
+     "contextPct": 12,
+     "contextTokens": 0,
+     "state": "review",
+     "summary": "",
+     "turnAt": 1796500095
+    },
+    "cwd": "<tmp>/proj",
+    "headId": "aaaaaaaa-1111-2222-3333-444444444444",
+    "id": "79f7a294-9a12-41cb-8a0c-cdf78582e273",
+    "kind": "interactive",
+    "leaf": true,
+    "live": true,
+    "mtime": 1797177600.0,
+    "parent": "",
+    "shell": false,
+    "title": "agy-live",
+    "vendor": "agy"
+   },
+   {
+    "activityAt": 1797177600,
+    "agent": {
+     "compactPct": 0,
+     "contextPct": 0,
+     "contextTokens": 0,
+     "state": "review",
+     "summary": "",
+     "turnAt": 1797177600.0
+    },
+    "cwd": "<tmp>/proj",
+    "id": "821d84c1-8794-4c6a-8ff5-bc1c7c9d154f",
+    "kind": "interactive",
+    "leaf": true,
+    "live": false,
+    "mtime": 1797177600.0,
+    "parent": "",
+    "shell": false,
+    "title": "agy-closed",
+    "vendor": "agy"
+   }
+  ],
+  "shown": 5,
+  "total": 5
+ }
+}

@@ -92,8 +92,6 @@ MARKS="${FZF_MARKS_FILE:-$HOME/.fzf-marks}"
 CLAUDE_CMD="${CCFZF_CLAUDE_COMMAND:-claude}"
 # claude-wt — для codex: `agent codex` открывает его участником шины.
 CLAUDE_WT_CMD="${CCFZF_CLAUDE_WT_COMMAND:-claude-wt}"
-# agy — Antigravity CLI (через `claude-wt agent agy`, fallback переменная оставлена для совместимости).
-AGY_CMD="${CCFZF_AGY_COMMAND:-agy}"
 
 # What ccfzf sees is also dumped as json for the window tracker on the other
 # machine: every project, and the newest --limit sessions across all of them.
@@ -263,6 +261,21 @@ in_dir() { printf 'cd -- %q && %s' "$1" "$2"; }
 # claude-wt-new: WezTerm с CloseOnCleanExit иначе оставит окно с «didn't exit cleanly». Прочий код - как есть.
 kiosk_exit() { case $1 in 129|130|143) exit 0 ;; *) exit "$1" ;; esac; }
 
+# Открыть в каталоге $1 команду $2 (codex, agy) вместо себя: --print печатает
+# строку, окно одной сессии (--kiosk) на список не ложится (решение Стаса 10.12).
+launch_in_dir() {
+  if ((print_mode)); then
+    printf 'cd %q && %s\n' "$1" "$2"
+    exit 0
+  fi
+  if ((kiosk)); then
+    (cd "$1" && exec "$SHELL" -ic "$(in_dir "$1" "$2")") && kiosk_rc=0 || kiosk_rc=$?
+    kiosk_exit "$kiosk_rc"
+  fi
+  cd "$1"
+  exec "$SHELL" -ic "$(in_dir "$1" "$2")"
+}
+
 # --- agy: открыть новый Antigravity CLI в каталоге ---------------------------
 # «Open in Antigravity» пикера: через менеджер (`claude-agy-new`) или напрямую
 # по ssh. Вынесено до сканирования сессий и проверки fzf/python3: открывается
@@ -272,23 +285,28 @@ if [[ -n $agy_new ]]; then
   [[ -d $agy_new ]] || { echo "ccfzf: --agy-new: no such directory: $agy_new" >&2; exit 1; }
   agy_dir=$(cd "$agy_new" && pwd -P)
   agy_cmd="$CLAUDE_WT_CMD agent agy"
-  if ((print_mode)); then
-    printf 'cd %q && %s\n' "$agy_dir" "$agy_cmd"
-    exit 0
+  if ((!print_mode)); then
+    # Заголовок окна `<dir>` (без управляющих символов) и имя для `agy-title.py`.
+    agy_title=$(basename -- "$agy_dir" | tr -d '\000-\037\177')
+    [[ -n $agy_title ]] || agy_title="agy"
+    export CCFZF_AGY_NAME="$agy_title"
+    if [[ -w /dev/tty ]]; then
+      printf '\033]0;%s\007' "$CCFZF_AGY_NAME" >/dev/tty 2>/dev/null || true
+    fi
   fi
-  # Заголовок окна `<dir>` (без управляющих символов) и имя для `agy-title.py`.
-  agy_title=$(basename -- "$agy_dir" | tr -d '\000-\037\177')
-  [[ -n $agy_title ]] || agy_title="agy"
-  export CCFZF_AGY_NAME="$agy_title"
-  if [[ -w /dev/tty ]]; then
-    printf '\033]0;%s\007' "$CCFZF_AGY_NAME" >/dev/tty 2>/dev/null || true
-  fi
-  if ((kiosk)); then
-    (cd "$agy_dir" && exec "$SHELL" -ic "$(in_dir "$agy_dir" "$agy_cmd")") && kiosk_rc=0 || kiosk_rc=$?
-    kiosk_exit "$kiosk_rc"
-  fi
-  cd "$agy_dir"
-  exec "$SHELL" -ic "$(in_dir "$agy_dir" "$agy_cmd")"
+  launch_in_dir "$agy_dir" "$agy_cmd"
+fi
+
+# --- codex: открыть новый в каталоге -----------------------------------------
+# «Открыть в codex» пикера идёт через менеджер, как Enter через `--session`.
+# До сканирования сессий, как --agy-new: работает на машине без сессий Claude
+# и без fzf-marks. Флагов нет: права берёт конфиг codex.
+if [[ -n $codex_new ]]; then
+  [[ -d $codex_new ]] || { echo "ccfzf: --codex-new: no such directory: $codex_new" >&2; exit 1; }
+  # Присваиванием, а не в аргументе: иначе неудачный cd не остановит запуск и
+  # codex откроется в каталоге зовущего.
+  codex_dir=$(cd "$codex_new" && pwd -P)
+  launch_in_dir "$codex_dir" "$CLAUDE_WT_CMD agent codex"
 fi
 
 # trailing arguments belong to claude, not to the project commands
@@ -340,6 +358,48 @@ FROZEN = os.path.expanduser("~/.claude/ccsessions-frozen.json")
 # из него не вычислить, а стоимость там не пишется вовсе. Оба числа приходят
 # готовыми в команду статуслайна, и claude-wt-statusline.sh кладёт их сюда.
 STATUS_DIR = os.path.expanduser("~/.claude/claude-wt")
+
+# Таблица агентов: всё, чем claude, codex и agy различаются в этом блоке. Ключи
+# и общие поля - как в cli/lib/agents.mjs (сверяет tests/test_agent_table.py).
+# `vendor` - значение поля строки (None - ключа нет), `bus_tool` - `tool`
+# участника шины, `edge_prefix` - приставка agentId в ребре дерева (child_edges).
+# Отсутствующая возможность - явные False/None; новый агент - новая запись со
+# всеми полями.
+AGENTS = {
+    "claude": {
+        "key": "claude", "label": "Claude", "vendor": None, "bus_tool": "claude",
+        "names_from_bus": False, "agent_id_in_record": False, "id_lower": False,
+        "heads_cache_key": None, "dump_agent": "context", "edge_prefix": None,
+    },
+    "codex": {
+        "key": "codex", "label": "Codex", "vendor": "codex", "bus_tool": "codex",
+        "names_from_bus": True, "agent_id_in_record": True, "id_lower": False,
+        "heads_cache_key": "codex-heads", "dump_agent": "full", "edge_prefix": "",
+    },
+    "agy": {
+        "key": "agy", "label": "agy", "vendor": "agy", "bus_tool": "agy",
+        "names_from_bus": True, "agent_id_in_record": True, "id_lower": True,
+        "heads_cache_key": "agy-heads", "dump_agent": "full", "edge_prefix": "agy:",
+    },
+    # Незнакомое слово: возможностей нет. Проекция дампа - полная, чтобы поля
+    # агента не пропали.
+    "unknown": {
+        "key": "unknown", "label": None, "vendor": None, "bus_tool": None,
+        "names_from_bus": False, "agent_id_in_record": False, "id_lower": False,
+        "heads_cache_key": None, "dump_agent": "full", "edge_prefix": None,
+    },
+}
+KNOWN_AGENTS = ("claude", "codex", "agy")
+NAMED_BUS_TOOLS = tuple(AGENTS[k]["bus_tool"] for k in KNOWN_AGENTS if AGENTS[k]["names_from_bus"])
+
+
+def agent_rec(word):
+    """Запись по слову из файла: пусто - Claude (старые записи, провод)."""
+    word = word or "claude"
+    if word in KNOWN_AGENTS:
+        return AGENTS[word]
+    return dict(AGENTS["unknown"], word=word)
+
 HEAD_LIMIT = 512 * 1024   # how far in to look for the first prompt
 TAIL = 256 * 1024         # tail budget for the title and the latest activity
 # Второй, широкий хвост — только ради начала хода, и только когда в обычном
@@ -1072,8 +1132,9 @@ def compact_of(tail):
     Наблюдение по транскрипту, как и метка кеша, и по той же причине уезжает
     у обеих дорог: хук отмечает сжатие событием, но следом пишет уведомление
     «жду ввода», и по записи хука сжатую сессию от простаивающей не отличить.
-    Читатель гасит такую строку сразу, не дожидаясь порога возраста: контекст
-    её пуст, продолжения нет. Ключа нет, когда метки нет.
+    Читатель гасит такую строку раньше обычного порога возраста: через
+    10 минут после сжатия (решение Стаса 18.12; пикер `stale.compactMinutes`,
+    windows11-manager `dashboard.compactStaleMinutes`). Ключа нет, когда метки нет.
     """
     at = int(num((tail or {}).get("compactAt")))
     return {"compactAt": at} if at else {}
@@ -1725,6 +1786,76 @@ def cache_stamp(o):
     return stamp_of(o)
 
 
+# Точка продления кеша (`claude-wt session extend`, решения Стаса 19.12): пикер
+# пишет ребёнку живого проекта `.` вместо `/compact`, ребёнок отвечает `.`. Для
+# читателей этой пары нет — ни начала хода, ни «чем занята», ни счёта
+# промптов; двигается только метка кеша. Отличает её строка-намерение Enter
+# `command: "extend"` своей сессии в журнале typed.jsonl: реплика ровно `.` не
+# раньше 5 с до строки и не позже 120 с после (Enter жмётся после записи
+# строки, хук ждёт столько же). Точка без строки — ход человека.
+_EXTEND_MARKS = None
+EXTEND_WINDOW = (-5, 120)
+
+
+def extend_marks():
+    """{sid: [atSec]} точек продления — журнал читается раз за процесс и
+    только когда в хвосте нашлась реплика `.`."""
+    global _EXTEND_MARKS
+    if _EXTEND_MARKS is None:
+        _EXTEND_MARKS = _typed_marks(
+            os.environ.get("CLAUDE_WT_TYPED_LOG") or "~/.ccfzf/typed.jsonl", "extend")
+    return _EXTEND_MARKS
+
+
+def in_extend_window(at, ats):
+    lo, hi = EXTEND_WINDOW
+    return at is not None and any(a + lo <= at <= a + hi for a in ats or ())
+
+
+def is_extend_prompt(o, sid, marks):
+    """Реплика человека — точка продления этой сессии по журналу."""
+    if not is_human_message(o):
+        return False
+    if clean(text_of(content_of(o))) != ".":
+        return False
+    return in_extend_window(stamp_of(o), (marks or {}).get(sid))
+
+
+def extend_lines(lines, sid):
+    """Номера строк хвоста, принадлежащих ходам продления: от точки до
+    конца её хода — ответа основной цепочки с `end_turn` — или до записи,
+    начавшей новый ход раньше: реплики человека, письма другой сессии или
+    уведомления (`origin` у записи; письма head лежат с isMeta, и
+    `is_human_message` их не видит). Дальше всё — новость, как у хука.
+    Граница сжатия в ход не входит — она прошлое отсекает и сама. Пусто без
+    единой реплики `.` в хвосте."""
+    if not any(b'"."' in raw for raw in lines):
+        return set()
+    marks = extend_marks()
+    if sid not in marks:
+        return set()
+    out, inside = set(), False
+    for i, raw in enumerate(lines):
+        try:
+            o = json.loads(raw)
+        except Exception:
+            if inside:
+                out.add(i)
+            continue
+        if not isinstance(o, dict):
+            continue
+        if is_human_message(o) or (o.get("type") == "user" and isinstance(o.get("origin"), dict)):
+            inside = is_extend_prompt(o, sid, marks)
+        if not inside or o.get("subtype") == "compact_boundary":
+            continue
+        out.add(i)
+        m = o.get("message")
+        if (o.get("type") == "assistant" and not o.get("isSidechain") and isinstance(m, dict)
+                and m.get("stop_reason") == "end_turn"):
+            inside = False
+    return out
+
+
 def tail_facts(path, doc_root=None):
     """(title, latest activity, turn start) from the tail of the file.
 
@@ -1755,6 +1886,8 @@ def tail_facts(path, doc_root=None):
     начала хода не уточняет намеренно: он бывает редко и не тогда, когда о нём
     просят, — и ответ выходил бы то глубоким, то нет, без видимой причины.
     """
+    tail_sid = os.path.basename(path)[:-len(".jsonl")]
+
     def pick(data):
         custom = ai = doing = entry = ""
         turn_at = 0.0
@@ -1827,7 +1960,9 @@ def tail_facts(path, doc_root=None):
         # Выход из цикла по-прежнему по `doing и turn_at`, и бумаги его не
         # держат: у большинства сессий их нет вовсе (27 из 100 на живой
         # машине), и ждать их значило бы дочитывать хвост до конца всегда.
-        for raw in reversed(lines):
+        hidden = extend_lines(lines, tail_sid)
+        for i in range(len(lines) - 1, -1, -1):
+            raw = lines[i]
             missed = []
             for m in DOC_RE.finditer(raw):
                 # Групп две, потому что дороги у спеки две: длинная с
@@ -1857,6 +1992,11 @@ def tail_facts(path, doc_root=None):
             if not entry:
                 got = o.get("entrypoint")
                 entry = got if isinstance(got, str) else ""
+            # Ход продления виден только метке кеша: ответ на точку тронул кеш.
+            if i in hidden:
+                if not cache_at and not past:
+                    cache_at = cache_stamp(o)
+                continue
             if not past and o.get("type") == "system" \
                     and o.get("subtype") == "compact_boundary":
                 past = True
@@ -2171,7 +2311,7 @@ def child_edges(children_dir, cache=None, facts=None):
 
     Каталог перечисляется целиком: обратного указателя у головы нет. Разбор
     (несколько сотен записей, ~5 мс) лежит в памятке по mtime каталога, как у
-    codex_heads_by_agent: claude-wt-new и хук пишут записи через rename, и
+    heads_by_agent: claude-wt-new и хук пишут записи через rename, и
     mtime каталога сдвигается. Памятка — под прежним ключом `parent-ids`
     вместе с `ids`: тот же файл читает ccfzf прошлой версии, пока основной
     checkout и рабочая копия живут рядом. В `facts` она кладётся и при
@@ -2179,8 +2319,10 @@ def child_edges(children_dir, cache=None, facts=None):
 
     Запись, где headId равен своему id, ребром не считается. Проверка та же,
     что у read_children: имя файла и `sessionId` внутри сходятся, `headId` —
-    UUID. Ребёнок codex несёт ещё `agentId` (id треда) четвёртым элементом:
-    его стоимость ищется и под ним.
+    UUID. Четвёртый элемент - агент ребёнка с его `agentId`: у codex это голый
+    id треда (под ним ищется и стоимость), у прочих `<агент>:<id>`, у claude и
+    незнакомого агента пусто (см. edge_agent). Элементов всегда четыре:
+    памятку читает и прошлая версия ccfzf.
     """
     d = os.path.expanduser(children_dir) if children_dir else ""
     if not d:
@@ -2200,15 +2342,27 @@ def child_edges(children_dir, cache=None, facts=None):
             if not head_id or head_id == sid:
                 continue
             name = rec.get("name") if isinstance(rec.get("name"), str) else ""
-            agent_id = rec.get("agentId") if (rec.get("agent") == "codex"
-                                              and isinstance(rec.get("agentId"), str)
-                                              and UUID_RE.match(rec["agentId"])) else ""
-            edges.setdefault(head_id, []).append([sid, created_sec(rec.get("createdAt")), name, agent_id])
+            agent, aid = agent_rec(rec.get("agent")), rec.get("agentId")
+            tag = (agent["edge_prefix"] + aid if agent["agent_id_in_record"]
+                   and isinstance(aid, str) and UUID_RE.match(aid) else "")
+            edges.setdefault(head_id, []).append([sid, created_sec(rec.get("createdAt")), name, tag])
         for kids in edges.values():
             kids.sort()
     if facts is not None:
         facts["parent-ids"] = {"dir": d, "mtime": dir_mtime, "ids": sorted(edges), "edges": edges}
     return edges
+
+
+def edge_agent(tag):
+    """Четвёртый элемент ребра → (агент ребёнка, id, под которым искать стоимость).
+
+    Голый id - codex. У прочих стоимость под их id не ищется: хуки agy пишут
+    `costUsd: 0`, и `treeCostUsd` от этого изменился бы.
+    """
+    if not tag:
+        return "", ""
+    kind, sep, _ = tag.partition(":")
+    return (kind, "") if sep else ("codex", tag)
 
 
 def session_cost(sid):
@@ -2254,7 +2408,7 @@ def tree_cost(root, edges, since=None, memo=None):
 
     Потомок, вошедший в сумму без данных о стоимости, делает её нижней
     границей (`lowerBound`) и попадает в `missing`; корень — тоже. Ребёнок
-    codex с известным id треда помечен `agent: "codex"`.
+    codex или agy с известным `agentId` помечен своим `agent`.
     """
     memo = {} if memo is None else memo
 
@@ -2273,20 +2427,21 @@ def tree_cost(root, edges, since=None, memo=None):
     seen = {root}
     queue = [(root, "", 0, 0, "", "")]
     while queue:
-        sid, parent, depth, created, name, agent_id = queue.pop(0)
+        sid, parent, depth, created, name, tag = queue.pop(0)
+        kind, cost_id = edge_agent(tag)
         counted, reason = True, ""
         if depth and since is not None:
             if not created:
                 counted, reason = False, "undated"
             elif created < since:
                 counted, reason = False, "before-since"
-        c = cost(sid, agent_id)
+        c = cost(sid, cost_id)
         node = {"id": sid, "parentId": parent, "depth": depth, "name": name,
                 "createdAt": created, "counted": counted}
         if reason:
             node["reason"] = reason
-        if agent_id:
-            node["agent"] = "codex"
+        if kind:
+            node["agent"] = kind
         if c is None:
             node["usd"] = None
             if counted:
@@ -2739,7 +2894,7 @@ def read_deploy(path=None, bus=None):
             "since": rec["since"] if isinstance(rec.get("since"), str) else None,
         })
     if out:
-        members = read_codex_members(bus or codex_bus_dir())
+        members = read_bus_members(bus or bus_dir())
         moved = {}
         for sid, claims in out.items():
             cur, seen = sid, {sid}
@@ -2778,17 +2933,17 @@ def put_deploy(rows, claims):
 # даёт хвост rollout-файла codex — своих хуков состояния у codex нет (решение
 # 02.12), и «ждёт разрешения» отсюда не видно.
 
-CODEX_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{5,127}\Z")
+BUS_ID_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{5,127}\Z")
 # Флаги codex, дающие больше песочницы: продолжение с ними, если у первой
 # записи цепочки их не было, — отказ (защита в глубину, журнал вне песочницы).
 CODEX_WIDE_FLAG = re.compile(r"^--dangerously|^--yolo$|danger-full-access")
-CODEX_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 CODEX_MISS_RECHECK = 600  # промах поиска rollout перепроверяется через столько секунд
 CODEX_TAIL = 512 * 1024   # хвост rollout: события хода, последний ответ, token_count
 CODEX_META_LIMIT = 1024 * 1024  # первая строка (session_meta) несёт инструкции целиком
 
 
-def codex_bus_dir():
+def bus_dir():
     """Каталог шины claude-wt — тем же правилом, что у CLI (sources.mjs)."""
     return os.environ.get("CCFZF_BUS_DIR") or os.path.expanduser("~/.ccfzf/bus")
 
@@ -2798,8 +2953,8 @@ def codex_journal_file():
     return os.environ.get("CCFZF_CODEX_SESSIONS_FILE") or os.path.expanduser("~/.ccfzf/codex-sessions.jsonl")
 
 
-def codex_id(v):
-    return v if isinstance(v, str) and CODEX_ID_RE.match(v) else None
+def bus_id(v):
+    return v if isinstance(v, str) and BUS_ID_RE.match(v) else None
 
 
 def codex_home():
@@ -2831,7 +2986,7 @@ def read_codex_journal(path=None, firsts=None):
             rec = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(rec, dict) or not codex_id(rec.get("id")):
+        if not isinstance(rec, dict) or not bus_id(rec.get("id")):
             continue
         if "flags" in rec and not (isinstance(rec["flags"], list)
                                    and all(isinstance(f, str) for f in rec["flags"])):
@@ -2840,7 +2995,7 @@ def read_codex_journal(path=None, firsts=None):
         olds = rec.get("movedFrom")
         moved.setdefault(sid, [])
         if isinstance(olds, list):
-            moved[sid] += [o for o in olds if codex_id(o) and o not in moved[sid]]
+            moved[sid] += [o for o in olds if bus_id(o) and o not in moved[sid]]
         if firsts is not None and sid not in firsts:
             firsts[sid] = rec
         spawn = rec.get("spawnId") if isinstance(rec.get("spawnId"), str) and UUID_RE.match(rec["spawnId"]) \
@@ -2850,8 +3005,8 @@ def read_codex_journal(path=None, firsts=None):
     return out
 
 
-def read_codex_members(bus):
-    """id → запись участника шины с tool == codex."""
+def read_bus_members(bus, tools=("codex",)):
+    """id → запись участника шины с tool из `tools`."""
     d = os.path.join(bus, "members")
     try:
         names = os.listdir(d)
@@ -2859,21 +3014,21 @@ def read_codex_members(bus):
         return {}
     out = {}
     for name in names:
-        if not name.endswith(".json") or not CODEX_ID_RE.match(name[:-5]):
+        if not name.endswith(".json") or not BUS_ID_RE.match(name[:-5]):
             continue
         try:
             with open(os.path.join(d, name), encoding="utf-8") as fh:
                 rec = json.load(fh)
         except (OSError, ValueError):
             continue
-        if isinstance(rec, dict) and rec.get("tool") == "codex" and rec.get("id") == name[:-5]:
-            if not codex_id(rec.get("movedTo")):
+        if isinstance(rec, dict) and rec.get("tool") in tools and rec.get("id") == name[:-5]:
+            if not bus_id(rec.get("movedTo")):
                 rec.pop("movedTo", None)
             out[rec["id"]] = rec
     return out
 
 
-def codex_proc_started(pid):
+def live_proc_started(pid):
     """Время запуска живого процесса; зомби (вышел, родитель ещё не забрал) — 0."""
     if not DARWIN:
         try:
@@ -2885,11 +3040,11 @@ def codex_proc_started(pid):
     return proc_started(pid)
 
 
-def codex_member_alive(m, started_of=None, boot=None):
+def member_alive(m, started_of=None, boot=None):
     """Жив ли процесс участника: та же сверка pid, времени запуска и загрузки,
     что у session close (proc.mjs processState). «Не узнали» — не жив: строка
     без живого процесса честнее, чем живая без него."""
-    started_of = started_of or codex_proc_started
+    started_of = started_of or live_proc_started
     pid, at, b = m.get("pid"), m.get("pidStarted"), m.get("boot")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
@@ -3091,7 +3246,7 @@ def codex_tail_facts(path):
         if out["state"] and have_context and summary is not None:
             break
     out["summary"] = summary or ""
-    out["cwd"] = "" if CODEX_CONTROL.search(out["cwd"]) else out["cwd"]
+    out["cwd"] = "" if CONTROL_RE.search(out["cwd"]) else out["cwd"]
     return out
 
 
@@ -3108,38 +3263,54 @@ def codex_facts_for(path, mtime, cache, tail=None):
     return {"mtime": mtime, "v": 2, "codex": (tail or codex_tail_facts)(path)}
 
 
-def codex_heads_by_agent(children_dir, chains, cache=None, facts=None):
-    """Голова codex-ребёнка без записи журнала: запись claude-wt-new с agent:
-    codex и agentId из цепочки /clear строки. `chains` — id строки → множество
-    id её цепочки (agentId — первый id, после /clear он не переписывается).
+def record_agent_id(agent, rec):
+    """agentId записи ребёнка: codex - id треда как есть, agy - UUID в нижнем
+    регистре; "" - нет или не та форма."""
+    aid = rec.get("agentId")
+    if agent["id_lower"]:
+        return aid.lower() if isinstance(aid, str) and UUID_RE.match(aid) else ""
+    return bus_id(aid) or ""
 
-    Запасной путь для codex, вступившего до журнала или чья запись в журнал не
-    удалась: перечисляет все записи детей, поэтому зовётся, только когда такие
-    строки есть, и разбор (agentId → голова) лежит в памятке по mtime каталога:
-    claude-wt-new и хук пишут записи через rename, и mtime каталога сдвигается.
+
+def heads_by_agent(kind, children_dir, cache=None, facts=None, chains=None):
+    """Голова ребёнка `kind` по записи claude-wt-new: agent этого вида и agentId.
+
+    Без `chains` ответ - agentId → голова (agy: agentId и есть id строки). С
+    `chains` (codex) - id строки → голова: `chains` это id строки → множество id
+    её цепочки /clear (agentId — первый id, после /clear он не переписывается).
+
+    У codex это запасной путь для вступившего до журнала или чья запись в
+    журнал не удалась: перечисляет все записи детей, поэтому зовётся, только
+    когда такие строки есть. Разбор (agentId → голова) лежит в памятке по mtime
+    каталога: claude-wt-new и хук пишут записи через rename, и mtime каталога
+    сдвигается.
     """
-    if not children_dir or not chains:
+    if not children_dir or (chains is not None and not chains):
         return {}
     d = os.path.expanduser(children_dir)
     try:
         dir_mtime = os.path.getmtime(d)
     except OSError:
         return {}
+    agent = AGENTS[kind]
+    key = agent["heads_cache_key"]
     cache = cache if cache is not None else {}
-    old = cache.get("codex-heads") or {}
+    old = cache.get(key) or {}
     if old.get("dir") == d and old.get("mtime") == dir_mtime and isinstance(old.get("agents"), dict):
         agents = old["agents"]
     else:
         agents = {}
         for _, rec in child_records(d):
-            if rec.get("agent") != "codex":
+            if rec.get("agent") != agent["vendor"]:
                 continue
-            aid = codex_id(rec.get("agentId"))
+            aid = record_agent_id(agent, rec)
             got = child_head(rec)
             if aid and got and aid not in agents:
                 agents[aid] = got
     if facts is not None:
-        facts["codex-heads"] = {"dir": d, "mtime": dir_mtime, "agents": agents}
+        facts[key] = {"dir": d, "mtime": dir_mtime, "agents": agents}
+    if chains is None:
+        return agents
     out = {}
     for sid, ids in chains.items():
         for i in ids:
@@ -3152,7 +3323,7 @@ def codex_heads_by_agent(children_dir, chains, cache=None, facts=None):
 def codex_text_field(*vals):
     """Первая непустая строка без управляющих символов, или ""."""
     for v in vals:
-        if isinstance(v, str) and v.strip() and not CODEX_CONTROL.search(v):
+        if isinstance(v, str) and v.strip() and not CONTROL_RE.search(v):
             return v
     return ""
 
@@ -3170,9 +3341,9 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
     записи участника: ту песочный ребёнок может переписать. `facts` получает
     записи памятки для rollout.
     """
-    bus = bus or codex_bus_dir()
+    bus = bus or bus_dir()
     journal = read_codex_journal(journal_file)
-    members = read_codex_members(bus)
+    members = read_bus_members(bus)
     moved = set()
     for rec in journal.values():
         moved.update(rec.get("movedFrom") or [])
@@ -3181,7 +3352,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             moved.add(m["id"])
     ids = [sid for sid in list(journal) + [s for s in members if s not in journal] if sid not in moved]
     boot = boot_id()
-    live = {sid for sid in ids if sid in members and codex_member_alive(members[sid], started_of, boot)}
+    live = {sid for sid in ids if sid in members and member_alive(members[sid], started_of, boot)}
     at_of = lambda sid: num((journal.get(sid) or {}).get("at")) or num((members.get(sid) or {}).get("registeredAt"))
     closed = sorted((sid for sid in ids if sid not in live), key=lambda sid: -at_of(sid))[:max(0, limit)]
     ids = [sid for sid in ids if sid in live] + closed
@@ -3221,7 +3392,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
                     seen.add(old)
                     todo.append(old)
         chains[sid] = seen
-    by_agent = codex_heads_by_agent(children_dir, chains, cache, facts)
+    by_agent = heads_by_agent("codex", children_dir, cache, facts, chains=chains)
     shell_fn = vendor_shells if shells is None else shells
     rows = []
     for sid in ids:
@@ -3276,12 +3447,12 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
     return open_rows + closed_rows
 
 
-def codex_rows_safe(*args, **kw):
-    """codex_sessions, чья ошибка стоит только строк codex, а не всего ответа:
-    журнал и записи участников пишет не ccfzf, и строки Claude от них зависеть
-    не должны."""
+def rows_safe(fn, *args, **kw):
+    """Строки вендора (`fn` - codex_sessions / agy_sessions): ошибка стоит только
+    их, а не всего ответа. Журнал, записи участников и базу agy пишет не ccfzf,
+    и строки Claude от них зависеть не должны."""
     try:
-        return codex_sessions(*args, **kw)
+        return fn(*args, **kw)
     except Exception:
         return []
 
@@ -3318,18 +3489,22 @@ def codex_wide(flags):
     return any(CODEX_WIDE_FLAG.search(f) for f in flags or [])
 
 
-def codex_spawn_agent(arg, children_dir):
-    """agentId записи codex-ребёнка с этим spawn-id, или "" (не ребёнок codex, не вступил)."""
+def spawn_agent(kind, arg, children_dir):
+    """agentId записи ребёнка `kind` с этим spawn-id, или "" (не ребёнок, не вступил)."""
     if not children_dir or not UUID_RE.match(arg):
         return ""
+    agent = AGENTS[kind]
+    # agy пишет id записи в нижнем регистре, codex сверяется буквально.
+    fold = str.lower if agent["id_lower"] else (lambda v: v)
     try:
-        with open(os.path.join(os.path.expanduser(children_dir), arg + ".json"), encoding="utf-8") as fh:
+        with open(os.path.join(os.path.expanduser(children_dir), fold(arg) + ".json"), encoding="utf-8") as fh:
             rec = json.load(fh)
     except (OSError, ValueError):
         return ""
-    if not isinstance(rec, dict) or rec.get("sessionId") != arg or rec.get("agent") != "codex":
+    if (not isinstance(rec, dict) or fold(str(rec.get("sessionId", ""))) != fold(arg)
+            or rec.get("agent") != agent["vendor"]):
         return ""
-    return codex_id(rec.get("agentId")) or ""
+    return record_agent_id(agent, rec)
 
 
 def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sleep=time.sleep,
@@ -3350,12 +3525,12 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
     бы права из конфига codex, а там danger-full-access. Флаги шире песочницы,
     которых не было у первой записи цепочки, — тоже отказ.
     """
-    bus = bus or codex_bus_dir()
+    bus = bus or bus_dir()
     firsts = {}
     journal = read_codex_journal(journal_file, firsts)
-    members = read_codex_members(bus)
-    sid = codex_id(arg) if codex_id(arg) and (arg in journal or arg in members) else None
-    sid = sid or codex_spawn_agent(arg, children_dir)
+    members = read_bus_members(bus)
+    sid = bus_id(arg) if bus_id(arg) and (arg in journal or arg in members) else None
+    sid = sid or spawn_agent("codex", arg, children_dir)
     if not sid:
         return None
     sid = codex_chain_end(sid, journal)
@@ -3366,7 +3541,7 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
     if m:
         wait = CODEX_LIVE_WAIT if wait is None else wait
         deadline = time.time() + max(0.0, wait)
-        while codex_member_alive(m, started_of):
+        while member_alive(m, started_of):
             if time.time() >= deadline:
                 return {"how": "refuse", "message": "codex %s уже запущен, второй процесс не поднимаю" % name}
             sleep(0.1)
@@ -3386,14 +3561,14 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
     if not cwd or not os.path.isdir(cwd):
         return {"how": "refuse", "message": "codex %s has no usable cwd" % name}
     args = ["agent", "codex", "--resume", sid, "--name", name] + (["--"] + flags if flags else [])
-    if any(CODEX_CONTROL.search(a) for a in args):
+    if any(CONTROL_RE.search(a) for a in args):
         return {"how": "refuse", "message": "codex %s: a control character in its launch flags" % sid}
     return {"how": "resume", "cwd": cwd, "args": args}
 
 
 # --- agy (Antigravity CLI): сбор списка и возобновление ----------------------
 AGY_PBTXT_TITLE = re.compile(r'(?:^|\n)\s*title\s*:\s*"((?:\\.|[^"\\])*)"')
-AGY_LOCK_RE = re.compile(r"/presence/([0-9a-fA-F-]{36})\.lock$")
+AGY_LOCK_RE = re.compile(r"/presence/([0-9a-f-]{36})\.lock$", re.I)
 AGY_MODEL_WINDOWS = (("gemini-4", 1048576), ("gemini-3", 1048576), ("gemini-2", 1048576), ("claude-", 200000))
 AGY_LIVE_WAIT = 3.0
 
@@ -3487,40 +3662,92 @@ def agy_parse_time(ts):
         return 0.0
 
 
+# Правило «окно это или разовый вызов» - копия windowKind из cli/lib/bus/adapters/agy.mjs
+# (agy.matchProcess); меняешь там - меняй и здесь.
+AGY_NOT_WINDOW = frozenset((
+    "acp", "agent", "agents", "changelog", "conversations", "help", "install",
+    "login", "logout", "mcp", "mic-serve", "models", "plugin", "plugins",
+    "remote-control", "update", "usage",
+))
+AGY_PRINT_FLAGS = frozenset(("-p", "--print", "--prompt"))
+AGY_VALUE_FLAGS = frozenset((
+    "-r", "--resume", "-i", "--initial-prompt", "-m", "--model", "--effort",
+    "--mode", "--settings", "--cwd", "-C", "--add-dir", "--permission-mode",
+    "--mcp-config", "--output-format", "--input-format", "--system-prompt",
+))
+
+
+def agy_interactive(argv):
+    """Интерактивный ли agy: `agy -p …` и подкоманды разговор живым не делают."""
+    skip = seen = False
+    for a in argv[1:]:
+        if a == "--":
+            break
+        if skip:
+            skip = False
+            continue
+        if a in AGY_PRINT_FLAGS or a.startswith(("--print=", "--prompt=")):
+            return False
+        if a.startswith("-") and a != "-":
+            skip = a in AGY_VALUE_FLAGS
+            continue
+        if not seen:
+            seen = True
+            if a in AGY_NOT_WINDOW:
+                return False
+    return True
+
+
+def agy_proc_started(pdir):
+    """Время запуска из `<proc>/<pid>/stat`, None - не прочиталось."""
+    try:
+        with open(os.path.join(pdir, "stat"), encoding="utf-8", errors="replace") as fh:
+            return int(fh.read().rpartition(") ")[2].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def agy_live_pids(proc_dir=None):
-    """Карта `{conversation_id: pid}` живых процессов `agy` по fd `.../presence/<id>.lock`."""
+    """Карта `{conversation_id: pid}` живых процессов `agy` по fd `.../presence/<id>.lock`.
+
+    Те же правила, что у agyPresencePid (cli/lib/agy-presence.mjs): только
+    интерактивный agy, id без учёта регистра, после находки время запуска
+    читается ещё раз (pid мог достаться другому), замок держат несколько -
+    меньший pid, чтобы ответ не зависел от порядка каталога. Загрузку, в отличие
+    от него, не сверяем: внутри одного вызова она не меняется.
+    """
     root = proc_dir or os.environ.get("CCFZF_PROC_DIR") or "/proc"
     live = {}
     try:
         entries = os.listdir(root)
     except OSError:
         return live
-    for name in entries:
-        if not name.isdigit():
-            continue
-        pdir = os.path.join(root, name)
-        is_agy = False
+    for pid in sorted(int(n) for n in entries if n.isdigit()):
+        pdir = os.path.join(root, str(pid))
         try:
             with open(os.path.join(pdir, "comm"), encoding="utf-8", errors="replace") as fh:
-                if fh.read().strip() == "agy":
-                    is_agy = True
+                comm = fh.read().strip()
         except OSError:
-            pass
-        if not is_agy:
-            try:
-                with open(os.path.join(pdir, "cmdline"), "rb") as fh:
-                    argv0 = fh.read().split(b"\x00", 1)[0].decode("utf-8", errors="replace")
-                if os.path.basename(argv0) == "agy":
-                    is_agy = True
-            except OSError:
-                continue
-        if not is_agy:
+            comm = ""
+        try:
+            with open(os.path.join(pdir, "cmdline"), "rb") as fh:
+                argv = fh.read().decode("utf-8", errors="replace").rstrip("\0").split("\0")
+        except OSError:
+            argv = []
+        if comm != "agy" and not (argv and os.path.basename(argv[0]) == "agy"):
+            continue
+        if not agy_interactive(argv):
+            continue
+        # stat - только у кандидатов: опрос не читает лишнего у всех процессов.
+        started = agy_proc_started(pdir)
+        if started is None:
             continue
         fd_dir = os.path.join(pdir, "fd")
         try:
             fds = os.listdir(fd_dir)
         except OSError:
             continue
+        found = []
         for fd in fds:
             try:
                 target = os.readlink(os.path.join(fd_dir, fd))
@@ -3528,7 +3755,10 @@ def agy_live_pids(proc_dir=None):
                 continue
             m = AGY_LOCK_RE.search(target)
             if m:
-                live[m.group(1).lower()] = int(name)
+                found.append(m.group(1).lower())
+        if found and agy_proc_started(pdir) == started:
+            for sid in found:
+                live.setdefault(sid, pid)
     return live
 
 
@@ -3618,49 +3848,6 @@ def agy_resolve_title(sid, db_title, cwd, adir):
     return base or "agy"
 
 
-def agy_heads_by_agent(children_dir, cache=None, facts=None):
-    """Голова agy-ребёнка из children/*.json (agent == "agy" и agentId == sid)."""
-    if not children_dir:
-        return {}
-    d = os.path.expanduser(children_dir)
-    try:
-        dir_mtime = os.path.getmtime(d)
-    except OSError:
-        return {}
-    cache = cache if cache is not None else {}
-    old = cache.get("agy-heads") or {}
-    if old.get("dir") == d and old.get("mtime") == dir_mtime and isinstance(old.get("agents"), dict):
-        agents = old["agents"]
-    else:
-        agents = {}
-        for _, rec in child_records(d):
-            if rec.get("agent") != "agy":
-                continue
-            aid = rec.get("agentId")
-            aid = aid.lower() if isinstance(aid, str) and UUID_RE.match(aid) else ""
-            got = child_head(rec)
-            if aid and got and aid not in agents:
-                agents[aid] = got
-    if facts is not None:
-        facts["agy-heads"] = {"dir": d, "mtime": dir_mtime, "agents": agents}
-    return agents
-
-
-def agy_spawn_agent(arg, children_dir):
-    """agentId записи agy-ребёнка по его spawn-id, или ""."""
-    if not children_dir or not UUID_RE.match(arg):
-        return ""
-    try:
-        with open(os.path.join(os.path.expanduser(children_dir), arg.lower() + ".json"), encoding="utf-8") as fh:
-            rec = json.load(fh)
-    except (OSError, ValueError):
-        return ""
-    if not isinstance(rec, dict) or str(rec.get("sessionId", "")).lower() != arg.lower() or rec.get("agent") != "agy":
-        return ""
-    aid = rec.get("agentId")
-    return aid.lower() if isinstance(aid, str) and UUID_RE.match(aid) else ""
-
-
 def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS, adir=None, proc_dir=None, children_dir="",
                  shells=None):
     """Интерактивные сессии Antigravity CLI (`vendor: "agy"`) из SQLite + `/proc` + `.state.json`."""
@@ -3669,7 +3856,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
     if not db_rows:
         return []
     live_pids = agy_live_pids(proc_dir)
-    by_agent = agy_heads_by_agent(children_dir, cache, facts)
+    by_agent = heads_by_agent("agy", children_dir, cache, facts)
     proc_root = proc_dir or os.environ.get("CCFZF_PROC_DIR") or None
     shell_fn = (lambda p: vendor_shells(p, proc_dir=proc_root)) if shells is None else shells
     rows = []
@@ -3742,14 +3929,6 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
     return open_rows + closed_rows
 
 
-def agy_rows_safe(*args, **kw):
-    """agy_sessions, чья ошибка стоит только строк agy, а не всего ответа."""
-    try:
-        return agy_sessions(*args, **kw)
-    except Exception:
-        return []
-
-
 def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None, boot=None):
     """Заголовки живых сессий других вендоров (codex и agy) для `newname`, fail-open.
 
@@ -3759,7 +3938,7 @@ def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None,
     taken = set()
     # 1. Живые участники шины codex и agy.
     try:
-        members_dir = os.path.join(bus or codex_bus_dir(), "members")
+        members_dir = os.path.join(bus or bus_dir(), "members")
         names = os.listdir(members_dir)
     except OSError:
         names = []
@@ -3769,7 +3948,7 @@ def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None,
         except Exception:
             cur_boot = ""
         for fname in names:
-            if not fname.endswith(".json") or not CODEX_ID_RE.match(fname[:-5]):
+            if not fname.endswith(".json") or not BUS_ID_RE.match(fname[:-5]):
                 continue
             try:
                 with open(os.path.join(members_dir, fname), encoding="utf-8") as fh:
@@ -3778,10 +3957,10 @@ def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None,
                 continue
             if not isinstance(rec, dict) or rec.get("id") != fname[:-5]:
                 continue
-            if rec.get("tool") not in ("codex", "agy") or codex_id(rec.get("movedTo")):
+            if rec.get("tool") not in NAMED_BUS_TOOLS or bus_id(rec.get("movedTo")):
                 continue
             try:
-                alive = codex_member_alive(rec, started_of=started_of, boot=cur_boot)
+                alive = member_alive(rec, started_of=started_of, boot=cur_boot)
             except Exception:
                 alive = False
             if alive:
@@ -3835,7 +4014,7 @@ def agy_target(arg, children_dir="", wait=None, sleep=time.sleep, adir=None, pro
     if not db_rows:
         return None
     live_pids = agy_live_pids(proc_dir)
-    spawn_aid = agy_spawn_agent(arg, children_dir)
+    spawn_aid = spawn_agent("agy", arg, children_dir)
     want_uuid = spawn_aid or (arg.lower() if UUID_RE.match(arg) else None)
     matches = []
     for sid_raw, db_title, _preview, _steps, mod_time, uris, _status, parent in db_rows:
@@ -3854,7 +4033,7 @@ def agy_target(arg, children_dir="", wait=None, sleep=time.sleep, adir=None, pro
         return None
     matches.sort(key=lambda x: (-x[0], -x[1]))
     _, _, sid, cwd, title = matches[0]
-    if not cwd or "\n" in cwd or "\r" in cwd or CODEX_CONTROL.search(cwd) or not os.path.isdir(cwd):
+    if not cwd or "\n" in cwd or "\r" in cwd or CONTROL_RE.search(cwd) or not os.path.isdir(cwd):
         return {"how": "refuse", "message": "agy %s has no usable cwd" % title}
     wait_s = AGY_LIVE_WAIT if wait is None else wait
     deadline = time.monotonic() + max(0.0, float(wait_s))
@@ -4149,6 +4328,8 @@ def count_prompts(path, start, prev):
     ни разу ничего не спросил».
     """
     count, at = prev, start
+    # Точка продления кеша (session extend) — не реплика человека.
+    sid = os.path.basename(path)[:-len(".jsonl")]
     try:
         with open(path, "rb") as fh:
             fh.seek(start)
@@ -4162,7 +4343,8 @@ def count_prompts(path, start, prev):
                     o = json.loads(raw)
                 except ValueError:
                     continue
-                if isinstance(o, dict) and is_human_message(o):
+                if isinstance(o, dict) and is_human_message(o) and not (
+                        b'"."' in raw and is_extend_prompt(o, sid, extend_marks())):
                     count += 1
     except OSError:
         return prev, start
@@ -6261,13 +6443,22 @@ DUMP_KEEP = ("id", "title", "cwd", "live", "mtime", "kind", "parent", "activityA
 # `deploy` — цели выкатки, которые держит живая сессия (read_deploy, то же
 # значение, что в `--state`): менеджер рисует по нему метку выкатки в круге
 # контекста. Список `[{target, branch, pr, since}]`, по `target`.
+# `cacheAt` — метка кеша промпта, unix sec (`cache_stamp`, та же, что в
+# `agent.cacheAt` у `--state`): менеджер по ней красит карточки, у которых кеш
+# скоро остынет. Только у живой Claude-сессии и по её собственному
+# транскрипту — см. dump_cache_at.
 # Ключа нет, когда значения нет: у почти всех сессий все поля пусты.
-DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task", "deploy")
+DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task", "deploy", "cacheAt")
 # Строка codex (codex_sessions) несёт ещё `vendor` и компактное `agent`: файлов
 # хуков состояния у codex нет, и менеджеру показать его состояние больше нечем.
-# Только у строк codex — у Claude дамп прежний, байт в байт.
 DUMP_CODEX_AGENT = {"state": "", "summary": "", "turnAt": 0, "contextPct": 0,
                     "contextTokens": 0, "compactPct": 0}
+# У живой Claude-строки `agent` — только контекст и метка сжатия: состояние
+# менеджер берёт из state.json сам, а контекст после сжатия там не обновится,
+# и сжатую сессию по нему не погасить. Значения — те же, что в `agent` у
+# `--state` (agent_of: статуслайн поверх state.json, `compactAt` — compact_of).
+# Пустое — без ключа, пусто всё — нет и `agent`; у закрытой сессии его нет.
+DUMP_CLAUDE_AGENT = ("contextPct", "contextTokens", "compactPct", "compactAt")
 
 
 def dump_record(s):
@@ -6290,11 +6481,25 @@ def dump_record(s):
     for k in DUMP_OPTIONAL:
         if s.get(k):
             out[k] = s[k]
-    if s.get("vendor") in ("codex", "agy"):
+    # `full` - codex, agy и незнакомый агент: vendor копируется как есть.
+    if agent_rec(s.get("vendor"))["dump_agent"] == "full":
         out["vendor"] = s["vendor"]
         if isinstance(s.get("agent"), dict):
             out["agent"] = {k: s["agent"].get(k, d) for k, d in DUMP_CODEX_AGENT.items()}
+    elif s.get("live") and isinstance(s.get("agent"), dict):
+        agent = {k: s["agent"][k] for k in DUMP_CLAUDE_AGENT if s["agent"].get(k)}
+        if agent:
+            out["agent"] = agent
     return out
+
+
+def dump_cache_at(f, is_live):
+    """Поле `cacheAt` строки для дампа из записи памятки, 0 — ключа не будет.
+
+    У закрытой сессии метки нет: остывающий кеш ждать некому. Берётся из того
+    же хвоста, что уже прочла памятка фактов, — отдельного чтения нет.
+    """
+    return int(num(f.get("agentCacheAt"))) if is_live else 0
 
 
 def worktree_field(cwd):
@@ -6308,13 +6513,14 @@ def worktree_field(cwd):
 # `projects` (каталоги-владельцы; проекты пикер берёт из верхнего `projects`),
 # `doing`, `age` (возраст пикер считает сам, его fingerprint в poller.rs этот
 # ключ и так выбрасывал), `activityAt` (он для дампа и уезжает туда через
-# DUMP_KEEP). `gist` buildSessionList переписывает в строку, но дальше его не
+# DUMP_KEEP), `cacheAt` верхнего уровня (тоже для дампа; пикер берёт метку из
+# `agent`). `gist` buildSessionList переписывает в строку, но дальше его не
 # читает никто. Вместе с пустыми ключами ниже это больше половины ответа: при
 # --limit 300 он весил 644 КБ, и пикер тянул его по ssh раз в секунду.
 #
 # Срез — только на выводе, а не при сборке: те же `sessions` уходят в
-# dump_record, и `activityAt` с `parent` там обязательны.
-STATE_DROP = ("file", "projects", "doing", "gist", "age", "activityAt")
+# dump_record, и `activityAt`, `cacheAt` с `parent` там нужны.
+STATE_DROP = ("file", "projects", "doing", "gist", "age", "activityAt", "cacheAt")
 
 # Ключи, которые читатель обязан получить всегда, даже пустыми: validateState
 # в пикере (frontend-src/state-shape.js) отбрасывает весь опрос, если у
@@ -7108,14 +7314,33 @@ def _iso_sec(ts):
         return None
 
 
+def _typed_marks(typed_log, command):
+    """{sid: [atSec]} намерений Enter команды пикера `command` (журнал
+    session compact/extend). Сырая строка без слова команды не разбирается:
+    журнал растёт, а нужны из него единицы строк."""
+    out = {}
+    needle = ('"%s"' % command).encode()
+    try:
+        fh = open(os.path.expanduser(typed_log), "rb")
+    except (OSError, TypeError):
+        return out
+    with fh:
+        for raw in fh:
+            if needle not in raw or b'"sending"' not in raw:
+                continue
+            try:
+                r = json.loads(raw)
+            except ValueError:
+                continue
+            if (isinstance(r, dict) and r.get("command") == command and r.get("result") == "sending"
+                    and r.get("step") == "enter" and isinstance(r.get("atSec"), (int, float))):
+                out.setdefault(r.get("id"), []).append(r["atSec"])
+    return out
+
+
 def _autocompact_marks(typed_log):
     """{sid: [atSec]} намерений автокомпакта пикера (журнал session compact)."""
-    out = {}
-    for r in iter_jsonl(typed_log):
-        if (r.get("command") == "compact" and r.get("result") == "sending"
-                and r.get("step") == "enter" and isinstance(r.get("atSec"), (int, float))):
-            out.setdefault(r.get("id"), []).append(r["atSec"])
-    return out
+    return _typed_marks(typed_log, "compact")
 
 
 DOCK_NOT_HUMAN = ("<task-notification", "<teammate-message", "<local-command",
@@ -7123,7 +7348,7 @@ DOCK_NOT_HUMAN = ("<task-notification", "<teammate-message", "<local-command",
                   "This session is being continued", "[Request interrupted")
 
 
-def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c):
+def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c, extend=None):
     """Строки журнала из одного транскрипта — той же логикой, что у хука.
 
     Фаза `start`, если после начала файла (старт или /clear — у /clear свой
@@ -7178,6 +7403,9 @@ def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c):
             if not isinstance(content, str):
                 continue
             text = content.strip()
+            # Точка продления кеша (session extend) — не ход: чистоту не снимает.
+            if text == "." and in_extend_window(at, (extend or {}).get(sid)):
+                continue
             cwd = r.get("cwd") or ""
             m = re.search(r"<command-name>/?([^<\s]+)</command-name>", text)
             if m:
@@ -7206,6 +7434,7 @@ def dock_seed(projects_dir, cands, typed_log, now, days=DOCK_SKILLS_DAYS, owner_
     """Журнал из истории `~/.claude/projects` за `days` дней."""
     oldest = now - days * 86400
     autocompact = _autocompact_marks(typed_log)
+    extend = _typed_marks(typed_log, "extend")
     files = []
     try:
         for d in os.scandir(projects_dir):
@@ -7224,7 +7453,7 @@ def dock_seed(projects_dir, cands, typed_log, now, days=DOCK_SKILLS_DAYS, owner_
     seen, out = set(), []
     # Старые файлы первыми: копия истории в форке узнаётся по uuid оригинала.
     for _, path in sorted(files):
-        out += [r for r in dock_seed_file(path, cands, autocompact, seen, owner_of) if r["at"] >= oldest]
+        out += [r for r in dock_seed_file(path, cands, autocompact, seen, owner_of, extend) if r["at"] >= oldest]
     return out
 
 
@@ -7424,12 +7653,17 @@ elif mode == "dump":
                               tail=lambda p, root=cwd: tail_facts(p, root))
                 facts[path] = f
             agent = agents.get(sid) or {}
-            # Состояние хука нужно только запасному ходу — агенту без статуса в
-            # реестре; у остальных agent_of не зовётся вовсе.
-            proc = procs.get(sid) if sid in live else None
-            need_hook = proc is not None and proc.get("status") is None
-            shell, _ = background_shell(
-                proc, ((agent_of(sid) or {}).get("state", "")) if need_hook else "")
+            # Запись агента — у живой, тем же вызовом, что в `state`: из неё
+            # контекст и метка сжатия (DUMP_CLAUDE_AGENT) и состояние для
+            # запасного хода фоновой команды. Хвост уже в памятке фактов.
+            hook = agent_of(sid, path, f.get("turnAt", 0),
+                            {"state": f.get("agentState", ""),
+                             "question": f.get("agentQuestion", ""),
+                             "cacheAt": f.get("agentCacheAt", 0),
+                             "compactAt": f.get("agentCompactAt", 0)},
+                            mtime) if sid in live else None
+            shell, _ = background_shell(procs.get(sid) if sid in live else None,
+                                        (hook or {}).get("state", ""))
             # Владелец и worktree — так же, как в `state`: файл пишут оба
             # режима, и поле, которое знает один, пропадало бы после другого.
             owner = project_owner(cwd, window_projects, marks)
@@ -7444,11 +7678,13 @@ elif mode == "dump":
                 "worktree": worktree_field(cwd),
                 "headId": heads.get(sid, {}).get("headId", ""),
                 "task": pick_task(vault_tasks.get(f.get("title") or "")) or "",
+                "cacheAt": dump_cache_at(f, sid in live),
+                "agent": hook,
                 "leaf": True,  # ниже, когда известны и строки codex
             })
         # Codex-участники шины и интерактивные сессии agy - после Claude.
-        codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
-        agy_rows = agy_rows_safe(now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
+        codex_rows = rows_safe(codex_sessions, now, cache, facts, marks, window_projects, children_dir, limit)
+        agy_rows = rows_safe(agy_sessions, now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
         extra_rows = codex_rows + agy_rows
         # `leaf` — так же, как `headId` и `deploy`: файл пишут оба режима.
         # Закрытый ребёнок голову не держит: нужен `live` и живые строки codex/agy.
@@ -7672,6 +7908,9 @@ elif mode == "state":
             "mtime": mtime, "age": ago(mtime, now),
             "live": sid in live, "frozen": sid in frozen,
             "activityAt": int(stamps.get(sid, 0)),
+            # Для дампа (DUMP_OPTIONAL); из ответа уходит по STATE_DROP —
+            # пикер читает `agent.cacheAt`.
+            "cacheAt": dump_cache_at(f, sid in live),
             "kind": agent.get("kind", "interactive"),
             "parent": agent.get("parent", ""),
             # Клиент, которым сессию открывали в последний раз: `cli` у
@@ -7714,8 +7953,8 @@ elif mode == "state":
 
     # Codex-участники шины (codex_sessions) и интерактивные сессии agy - после Claude.
     # Окно трекера и комментарий - как у Claude: менеджер привязывает окно по заголовку.
-    codex_rows = codex_rows_safe(now, cache, facts, marks, window_projects, children_dir, limit)
-    agy_rows = agy_rows_safe(now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
+    codex_rows = rows_safe(codex_sessions, now, cache, facts, marks, window_projects, children_dir, limit)
+    agy_rows = rows_safe(agy_sessions, now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
     extra_rows = codex_rows + agy_rows
     parents = parent_ids(children_dir, cache, facts, edges=edges, live=live,
                          live_heads=live_heads_of(extra_rows))
@@ -7774,7 +8013,7 @@ elif mode == "state":
     # обоснование — у DUMP_KEEP.
     if stale_dump(sessions_path, now, env_int("CCFZF_STATE_DUMP_MAX_AGE", STATE_DUMP_MAX_AGE)):
         write_json(sessions_path, {
-            "generated": now, "total": len(files) + len(extra) + len(codex_rows), "shown": len(listed),
+            "generated": now, "total": len(files) + len(extra) + len(extra_rows), "shown": len(listed),
             "sessions": [dump_record(s) for s in listed],
         })
 
@@ -8102,19 +8341,10 @@ if [[ -n $session_id ]]; then
     resume)
       agy_rcmd="$CLAUDE_WT_CMD agent agy --resume $(printf '%q' "$agy_sid")"
       [[ -n $agy_res_title ]] && agy_rcmd+=" --name $(printf '%q' "$agy_res_title")"
-      if ((print_mode)); then
-        printf 'cd %q && %s\n' "$agy_cwd" "$agy_rcmd"
-        exit 0
-      fi
-      if [[ -w /dev/tty && -n $agy_res_title ]]; then
+      if ((!print_mode)) && [[ -w /dev/tty && -n $agy_res_title ]]; then
         printf '\033]0;%s\007' "$agy_res_title" >/dev/tty 2>/dev/null || true
       fi
-      if ((kiosk)); then
-        (cd "$agy_cwd" && exec "$SHELL" -ic "$(in_dir "$agy_cwd" "$agy_rcmd")") && kiosk_rc=0 || kiosk_rc=$?
-        kiosk_exit "$kiosk_rc"
-      fi
-      cd "$agy_cwd"
-      exec "$SHELL" -ic "$(in_dir "$agy_cwd" "$agy_rcmd")"
+      launch_in_dir "$agy_cwd" "$agy_rcmd"
       ;;
   esac
 fi
@@ -8176,20 +8406,14 @@ picked=""
 query=$project
 posbind=""
 
-# --- codex: продолжить участника шины или открыть новый ----------------------
+# --- codex: продолжить участника шины ----------------------------------------
 # Codex-участник шины claude-wt (его id, любой id его цепочки /clear или
 # spawn-id codex-ребёнка) продолжается в своём cwd через `claude-wt agent
 # codex --resume` с флагами запуска из журнала codex-сессий; живой и codex без
-# сохранённых флагов получают отказ (py codex-target). `--codex-new` открывает
-# новый codex в каталоге: так «Открыть в codex» пикера работает через
-# менеджер, как Enter через `--session`. Перехвата процесса (reptyr, tmux) у
-# codex нет. Не codex — дальше путь Claude, как был.
+# сохранённых флагов получают отказ (py codex-target). Перехвата процесса
+# (reptyr, tmux) у codex нет. Не codex — дальше путь Claude, как был.
 codex_dir="" codex_cmd=""
-if [[ -n $codex_new ]]; then
-  [[ -d $codex_new ]] || { echo "ccfzf: --codex-new: no such directory: $codex_new" >&2; exit 1; }
-  codex_dir=$(cd "$codex_new" && pwd -P)
-  codex_cmd="$CLAUDE_WT_CMD agent codex"
-elif [[ -n $session_id ]]; then
+if [[ -n $session_id ]]; then
   codex_how="" codex_cwd="" codex_line=""
   { IFS= read -r codex_how; IFS= read -r codex_cwd; IFS= read -r codex_line; } \
     < <(py codex-target "$session_id" "$CHILDREN_DIR") || true
@@ -8199,19 +8423,7 @@ elif [[ -n $session_id ]]; then
   esac
 fi
 
-if [[ -n $codex_cmd ]]; then
-  if ((print_mode)); then
-    printf 'cd %q && %s\n' "$codex_dir" "$codex_cmd"
-    exit 0
-  fi
-  # Как и --session: окно одной сессии на список не ложится (решение Стаса 10.12).
-  if ((kiosk)); then
-    (cd "$codex_dir" && exec "$SHELL" -ic "$(in_dir "$codex_dir" "$codex_cmd")") && kiosk_rc=0 || kiosk_rc=$?
-    kiosk_exit "$kiosk_rc"
-  fi
-  cd "$codex_dir"
-  exec "$SHELL" -ic "$(in_dir "$codex_dir" "$codex_cmd")"
-fi
+[[ -z $codex_cmd ]] || launch_in_dir "$codex_dir" "$codex_cmd"
 
 # --- direct entry into a session by id --------------------------------------
 # Called by external automation (claude-wt restore), so a missing session is an

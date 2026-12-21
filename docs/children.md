@@ -37,9 +37,12 @@ started:
 1. `$CCFZF_HEADS_DIR/<headId>.json` (default `~/.ccfzf/heads`) exists and
    names `headId` as its `sessionId`. The head session writes this mark —
    `{sessionId, name, cwd, createdAt}` — when it takes the lead.
-2. Claude heads must appear in `claude agents --json`. Marks with
-   `tool: "codex"` require a Codex child and a matching live Codex thread
-   in `claude-wt msg members --json`. A mark can outlive its session.
+2. Claude heads (a mark with no `tool`, an empty one or `claude`) must appear
+   in `claude agents --json`. Marks with `tool: "codex"` or `"agy"` require a
+   child of the same agent and a matching live bus member in
+   `claude-wt msg members --json`. A mark with any other `tool` is refused,
+   naming it: an unknown agent is never checked as Claude
+   ([ADR 0006](adr/0006-agent-table.md)). A mark can outlive its session.
 3. `sessionId` is not a running session: the new record would otherwise
    overwrite the record of a live session, such as the head itself.
 4. `sessionId` is not an ancestor of the head, dead or alive: walking up
@@ -103,6 +106,17 @@ have to know about them. The files are looked up in the directory of
   an empty file adds no flag. Every other line must match
   `^server:[a-z0-9][a-z0-9-]{0,40}$` (the letters are ASCII whatever the
   locale): those lines end up in claude's argv.
+
+  claude asks a person to confirm development channels ("Loading development
+  channels"), and until then the child has no name and gets no prompt. When the
+  file names exactly `server:telegram-delegate` and the launch has a terminal,
+  the wrapper runs claude under a small PTY proxy that presses that Enter. It
+  presses it once, only when the screen shows that dialog with that one channel
+  and the cursor on "I am using this for local development", and only within
+  `CCFZF_DEV_CHANNELS_CONFIRM_SEC` seconds of the launch (default 30, 0 turns
+  it off). Any other list of channels, another screen or a changed wording of
+  the dialog is left to the person at the window
+  ([ADR 0007](adr/0007-dev-channels-confirm.md)).
 - `<sessionId>.model` holds the model name, passed on as `--model <name>`
   (`claude-wt session spawn --model` writes it). Trailing newlines are dropped,
   and the rest must match `^[a-z0-9][a-z0-9.[\]-]{0,60}$`: `sonnet`,

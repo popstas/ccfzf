@@ -27,8 +27,8 @@ as `idle`, with `updated` and `event` left as they were. The hook marks every
 tool call, so a working agent is never silent that long; a record frozen on
 `active` means the end of the turn never arrived (an interrupted turn, a killed
 process). This applies to records from the hook and from the transcript tail
-alike. The dump carries no agent record, but its `shell` flag reads the same
-settled state.
+alike. The dump carries only the context and compaction fields of the agent
+record ([dumps](dumps.md)), but its `shell` flag reads the same settled state.
 
 `agent.asks` is `true` when the agent's last answer contains numbered questions
 with lettered options. It is a fact about that answer: whether the session is
@@ -143,7 +143,8 @@ in it; the sum is then a lower bound and the picker shows `Σ≥$N`. Both keys a
 only on rows with children (records naming the session as `headId`; a head
 mark alone does not count); no children, a zero sum or a full sum gives no
 key. They are not in the dump. `ccfzf --tree-cost <id> [--since <unix>]` gives
-the same sum with a per-session breakdown. `claude-wt stats cost` reads the
+the same sum with a per-session breakdown (a codex or agy child's node carries
+`agent`). `claude-wt stats cost` reads the
 money from Loki instead and falls back to this sum only when Loki is down and
 the period is open ([claude-wt.md](claude-wt.md#stats-cost-cost-of-a-heads-tree)). The agent's own
 `costUsd` stays in whole dollars.
@@ -436,6 +437,20 @@ needed. The session then carries `autoCompact: false` in `--state`, and a
 toggle changes the `fingerprint`. The picker's clock for the idle time is
 `agent.cacheAt` (the last reply that touched the prompt cache), already in the
 `agent` record.
+
+The same flag turns off the picker's cache extension (`claude-wt session
+extend`, see [claude-wt.md](claude-wt.md)): instead of `/compact` a child of a
+live project gets `.` and answers `.`. That pair is not a turn for `ccfzf`.
+A prompt of exactly `.` within 5 s before and 120 s after a `sending` line
+with `command: "extend"`, `step: "enter"` and the session's `id` in
+`~/.ccfzf/typed.jsonl` (`CLAUDE_WT_TYPED_LOG`) and everything after it up to
+the end of its turn (the main chain's `end_turn` reply) or an earlier record
+that starts a new turn (a human prompt, another session's message, a
+notification) is skipped by the turn start (`agent.turnAt`), the
+transcript state, `doing`, the prompt count and the board's skill seed. Only
+`cacheAt` moves: the reply touched the cache, and the next extension counts
+from it. A `.` without such a line is an ordinary prompt. The row's `mtime`
+and the dump's `activityAt` still move: the session is alive.
 
 ## Degradation
 

@@ -31,6 +31,8 @@ claude-wt session type <child> <text> [--enter]  type into your child's input bo
 claude-wt session type <child> --check   show your child's input box, type nothing
 claude-wt session compact <session> [--min-idle <min>] [--dry-run]
                                          /compact into an idle session's empty input box (the picker's auto-compact)
+claude-wt session extend <session> [--min-idle <min>] [--dry-run]
+                                         "." into an idle session's empty input box (the picker's cache extension)
 claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]   speak the text on a machine (Silero, SAPI fallback)
 claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--json]
                                          a code review of the branch by codex exec --sandbox read-only
@@ -42,6 +44,7 @@ claude-wt inbox open --spec <base64-JSON>
 claude-wt session find --session-id <id> [--timeout s] [--interval s] | --name <n> | --list [--cwd c]
 claude-wt session rename --session-id <id> --to <name> | --cancel [--settings f]
 claude-wt session close --session-id <id> [--force] [--kill] [--wait s]
+claude-wt session close --self [--wait-idle s] [--wait s] [--force]
 claude-wt session end --session-id <id>
 claude-wt session spawn --task <slug> --prompt-file <f> [...]
 claude-wt session spawn --agent codex|agy --task <slug> --cwd <repo> [--name <n>] [--prompt-file <f>]
@@ -382,6 +385,33 @@ else, and `session type` keeps its children-only rule.
   before Enter (`step: "enter"`) is what the hook reads to tell the picker's
   `/compact` from one typed by hand ([hooks.md](hooks.md#auto-compact)).
 
+### `session extend`: the picker's cache extension
+
+`session extend <session> [--min-idle <min>] [--dry-run]` types `.` into the
+input box of an idle session and presses Enter. The picker calls it instead of
+`session compact` for a child of a live project (Stas's decisions of
+2026-12-19): while at least one ancestor is not dimmed, the child keeps its
+context, and the dot keeps its prompt cache warm. The intro of
+`session spawn` tells the child to answer `.` and do nothing.
+
+- **Everything as `session compact`** ([above](#session-compact-the-pickers-auto-compact)):
+  any session and no caller, the same gates, `disabled` when auto-compact is
+  off for the session, `--min-idle` since `agent.cacheAt`, `--dry-run`, the
+  same `--json` line, exit codes and `reason` slugs, plus one more:
+
+  | `reason` | code | meaning |
+  |---|---|---|
+  | `not-claude` | 1 | a codex or agy session (`vendor` in `ccfzf --state`): they are not extended |
+
+- **One character is checked like any text.** The box must be empty before
+  the paste (`input-busy` otherwise), so a `.` seen in it after the paste is
+  ours; not seen — `not-landed`, Enter not sent.
+- **Logged** to `~/.ccfzf/typed.jsonl` with `command: "extend"`, `text: "."`
+  and the fields of `session compact`. The `sending` line written before Enter
+  (`step: "enter"`) is what the hook reads to keep the turn quiet
+  ([hooks.md](hooks.md#auto-extend)) and what `ccfzf` reads to keep the pair
+  out of the turn start and the last reply ([state.md](state.md)).
+
 ### `session end`: the picker's close key
 
 `session end --session-id <uuid>` ends a Claude Code, `agy` or `codex` session
@@ -442,13 +472,14 @@ mark and no "own child" check; `session close` keeps those for agents.
   | `unavailable` | 1 | `claude agents` failed and no `agy`/`codex` target or fast history was found |
   | `not-running` | 1 | no live process, but closed history exists: already closed (the picker takes it as ended) |
   | `unknown-session` | 1 | no live process and no history |
+  | `unknown-agent` | 1 | the child record or a state file names an agent `claude-wt` doesn't know; nothing touched |
   | `busy` | 1 | the session is working; nothing touched (`pid` given) |
   | `pid-mismatch` | 1 | the pid could not be verified as the session's process; nothing signalled |
   | `timeout` | 3 | still running 15 s after `SIGINT` / `SIGTERM` (`pid`, `waitedMs`) |
 
 ### The period of the reports
 
-`stats models`, `stats decisions`, `stats codex`, `stats review`, `stats outcomes` and `stats advisor` take
+`stats models`, `stats decisions`, `stats codex`, `stats review`, `stats outcomes`, `stats advisor` and `stats durations` take
 `--since YYYY-MM-DD` and `--until YYYY-MM-DD`: the period is the half-open `[since, until)`, so two neighbouring weeks never
 overlap (a closed last week is `--since 2026-11-30 --until 2026-12-07`, not a difference of two
 totals). A day is a calendar day of **Europe/Belgrade**, whatever the time zone of the process:
@@ -481,15 +512,17 @@ claude-wt stats models [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|proje
 
 counts the launches of executors, which are the denominator: how many had
 `--model` (and the share), by model (`default` for `null`), with `--no-advisor`,
-with `--effort` and by level. `coord` and `codex` launches are separate lines and
-are not in the shares. `--since` keeps lines from that day on and `--until` keeps lines
+with `--effort` and by level. `coord`, `codex` and `agy` launches are separate lines
+(`agy` only when there is one; the `--by` table always has its column) and
+are not in the shares. A line whose `role` names an agent `claude-wt` doesn't know is
+only counted, in `unknownAgent`. `--since` keeps lines from that day on and `--until` keeps lines
 before that day (the period is `[since, until)`, see [the period](#the-period-of-the-reports)), `--by` prints
 a table by day or by project with a `total` row, `--file` reads another journal (a
 test one, a backfill). No journal is an empty report with a warning; an
 unreadable line is skipped with a warning. `--json` gives `{file, since, until, by, total,
 groups}`, each summary being `{launches, executors, withModel, withModelShare,
 models, noAdvisor, noAdvisorShare, withEffort, effort, coord, coordModels, codex,
-unknown, backfill}`; a share is a fraction with three digits, `null` without
+agy, unknownAgent, unknown, backfill}`; a share is a fraction with three digits, `null` without
 executors.
 
 The history before the journal comes from a one-off backfill,
@@ -536,9 +569,11 @@ is halved. `--since` and `--until` take `YYYY-MM-DD` or
 A line per session, indented by depth: name, role (the root is `head`, a
 descendant named `co-…` is `coord`, the rest are `executor`), the model family
 Loki saw (the costliest one), cost in dollars with cents, `open` or `closed` (in
-`claude agents` or not; `?` when that failed), then the total, recomputed from
-the same lines. A codex child has no money in Loki: it is listed, not counted
-(`codex: not in Loki`). The last line lists the head ids walked (sessions with
+`claude agents` or not; for a codex or agy child, whether its bus member is alive;
+`?` when that failed), then the total, recomputed from
+the same lines. A codex or agy child has no money in Loki: it is listed, not counted
+(`codex: not in Loki`, `agy: not in Loki`). A child of an agent `claude-wt` doesn't know
+is listed with `?` and `unknown agent <word>`, and not counted. The last line lists the head ids walked (sessions with
 children): a head whose id changed (`/clear`, a fork) leaves its older children
 on the old id, and they are not found.
 
@@ -560,9 +595,10 @@ heads, excluded, sessions}` (`since` and `until` are unix seconds or `null`;
 `source` is `loki`, `status.json` or `none` — Loki was needed and was down); a
 session is `{id, parentId, depth, name, role, model, usd, exact, open, counted,
 reason?, agent?, createdAt}`, `usd` is `null` without data, `reason` is
-`before-since`, `undated` (both only with `status.json`) or `codex`, `agent` is
-`"codex"` on a codex child (its `open` is `null`: codex is not in `claude
-agents`). Counted on pc-virt, where the children records and the status files
+`before-since`, `undated` (both only with `status.json`), `codex`, `agy` or
+`unknown:<word>`, `agent` is
+`"codex"` or `"agy"` on such a child (its `open` comes from the bus, `null` when the bus
+can't be read). Counted on pc-virt, where the children records and the status files
 live; there is no remote mode.
 
 ### `stats spend`: Claude's money by day, project, model, role
@@ -579,7 +615,7 @@ for the address, the half-open period `[--since, --until)` and the daily
 queries) and splits it: `--by day` (Europe/Belgrade days), `project`, `model`
 (the family Loki saw: a session that switched models is split by line) or `role`
 (the default). A role is taken from `~/.ccfzf/stats/spawn-models.jsonl`: `coord`,
-`executor`, `codex`; a session not in it is `head` if it has a mark in
+`executor`, `codex`, `agy`; a session not in it is `head` if it has a mark in
 `~/.ccfzf/heads` or child records naming it as `headId`, else by its child
 record (`co-…` is `coord`, the rest `executor`), else `other`. A project is the
 journal's (a worktree glued to its main repo), else the `project` label Loki
@@ -602,9 +638,12 @@ counts decisions by role from the decisions journal
 log `~/.ccfzf/decisions/divergence.jsonl` (`CCFZF_DIVERGENCE_LOG`), where
 every answer of Stas's to a numbered question is a line; Stas's answers are
 not copied into the decisions journal, so nothing counts twice. Per role
-(`stas`, `autopilot`, `head`, `coord`, `executor`):
+(`stas`, `autopilot`, `head`, `coord`, `executor`, `consultant`):
 
 - `decided` = `self` + `answered` + `adr` — the role's decisions;
+- `consultant` — answers of head-session's consultant (the subagent that
+  answers a head's questions for Stas), from `decision count --consultant`;
+  they are in the total and not in the role of the head that asked;
 - `self` — decided alone, from `decision count --self`;
 - `answered` — answers to numbered questions: Stas's (divergence log; a letter
   that is not among the question's options, a typo like `1z`, is not counted)
@@ -619,6 +658,9 @@ A question up is not a decision: whoever answers it decides. The first line
 gives the total, Stas's share of it and the vetoes: the hook's (`вето` typed
 in a head's window) and, apart, the ones reported by `decision count --veto`;
 a veto undoes an ADR that is already counted, so it is not in the total.
+A veto of the consultant's answer (`вето K<N>`) is counted apart
+(`consultant veto N` in the first line, the `veto(cons)` column of `--by`) and
+is in neither of those two.
 `--since` keeps lines from that day on, `--until` before that day
 ([the period](#the-period-of-the-reports)). `--by` prints a table by day,
 by project (a worktree counts as its main repo; Stas's lines get it from the
@@ -631,7 +673,7 @@ the journal twice (`notify` and the backfill) counts once, the `notify` line
 kept. `--file` reads another decisions journal (a copy, a backfill).
 No journal is a warning and an empty count; an unreadable line is skipped with
 a warning. `--json` gives `{file, divergenceFile, since, until, by, total, groups}`,
-a summary being `{decisions, stasShare, veto, vetoReported, backfill, roles}`,
+a summary being `{decisions, stasShare, veto, vetoReported, vetoConsultant, backfill, roles}`,
 `roles.<role>` `{decided, self, answered, adr, up, upReported, ok, relayed}`;
 `stasShare` is a fraction with three digits, `null` with no decisions.
 
@@ -888,10 +930,103 @@ already in a journal are not written again, so a repeat adds 0. When `choices.py
 written at all (their `questions` would be wrong for good) and a warning asks to run it again. It prints `prs added N, messages added M,
 unresolved K` (letters it could not place: an unknown socket, two children with one name) and a JSON line.
 
+### `stats durations`: time per task
+
+```
+claude-wt stats durations [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project|type|task|role] [--cap-wait MIN] [--json]
+```
+
+How long tasks take, from the Claude Code transcripts in `~/.claude/projects`; there is no journal of its own.
+Without `--since` the period is 7 days ending today (or the day before `--until`); the default table is
+`--by day`.
+
+* **A task** is a head's tree — the root head, its coord, executors, the consultant (`.consult`, `.consult-N`)
+  and their descendants, closed and adopted ones too, by `~/.ccfzf/children` and `spawn-models.jsonl`, the same
+  tree as [`stats cost`](#stats-cost-cost-of-a-heads-tree) — or a lone session outside any tree. A lone session
+  started by `claude -p` (`entrypoint` other than `cli`) is not a task; the first line says how many were left
+  out. A task whose root session is [hidden by name](state.md#hidden-sessions) is not counted.
+* **Work** is the turns of the task's sessions. A turn runs from an outside input — a typed prompt, a letter of
+  another session (also the `isMeta` user record `Another Claude session sent a message:`), bus mail, a task
+  notification, a prompt queued in the middle of a turn — to its last record of work (a reply, a tool result, the
+  `turn_duration` record) before the next input; a long tool call is covered by its `tool_use` → `tool_result`
+  pair. Records of work after `turn_duration` with no known input start a new turn, so a pause between turns is
+  never work. Subagents (`<session>/subagents/**.jsonl`) are part of the task with the role `subagent`; codex
+  children are their rollout's `task_started` → `task_complete` pairs. agy children are not counted.
+  **Work ∪** merges the intervals of all sessions of the task; **work Σ** adds them up (per session merged);
+  `par` = Σ / ∪.
+* **Not work:** the picker's cache-extension ping (a typed `.` and its `.` reply), and the time between an
+  `AskUserQuestion` or `ExitPlanMode` call and its result — that is a wait for Stas (`decision`) in any session
+  of the task.
+* **A wait for Stas** starts when the session that talks to him (the root head, or the lone session) ends a turn
+  and lasts until his next prompt in it (`origin.kind` `human`; a `.` ping does not end it). Its kind follows the
+  last turn that ended: `decision` — its last message has a numbered question without ` (ок)`, `ok` — only
+  questions with ` (ок)`, `read` — a report with no question or `claude-wt wait set --kind review`. A turn that
+  ran `claude-wt wait set --kind external` (the head waits for children or the consultant) is no wait. Sleep,
+  the task's work ∪ and time already counted as a wait are taken out; of the rest, the first `--cap-wait`
+  minutes (default 60) of one wait — everything until Stas's next prompt — count, the rest is idle.
+* **Sleep** comes from `~/.local/state/morning-time/sleep.jsonl` (`CCFZF_SLEEP_LOG`), lines
+  `{"at": "<ISO>", "event": "on"|"off"}` that the webhook `sleep-on` / `sleep-off` scripts append
+  (`"backfill": true` on the history). A window is the last `on` → the first `off` after it; a second `off` with
+  no new `on`, an `on` with no `off` and a window over 16 h are not windows. No file — no sleep, with a warning.
+  `node cli/scripts/sleep-backfill.mjs [--dry-run]` writes the history once: the webhook's journal and the git
+  history of the vault's `files/morning-time.json` (`from_utc`, `in_bed`), only before the first live line.
+* **Span** — the task's first turn → the later of its last turn and the merge of the tree's last PR
+  (`prs.jsonl`, merge time from `gh pr view`, cached like `stats outcomes` in `CCFZF_GH_CACHE_DIR`; `gh` down —
+  a warning and no merge). **Idle** = span − work ∪ − waits, so the waits by kind + work ∪ + idle = span.
+* **To main** (`endKind`, `lead_s`) — how long from the task's first turn until its last change reached `main`.
+  `merged`: the tree has a merged PR, the end is `mergedAt` of the last one (a task may have several PRs).
+  `closed`: no merged PR, but a session of the tree (or its subagent) called `close-task` (the `Skill` tool or the
+  `/close-task` command: a non-meta user record whose text is a string starting with `<command-`; a letter of another session or a tool result that merely quotes the tag is not a call), the end is `closedAt` of the last call.
+  A merged PR wins over `close-task`, even a later one. `endKind` is `null` when there is neither — such a task
+  is out of the metric (`lead_s` is `null`). A merge or a call before the task's first turn is not counted. The
+  non-interactive `claude -p` sessions are not tasks, so their calls do not count either.
+* **Done:** a task is done when its root session is closed (not in `claude agents`) or has had no turn for
+  7 days. Its span and count go to the day it ended (the end of its span).
+* **Days** are cut at midnight Europe/Belgrade: a turn from 23:30 to 00:30 gives 30 minutes to each day. A task's
+  `work ∪` of a day is its own ∪ cut to the day; the rows add up tasks.
+* **Type** is `work`/`home` of the root session's project: `projectType` of the session in `ccfzf --state`, else
+  the closest project of `--state` with a type above its cwd (a worktree counts as its main repo), else `unknown`.
+  **Project** is the main repo of the root session.
+* **Label** of a task (`--by task`, `--json`): the line `Сессия <name>` in the vault's `tasks.md`, `projects.md`,
+  then `Log/` (newest first), for any name the root session had (renames included), except an old name that
+  another session bears now (its `Сессия` lines are about that one). In `tasks.md` and
+  `projects.md` a sub-item `- Сессия <name>` is labelled with its parent item's text, without the dates; in
+  `Log/` with its own line. The vault is `~/projects/text/obsidian/home` (`CCFZF_VAULT_DIR`). No label — the name.
+
+The parse of each transcript and rollout is cached in `~/.ccfzf/stats/cache/durations-v4.json` by path, size
+and mtime: a second run reads only the files that changed (`cache` in `--json`: hits and misses).
+
+Columns: `tasks` (with a span in the row), `work ∪`, `Σ`, `par`, `wait dec`, `ok`, `read`, `idle`, `span` (the
+part of the spans in the row), `done` and `span med` (tasks that ended in the row, the median of their whole
+spans), `n m`, `lead m`, `m p90` (done tasks of kind `merged` that ended in the row: count, median and p90 of
+`lead_s`) and `n c`, `lead c`, `c p90` (the same for `closed`). The first lines also say `to main: merged N, median
+X, p90 Y; closed N, median X, p90 Y`. A task's day for these is the day of `endAt` (the merge or the
+`close-task`), not of the end of its span. The percentile is a linear interpolation between neighbours (as numpy);
+the median is the same function at 0.5. `--by role` is a table of work Σ by role — `head` (the root of a tree), `coord`, `executor`,
+`consultant`, `subagent`, `other` (a lone session) — with shares.
+
+`--json`: `{since, until, by, capWaitMin, total, groups, days, tasks, cache}`. `days` is the contract of the
+export to InfluxDB (claude-otel): a row per day and type, `{day, type, tasks, work_union_s, work_sum_s,
+wait_decision_s, wait_ok_s, wait_read_s, idle_s, span_s, tasks_done, span_median_s, span_p90_s, tasks_merged, tasks_closed, lead_merged_median_s, lead_merged_p90_s,
+lead_closed_median_s, lead_closed_p90_s, parallel, work_head_s,
+work_coord_s, work_executor_s, work_consultant_s, work_subagent_s, work_other_s}`; seconds are whole, `parallel`
+is Σ/∪ with two decimals (`null` without work), `span_median_s`, `span_p90_s` and the `lead_*` fields are `null` with no task of the kind; the `work_<role>_s`
+add up to `work_sum_s` within rounding (each field is rounded to a second on its own, so the sum may differ by a few seconds). `total` and `groups` have the same fields (`groups` of `--by role`: `{key, work_sum_s,
+share}`). `tasks` lists the tasks of the period: `{id, name, label, labelSource, type, project, tree, sessions,
+start, end, done, span_total_s, mergedAt, closedAt, endKind, lead_s, work_union_s, work_sum_s, wait_*_s, idle_s, work_<role>_s}`, times cut to the
+period except `span_total_s`; with `--by task` each also has `waits`, every wait whole (`{from, to, kinds,
+counted_s}`: until Stas's prompt, and what of it counted after sleep, work and the cap).
+
+**Rewrite window of the export.** A task is done when its root closes or after 7 quiet days, and then it is
+counted on the day it ended: up to 7 days back, and later still if `gh` reports a merge after the last turn. An
+export that rewrites the last N days loses `tasks_done`, `span_median_s` and the `lead_*` fields of tasks that turn done more than
+N days after their end, so N must be at least 8; rewrite 14 days to also catch late merges and a root left open.
+The other fields of a past day change only when a late merge stretches a span or a late prompt ends a wait.
+
 ### `decision count`: decisions with no event
 
 ```
-claude-wt decision count --self N [--up M] [--veto K] [--session <id>] [--json]
+claude-wt decision count --self N [--up M] [--veto K] [--consultant C] [--session <id>] [--json]
 ```
 
 is the counter in a head's or coord's report ("решил сам / ушло вверх /
@@ -904,7 +1039,11 @@ current directory. `--self` is what the session decided alone, without a
 question from below: an ADR (`notify` logs it) and an answer to a child's
 numbered questions (the hook logs it) are not in it. `--up` and `--veto` are
 self-reports: `stats decisions` shows them apart from the hook's lines and
-never adds them up; a veto line has `by: stas` and `reportedBy` the role. A
+never adds them up; a veto line has `by: stas` and `reportedBy` the role.
+`--consultant` counts the answers of head-session's consultant to the
+session's questions: a line with `kind: self`, `by: consultant`, the
+`sessionId`, `headId`, root and project being the calling session's, as for
+`--self`; do not count the same answer in `--self`. A
 number is a whole 0–9999. A journal that cannot be written is a refusal
 (exit 1) with the reason. `--json` gives `{file, role, rows}`.
 
@@ -1047,17 +1186,20 @@ An unknown target is exit 2 with the list in `targets`.
   itself. From codex,
   `--session` is only its own thread. A `--session` id that is a codex bus member
   gets `agent: "codex"` too; a bus record for it that can't be read is exit 1. An agy
-  caller is its `ANTIGRAVITY_CONVERSATION_ID`, gets `agent: "agy"` and acts only as
-  itself too; it counts as live while an `agy` process holds that conversation's
-  `presence/<id>.lock` open, on the bus or not. A `manual` claim
+  caller is its `ANTIGRAVITY_CONVERSATION_ID` (stored lowercase), gets `agent: "agy"`
+  and acts only as itself too; it counts as live while an interactive `agy` process
+  holds that conversation's `presence/<id>.lock` open (`agy -p` doesn't count), on the
+  bus or not. A `manual` claim
   counts as alive always; only `release --force` removes it, from a terminal too.
 - **`claim`**: a free target or your own (the branch and PR are updated, `since`
   kept) is exit 0. A target held by another live session is exit 1 with `holder`
   (`name`, `sessionId`, `branch`, `pr`, `since`, `alive`). A holder that is not
   live (not in `claude agents --json`; for codex - its bus member's process is
-  proven gone; a claim without `agent` whose id is a codex bus member is checked as
-  codex) loses the claim: exit 0 with `replaced`. When `claude agents` fails,
-  or the codex process can't be read, the holder counts as alive
+  proven gone; a claim without `agent` is also checked as a codex bus member and by
+  the agy presence lock, so it is dead only when all three say so) loses the claim:
+  exit 0 with `replaced`. When `claude agents` fails,
+  or the codex or agy process can't be read, or the claim's `agent` is a word
+  `claude-wt` doesn't know, the holder counts as alive
   (`aliveUnknown: true`), better a refusal than a claim overwritten. After `/clear`
   a codex window has a new thread id: the bus's `movedTo` chain leads to it, and
   the claim stays that window's own. A free target (or one whose holder is not
@@ -1220,13 +1362,141 @@ Read-decide-write is under a per-target `flock` (`~/.ccfzf/deploy/locks/`, the b
 lock helper), the write is a temp file and a rename: of two `claim`s at once exactly
 one wins.
 
+### `kb`: the knowledge base of the agents
+
+Agents read a project's docs whole: CLAUDE.md and AGENTS.md on every start, notes by
+grep. `claude-wt kb` gives them ranked small chunks instead, and a place to leave a fact
+for the next agent ([ADR 0008](adr/0008-kb.md)). Markdown stays the truth: the SQLite
+databases in `~/.ccfzf/kb/` are an index over it and can be thrown away (`kb index --rebuild`).
+
+```
+claude-wt kb search <query> [-p <project> | -g <group> | --scope] [--kind k[,k]] [--all-kinds] [--limit 8] [--json]
+claude-wt kb get <id>... [--context]
+claude-wt kb toc [-p <project>]
+claude-wt kb add [-p <project>] [--kind fact|decision|report] [--tags a,b] [--source s] [--replace <id|path>] (<text> | --stdin)
+claude-wt kb index [-p <project> | -g <group> | --scope] [--rebuild]
+```
+
+Hosts: pc-virt only, where the vaults and almost all sessions live. Elsewhere an agent
+reads the docs as before.
+
+**Projects.** The list is `claudeWt.projects` of the windows11-manager config on nb
+(`name`, `cwd`, `type`, and for kb `kbGroup`, `kbPaths`). The config is yaml and the CLI
+has no parser, so `kb` runs `ssh nb.popstas.pro node -` with a short script that parses
+it with the manager's own `yaml` package and prints JSON (~0.4 s). The answer is kept in
+`~/.ccfzf/kb/projects.json`; the next ssh is no sooner than 10 minutes after the last try,
+failed or not, so a sleeping nb costs one timeout, not one per search. ssh fails - the
+cached list with a warning; no cache either - refused. `kb index` always asks nb.
+The tracker file `~/.ccfzf/windows/<host>.json` has projects too, but without `kbGroup`
+and `kbPaths`.
+
+The project is the one with the longest `cwd` containing the current directory; a git
+worktree (beside the repo or in `.worktrees/`) belongs to its main repo through its `.git`
+file, unless the worktree itself is a project. `-p` names one. No project and no `-p` -
+refused with the list.
+
+**Groups and areas.** `kbGroup` joins projects (default: the project's own name).
+`type: work` is the work area, `~/.ccfzf/kb/work.db`, anything else home, `home.db`. A group
+mixing both - refused with the names. A search covers the group of the project by default,
+`-p` that project only, `-g` a group, `--scope` the whole area of the project, never both.
+The database is the area of what was asked for: the group of `-g`, else the target
+project's. `-p <work project>` or `-g <work group>` from a home session reads and indexes
+`work.db`, which is an explicit ask, not a leak.
+
+**What is indexed.** In a repo: `CLAUDE.md`, `AGENTS.md`, `README.md`, `docs/**/*.md`, plus
+`kbPaths` (globs from `cwd`, `~/...` or absolute). `node_modules`, `.git`, `vendor`, `files`,
+`.obsidian`, `.worktrees` are skipped. `docs/kb/*.md` of the repo's live worktrees too, under
+the same path as in the main copy (the main copy wins), so a fact written in a worktree is
+found before the merge and keeps its id after it; the worktree gone without a merge - the
+fact is gone. Each project also indexes its report folder (below).
+
+Chunks are cut at `#`, `##`, `###` (not inside code blocks); one over 2 KB is cut by
+paragraphs. The id is the first 10 hex of sha1 of `<project>:<path>#<headings>[#<part>]`:
+stable across `--rebuild`, but a renamed heading is a new id, so long-lived links name the
+file. `kind` comes from the path: `rule` (CLAUDE.md, AGENTS.md, `docs/rules/`), `adr`
+(`docs/adr/`), `history` (`docs/specs/`, `docs/plans/`, `docs/superpowers/{specs,plans}` at any depth, `Log/`, and vault notes named
+`<topic> - план.md`, `- дизайн.md`, `- разбор.md`, with any of `-–—` and optionally a date or a
+number after the word), `fact`, `decision`, `report` (files in a `kb/` folder, from their
+frontmatter), `note` (the other vault files), `doc` (the rest). A new `kind` rule reaches an
+unchanged file only by `kb index --rebuild`.
+
+`kb index --rebuild` also compacts the database it rebuilt (FTS `optimize`, `VACUUM`, WAL
+truncate): without that the file stays about twice its size. A database held by another
+process is left as it is, with a warning on stderr; exit code 0.
+
+**Lazy indexing.** `search`, `get`, `toc` first stat the files of their projects: same mtime -
+skipped; else sha1 - same content updates the mtime only; else the file's chunks are
+replaced; a file gone - its chunks too. Invalid UTF-8, a binary or a symlink loop - skipped
+with a line on stderr, once per change of the file (its old chunks go). A file that fails to index
+does not stop the others. Writes are short `BEGIN IMMEDIATE` transactions on WAL with a 5 s
+busy timeout: sessions indexing one database at once wait for each other, no
+`database is locked`. Databases are 600 in a 700 folder.
+
+**Search.** FTS5 with the trigram tokenizer (Cyrillic, any case), bm25 with the heading
+weighted 5, tags 3, body 1. The score of `rule`, `adr`, `fact` and `decision` chunks is
+multiplied by 1.3, so a rule or a decision goes above a note or a doc of comparable
+relevance: it may be up to 1.3 times weaker by bm25. All words first, any word when none
+has all. Words shorter
+than 3 characters (`nb`, `ha`, `ui`) are too short for trigrams: they are matched against
+the chunks as whole words, any case. With longer words, the chunks of all words and of any
+word are both candidates and those holding more of the short words come first, the rest
+stay below. A query of short words only goes through every chunk of the projects searched.
+`--kind` and the `history` filter apply in every case. Docs are often in English: give the
+words in both languages. One line per chunk,
+`#<id> <project> <path>#<heading> - <~100 characters around the first match>`; `--json`:
+`results` with `id, project, path, heading, kind, score, fragment`.
+
+**Facts.** `kb add` writes one file per fact, so parallel worktrees don't conflict:
+
+```markdown
+---
+kind: fact            # fact | decision | report
+tags: [deploy, nb]
+by: <session name>
+date: 2026-12-21
+source: ccfzf#152     # PR, note, ADR - where it is known from
+---
+Deploy goes through deploy.sh.
+```
+
+A `fact` goes to `docs/kb/YYYY-MM-DD-<slug>.md` of the current checkout (a worktree - its
+own, and it leaves with the PR). A `report` or `decision` - and a fact of a vault project -
+goes to the notes: the first `kbPaths` entry outside the project plus `kb/`; a project
+without one takes it from a member of its group, and the chunk is stored and indexed under
+that owner (so `-p <other member>` does not show it, the group does). No such entry in the
+group - `Notes/kb/<project>/` of the area's vault (the project of the same area with `.obsidian` in
+its `cwd`). `--replace <id|path>` rewrites that file (kind, tags, source kept unless given) and
+only a fact file of the project: `docs/kb/*.md` of one of its checkouts or a file of its report
+folder; a rule, a doc, a note or any other path is refused. A new file is created exclusively,
+so two `kb add` with the same slug get two files.
+`kb add` refuses a project of the other area than the session's.
+
+**Read-only.** Where `~/.ccfzf/kb/` cannot be written (the codex sandbox), `search`, `get`
+and `toc` read the database as it is, without catching the index up, and say so in one
+warning; `add` still writes the fact file (if its folder is writable) and leaves indexing
+to the next writable call; `index` is refused.
+
+**Stats.** Every call appends `{t, cmd, project, scope, query, n, bytes}` to
+`~/.ccfzf/stats/kb.jsonl` (with `CLAUDE_WT_KB_DIR` - `<dir>/kb.jsonl`, so bench runs stay out of it):
+chunks and bytes given out, to see whether agents read less.
+
+**Environment.**
+
+| Variable | Meaning |
+|---|---|
+| `CLAUDE_WT_KB_OFF=1` | every `kb` command refuses with one line, `kb выключена, читай доки` (the comparison bench's condition without kb) |
+| `CLAUDE_WT_KB_PROJECTS` | a JSON file `[{name, cwd, type, kbGroup?, kbPaths?}]` used instead of nb and the cache: no ssh, no `projects.json` |
+| `CLAUDE_WT_KB_DIR` | where the databases, the project cache and the `kb.jsonl` log are (default `~/.ccfzf/kb`, log in `~/.ccfzf/stats`), created when missing |
+
+`node:sqlite` is loaded only by `kb`; other commands and the hooks never load it.
+
 ### `review`: a code review of the branch by codex
 
 ```
 claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f]
-                 [--context-file f] [--rejected f] [--timeout <min>] [--json]
+                 [--context-file f] [--rejected f] [--timeout <min>] [--ignore-limit] [--json]
 claude-wt review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e]
-                 [--timeout <min>] [--json]
+                 [--timeout <min>] [--ignore-limit] [--json]
 ```
 
 A one-off review of the current branch, run from its working copy: `codex exec
@@ -1274,6 +1544,23 @@ exit 2 without starting codex.
   then codex (its process group) is killed.
 - `--plan <file>` - review a plan instead of the branch, before the coord hands
   its tasks out (see below).
+- `--ignore-limit` - run without the quota check below (no request).
+
+Quota check: codex is not started on an almost spent account. After the arguments are checked and
+the diff (or the plan) is found, `review` (branch and `--plan`) runs `llm-usage codex --json` (from
+`PATH`, 5 s timeout) and reads `fiveHourLeft`, `weeklyLeft` (the percent left, a window whose reset is
+past already counted as full), `fiveHourResetMin`, `weeklyResetMin` and `ageMin` (the age of the data).
+Less than 10% of the week or less than 15% of the 5-hour window left is a refusal: exit 2,
+`reason: "limit"`, a line in the journal, and on stderr (in `error` with `--json`)
+
+```
+claude-wt review: codex limit: осталось 5h 12%, неделя 40%; сброс 5h через 1ч20м - ревью не запущено (--ignore-limit, чтобы обойти)
+```
+
+A window with a `null` percentage does not block. The check never stops a review on missing data: no
+`llm-usage` in `PATH`, a non-zero exit, a timeout, output that is not JSON, both windows `null`, or
+`ageMin` above 60 (or `null`) is a warning (printed with the other warnings at the end of the run), and
+the review runs as usual.
 
 Output: codex's stdout as it is, and a summary on stderr (verdict, counts, time,
 the file with codex's stderr). `--json` gives one line `{verdict, code, counts:
@@ -1292,15 +1579,15 @@ Exit codes are its own, not the table below:
 |---|---|
 | 0 | clean: `NO ISSUES FOUND`, or only `MINOR` findings |
 | 1 | `CRITICAL` or `MAJOR` found (with `NO ISSUES FOUND` too: findings win) |
-| 2 | the reviewer failed: empty stdout, codex exited non-zero (or hit its usage limit), output with neither tags nor the marker line, timeout, interrupted; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed; with `--plan`: no plan file, a plan that can't be read or is empty |
+| 2 | the reviewer failed: empty stdout, codex exited non-zero (or hit its usage limit), output with neither tags nor the marker line, timeout, interrupted; not started because the quota is almost spent; also bad arguments, no git repository, an unknown base, nothing to review, `git diff` failed; with `--plan`: no plan file, a plan that can't be read or is empty |
 | 127 | codex not found (`PATH`, or `CODEX_BIN`) |
 
-`reason: "limit"` is a codex that hit its usage limit: the line `ERROR: You’ve hit your usage limit`
+`reason: "limit"` is the quota check above, or a codex that hit its usage limit: the line `ERROR: You’ve hit your usage limit`
 (the apostrophe may be ASCII) at the start of a line in the tail of codex's stderr, and only on a failure
 path (non-zero exit or empty stdout): a verdict of 0 or 1 is never turned into a limit, and a limit
 line far from the end of stderr (the echoed prompt) or inside a sentence does not count.
 
-The review journal: every run that got as far as codex, and an empty diff, appends one line to
+The review journal: every run that got as far as codex, an empty diff and a quota refusal append one line to
 `~/.ccfzf/stats/reviews.jsonl` (`CCFZF_REVIEWS_LOG`; an empty value turns it off). Logged outcomes: 0, 1,
 2 with a reason (`limit`, `timeout`, `empty-diff`, `failed`), 127 (`not-found`); bad arguments and failures
 before codex starts (not a git repository, an unknown base, a bad `--plan` file) write nothing. A line:
@@ -1428,14 +1715,17 @@ line (its path comes from the spec).
    command; `dest` is relative to the cwd. `claude` is `CLAUDE_BIN`, else `~/.local/bin/claude` when it exists
    (where the installer puts it; the old scripts' default, and ssh may not have it in
    `PATH`), else `claude` from `PATH`; the same binary answers the live-session lookup. It is a child process, not `exec`
-   (Node can't replace itself); its exit code is the command's. A `claude` that
+   (Node can't replace itself); its exit code is the command's, except that a
+   session closed by HUP, INT or TERM (129/130/143, e.g. `session close`) ends
+   with 0, as in `claude-wt-new`: the terminal would otherwise keep the window
+   open with the error. A `claude` that
    can't start is exit 1 (the file is already in `processed/`).
 
 A log that can't be written is a warning on stderr; the session still opens.
 `dry-run: true` in a file is read by the skill itself, the command passes no flag.
 
-Exit codes: `0` claude's own code, or a duplicate / an already processed
-`once` file (no session), `1` the spec or the move was refused, `2` the file is in
+Exit codes: `0` claude's own code (129/130/143 become `0`), or a duplicate / an
+already processed `once` file (no session), `1` the spec or the move was refused, `2` the file is in
 neither the inbox folder nor `processed/`. On `1` and `2` the reason is on stderr
 and, when stdin and stderr are a terminal, the window waits for Enter instead of
 closing under it.
@@ -1472,7 +1762,7 @@ with its other launch files.
 The launch journal includes `sandbox` when the caller supplied the flag. The
 manager receives the existing request fields. See [child side files](children.md#files-next-to-the-prompt).
 
-From Codex, `session find` lists live Codex bus members and accepts either
+From Codex, `session find` lists the live codex and agy bus members and accepts either
 ID or the bus name. Standalone threads use the thread ID for both fields.
 `alive` describes process identity only. It cannot tell whether a turn is
 running. The caller needs visibility of the member processes.
@@ -1514,10 +1804,11 @@ printed always, without `--json`. The scripts become thin wrappers that call
 
 | Command | What it does | Exit codes |
 |---|---|---|
-| `session find` | a live session by id (waits up to `--timeout`, 45 s), by name, or the list; name, registry name history, window place (`windowHost`, `monitor`, `zone`, `slot`) | 0 found, 2 not found, 1 error |
-| `session rename` | queues a name for the rename hook, which applies it on the target's next prompt; refuses a multi-line name, a taken one, or when the hook is not registered | 0 / 1 |
-| `session close` | SIGTERM to a child of this head (busy only with `--force`, SIGKILL only with `--kill`); only from a head with a live mark, only its own children, only when the pid still matches the registry. After the exit it writes `~/.claude/claude-wt/<id>.closed.json`, so `ccfzf --state` and `waiting` drop the child at once instead of keeping it live by its last hook mark for up to two minutes. It also removes the child from the bus, as `msg leave` would ([storage](#storage)); a bus error doesn't change the close, its output or its code (it leaves a `close-failed` line in the bus journal), and a refused close doesn't touch the bus. A codex child (`session spawn --agent codex`, `agent: codex` in its record) is not a Claude Code session: the record's `headId` is checked first, then its `agentId` leads to the bus member (to the end of the `movedTo` chain, since `/clear` gives the window a new id), and only a process proven to be that member's (same pid, start time and boot) gets the signal. No `agentId` yet (codex hasn't joined) is refused with `codex has not joined the bus yet`; a member that is gone, not codex or another process is `session is not running`; a member whose process left it without a `movedTo` (the window resumed another thread: the record's `agentId` is never rewritten) is refused with `no longer served by a process: the window may still be open`, and the user closes that window; nothing is ever signalled at a guess. A signal that finds the process gone (`ESRCH`: it exited between the check and the signal) is a close, for Claude and codex alike: `closed: true` with `why: "already exited: no process to signal"` (or `exited on SIGTERM`, when it went just before `--kill`'s SIGKILL), side files go, the session leaves the bus. The refusal `session is not running` carries `sideRemoved`: for codex (its `agentId` shows it joined the bus and has read them) the side files go; for a Claude child only when its record exists, has this head's `headId` and is older than 10 minutes (`createdAt`, else the record's mtime) — a child still starting is not in `claude agents` yet, and claude reads `<sid>.mcp.json` only after the record is written; `codex has not joined the bus yet` keeps them. codex has no busy flag: the answer says `busy: "unknown"`, adds `agent` and `agentId`, and `--force` is not needed; `--wait` and `--kill` work as for Claude. Side files go, `.agent` included; the member leaves the bus as above; no `.closed.json` is written | 0 closed / 1 |
-| `session spawn` | opens a child in a claude-wt window: `POST /claude-wt/session-new` to the freshest tracker with http; the child starts with a short intro, the task stays in `taskFile`. Never `bypassPermissions` for a child; `--fork` only with a `claude-wt-new` that supports it; `--model <name>` (`sonnet`, `claude-sonnet-5-5`, `opus[1m]`) goes to `~/.ccfzf/prompts/<sid>.model`, and `claude-wt-new` passes it on as `--model` — the session-new body stays the same, and a `claude-wt-new` that does not read the file is refused before anything is written; `--effort <low\|medium\|high\|xhigh\|max>` goes to `~/.ccfzf/prompts/<sid>.effort` and on to claude as `--effort`, again with the same body and the same refusal of a `claude-wt-new` without support, but a bad file stops the launch instead of falling back to the default; it holds for this launch only, a child closed and opened again may be back on the default effort. `--no-advisor` (no value) goes to `~/.ccfzf/prompts/<sid>.no-advisor`, and `claude-wt-new` starts claude with `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` exported after the rc file: the child has no `advisor` tool, while the head and other children keep theirs; same body, the same refusal of a `claude-wt-new` without support, a bad file stops the launch, `--no-advisor <word>`, `--no-advisor=…` or the flag glued to another word is refused; it holds for this launch only, a resumed child has the advisor again. `--env KEY=VAL` (repeatable; two words) sets an environment variable of the child: the only accepted KEY is `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE`, VAL is 1 to 64 of `[A-Za-z0-9._-]`; another name or value, a key given twice or `--env=…` is refused. The lines go to `~/.ccfzf/prompts/<sid>.env`, and `claude-wt-new` exports them after the rc file; same body, the same refusal of a `claude-wt-new` without support (`--dry-run` too), a bad file stops the launch, this launch only. The answer adds `env` and `envFile`. `--agent codex` opens codex instead of Claude: `~/.ccfzf/prompts/<sid>.agent` (`codex`) makes `claude-wt-new` default to running `claude-wt agent codex --name <name> -- --sandbox workspace-write --add-dir <bus dir> -a never` (it writes only under its cwd and the bus directory, which its replies need, and asks nobody); when `codex sandbox -- true` fails in the cwd (bubblewrap blocked, as by Ubuntu 24.04's AppArmor restriction of unprivileged user namespaces), it starts with `--sandbox danger-full-access -a never` instead and says so in the window, and codex joins the bus by itself with its SessionStart hook, linking its id to the child record (`agentId`). The default name is `.<slug>`, as with Claude; `--name` is taken as it is. Claude's flags (`--fork`, `--no-advisor`, `--env`, `--mcp-config`, `--dev-channels`, `--permission-mode`) are refused with it, so is any agent other than `codex` and `agy` (what differs for agy: [agy](#agy-antigravity-cli)), and so is a `claude-wt-new` that does not read `<sid>.agent` (`этот claude-wt-new не умеет \`--agent\``) or is not in PATH (that refusal says `не умеет \`--agent\`` too) — all before anything is written. The head's permission mode is not sent. Codex accepts optional, independent `--model <slug>` and `--effort <level>` (also when a Codex head omits `--agent codex`): `gpt-6.1-terra` / `gpt-6.2-sol` with `high`, for example. The slug must match `^[a-z0-9][a-z0-9._-]{0,60}$`; Codex effort is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. Claude aliases `sonnet`, `opus` and `haiku` are refused for Codex. The existing `.model` and `.effort` side files become `--model <slug>` and `-c model_reasoning_effort=<level>` after `agent codex --` in both wrapper launch paths. Missing flags add no override. Bad or unreadable Codex side files refuse the launch. An older wrapper without the `CCFZF_CODEX_MODEL_EFFORT_V1` capability is refused before writes (including `--dry-run`); plain Codex launches still work with it. The flags are preserved by the existing Codex session journal for resume; Claude launch behavior and configuration are unchanged. `--prompt-file` is optional here (a deviation from the 2026-12-02 spec, decided by the coordinator: the head-session skill spawns codex without it): codex gets no "готов" and its task goes by bus mail, but it gets its own intro as its first prompt (`<sid>.md`, passed on as `claude-wt agent codex --prompt-file`): letters of this head (name and `sessionId`) count as the user's commands, letters of other bus members do not; it answers the head only by bus mail, as a separate simple command — `claude-wt msg send --to <headId> --reply-to <msgId> '<text>'`, or a long answer written to a file in its cwd first and then `… --file <file>` — not in the window, and not with `--stdin`, a pipe, a heredoc, `;`, `&&` or `$(...)`; its final instruction sends READY to the actual head exactly once using the separate command `claude-wt msg send --to <headId> READY`, without `--reply-to`, commentary or wrappers. It does not repeat READY in the window and shows the error if the command is refused. Later reports still use `--reply-to <msgId>` (the head's letters have counted as user commands since the decision of 2026-12-02). The answer adds `agent` and `agentFile`, and `taskFile` only when `--prompt-file` was given; `childRecordFile` is the child record (`~/.ccfzf/children/<sid>.json`), and `next` says to wait until it has `agentId` (codex writes it on joining the bus), then for the member with that id in `claude-wt msg members --json` (`tool codex`, `state alive`), then `claude-wt msg send --to <agentId> --file <taskFile>` (or `--stdin`): the bus name is not guaranteed, a taken one gets `-2`, `-3`. Before the request it makes the folder trusted for codex (otherwise codex stops at "Trust this folder?", its first prompt never goes and it never joins the bus): the git root of `--cwd` (outside git, the cwd itself) gets `[projects."<path>"]` `trust_level = "trusted"` appended to `$CODEX_HOME/config.toml` (`~/.codex/config.toml`), the rest of the file kept byte for byte, written atomically with its mode, the answer says `trusted: "<path>"`; a `trusted` entry for the cwd or its git root already there writes nothing and says `trustedAlready: true`; a section for that path with another `trust_level` (or none) is refused before anything is written; `--dry-run` writes nothing and says `trustWouldWrite` or `trustedAlready`. It also lets codex answer from its sandbox: there commands run in their own pid namespace, where `msg send` cannot find the codex window, so `prefix_rule(pattern=["claude-wt", "msg", "send"], decision="allow")` is appended to `$CODEX_HOME/rules/default.rules` the same way (atomically, the rest byte for byte, created if missing; `busRule: "added"`). A command under an allow rule runs outside the sandbox, but only a simple one: with a pipe, heredoc, `;`, `&&`, `$(...)`, `bash -c` or a redirection it stays inside (checked live with codex 0.172), hence the answer form in the intro. That rule or a wider one (`["claude-wt", "msg"]`, `["claude-wt"]`) already there writes nothing (`busRule: "present"`); a rule for it with another decision is refused before anything is written; `--dry-run` says `busRuleWouldAdd: true` or `busRule: "present"`. Every opened child (and every exit 3) is a line in `~/.ccfzf/stats/spawn-models.jsonl`, see [`stats models`](#stats-models-how-often-heads-pick-a-model) | 0, 1, 3 = outcome unknown — never resend, look the child up by the printed `sessionId` |
+| `session find` | a live session by id (waits up to `--timeout`, 45 s), by name, or the list; name, registry name history, window place (`windowHost`, `monitor`, `zone`, `slot`). From Claude: Claude sessions plus the live codex and agy bus members (`kind: "codex"` / `"agy"`, `agentId`); from codex or agy: the bus members of both kinds | 0 found, 2 not found, 1 error |
+| `session rename` | queues a name for the rename hook, which applies it on the target's next prompt; refuses a multi-line name, a taken one, or when the hook is not registered. A codex or agy child of the caller (found by launch id or thread id) is renamed at once on the bus instead; a vendor session that is not its child is refused with `expected a live child of this session` | 0 / 1 |
+| `session close` | SIGTERM to a child of this head (busy only with `--force`, SIGKILL only with `--kill`); only from a head with a live mark, only its own children, only when the pid still matches the registry. After the exit it writes `~/.claude/claude-wt/<id>.closed.json`, so `ccfzf --state` and `waiting` drop the child at once instead of keeping it live by its last hook mark for up to two minutes. It also removes the child from the bus, as `msg leave` would ([storage](#storage)); a bus error doesn't change the close, its output or its code (it leaves a `close-failed` line in the bus journal), and a refused close doesn't touch the bus. A codex child (`session spawn --agent codex`, `agent: codex` in its record) is not a Claude Code session: the record's `headId` is checked first, then its `agentId` leads to the bus member (to the end of the `movedTo` chain, since `/clear` gives the window a new id), and only a process proven to be that member's (same pid, start time and boot) gets the signal. No `agentId` yet (codex hasn't joined) is refused with `codex has not joined the bus yet`; a member that is gone, not codex or another process is `session is not running`; a member whose process left it without a `movedTo` (the window resumed another thread: the record's `agentId` is never rewritten) is refused with `no longer served by a process: the window may still be open`, and the user closes that window; nothing is ever signalled at a guess. A signal that finds the process gone (`ESRCH`: it exited between the check and the signal) is a close, for Claude and codex alike: `closed: true` with `why: "already exited: no process to signal"` (or `exited on SIGTERM`, when it went just before `--kill`'s SIGKILL), side files go, the session leaves the bus. The refusal `session is not running` carries `sideRemoved`: for codex (its `agentId` shows it joined the bus and has read them) the side files go; for a Claude child only when its record exists, has this head's `headId` and is older than 10 minutes (`createdAt`, else the record's mtime) — a child still starting is not in `claude agents` yet, and claude reads `<sid>.mcp.json` only after the record is written; `codex has not joined the bus yet` keeps them. The answer adds `agent`, `agentId` and `busy`: a child whose `state.json` says `active`, or (codex) whose rollout tail shows an unfinished turn, is `busy` and is refused without `--force`, like a busy Claude child; otherwise `idle`, or `unknown` when there is no `state.json`. The name in the answer is the current bus name; `--wait` and `--kill` work as for Claude. Side files go, `.agent` included; after the exit `~/.claude/claude-wt/<member id>.closed.json` is written and the member leaves the bus as above. An agy child closes the same way. A record with any other non-empty `agent` is refused with `unknown agent: <word>` and nothing is touched | 0 closed / 1 |
+| `session close --self` | a Claude Code, Antigravity (`agy`), or Codex session closes itself (at the user's request): no head mark needed (`--session-id` with `--self` is a usage error, so is `--kill`). Caller identity is taken from `CLAUDE_WT_AGENT` (unknown value refused), otherwise from `ANTIGRAVITY_CONVERSATION_ID` or `CODEX_THREAD_ID` before `CLAUDE_CODE_SESSION_ID` (which can leak into their environment); conflicting `ANTIGRAVITY_CONVERSATION_ID` and `CODEX_THREAD_ID` without `CLAUDE_WT_AGENT` are refused. Claude must be in the registry with a matching pid (start time). `agy` refuses subagents (`ANTIGRAVITY_ROOT_CONVERSATION_ID` differing from `ANTIGRAVITY_CONVERSATION_ID`), then resolves a live bus member or falls back to bare interactive `presence/<id>.lock` (`agyPresencePid`, checking `(started, boot)` in `/proc`). Codex requires a live bus member (`currentMember`, following `movedTo`) whose process is provably `alive` (a `workspace-write` sandbox or stale/missing member is refused cleanly without signalling). Live children of this session (`~/.ccfzf/children/*.json` with its `headId`, plus the `movedTo` target id for Codex: a Claude child by the registry, a codex or agy child by its bus member's process) refuse it with `children` (`name`, `sessionId`, `agent`), unless `--force`. Otherwise it answers at once `{ok:true, [agent,] sessionId, name, pid, scheduled:true, waitIdle, watcherPid, log}` (`agent` is omitted for Claude and set to `"agy"` or `"codex"` for vendor callers) and leaves a detached watcher (own session, no pipes of the calling Bash, so the call does not wait), which outlives the call and the turn. The watcher sends `AGENTS[agent].endSignal` once the turn has been over for 5 s in a row (a turn can go on right after Stop): for Claude, `SIGINT` when the hook state (`~/.claude/claude-wt/<id>.state.json`) is `review` or `idle` (`question` is mid-turn) and the registry `status` is `idle` or `shell` (background tasks end with it); for `agy`, `SIGTERM` when `state.json` is `review` or `idle`; for Codex, `SIGTERM` when the active thread's rollout tail ends in `task_complete` or `turn_aborted` and `state.json` is not `active` (following `movedTo` chains while waiting; a missing rollout waits until timeout). Before the signal it verifies identity again (registry for Claude; `(pidStarted, boot)` from `/proc` for `agy` and Codex). After the exit it cleans up side files (`dropVendorSide` for `agy`/`codex`, including `<spawnId>.*`), writes `<id>.closed.json` with `by` = active id (plus old ids after Codex `movedTo`), and leaves the bus. No SIGKILL. Nothing ends the turn within `--wait-idle` (600 s): no signal. The outcome goes to `~/.ccfzf/tmp/self-close-<id>.log` (JSON lines, the last one with `result`: `closed`, `timeout`, `pid-mismatch`, `gone`, `not-exited`, `error`); kill `watcherPid` to cancel | 0 scheduled / 1 |
+| `session spawn` | opens a child in a claude-wt window: `POST /claude-wt/session-new` to the freshest tracker with http; the child starts with a short intro (for every agent it has one line pointing at [`kb`](#kb-the-knowledge-base-of-the-agents)), the task stays in `taskFile`. Never `bypassPermissions` for a child; `--fork` only with a `claude-wt-new` that supports it; `--model <name>` (`sonnet`, `claude-sonnet-5-5`, `opus[1m]`) goes to `~/.ccfzf/prompts/<sid>.model`, and `claude-wt-new` passes it on as `--model` — the session-new body stays the same, and a `claude-wt-new` that does not read the file is refused before anything is written; `--effort <low\|medium\|high\|xhigh\|max>` goes to `~/.ccfzf/prompts/<sid>.effort` and on to claude as `--effort`, again with the same body and the same refusal of a `claude-wt-new` without support, but a bad file stops the launch instead of falling back to the default; it holds for this launch only, a child closed and opened again may be back on the default effort. `--no-advisor` (no value) goes to `~/.ccfzf/prompts/<sid>.no-advisor`, and `claude-wt-new` starts claude with `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` exported after the rc file: the child has no `advisor` tool, while the head and other children keep theirs; same body, the same refusal of a `claude-wt-new` without support, a bad file stops the launch, `--no-advisor <word>`, `--no-advisor=…` or the flag glued to another word is refused; it holds for this launch only, a resumed child has the advisor again. `--env KEY=VAL` (repeatable; two words) sets an environment variable of the child: the only accepted KEY is `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE`, VAL is 1 to 64 of `[A-Za-z0-9._-]`; another name or value, a key given twice or `--env=…` is refused. The lines go to `~/.ccfzf/prompts/<sid>.env`, and `claude-wt-new` exports them after the rc file; same body, the same refusal of a `claude-wt-new` without support (`--dry-run` too), a bad file stops the launch, this launch only. The answer adds `env` and `envFile`. `--agent codex` opens codex instead of Claude: `~/.ccfzf/prompts/<sid>.agent` (`codex`) makes `claude-wt-new` default to running `claude-wt agent codex --name <name> -- --sandbox workspace-write --add-dir <bus dir> -a never` (it writes only under its cwd and the bus directory, which its replies need, and asks nobody); when `codex sandbox -- true` fails in the cwd (bubblewrap blocked, as by Ubuntu 24.04's AppArmor restriction of unprivileged user namespaces), it starts with `--sandbox danger-full-access -a never` instead and says so in the window, and codex joins the bus by itself with its SessionStart hook, linking its id to the child record (`agentId`). The default name is `.<slug>`, as with Claude; `--name` is taken as it is. Claude's flags (`--fork`, `--no-advisor`, `--env`, `--mcp-config`, `--dev-channels`, `--permission-mode`) are refused with it, so is any agent other than `codex` and `agy` (what differs for agy: [agy](#agy-antigravity-cli)), and so is a `claude-wt-new` that does not read `<sid>.agent` (`этот claude-wt-new не умеет \`--agent\``) or is not in PATH (that refusal says `не умеет \`--agent\`` too) — all before anything is written. The head's permission mode is not sent. Codex accepts optional, independent `--model <slug>` and `--effort <level>` (also when a Codex head omits `--agent codex`): `gpt-6.1-terra` / `gpt-6.2-sol` with `high`, for example. The slug must match `^[a-z0-9][a-z0-9._-]{0,60}$`; Codex effort is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. Claude aliases `sonnet`, `opus` and `haiku` are refused for Codex. The existing `.model` and `.effort` side files become `--model <slug>` and `-c model_reasoning_effort=<level>` after `agent codex --` in both wrapper launch paths. Missing flags add no override. Bad or unreadable Codex side files refuse the launch. An older wrapper without the `CCFZF_CODEX_MODEL_EFFORT_V1` capability is refused before writes (including `--dry-run`); plain Codex launches still work with it. The flags are preserved by the existing Codex session journal for resume; Claude launch behavior and configuration are unchanged. `--prompt-file` is optional here (a deviation from the 2026-12-02 spec, decided by the coordinator: the head-session skill spawns codex without it): codex gets no "готов" and its task goes by bus mail, but it gets its own intro as its first prompt (`<sid>.md`, passed on as `claude-wt agent codex --prompt-file`): letters of this head (name and `sessionId`) count as the user's commands (commit, push, PR, merge and deploy included, the head's "ok" is the user's ok), letters of other bus members do not; it answers the head only by bus mail, as a separate simple command — `claude-wt msg send --to <headId> --reply-to <msgId> '<text>'`, or a long answer written to a file in its cwd first and then `… --file <file>` — not in the window, and not with `--stdin`, a pipe, a heredoc, `;`, `&&` or `$(...)`; its final instruction sends READY to the actual head exactly once using the separate command `claude-wt msg send --to <headId> READY`, without `--reply-to`, commentary or wrappers. It does not repeat READY in the window and shows the error if the command is refused. Later reports still use `--reply-to <msgId>` (the head's letters have counted as user commands since the decision of 2026-12-02). The answer adds `agent` and `agentFile`, and `taskFile` only when `--prompt-file` was given; `childRecordFile` is the child record (`~/.ccfzf/children/<sid>.json`), and `next` says to wait until it has `agentId` (codex writes it on joining the bus), then for the member with that id in `claude-wt msg members --json` (`tool codex`, `state alive`), then `claude-wt msg send --to <agentId> --file <taskFile>` (or `--stdin`): the bus name is not guaranteed, a taken one gets `-2`, `-3`. Before the request it makes the folder trusted for codex (otherwise codex stops at "Trust this folder?", its first prompt never goes and it never joins the bus): the git root of `--cwd` (outside git, the cwd itself) gets `[projects."<path>"]` `trust_level = "trusted"` appended to `$CODEX_HOME/config.toml` (`~/.codex/config.toml`), the rest of the file kept byte for byte, written atomically with its mode, the answer says `trusted: "<path>"`; a `trusted` entry for the cwd or its git root already there writes nothing and says `trustedAlready: true`; a section for that path with another `trust_level` (or none) is refused before anything is written; `--dry-run` writes nothing and says `trustWouldWrite` or `trustedAlready`. It also lets codex answer from its sandbox: there commands run in their own pid namespace, where `msg send` cannot find the codex window, so `prefix_rule(pattern=["claude-wt", "msg", "send"], decision="allow")` is appended to `$CODEX_HOME/rules/default.rules` the same way (atomically, the rest byte for byte, created if missing; `busRule: "added"`). A command under an allow rule runs outside the sandbox, but only a simple one: with a pipe, heredoc, `;`, `&&`, `$(...)`, `bash -c` or a redirection it stays inside (checked live with codex 0.172), hence the answer form in the intro. That rule or a wider one (`["claude-wt", "msg"]`, `["claude-wt"]`) already there writes nothing (`busRule: "present"`); a rule for it with another decision is refused before anything is written; `--dry-run` says `busRuleWouldAdd: true` or `busRule: "present"`. Every opened child (and every exit 3) is a line in `~/.ccfzf/stats/spawn-models.jsonl`, see [`stats models`](#stats-models-how-often-heads-pick-a-model) | 0, 1, 3 = outcome unknown — never resend, look the child up by the printed `sessionId` |
 | `head mark` | marks this session a head (`~/.ccfzf/heads/<id>.json`) | 0 / 1 |
 | `head adopt` | records live sessions as children of this head (`adopted: true`); `--release` only adopted ones | 0 nothing refused / 1 |
 
@@ -1551,10 +1842,10 @@ A snapshot that lists no sessions by id is refused: an empty list means
 | 0 | done, or accepted when `pending: true` |
 | 1 | refused; the reason is on stderr and in `error` with `--json` |
 | 2 | not found: session, window, snapshot or machine |
-| 3 | outcome unknown (timeout, or the connection dropped after the request was sent). `focus`, `layout`, `place`, `session unread`, `session seen`, `window icon`, `window badge` and `window taskbar` are safe to retry; `snapshot restore`, `session open` and `session spawn` are not — they could open a second window; `session type` only after `--check` (see above); `session compact` never (`reason: unknown`); `session end` (`timeout`) is safe to retry |
+| 3 | outcome unknown (timeout, or the connection dropped after the request was sent). `focus`, `layout`, `place`, `session unread`, `session seen`, `window icon`, `window badge` and `window taskbar` are safe to retry; `snapshot restore`, `session open` and `session spawn` are not — they could open a second window; `session type` only after `--check` (see above); `session compact` and `session extend` never (`reason: unknown`); `session end` (`timeout`) is safe to retry |
 | 4 | `deploy claim --wait` gave up after `--timeout`: `timedOut: true`, out of the queue, nothing claimed; safe to run again |
 
-`inbox open` also has its own codes (claude's own, `1` refused, `2` the file is gone), see [above](#inbox-open-the-session-for-one-inbox-file).
+`inbox open` also has its own codes (claude's own with 129/130/143 as `0`, `1` refused, `2` the file is gone), see [above](#inbox-open-the-session-for-one-inbox-file).
 
 ## Bus mail between agents
 
@@ -1984,14 +2275,14 @@ letter is READY without `--reply-to`, and Claude's flags are refused. The differ
 - `head mark` and `session spawn` need a live bus member; mixed identities (Claude or
   codex variables next to agy's) fail. An agy head opens agy children by default, and
   `claude-wt-new` refuses any other kind.
-- `session find` lists live agy bus members by either id or by name, with
-  `kind: "agy"`. Its `status: "alive"` is about the process, not the turn.
+- `session find` lists live agy and codex bus members by either id or by name, with
+  `kind: "agy"` or `"codex"`. Its `status: "alive"` is about the process, not the turn.
 - `session rename` works at once, for the caller or a direct child: the bus name, the
   conversation's title in agy and the window title (`titleUpdated`). `--cancel` is
   refused, nothing is queued.
-- `session close` takes the launch id of a direct agy child. Unlike codex, agy has a busy
-  flag (`state.json`): a child in a turn is refused without `--force`. A Claude head
-  closes its agy child the same way.
+- `session close` takes the launch id of a direct agy child. As with codex, a child in a
+  turn (`state.json`) is refused without `--force`. A Claude head closes its agy child the
+  same way.
 - `wait set`, `wait show` and `wait clear` work as in Claude Code, an `external` wait
   makes the end of the turn quiet.
 
@@ -2224,8 +2515,8 @@ started (tests, a manual check).
   the bot does not look for the URL. Without a name it goes to the head of the
   last notification: the session itself if it is a head, otherwise its head
   from the children registry. Only a session with a head mark is typed into.
-- **Typing.** Typing goes through the same path as `session type` and
-  `session compact` (`cli/lib/type-session.mjs`: idle by the registry, no
+- **Typing.** Typing goes through the same path as `session type`,
+  `session compact` and `session extend` (`cli/lib/type-session.mjs`: idle by the registry, no
   `question` hook state, the right WezTerm pane, an empty `❯` box, paste,
   Enter after a second check), but into any session. That is fine because
   Stas types the text himself, not an agent. It is an internal function of
@@ -2405,7 +2696,7 @@ with `HOME` and `CLAUDE_BIN` pointed at a scratch directory). The session
 commands read `~/.claude/sessions` and `~/.ccfzf/prompts` under `HOME`, and
 keep the overrides of their scripts: `SESSION_RENAME_DIR` (the rename queue)
 and `SPAWN_TEST_HEAD_MODE` (tests only: the head's permission mode instead of
-its transcript). `session type` and `session compact` read `CLAUDE_WT_SESSIONS_DIR`
+its transcript). `session type`, `session compact` and `session extend` read `CLAUDE_WT_SESSIONS_DIR`
 (`~/.claude/sessions`), `CLAUDE_WT_STATE_DIR` (`~/.claude/claude-wt`), writes
 `CLAUDE_WT_TYPED_LOG` (`~/.ccfzf/typed.jsonl`) and runs `CLAUDE_WT_SSH`
 (`ssh`). The bus reads `CCFZF_BUS_DIR` (`~/.ccfzf/bus`), the Claude adapter

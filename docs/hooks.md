@@ -9,7 +9,7 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, the last prompt from the human or the head (`humanAt`, [below](#turn-origin-and-quiet)), who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer and the rest of its text (`message`), kept together with `choices` ([below](#divergence-log)). `<id>.dialog.json` — the questions with options and the text of the turn of an open `AskUserQuestion` ([below](#dialog-file)). `<id>.answer.json` — the full text of the last answer, for any turn ([below](#answer-file)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends each PR the session creates with `gh pr create` to `~/.ccfzf/stats/prs.jsonl` and each `SendMessage` between a head and its child to `~/.ccfzf/stats/messages.jsonl` ([below](#outcomes-journals)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, the last prompt from the human or the head (`humanAt`, [below](#turn-origin-and-quiet)), who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); `<id>.autoextend` through the turn of the picker's cache-extension dot ([below](#auto-extend)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer and the rest of its text (`message`), kept together with `choices` ([below](#divergence-log)). `<id>.dialog.json` — the questions with options and the text of the turn of an open `AskUserQuestion` ([below](#dialog-file)). `<id>.answer.json` — the full text of the last answer, for any turn ([below](#answer-file)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends each PR the session creates with `gh pr create` to `~/.ccfzf/stats/prs.jsonl` and each `SendMessage` between a head and its child to `~/.ccfzf/stats/messages.jsonl` ([below](#outcomes-journals)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost (`costUsd` in whole dollars; `costUsdExact` with cents, for the tree cost of `ccfzf --tree-cost` and `treeCostUsd`, never copied to `state.json`), context % (`contextPct`), tokens in context (`contextTokens`) and the share to auto-compact (`compactPct`, 0 = unknown; recomputed from the previous record when the status line sends no `used_percentage`, and by `--compact` after `/compact`), and the model (`model`, the raw `model.id`, no key without one). Hooks get none of them; the status line gets all, together with the context window size. A fresh file (under 5 s) is not rewritten, except when the model changed: `/model` redraws the line once. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
@@ -248,7 +248,9 @@ one `O_APPEND` write:
  "by": "coord", "kind": "up", "n": 2, "source": "hook", ...fields of the event}
 ```
 
-- `by` — `stas`, `autopilot`, `head`, `coord` or `executor`. The role comes from
+- `by` — `stas`, `autopilot`, `head`, `coord`, `executor` or `consultant`
+  (only from `decision count --consultant`: head-session's consultant, a
+  subagent with no session of its own). The role of a session comes from
   `~/.ccfzf/children`: a name starting with `co-` is a coord; a session with
   children or a head mark (`~/.ccfzf/heads/<id>.json` with that `sessionId`)
   is a head; else an executor. The name is the child record's, else the head
@@ -266,9 +268,9 @@ one `O_APPEND` write:
 |---|---|---|
 | `up` | hook, PostToolUse | a child session sends its own head (`to` is the head's name, `name [ref]` or its `uds:` socket, by `~/.claude/sessions`) a `SendMessage` with numbered questions, parsed like the bot's (`choices.py --questions`). `by` is the sender's role, `n` the questions without oks, plus `ok`, `to`, `askedId`, `questions` (`n`, `text` up to 120 characters, `recommended`, `ok`). The same batch again within 2 days (a reminder: same numbers, texts, options, recommended and oks) writes nothing |
 | `answer` | hook, UserPromptSubmit | a turn from the session's own head (`turnFrom: head`) while questions wait. `sessionId`, `by`, `headId`, `rootHead` are the head's — it decided; `childId` is the session that asked, `project` and `cwd` are the child's. Plus `ok`, `relayed`, `askedId`, `answers` (`n`, `chosen`, `recommended`, `kind` as in the divergence log, `ok` or `relay`) |
-| `veto` | hook, UserPromptSubmit | a human prompt starting with the word `вето` (any case; the bot's veto button types `вето NNNN`): `by: stas`, `n: 1`, `adr` (`NNNN` or `null`) |
+| `veto` | hook, UserPromptSubmit | a human prompt starting with the word `вето` (any case; the bot's veto button types `вето NNNN`): `by: stas`, `n: 1`, `adr` (`NNNN` or `null`). `вето K<N>` (K Latin or Cyrillic, any case, text or punctuation may follow) is a veto of the consultant's answer: `of: consultant`, `k: N` instead of `adr` |
 | `adr` | `claude-wt notify` | a fresh send of an OP_ID `autopilot-<sid8>-<repo>-<NNNN>`: `by: autopilot`, `op`, `adr`; `taste-*` and `report-*` are not decisions, `replayed` writes nothing |
-| `self`, `up`, `veto` | `claude-wt decision count` | `source: cli` — see [`decision count`](claude-wt.md#decision-count-decisions-with-no-event) |
+| `self`, `up`, `veto` (`--consultant`: `self` with `by: consultant`) | `claude-wt decision count` | `source: cli` — see [`decision count`](claude-wt.md#decision-count-decisions-with-no-event) |
 
 Questions up are sent in the body of `SendMessage` (measured on 2026-12-06:
 153 such calls in the transcripts, questions only in a final answer are rare),
@@ -681,6 +683,52 @@ before. From `review` it would turn the session `idle` and recompute `quiet`
 from the human's turn (loud, with the bell), so PostCompact leaves a marker
 `<id>.autocompact` and the first idle notification after it leaves the record
 alone too; the next `start` removes the marker.
+
+## Auto-extend
+
+The picker types `.` into an idle child of a live project instead of
+`/compact` (`claude-wt session extend`, Stas's decisions of 2026-12-19): the
+reply keeps the prompt cache warm, and the turn must be invisible. Unlike
+`/compact` it is a real prompt, so UserPromptSubmit fires. The hook tells it
+apart by the prompt being exactly `.`, spaces around it aside (no `agent_id` in stdin) and a fresh
+`sending` line with `command: "extend"`, `step: "enter"` and this session's
+`id` in `~/.ccfzf/typed.jsonl`, no older than 120 s, the same test as for the
+auto-compact. A `.` typed by hand, a line of another session, an older line or
+a `compact` line — an ordinary turn.
+
+On such a `start` the hook writes the marker `<id>.autoextend` (`started`)
+and exits before anything else, so the record keeps its `state`, `updated`,
+`loudAt`, `summary`, `prompt`, `question`, `choices`, `turnAt`, `humanAt`,
+`turnFrom` and `turnCommand`; `<id>.wait.json` (any kind), `answer.json`,
+`dialog.json` and `asked.json` stay; the dock-skills, decisions and divergence
+journals get no line; the progress bar is not touched. The only field it may
+set is `quiet: true`: Claude Code rings the bell itself at the end of the turn
+and with the idle notification, and windows11-manager mutes it only for a
+`quiet` session. It is set only when the seen state cannot change by it — it
+is already `true`, or `loudAt >= updated` (the picker compares the last look
+with `min(loudAt, updated)` of a quiet session, the manager hides the button
+of a quiet turn only when `loudAt` was seen). That holds for every turn end
+that was loud; otherwise the record is left byte for byte, bell and all.
+
+While the marker is there, tool events and a subagent's prompt (`start` with
+`agent_id`) are swallowed and `stop`/`fail` turn it to `stopped`; the idle notification that follows removes it and leaves the
+record alone. The quiet ends early, and the event is handled as usual, on:
+
+- `AskUserQuestion` (`tool-start`) or any notification other than the idle
+  one (a permission prompt): a question is for the human;
+- any tool event, `stop` or `fail` after `stopped`: the turn went on without a
+  prompt — bus mail woke the session from its Stop hook — and that is news;
+- the next `start` that is not an extension, which removes the marker.
+
+Not covered: a human typing exactly `.` within 120 s after an extension that
+was refused after its `sending` line. The other hooks on UserPromptSubmit and
+Stop do not react to this turn either: `claude-wt-statusline.sh --hook` only
+refreshes the status line's skills cache, `claude-wt msg hook claude` waits
+for bus mail (its wake-up is the case above), and the summary, decisions, dock
+skills, answer, choices and divergence writers live in `wt-progress.sh` behind
+the early exit. A head's `quiet` looks at a child's `state`, which does not
+change. `ccfzf` keeps the pair out of the turn start and the last reply
+itself ([state.md](state.md)).
 
 ## Why the dump hook
 

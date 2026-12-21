@@ -217,6 +217,27 @@ def test_veto():
         w.close()
 
 
+def test_veto_consultant():
+    """`вето K<N>` — вето ответа консультанта head-session, через настоящий хук."""
+    w = World()
+    try:
+        for prompt in ("вето K3", "вето к12", "  ВЕТО К7, не то", "Вето k4: переделай",
+                       "вето 0005", "вето", "вето K3abc"):
+            w.start(prompt)
+        rows = journal(w)
+        assert [(r["kind"], r["by"], r["n"], r.get("of"), r.get("k"), r.get("adr")) for r in rows] == [
+            ("veto", "stas", 1, "consultant", 3, None),
+            ("veto", "stas", 1, "consultant", 12, None),
+            ("veto", "stas", 1, "consultant", 7, None),
+            ("veto", "stas", 1, "consultant", 4, None),
+            ("veto", "stas", 1, None, None, "0005"),
+            ("veto", "stas", 1, None, None, None),
+            ("veto", "stas", 1, None, None, None)], rows
+        assert all("of" not in r and "k" not in r for r in rows[4:]), "обычное вето — без новых полей"
+    finally:
+        w.close()
+
+
 def test_veto_from_head_message_is_not_stas():
     w = World()
     try:

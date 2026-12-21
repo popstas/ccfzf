@@ -1,5 +1,6 @@
 // Журнал запусков детей (~/.ccfzf/stats/spawn-models.jsonl) и сводка по нему: пишет session spawn и бэкфилл,
 // читает claude-wt stats models. Спека: docs/superpowers/specs/2026-12-04-model-stats-design.md.
+import { agentOf, spawnableKinds } from './agents.mjs';
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
@@ -55,6 +56,9 @@ export function projectOf(cwd, { recall } = {}) {
     if (dirname(d) === d) return basename(start);
   }
 }
+
+// Агент по role журнала: coord и executor - роли Claude, остальное - слово агента.
+export const agentOfRole = (role) => agentOf(role === 'coord' || role === 'executor' ? '' : role);
 
 // Явный внешний агент (codex / agy) важнее префикса имени.
 export function roleOf({ name, agent }) {
@@ -174,12 +178,15 @@ export function summarize(rows) {
   const s = {
     launches: rows.length, executors: 0, withModel: 0, withModelShare: null, models: {},
     noAdvisor: 0, noAdvisorShare: null, withEffort: 0, effort: {},
-    coord: 0, coordModels: {}, codex: 0, unknown: 0, backfill: 0,
+    coord: 0, coordModels: {}, ...Object.fromEntries(spawnableKinds().map((k) => [k, 0])),
+    unknownAgent: 0, unknown: 0, backfill: 0,
   };
   for (const r of rows) {
     if (r.ok === 'unknown') s.unknown++;
     if (r.backfill) s.backfill++;
-    if (r.role === 'codex') { s.codex++; continue; }
+    const agent = agentOfRole(r.role);
+    if (agent.key === 'unknown') { s.unknownAgent++; continue; }
+    if (agent.spawnable) { s[agent.key]++; continue; }
     if (r.role === 'coord') { s.coord++; bump(s.coordModels, r.model ?? 'default'); continue; }
     s.executors++;
     bump(s.models, r.model ?? 'default');

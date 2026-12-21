@@ -136,7 +136,6 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_PROJECT_COMMAND_NAME[2,3]` | first word of the command | label shown in the list |
 | `CCFZF_CLAUDE_COMMAND` | `claude` | the claude binary itself — a wrapper or extra flags |
 | `CCFZF_CLAUDE_WT_COMMAND` | `claude-wt` | `claude-wt`, for `--session` of a codex and `--codex-new` |
-| `CCFZF_AGY_COMMAND` | `agy` | Antigravity CLI command for `--agy-new` |
 | `CCFZF_AGY_PTY_STASH_RESTORE` | `1` | stash and restore a clean single-line draft across bus mail wake in `agy-pty.py` (`0` disables stash/restore) |
 | `CCFZF_AGY_PTY_RESTORE_WAIT_MS` | `2500` | how long `agy-pty.py` waits (ms) after wake Enter for `turnAt` / `active` in `state.json` before safely aborting draft restore |
 | `CCFZF_SESSIONS_FILE` | `~/.ccfzf.sessions.json` | dump for a window tracker on another machine, `--limit` newest sessions; empty turns it off |
@@ -148,6 +147,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_AUTOCOMPACT_FILE` | `~/.ccfzf.autocompact.json` | sessions whose auto-compact in the picker is turned off (`ccfzf --auto-compact <id> on\|off [host]`), shown as `autoCompact: false` in `--state`; empty turns it off |
 | `CCFZF_CHILDREN_DIR` | `~/.ccfzf/children` | records of sessions started by `claude-wt-new`, read by `--state` and `--dump`; empty turns it off |
 | `CCFZF_HEADS_DIR` | `~/.ccfzf/heads` | head marks of `claude-wt head mark`: a marked session is not a `leaf` in `--state` and `--dump` while it has no child record at all (a fresh head); once it has records and none is live it is a leaf again, the mark stays, and `claude-wt-new` opens a child only for a running session marked here; empty means the default |
+| `CCFZF_DEV_CHANNELS_CONFIRM_SEC` | `30` | how long after the launch `claude-wt-new` confirms the development channels dialog of a `server:telegram-delegate` child; `0` turns it off ([docs/children.md](docs/children.md)) |
 | `CCFZF_INBOX_LOG` | `~/log/inbox.log` | the log file of `claude-wt inbox open` ([ADR 0004](docs/adr/0004-inbox-open.md)); beats `log` of the spec, used by tests to keep the live log untouched |
 | `CCFZF_DEPLOY_DIR` | `~/.ccfzf/deploy` | deploy target claims of `claude-wt deploy` ([ADR 0002](docs/adr/0002-deploy-claim.md)), shown as `deploy` on the live holder's row in `--state` and `--dump`; empty means the default, as in the CLI. The queue of `deploy claim --wait` ([ADR 0003](docs/adr/0003-deploy-queue.md)) is `<target>.queue.json` next to the claims |
 | `CCFZF_DEPLOY_POLL_MS` | `5000` | how often `claude-wt deploy claim --wait` polls a held target (whole milliseconds above 0) |
@@ -158,9 +158,11 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_LOKI_URL` | `http://127.0.0.1:33100` | Loki of the claude-otel stack: where `claude-wt stats cost`, `stats spend` and `stats outcomes` read Claude's money (`api_request` events, `cost_usd`); down — `stats cost` falls back to `status.json` (an open period) or shows `?`, `stats spend` shows `?`, exit 0 |
 | `CCFZF_DECISIONS_LOG` | `~/.ccfzf/decisions/decisions.jsonl` | journal of decisions: questions up, heads' answers, vetoes (`wt-progress.sh`), ADRs (`claude-wt notify`), `claude-wt decision count`; read by `claude-wt stats decisions` ([hooks.md](docs/hooks.md#decisions-journal)); empty turns writing off |
 | `CCFZF_REVIEWS_LOG` | `~/.ccfzf/stats/reviews.jsonl` | journal of `claude-wt review` runs: outcome, counters, branch, run number, codex session (no prompts, no findings); read by `claude-wt stats review`; empty turns writing off ([docs/claude-wt.md](docs/claude-wt.md#review-a-code-review-of-the-branch-by-codex)) |
-| `CCFZF_PRS_LOG` | `~/.ccfzf/stats/prs.jsonl` | journal of the PRs a session created with `gh pr create`, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#outcomes-journals)); read by `claude-wt stats outcomes` and the fix-PR line of `stats review`; empty turns writing off |
+| `CCFZF_PRS_LOG` | `~/.ccfzf/stats/prs.jsonl` | journal of the PRs a session created with `gh pr create`, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#outcomes-journals)); read by `claude-wt stats outcomes`, the fix-PR line of `stats review` and the span of `stats durations`; empty turns writing off |
 | `CCFZF_MESSAGES_LOG` | `~/.ccfzf/stats/messages.jsonl` | journal of `SendMessage` letters between a head and its child (direction, numbered questions or not, no text), appended by `wt-progress.sh`; read by `claude-wt stats outcomes` (rounds); empty turns writing off |
-| `CCFZF_GH_CACHE_DIR` | `~/.ccfzf/stats/cache` | `gh` answers for merged PRs (and fix-PR lists of closed 7-day windows) cached by `claude-wt stats outcomes` |
+| `CCFZF_GH_CACHE_DIR` | `~/.ccfzf/stats/cache` | `gh` answers for merged PRs (and fix-PR lists of closed 7-day windows) cached by `claude-wt stats outcomes` and `stats durations` |
+| `CCFZF_SLEEP_LOG` | `~/.local/state/morning-time/sleep.jsonl` | sleep windows (`{at, event: on\|off}`) that `claude-wt stats durations` takes out of the waits for Stas ([docs/claude-wt.md](docs/claude-wt.md#stats-durations-time-per-task)) |
+| `CCFZF_VAULT_DIR` | `~/projects/text/obsidian/home` | the vault where `claude-wt stats durations` finds a task's label (`Сессия <name>` in `tasks.md`, `projects.md`, `Log/`) |
 | `CCFZF_DOCK_SKILLS_SEED` | `~/.ccfzf/dock-skills-seed.jsonl` | the same journal seeded from history by `ccfzf --dock-skills-seed` |
 | `CCFZF_DOCK_SKILLS_CONFIG` | `~/.ccfzf/dock-skills-config.json` | `{"ignore": [...], "inbox": [...]}`, command names that override the defaults per key |
 | `CCFZF_HIDE_CONFIG` | `~/.ccfzf/hide-config.json` | `{"names": [...]}`, glob patterns of session names left out of `--state`, the sessions dump and the stats ([hidden sessions](docs/state.md#hidden-sessions)); empty hides nothing |
@@ -215,12 +217,15 @@ claude-wt review --plan plan.md         # review a plan by codex before handing 
 claude-wt review --rejected rejected.md   # findings already rejected, with reasons: codex does not repeat them ([REPEAT] if the reason is wrong)
 claude-wt stats cost <head> --since 2026-12-06T00:00  # cost of a head's whole tree, with cents, per session (from Loki)
 claude-wt stats spend --since 2026-11-25 --by role  # Claude's money by day, project, model or role (from Loki)
-claude-wt stats decisions --by tree     # who decided how much: Stas, autopilot, heads, coords
+claude-wt stats decisions --by tree     # who decided how much: Stas, autopilot, heads, coords, consultant
 claude-wt stats codex --since 2026-12-01 --until 2026-12-08  # codex runs by kind: tokens, quota, time (rollout files)
 claude-wt stats advisor --since 2026-12-01 --by role  # advisor calls and their tokens by day, model, role, session or project (transcripts)
 claude-wt stats review               # codex review runs: clean / issues / failed, findings of a branch's first run, runs 2+
 claude-wt stats outcomes --by model  # merged PRs: cost, time, rounds, review, fix-PR, escalation per model
-claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines
+claude-wt stats durations --by type  # time per task: work ∪ and Σ, waits for Stas by kind, idle, span (transcripts)
+claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines (--consultant N: the consultant's answers)
+claude-wt kb search deploy             # ranked chunks of the project's docs and facts instead of reading them whole (pc-virt)
+claude-wt kb add --tags deploy "Deploy goes through deploy.sh"  # a fact for the next agent: docs/kb/<date>-<slug>.md, indexed at once
 ```
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.

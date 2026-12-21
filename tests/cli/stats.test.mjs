@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { TEST_TMP } from './tmp.mjs';
 import { projectOf, roleOf, statLine, statsFile, appendStat } from '../../cli/lib/stats.mjs';
 
@@ -208,4 +209,41 @@ test('stats models: журнал по умолчанию - под HOME', () => w
   const r = runCli(['stats', 'models', '--json'], { HOME: tmp, TZ: 'UTC' });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).total.executors, 1);
+}));
+
+test('stats models: agy - не исполнитель, свой счётчик, строка и колонка', () => withTmp((tmp) => {
+  const f = journal(tmp, [...FIXTURE, row('2026-12-03T12:30:00.000Z', { name: 'r-agy', role: 'agy' })]);
+  const t = models(['--file', f, '--json']).json.total;
+  assert.deepEqual([t.launches, t.executors, t.codex, t.agy, t.unknownAgent], [7, 4, 1, 1, 0]);
+  const text = runCli(['stats', 'models', '--file', f], { TZ: 'UTC' }).stdout;
+  assert.match(text, /^agy\s+1$/m);
+  assert.doesNotMatch(runCli(['stats', 'models', '--file', journal(tmp)], { TZ: 'UTC' }).stdout, /^agy/m);
+  const table = runCli(['stats', 'models', '--file', f, '--by', 'project'], { TZ: 'UTC' }).stdout;
+  assert.match(table, /coord\s+codex\s+agy\s+models/);
+}));
+
+test('stats models: порядок ключей JSON прежний', () => withTmp((tmp) => {
+  assert.deepEqual(Object.keys(models(['--file', journal(tmp), '--json']).json.total), [
+    'launches', 'executors', 'withModel', 'withModelShare', 'models', 'noAdvisor', 'noAdvisorShare', 'withEffort',
+    'effort', 'coord', 'coordModels', 'codex', 'agy', 'unknownAgent', 'unknown', 'backfill']);
+}));
+
+// Четвёртый агент - только запись в таблице: копия cli/ с ней.
+test('stats models: счётчики берутся из таблицы агентов, новый агент не даёт NaN', () => withTmp((tmp) => {
+  const cli = join(tmp, 'cli');
+  cpSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'cli'), cli, { recursive: true });
+  const table = join(cli, 'lib', 'agents.mjs');
+  const mark = '  // Незнакомое непустое слово';
+  const src = readFileSync(table, 'utf8');
+  assert.ok(src.includes(mark));
+  writeFileSync(table, src.replace(mark, `  gemini: record({ key: 'gemini', spawnable: true }),\n${mark}`));
+  const f = journal(tmp, [...FIXTURE, row('2026-12-03T12:30:00.000Z', { name: 'r-gemini', role: 'gemini' })]);
+  const run = (...args) => spawnSync(process.execPath, [join(cli, 'claude-wt.mjs'), 'stats', 'models', '--file', f, ...args],
+    { encoding: 'utf8', timeout: 20000, env: { PATH: process.env.PATH, HOME: tmp, TZ: 'UTC' } });
+  const r = run('--json');
+  assert.equal(r.status, 0, r.stderr);
+  const t = JSON.parse(r.stdout).total;
+  assert.deepEqual([t.executors, t.codex, t.agy, t.gemini, t.unknownAgent], [4, 1, 0, 1, 0]);
+  assert.match(run().stdout, /^gemini\s+1$/m);
+  assert.match(run('--by', 'project').stdout, /coord\s+codex\s+agy\s+gemini\s+models/);
 }));
