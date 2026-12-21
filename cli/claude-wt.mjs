@@ -469,6 +469,8 @@ async function main(argv) {
   // review: свои коды выхода (1 - есть находки, а не отказ), разбор и вывод - в самой команде.
   // inbox open: свои коды выхода (2 - файла нет), вывод для окна терминала, не JSON.
   if (argv[0] === 'inbox') return (await cmd('inbox-open')())(argv.slice(1), process.env, { usage: USAGE });
+  // kb выключена (стенд сравнения): любой вызов kb - одна строка, без справки.
+  if (argv[0] === 'kb' && process.env.CLAUDE_WT_KB_OFF === '1') { process.stderr.write('claude-wt: kb выключена, читай доки\n'); return EXIT.REFUSED; }
   if (argv[0] === 'review') return (await cmd('review')())(argv.slice(1), process.env, { usage: USAGE });
   if (argv.length >= 2 && Object.hasOwn(LEGACY, `${argv[0]} ${argv[1]}`)) return legacy(argv);
   const parsed = parseArgs(argv);

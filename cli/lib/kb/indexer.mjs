@@ -20,12 +20,10 @@ function sourcesWithWorktrees(project, home) {
   return [...out.values()];
 }
 
-// Текст файла или null с причиной в warn: не файл, не UTF-8, бинарь.
-function readText(absPath, warn) {
-  let buf;
-  try { buf = readFileSync(absPath); } catch (e) { warn(`skip ${absPath}: ${e.code || e.message}`); return null; }
+// Текст или null с причиной в warn: бинарь, не UTF-8.
+function textOf(buf, absPath, warn) {
   if (buf.includes(0)) { warn(`skip ${absPath}: binary`); return null; }
-  try { return { buf, text: utf8.decode(buf) }; } catch { warn(`skip ${absPath}: not UTF-8`); return null; }
+  try { return utf8.decode(buf); } catch { warn(`skip ${absPath}: not UTF-8`); return null; }
 }
 
 export function syncProjects(db, projects, { rebuild = false, home = process.env.HOME, warn = stderrWarn } = {}) {
@@ -46,13 +44,19 @@ export function syncProjects(db, projects, { rebuild = false, home = process.env
       const prev = state.get(s.relPath);
       const same = !rebuild && prev?.absPath === s.absPath;
       if (same && prev.mtime === mtime) continue;
-      const r = readText(s.absPath, warn);
-      if (!r) continue;
-      const hash = createHash('sha1').update(r.buf).digest('hex');
+      let buf;
+      try { buf = readFileSync(s.absPath); } catch (e) { warn(`skip ${s.absPath}: ${e.code || e.message}`); continue; }
+      const hash = createHash('sha1').update(buf).digest('hex');
       if (same && prev.hash === hash) { touchFile(db, p.name, s.relPath, mtime); continue; }
-      replaceFile(db, { project: p.name, grp: p.grp, relPath: s.relPath, absPath: s.absPath, mtime, hash },
-        chunkMarkdown(r.text, s.relPath, p.name, { vault: s.vault }));
-      changed++;
+      // Нечитаемый файл - запись без кусков: старые куски уходят, предупреждение - раз на mtime.
+      const text = textOf(buf, s.absPath, warn);
+      try {
+        replaceFile(db, { project: p.name, grp: p.grp, relPath: s.relPath, absPath: s.absPath, mtime, hash },
+          text === null ? [] : chunkMarkdown(text, s.relPath, p.name, { vault: s.vault }));
+        if (text !== null) changed++;
+      } catch (e) {
+        warn(`skip ${s.absPath}: ${e.message}`); // один файл не валит индекс группы
+      }
     }
     for (const relPath of state.keys()) {
       if (!seen.has(relPath)) { dropFile(db, p.name, relPath); dropped++; }

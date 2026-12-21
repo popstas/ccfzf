@@ -214,3 +214,57 @@ test('без kb другие команды не грузят node:sqlite', () =
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /\n0\n$/);
 });
+
+test('ревью: --replace только файла факта своего проекта; правило, чужой путь, не .md - отказ, файл цел', () => {
+  const { kb, repo, home } = fixture();
+  const [rule] = JSON.parse(kb(['search', 'коммиты', '--json']).out).results;
+  const before = readFileSync(join(repo, 'AGENTS.md'), 'utf8');
+  const r = kb(['add', '--replace', rule.id, 'затёр']);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /not a fact file/);
+  write(join(home, 'outside.txt'), 'x');
+  write(join(home, 'kb', 'x.md'), 'x');
+  for (const ref of ['../../outside.txt', join(home, 'kb', 'x.md'), 'AGENTS.md']) {
+    assert.notEqual(kb(['add', '--replace', ref, 'затёр']).code, 0, ref);
+  }
+  assert.equal(readFileSync(join(repo, 'AGENTS.md'), 'utf8'), before);
+  assert.equal(readFileSync(join(home, 'outside.txt'), 'utf8'), 'x');
+});
+
+test('ревью: --replace факта worktree из основной копии - тот же id и путь от корня копии', () => {
+  const { kb, wt } = fixture();
+  const a = /^#(\w+) (\S+)\n$/.exec(kb(['add', 'факт про rsync'], { cwd: wt }).out);
+  const r = kb(['add', '--replace', a[1], 'факт про scp']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, `#${a[1]} ${a[2]}\n`);
+  const r2 = kb(['add', '--replace', a[2], 'факт про ftp'], { cwd: wt });
+  assert.equal(r2.out, `#${a[1]} ${a[2]}\n`);
+});
+
+test('ревью: CLAUDE_WT_KB_OFF - голый kb и неизвестная подкоманда тоже одной строкой', () => {
+  const { kb } = fixture();
+  for (const args of [[], ['nope']]) {
+    const r = kb(args, { extra: { CLAUDE_WT_KB_OFF: '1' } });
+    assert.equal(r.code, 1);
+    assert.equal(r.out, '');
+    assert.equal(r.err, 'claude-wt: kb выключена, читай доки\n');
+  }
+});
+
+test('ревью: с CLAUDE_WT_KB_DIR журнал kb.jsonl - там же, не в ~/.ccfzf/stats', () => {
+  const { kb, home } = fixture();
+  const dir = join(home, 'bench-kb');
+  kb(['search', 'деплой'], { extra: { CLAUDE_WT_KB_DIR: dir } });
+  assert.ok(existsSync(join(dir, 'kb.jsonl')));
+  assert.ok(!existsSync(join(home, '.ccfzf', 'stats', 'kb.jsonl')));
+});
+
+test('ревью: перевод строки в --source и --tags не ломает frontmatter', () => {
+  const { kb, repo } = fixture();
+  const r = kb(['add', '--source', 'a\nkind: report', '--tags', 'x\ny', 'факт']);
+  assert.equal(r.code, 0, r.err);
+  const f = join(repo, /^#\w+ (\S+)/.exec(r.out)[1]);
+  const text = readFileSync(f, 'utf8');
+  assert.match(text, /^---\nkind: fact\ntags: \[x y\]\n/);
+  assert.match(text, /\nsource: a kind: report\n/);
+});

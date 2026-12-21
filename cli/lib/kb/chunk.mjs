@@ -17,7 +17,8 @@ export function kindOf(relPath, frontKind, { vault = false } = {}) {
 }
 
 export function chunkId(project, relPath, headingPath, part = 0) {
-  const key = `${project}:${relPath}#${headingPath.join('/')}${part ? `#${part}` : ''}`;
+  // # в заголовке экранирован: `## A#1` не совпадёт с частью 1 раздела `## A`.
+  const key = `${project}:${relPath}#${headingPath.map((h) => h.replaceAll('#', '%23')).join('/')}${part ? `#${part}` : ''}`;
   return createHash('sha1').update(key).digest('hex').slice(0, 10);
 }
 

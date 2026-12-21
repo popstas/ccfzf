@@ -1420,7 +1420,8 @@ file. `kind` comes from the path: `rule` (CLAUDE.md, AGENTS.md, `docs/rules/`), 
 **Lazy indexing.** `search`, `get`, `toc` first stat the files of their projects: same mtime -
 skipped; else sha1 - same content updates the mtime only; else the file's chunks are
 replaced; a file gone - its chunks too. Invalid UTF-8, a binary or a symlink loop - skipped
-with a line on stderr. Writes are short `BEGIN IMMEDIATE` transactions on WAL with a 5 s
+with a line on stderr, once per change of the file (its old chunks go). A file that fails to index
+does not stop the others. Writes are short `BEGIN IMMEDIATE` transactions on WAL with a 5 s
 busy timeout: sessions indexing one database at once wait for each other, no
 `database is locked`. Databases are 600 in a 700 folder.
 
@@ -1447,11 +1448,15 @@ A `fact` goes to `docs/kb/YYYY-MM-DD-<slug>.md` of the current checkout (a workt
 own, and it leaves with the PR). A `report` or `decision` - and a fact of a vault project -
 goes to the notes: the first `kbPaths` entry outside the project plus `kb/`, else
 `Notes/kb/<project>/` of the area's vault (the project of the same area with `.obsidian` in
-its `cwd`). `--replace <id|path>` rewrites that file (kind, tags, source kept unless given).
+its `cwd`). `--replace <id|path>` rewrites that file (kind, tags, source kept unless given) and
+only a fact file of the project: `docs/kb/*.md` of one of its checkouts or a file of its report
+folder; a rule, a doc, a note or any other path is refused. A new file is created exclusively,
+so two `kb add` with the same slug get two files.
 `kb add` refuses a project of the other area than the session's.
 
 **Stats.** Every call appends `{t, cmd, project, scope, query, n, bytes}` to
-`~/.ccfzf/stats/kb.jsonl`: chunks and bytes given out, to see whether agents read less.
+`~/.ccfzf/stats/kb.jsonl` (with `CLAUDE_WT_KB_DIR` - `<dir>/kb.jsonl`, so bench runs stay out of it):
+chunks and bytes given out, to see whether agents read less.
 
 **Environment.**
 
@@ -1459,7 +1464,7 @@ its `cwd`). `--replace <id|path>` rewrites that file (kind, tags, source kept un
 |---|---|
 | `CLAUDE_WT_KB_OFF=1` | every `kb` command refuses with one line, `kb выключена, читай доки` (the comparison bench's condition without kb) |
 | `CLAUDE_WT_KB_PROJECTS` | a JSON file `[{name, cwd, type, kbGroup?, kbPaths?}]` used instead of nb and the cache: no ssh, no `projects.json` |
-| `CLAUDE_WT_KB_DIR` | where the databases and the project cache are (default `~/.ccfzf/kb`), created when missing |
+| `CLAUDE_WT_KB_DIR` | where the databases, the project cache and the `kb.jsonl` log are (default `~/.ccfzf/kb`, log in `~/.ccfzf/stats`), created when missing |
 
 `node:sqlite` is loaded only by `kb`; other commands and the hooks never load it.
 

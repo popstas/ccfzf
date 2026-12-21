@@ -145,3 +145,26 @@ test('две параллельные индексации одной базы -
   assert.equal(db.prepare("select count(*) n from chunks where path = 'docs/n7.md'").get().n, 2, 'без дублей');
   assert.equal(find(db, { query: 'Раздел 399' }).length >= 1, true);
 });
+
+test('ревью: битый файл ругается один раз на mtime, его старые куски уходят', () => {
+  const { repo, db, sync, warns } = fixture();
+  sync();
+  write(join(repo, 'docs', 'a.md'), Buffer.from([0x23, 0xff, 0x0a]));
+  utimesSync(join(repo, 'docs', 'a.md'), new Date(), new Date(Date.now() + 5000));
+  sync();
+  assert.equal(warns.length, 1);
+  assert.equal(search(db, { query: 'node --test' }).length, 0);
+  sync();
+  assert.equal(warns.length, 1, 'второй вызов молчит');
+});
+
+test('ревью: ошибка одного файла не валит sync остальных', () => {
+  const { repo, db, sync, warns } = fixture();
+  const big = 'абв '.repeat(700);
+  write(join(repo, 'docs', 'c.md'), `## Issue\n${big}\n\n${big}\n## Issue#1\nколлизия\n`);
+  const r = sync();
+  assert.ok(r.changed >= 2);
+  assert.equal(search(db, { query: 'деплой' }).length, 1);
+  assert.ok(warns.every((w) => !/UNIQUE/.test(w)) || warns.some((w) => /c\.md/.test(w)));
+  assert.equal(search(db, { query: 'коллизия' }).length, 1, 'id без коллизии');
+});

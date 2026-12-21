@@ -8,12 +8,11 @@ import { EXIT } from '../out.mjs';
 import { callerSessionId } from '../own.mjs';
 import { chunkMarkdown, parseFront } from '../kb/chunk.mjs';
 import { kbDir } from '../kb/paths.mjs';
-import { groupOf, loadProjects, relOf, reportDir, resolveProject, under, worktreeOf } from '../kb/projects.mjs';
+import { groupOf, liveWorktrees, loadProjects, relOf, reportDir, resolveProject, under, worktreeOf } from '../kb/projects.mjs';
 
-const OFF = 'kb выключена, читай доки';
 const ADD_KINDS = ['fact', 'decision', 'report'];
 
-// node:sqlite - только здесь и только после проверки CLAUDE_WT_KB_OFF: остальной claude-wt его не грузит.
+// node:sqlite - только здесь (CLAUDE_WT_KB_OFF ловит диспетчер раньше): остальной claude-wt его не грузит.
 const engine = async () => ({ ...(await import('../kb/store.mjs')), ...(await import('../kb/indexer.mjs')) });
 
 function context(opts, env, { refresh = false } = {}) {
@@ -46,7 +45,8 @@ function context(opts, env, { refresh = false } = {}) {
 
 function logCall(env, row) {
   try {
-    const f = join(env.HOME || homedir(), '.ccfzf', 'stats', 'kb.jsonl');
+    // Свой каталог баз (стенд) - свой журнал: прогоны стенда не мешаются в боевую статистику.
+    const f = env.CLAUDE_WT_KB_DIR ? join(env.CLAUDE_WT_KB_DIR, 'kb.jsonl') : join(env.HOME || homedir(), '.ccfzf', 'stats', 'kb.jsonl');
     mkdirSync(dirname(f), { recursive: true });
     appendFileSync(f, `${JSON.stringify({ t: new Date().toISOString(), ...row })}\n`);
   } catch {}
@@ -54,7 +54,6 @@ function logCall(env, row) {
 
 // Общая обвязка: выключатель, контекст, база области, догон индекса, строка статистики.
 async function run(cmd, opts, env, fn, { refresh = false, rebuild = false, query = null } = {}) {
-  if (env.CLAUDE_WT_KB_OFF === '1') return { code: EXIT.REFUSED, error: OFF };
   const ctx = context(opts, env, { refresh });
   const k = await engine();
   const db = k.openKb(ctx.scope, kbDir(env));
@@ -82,10 +81,8 @@ const posInt = (v, d) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(
 
 export async function search(rest, opts, env) {
   const query = rest.join(' ');
-  if (env.CLAUDE_WT_KB_OFF !== '1') {
-    const { queryTerms } = await import('../kb/store.mjs');
-    if (!queryTerms(query).length) return { code: EXIT.REFUSED, error: `query needs a word of at least 3 characters (trigram index): "${query}"` };
-  }
+  const { queryTerms } = await import('../kb/store.mjs');
+  if (!queryTerms(query).length) return { code: EXIT.REFUSED, error: `query needs a word of at least 3 characters (trigram index): "${query}"` };
   return run('search', opts, env, ({ k, db, set }) => {
     const terms = k.queryTerms(query);
     const rows = k.search(db, {
@@ -99,7 +96,7 @@ export async function search(rest, opts, env) {
 }
 
 export async function get(rest, opts, env) {
-  if (!rest.length && env.CLAUDE_WT_KB_OFF !== '1') return { code: EXIT.REFUSED, error: 'kb get needs a chunk id' };
+  if (!rest.length) return { code: EXIT.REFUSED, error: 'kb get needs a chunk id' };
   const ids = rest.map((x) => x.replace(/^#/, ''));
   return run('get', opts, env, ({ k, db, scope }) => {
     const chunks = k.getChunks(db, ids, { context: Boolean(opts.context) });
@@ -138,15 +135,15 @@ async function author(env) {
 }
 
 const slugOf = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+/, '').slice(0, 40).replace(/-+$/, '') || 'fact';
-function freeName(dir, base) {
+// Новый файл факта: wx - два add с одним slug не пишут в один файл.
+function writeNew(dir, base, md) {
   for (let i = 1; ; i++) {
     const f = join(dir, `${base}${i > 1 ? `-${i}` : ''}.md`);
-    if (!existsSync(f)) return f;
+    try { writeFileSync(f, md, { flag: 'wx' }); return f; } catch (e) { if (e.code !== 'EEXIST') throw e; }
   }
 }
 
 export async function add(rest, opts, env) {
-  if (env.CLAUDE_WT_KB_OFF === '1') return { code: EXIT.REFUSED, error: OFF };
   const kind = opts.kind;
   if (kind !== undefined && !ADD_KINDS.includes(kind)) return { code: EXIT.REFUSED, error: `--kind must be one of ${ADD_KINDS.join(', ')}` };
   const body = (opts.stdin ? readFileSync(0, 'utf8') : rest.join(' ')).trim();
@@ -157,30 +154,45 @@ export async function add(rest, opts, env) {
     if (here && here.scope !== target.scope) throw new Error(`${target.name} is ${target.scope}, this session is ${here.scope}: kb add writes only within the session's own scope`);
     const wt = worktreeOf(cwd);
     const root = wt && wt.main === target.cwd ? wt.root : target.cwd;
-    let file;
+    const reports = reportDir(target, projects, { home });
+    const copies = [...new Set([target.cwd, root, ...liveWorktrees(target.cwd)])];
+    // relPath файла факта: docs/kb/<f> от корня своей копии, файл в папке отчётов - от HOME; иначе null - не факт.
+    const factRel = (abs) => {
+      if (!abs.endsWith('.md')) return null;
+      const copy = copies.find((c) => /^docs\/kb\/[^/]+\.md$/.test(relative(c, abs)));
+      if (copy) return relative(copy, abs);
+      return reports && dirname(abs) === reports ? relOf(target, abs, home) : null;
+    };
+    let file = null;
+    let relPath = null;
     let old = {};
     if (typeof opts.replace === 'string') {
       const ref = opts.replace.replace(/^#/, '');
       const [c] = k.getChunks(db, [ref]);
       if (c && c.project !== target.name) throw new Error(`#${ref} belongs to ${c.project}, not ${target.name}`);
+      if (c && !ADD_KINDS.includes(c.kind)) throw new Error(`#${ref} is not a fact file (${c.kind}: ${c.path}): kb add --replace rewrites only facts, decisions and reports`);
       const cand = c ? k.fileState(db, c.project).get(c.path)?.absPath
         : ref.startsWith('~/') ? join(home, ref.slice(2)) : resolve(root, ref);
       if (!cand || !existsSync(cand)) return { code: EXIT.NOT_FOUND, error: `kb add --replace: no fact ${opts.replace}` };
+      relPath = c ? c.path : factRel(cand);
+      if (!relPath) throw new Error(`${opts.replace} is not a fact file of ${target.name} (docs/kb/*.md of its checkouts${reports ? ` or ${reports}` : ''}): kb add --replace rewrites only facts`);
       file = cand;
       old = parseFront(readFileSync(file, 'utf8')).front;
-    } else {
+    }
+    const line = (v) => String(v).replace(/\s+/g, ' ').trim(); // перевод строки в значении сломал бы frontmatter
+    const tags = typeof opts.tags === 'string' ? `[${opts.tags.split(',').map(line).filter(Boolean).join(', ')}]` : old.tags || '[]';
+    const source = opts.source !== undefined ? line(opts.source) : old.source;
+    const md = ['---', `kind: ${kind ?? (ADD_KINDS.includes(old.kind) ? old.kind : 'fact')}`, `tags: ${tags}`, `by: ${line(by)}`,
+      `date: ${new Date().toLocaleDateString('sv')}`, ...(source ? [`source: ${source}`] : []), '---', body, ''].join('\n');
+    if (file) writeFileSync(file, md);
+    else {
       const vault = existsSync(join(target.cwd, '.obsidian'));
-      const dir = (kind ?? 'fact') === 'fact' && !vault ? join(root, 'docs', 'kb') : reportDir(target, projects, { home });
+      const dir = (kind ?? 'fact') === 'fact' && !vault ? join(root, 'docs', 'kb') : reports;
       if (!dir) throw new Error(`no notes vault for ${target.scope} projects (a ${target.scope} project with .obsidian, or a kbPaths entry outside ${target.name}): nowhere to put a ${kind}`);
       mkdirSync(dir, { recursive: true });
-      file = freeName(dir, `${new Date().toLocaleDateString('sv')}-${slugOf(body)}`);
+      file = writeNew(dir, `${new Date().toLocaleDateString('sv')}-${slugOf(body)}`, md);
+      relPath = factRel(file);
     }
-    const tags = typeof opts.tags === 'string' ? `[${opts.tags.split(',').map((t) => t.trim()).filter(Boolean).join(', ')}]` : old.tags || '[]';
-    const source = opts.source ?? old.source;
-    const md = ['---', `kind: ${kind ?? (ADD_KINDS.includes(old.kind) ? old.kind : 'fact')}`, `tags: ${tags}`, `by: ${by}`,
-      `date: ${new Date().toLocaleDateString('sv')}`, ...(source ? [`source: ${source}`] : []), '---', body, ''].join('\n');
-    writeFileSync(file, md);
-    const relPath = wt && under(wt.root, file) && root === wt.root ? relative(wt.root, file) : relOf(target, file, home);
     const p = withReports(target);
     const chunks = chunkMarkdown(md, relPath, p.name, { vault: !under(root, file) });
     k.replaceFile(db, { project: p.name, grp: p.grp, relPath, absPath: file, mtime: Math.floor(statSync(file).mtimeMs), hash: createHash('sha1').update(md).digest('hex') }, chunks);

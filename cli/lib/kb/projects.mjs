@@ -39,8 +39,9 @@ export function normalizeProjects(list) {
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 function writeJson(f, v) {
   mkdirSync(dirname(f), { recursive: true, mode: 0o700 });
-  writeFileSync(`${f}.tmp`, JSON.stringify(v, null, 1), { mode: 0o600 });
-  renameSync(`${f}.tmp`, f);
+  const tmp = `${f}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(v, null, 1), { mode: 0o600 });
+  renameSync(tmp, f);
 }
 
 // {projects, warnings}. Кеш живёт TTL с последней попытки: спящий nb не держит каждый вызов на ssh.
