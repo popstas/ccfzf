@@ -1414,9 +1414,15 @@ Chunks are cut at `#`, `##`, `###` (not inside code blocks); one over 2 KB is cu
 paragraphs. The id is the first 10 hex of sha1 of `<project>:<path>#<headings>[#<part>]`:
 stable across `--rebuild`, but a renamed heading is a new id, so long-lived links name the
 file. `kind` comes from the path: `rule` (CLAUDE.md, AGENTS.md, `docs/rules/`), `adr`
-(`docs/adr/`), `history` (`docs/specs/`, `docs/plans/`, `docs/superpowers/{specs,plans}` at any depth, `Log/`), `fact`,
-`decision`, `report` (files in a `kb/` folder, from their frontmatter), `note` (vault files),
-`doc` (the rest).
+(`docs/adr/`), `history` (`docs/specs/`, `docs/plans/`, `docs/superpowers/{specs,plans}` at any depth, `Log/`, and vault notes named
+`<topic> - план.md`, `- дизайн.md`, `- разбор.md`, with any of `-–—` and optionally a date or a
+number after the word), `fact`, `decision`, `report` (files in a `kb/` folder, from their
+frontmatter), `note` (the other vault files), `doc` (the rest). A new `kind` rule reaches an
+unchanged file only by `kb index --rebuild`.
+
+`kb index --rebuild` also compacts the database it rebuilt (FTS `optimize`, `VACUUM`, WAL
+truncate): without that the file stays about twice its size. A database held by another
+process is left as it is, with a warning on stderr; exit code 0.
 
 **Lazy indexing.** `search`, `get`, `toc` first stat the files of their projects: same mtime -
 skipped; else sha1 - same content updates the mtime only; else the file's chunks are

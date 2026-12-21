@@ -92,3 +92,17 @@ test('повтор заголовка в файле - разные id', () => {
 test('факты в вольте: папка kb/ где угодно', () => {
   assert.equal(kindOf('Notes/claude-wt/kb/a.md', undefined, { vault: true }), 'fact');
 });
+
+test('kindOf: планы, дизайны и разборы вольта - history, прочие ноты - note', () => {
+  const vault = { vault: true };
+  for (const name of ['план', 'дизайн', 'разбор']) assert.equal(kindOf(`Notes/x/Фонарь - ${name}.md`, undefined, vault), 'history', name);
+  assert.equal(kindOf('Фонарь — план.md', undefined, vault), 'history');
+  assert.equal(kindOf('Фонарь – дизайн.md', undefined, vault), 'history');
+  assert.equal(kindOf('Фонарь - план 2030-01-02.md', undefined, vault), 'history');
+  assert.equal(kindOf('Фонарь - разбор 2.md', undefined, vault), 'history');
+  assert.equal(kindOf('Фонарь - head.md', undefined, vault), 'note');
+  assert.equal(kindOf('Фонарь - план прогулок.md', undefined, vault), 'note');
+  assert.equal(kindOf('План.md', undefined, vault), 'note');
+  assert.equal(kindOf('docs/Фонарь - план.md'), 'doc'); // репо не задето
+  assert.equal(kindOf('Notes/kb/Фонарь - план.md', 'decision', vault), 'decision');
+});

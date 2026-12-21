@@ -11,6 +11,8 @@ export function kindOf(relPath, frontKind, { vault = false } = {}) {
   const p = relPath.replaceAll('\\', '/');
   if (/(^|\/)kb\//.test(p)) return FACT_KINDS.has(frontKind) ? frontKind : 'fact';
   if (/(^|\/)docs\/(superpowers\/)?(specs|plans)\/|^Log\//.test(p)) return 'history';
+  // Ноты вольта `тема - план.md` (и с датой или номером) отработаны; `- head` и прочие - note.
+  if (vault && / [-–—] (план|дизайн|разбор)( \d[\d.-]*)?\.md$/.test(p)) return 'history';
   if (/^docs\/adr\//.test(p)) return 'adr';
   if (/^(CLAUDE|AGENTS)\.md$/.test(p) || /^docs\/rules\//.test(p)) return 'rule';
   return vault ? 'note' : 'doc';
