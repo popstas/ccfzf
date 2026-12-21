@@ -12,7 +12,7 @@
 //   до main  - lead: первый ход → последний мерж PR дерева (merged; mergedAt) или, если PR нет, последний вызов
 //              close-task (closed; closedAt); ни того ни другого - вне метрики. Медиана и p90 по законченным задачам.
 // По дням интервалы режутся по полуночи Europe/Belgrade; срок и число задач - в день окончания задачи.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { AGENTS, agentOf } from './agents.mjs';
@@ -350,29 +350,49 @@ export function typeOfCwd(cwd, projects) {
   return best?.type ?? 'unknown';
 }
 
-// Подписи задач из вольта: строка `Сессия <имя>` в tasks.md, projects.md, Log/ (новые дни первыми). В tasks.md и
-// projects.md подпункт `- Сессия <имя>` подписывается текстом пункта-родителя; в Log/ - своей строкой.
-export function vaultLabels(vault) {
+// Вольты с задачами: CCFZF_VAULT_DIR - только он; иначе секции vaults-config.md с полями vault и tasks (разбор - как
+// read_vaults_config в ccfzf); конфига нет или в нём нет таких секций - домашний вольт.
+export function vaultList(env, home) {
+  const own = [{ vault: env.CCFZF_VAULT_DIR ?? join(home, 'projects', 'text', 'obsidian', 'home'), tasks: 'tasks.md' }];
+  if (env.CCFZF_VAULT_DIR !== undefined) return own;
+  const tilde = (s) => s.replace(/^~(?=\/|$)/, home);
+  let text;
+  try { text = readFileSync(tilde(env.CCFZF_VAULTS_CONFIG ?? '~/.claude/vaults-config.md'), 'utf8'); } catch { return own; }
+  const found = text.split(/^## .*$/m).slice(1)
+    // reverse: из повторов поля берётся первый.
+    .map((s) => Object.fromEntries([...s.matchAll(/^\s*-\s*`(vault|tasks)`\s*:\s*`([^`]*)`/gm)].reverse().map((m) => [m[1], m[2].trim()])))
+    .filter((v) => v.vault && v.tasks)
+    .map((v) => ({ vault: tilde(v.vault), tasks: v.tasks }));
+  return found.length ? found : own;
+}
+
+// Подписи задач из вольтов: строка `Сессия <имя>`. Порядок: tasks.md и projects.md всех вольтов → saved (подпись,
+// сохранённая прошлым прогоном) → Log/ всех вольтов (новые дни первыми). В tasks.md и projects.md подпункт
+// `- Сессия <имя>` подписывается текстом пункта-родителя; в Log/ - своей строкой.
+export function vaultLabels(vaults) {
   const docs = [];
-  const read = (rel) => { try { docs.push({ rel, lines: readFileSync(join(vault, rel), 'utf8').split('\n') }); } catch { /* нет файла */ } };
-  read('tasks.md');
-  read('projects.md');
   const logs = [];
-  const walk = (dir) => {
-    for (const name of readdirSafe(join(vault, dir)) ?? []) {
-      const rel = join(dir, name);
-      if (name.endsWith('.md')) logs.push(rel); else walk(rel);
-    }
-  };
-  walk('Log');
-  logs.sort().reverse();
-  for (const rel of logs) read(rel);
+  const read = (list, vault, rel) => { try { list.push({ rel, lines: readFileSync(join(vault, rel), 'utf8').split('\n') }); } catch { /* нет файла */ } };
+  for (const { vault, tasks } of vaults) {
+    read(docs, vault, relative(vault, resolve(vault, tasks)));
+    read(docs, vault, 'projects.md');
+    const days = [];
+    const walk = (dir) => {
+      for (const name of readdirSafe(join(vault, dir)) ?? []) {
+        const rel = join(dir, name);
+        if (name.endsWith('.md')) days.push(rel); else walk(rel);
+      }
+    };
+    walk('Log');
+    for (const rel of days) read(logs, vault, rel);
+  }
+  logs.sort((a, b) => b.rel.localeCompare(a.rel));
   const clean = (s) => s.replace(/^\s*[-*]\s*(\[.\]\s*)?/, '').replace(/\s*[➕✅📅⏳🛫][^➕✅📅⏳🛫]*$/u, '').replace(/\s*[➕✅📅⏳🛫]\s*\d{4}-\d{2}-\d{2}/gu, '').trim();
-  return (names) => {
+  const find = (list, names) => {
     for (const name of names) {
       if (!name) continue;
       const re = new RegExp(`Сессия\\s+\`?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`?(?![\\w.-])`, 'u');
-      for (const doc of docs) {
+      for (const doc of list) {
         const i = doc.lines.findIndex((l) => re.test(l));
         if (i < 0) continue;
         const line = doc.lines[i];
@@ -388,6 +408,32 @@ export function vaultLabels(vault) {
     }
     return null;
   };
+  return (names, saved) => find(docs, names) ?? saved ?? find(logs, names);
+}
+
+// Сохранённые подписи {sessionId корня: {label, source}}: weekly-report удаляет закрытую задачу из tasks.md вместе
+// с подписью. Не cache/: восстановить файл не из чего, поэтому неразобранный не перезаписывается.
+function loadLabels(file, warnings) {
+  try {
+    const v = JSON.parse(readFileSync(file, 'utf8'));
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+    warnings.push(`saved task labels unreadable, not overwritten (${file}): not an object`);
+  } catch (e) {
+    if (e.code === 'ENOENT') return {};
+    warnings.push(`saved task labels unreadable, not overwritten (${file}): ${e.code ?? e.message}`);
+  }
+  return null;
+}
+
+function saveLabels(file, data, warnings) {
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (e) {
+    warnings.push(`task labels not saved (${file}): ${e.code ?? e.message}`);
+  }
 }
 
 // --- отчёт ---
@@ -593,8 +639,10 @@ export async function durationsReport(args, opts, env, deps = {}) {
   // Открытый период кончается не раньше последней записи: транскрипты дописываются, пока идёт отчёт.
   if (!asked.until) toMs = Math.max(toMs, ...tasks.map((x) => x.end));
   const agg = aggregate(tasks, { fromMs, toMs, by });
-  const vault = env.CCFZF_VAULT_DIR ?? join(home, 'projects', 'text', 'obsidian', 'home');
-  const labels = by === 'task' || opts.json ? vaultLabels(vault) : null;
+  const labels = by === 'task' || opts.json ? vaultLabels(vaultList(env, home)) : null;
+  const labelsFile = join(dirname(statsFile(home)), 'task-labels.json');
+  const stored = labels ? loadLabels(labelsFile, warnings) : null;
+  let relabelled = false;
   // Текущие имена сессий: старое имя задачи, которое сейчас носит другая сессия, подписью не служит - иначе
   // `Сессия <имя>` в вольте про ту, другую, подписала бы и эту.
   const holders = new Map();
@@ -604,7 +652,14 @@ export async function durationsReport(args, opts, env, deps = {}) {
   const ownName = (t) => (n) => n === t.name || ![...(holders.get(n) ?? [])].some((sid) => sid !== t.id);
   const taskRows = tasks.map((t) => {
     const s = slice(t, fromMs, toMs);
-    const found = labels ? labels([...t.names].reverse().filter(ownName(t))) : null;
+    const kept = stored?.[t.id];
+    const saved = typeof kept?.label === 'string' && typeof kept.source === 'string' ? kept : undefined;
+    const found = labels ? labels([...t.names].reverse().filter(ownName(t)), saved) : null;
+    // Запоминается только подпись из tasks.md и projects.md, не из Log/.
+    if (stored && found?.label && !found.source.startsWith('Log') && (found.label !== saved?.label || found.source !== saved.source)) {
+      stored[t.id] = { label: found.label, source: found.source };
+      relabelled = true;
+    }
     return {
       id: t.id, name: t.name, label: found?.label ?? null, labelSource: found?.source ?? null, type: t.type, project: t.project,
       tree: t.tree, sessions: t.sessions, start: new Date(t.start).toISOString(), end: new Date(t.end).toISOString(), done: t.done,
@@ -616,6 +671,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
       ...(by === 'task' ? { waits: t.waits.groups.map((g) => ({ from: new Date(g.from).toISOString(), to: new Date(g.to).toISOString(), kinds: g.kinds, counted_s: sec(g.counted) })) } : {}),
     };
   }).sort((a, b) => a.start.localeCompare(b.start));
+  if (relabelled) saveLabels(labelsFile, stored, warnings);
   const rowOf = new Map(taskRows.map((t) => [t.id, t]));
   const labelOf = by === 'task' ? (g) => {
     const t = rowOf.get(g.key);
