@@ -32,6 +32,10 @@
 #                               line 1 of stdin, line 2 (optional) is the same
 #                               in the other keyboard layout; json on stdout
 #                               (docs/search.md)
+#   ccfzf --skills              the skills and commands of a project and of
+#                               ~/.claude, as json: the project's absolute
+#                               directory is line 1 of stdin; hidden ones
+#                               (user-invocable: false) are left out
 #   ccfzf --hidden <id>...      which of these sessions are hidden by name
 #                               (CCFZF_HIDE_CONFIG), as a json array
 #   ccfzf --tree-cost <id> [--since <unix seconds>]
@@ -182,6 +186,8 @@ tree_since=""
 # для `claude-wt stats`.
 hidden_only=0
 hidden_ids=()
+# --skills: список для окна ask пикера.
+skills_only=0
 # Сколько новейших сессий ccfzf вообще рассматривает. 10.08 урезали 200 → 100
 # ради CPU на pc-virt (двести хвостов на каждый опрос); памятка фактов сняла эту
 # цену — тёплый вызов почти не зависит от лимита. 16.11 сто сессий покрывали
@@ -204,6 +210,7 @@ while (($#)); do
     --dock-skills-seed) dock_skills=seed; shift ;;
     --state) state_only=1; shift ;;
     --search) search_only=1; shift ;;
+    --skills) skills_only=1; shift ;;
     --hidden) hidden_only=1; shift; hidden_ids=("$@"); break ;;
     --if-changed) if_changed="${2-}"
       [[ -n $if_changed && $if_changed != -* ]] || { echo "ccfzf: --if-changed requires a fingerprint" >&2; exit 2; }
@@ -247,6 +254,9 @@ done
 }
 ((state_only && (kiosk || print_mode || dump_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
   echo "ccfzf: --state takes no other mode flags" >&2; exit 2;
+}
+((skills_only && (kiosk || print_mode || dump_only || state_only || search_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
+  echo "ccfzf: --skills takes no other mode flags" >&2; exit 2;
 }
 ((${#if_changed} && !state_only)) && { echo "ccfzf: --if-changed goes only with --state" >&2; exit 2; }
 ((${#tree_since} && !${#tree_cost_id})) && { echo "ccfzf: --since goes only with --tree-cost" >&2; exit 2; }
@@ -329,7 +339,7 @@ claude_tail=${claude_tail% }
 # читал это как отсутствие самого ccfzf. Временный каталог заводит та же
 # интерактивная ветка, и это верно: комментарий выходит из скрипта раньше,
 # чем `$tmp` кому-то понадобится.
-if ((dump_only || state_only || hidden_only || search_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
+if ((dump_only || state_only || hidden_only || search_only || skills_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
   command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
 else
   for dep in fzf python3; do
@@ -7397,26 +7407,95 @@ def dock_config(path):
     return cfg
 
 
-def _skill_names(root):
-    """Имена скиллов и команд в каталоге `.claude`-подобного вида.
+def _skill_files(root):
+    """{имя: путь файла} скиллов и команд в каталоге `.claude`-подобного вида.
 
     `skills/<имя>/SKILL.md` — по имени каталога (так его и набирают),
     `commands/**/<имя>.md` — по имени файла.
     """
-    names = set()
+    files = {}
+    commands = os.path.join(root, "commands")
+    for dirpath, _, names in os.walk(commands):
+        for f in names:
+            if f.endswith(".md"):
+                files[f[:-3]] = os.path.join(dirpath, f)
+    # Скиллы после команд: у тёзок описание берётся из скилла.
     skills = os.path.join(root, "skills")
     try:
         for entry in os.scandir(skills):
-            if os.path.isfile(os.path.join(entry.path, "SKILL.md")):
-                names.add(entry.name)
+            path = os.path.join(entry.path, "SKILL.md")
+            if os.path.isfile(path):
+                files[entry.name] = path
     except OSError:
         pass
-    commands = os.path.join(root, "commands")
-    for dirpath, _, files in os.walk(commands):
-        for f in files:
-            if f.endswith(".md"):
-                names.add(f[:-3])
-    return names
+    return files
+
+
+def _skill_names(root):
+    return set(_skill_files(root))
+
+
+def skill_meta(path):
+    """(описание, можно ли набирать) из frontmatter скилла или команды.
+
+    Не YAML-разбор: нужны два ключа, а зависимостей у ccfzf нет. Читаются
+    первые 8 КБ, битые байты заменяются.
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read(8192).lstrip("\ufeff").split("\n")
+    except OSError:
+        return "", True
+    if lines[0].rstrip() != "---":
+        return "", True
+    fields, key = {}, None
+    for line in lines[1:]:
+        if line.rstrip() == "---":
+            break
+        m = re.match(r"([\w-]+):(.*)", line)
+        if m:
+            key = m.group(1)
+            fields[key] = [m.group(2).strip()]
+        elif key and (line[:1].isspace() or not line.strip()):
+            fields[key].append(line.strip())
+        else:
+            key = None
+    value = fields.get("description", [""])
+    if value[0][:1] in (">", "|"):
+        value = value[1:]
+    text = clean(" ".join(value))
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'":
+        quote, text = text[0], text[1:-1]
+        text = text.replace("''", "'") if quote == "'" else re.sub(r'\\(["\\])', r"\1", text)
+    if len(text) > 120:
+        text = text[:119] + "…"
+    hidden = fields.get("user-invocable", [""])[0].strip("\"'").lower()
+    return text, not hidden.startswith("false")
+
+
+def skills_list(cwd, home, dock_file):
+    """Ответ `--skills`: что набирается через `/` в проекте `cwd`.
+
+    Имя и в проекте, и в `~/.claude` — одна запись, проектная. Сначала то, с
+    чего в проекте начинают (`start` доски), остальное по алфавиту.
+    """
+    found = {}
+    for scope, base in (("user", home), ("project", cwd)):
+        for name, path in _skill_files(os.path.join(base, ".claude")).items():
+            found[name] = (scope, path)
+    out = {}
+    for name, (scope, path) in found.items():
+        description, typable = skill_meta(path)
+        if typable:
+            out[name] = {"name": name, "description": description, "scope": scope}
+    try:
+        with open(os.path.expanduser(dock_file), encoding="utf-8") as fh:
+            start = json.load(fh)["projects"][cwd.rstrip("/") or cwd]["start"]
+        learned = [r["text"].lstrip("/") for r in start]
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        learned = []
+    first = [out.pop(n) for n in learned if n in out]
+    return first + [out[n] for n in sorted(out)]
 
 
 def dock_plugin_skills(plugins_file):
@@ -8488,6 +8567,15 @@ elif mode == "dock-skills":
                        dock_config(cfg_path), now)
     write_json(out_path, {"version": 1, "generated": int(now), "projects": ranked}, indent=None)
 
+elif mode == "skills":
+    # cwd — из окружения: stdin занят самим блоком (см. py() ниже).
+    cwd = os.environ.get("CCFZF_SKILLS_CWD", "")
+    if not os.path.isabs(cwd):
+        sys.stderr.write("ccfzf: --skills: an absolute project directory is expected on stdin\n")
+        sys.exit(2)
+    print(json.dumps({"skills": skills_list(cwd, os.path.expanduser("~"), sys.argv[2])},
+                     ensure_ascii=False))
+
 elif mode == "newname":
     # Занятыми считаются заголовки живых сессий: имя сессии — это заголовок её
     # окна, по нему оконный трекер привязывает сессию к слоту, и мешают друг
@@ -8545,6 +8633,13 @@ fi
 # путём уходит в python.
 if ((search_only)); then
   CCFZF_SEARCH_QUERY=$(cat) py search
+  exit $?
+fi
+
+# Список скиллов проекта для окна ask: каталог — на stdin, по той же причине.
+if ((skills_only)); then
+  IFS= read -r skills_cwd || true
+  CCFZF_SKILLS_CWD="$skills_cwd" py skills "$DOCK_SKILLS_FILE"
   exit $?
 fi
 

@@ -90,6 +90,7 @@ ccfzf --limit <n>           how many newest sessions to look at at all (500)
 ccfzf --tree-cost <id> [--since <unix>]
                             cost of a session's tree (itself and every descendant), json
 ccfzf --search              search the text of Claude sessions, query on stdin, json
+ccfzf --skills              skills and commands of a project, its directory on stdin, json
 ```
 
 `--session` is for scripts, not people: a missing or unknown id is a hard error (message on stderr, exit 1) rather than a fall back to the picker, which would hang with nobody at the keyboard. It composes with `--kiosk` (runs the session as a child and exits with it — a window opened for one session closes with it, and an exit by HUP, INT or TERM is code 0, so a terminal that keeps windows open on failure lets it go) and with `--print` (prints the command instead of running it).
@@ -153,7 +154,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_DEPLOY_DIR` | `~/.ccfzf/deploy` | deploy target claims of `claude-wt deploy` ([ADR 0002](docs/adr/0002-deploy-claim.md)), shown as `deploy` on the live holder's row in `--state` and `--dump`; empty means the default, as in the CLI. The queue of `deploy claim --wait` ([ADR 0003](docs/adr/0003-deploy-queue.md)) is `<target>.queue.json` next to the claims |
 | `CCFZF_DEPLOY_POLL_MS` | `5000` | how often `claude-wt deploy claim --wait` polls a held target (whole milliseconds above 0) |
 | `CCFZF_VAULTS_CONFIG` | `~/.claude/vaults-config.md` | Obsidian vaults whose `tasks.md` gives a session its `task` in `--state` and the sessions dump (a `- Сессия <name>` sub-item under the task); missing file — no field, empty turns it off; `claude-wt stats durations` reads the same vaults for task labels |
-| `CCFZF_DOCK_SKILLS_FILE` | `~/.claude/claude-wt/dock-skills.json` | the board's learned skill lists, written by `ccfzf --dock-skills` ([hooks.md](docs/hooks.md#learned-skill-lists)); empty turns it off |
+| `CCFZF_DOCK_SKILLS_FILE` | `~/.claude/claude-wt/dock-skills.json` | the board's learned skill lists, written by `ccfzf --dock-skills` ([hooks.md](docs/hooks.md#learned-skill-lists)) and read by `ccfzf --skills` for its order; empty turns it off |
 | `CCFZF_DOCK_SKILLS_LOG` | `~/.ccfzf/dock-skills.jsonl` | journal of slash commands, appended by `wt-progress.sh` on each human prompt; empty turns logging off |
 | `CCFZF_DIVERGENCE_LOG` | `~/.ccfzf/decisions/divergence.jsonl` | the human's answers to numbered questions against the recommended option, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#divergence-log)); empty turns logging off |
 | `CCFZF_LOKI_URL` | `http://127.0.0.1:33100` | Loki of the claude-otel stack: where `claude-wt stats cost`, `stats spend` and `stats outcomes` read Claude's money (`api_request` events, `cost_usd`); down — `stats cost` falls back to `status.json` (an open period) or shows `?`, `stats spend` shows `?`, exit 0 |
@@ -185,6 +186,8 @@ Every run also writes down what it saw, so whatever else you script around Claud
 A picker polling once a second passes back the answer's `fingerprint` with `--if-changed <fp>`, and while nothing it shows has changed it gets a one-line `{"unchanged":true,...}` instead of the whole answer.
 
 `ccfzf --search` finds a session by the words of its conversation, across all Claude transcripts of the machine: the query goes on stdin, the answer is JSON. → [docs/search.md](docs/search.md).
+
+`ccfzf --skills` lists what can be typed as `/name` in a project, for the `/` suggestions of a picker's ask window. The project's absolute directory goes on stdin, the answer is `{"skills": [{"name", "description", "scope"}]}`: the skills and commands of `<dir>/.claude` (`scope: "project"`) and of `~/.claude` (`"user"`), a name present in both once, as `project`. First come the ones the project usually starts with (`start` of `CCFZF_DOCK_SKILLS_FILE`), the rest by name. `description` is one line of up to 120 characters, or empty; skills with `user-invocable: false`, plugin skills and Claude's built-in commands are not listed. An empty or relative directory is exit 2; a missing one gives only the `user` entries.
 
 → File formats, fields and the facts memo: [docs/dumps.md](docs/dumps.md).
 
