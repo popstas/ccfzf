@@ -468,6 +468,21 @@ async function legacy(argv) {
   return emitLegacy(await runLegacy(run, argv.slice(2), process.env));
 }
 
+// Справка при ошибке - вырезка из USAGE, второго текста нет: блок команды (строка с отступом в два
+// пробела и всё под ней с бо́льшим), у незнакомого действия - сигнатуры группы, иначе список групп.
+function shortUsage(group, action) {
+  const names = [...Object.keys(COMMANDS), ...Object.keys(LEGACY), 'review', 'inbox open'];
+  const groups = new Set(names.map((k) => k.split(' ')[0]));
+  const blocks = USAGE.split(/\n(?! {3})/).filter((b) => b.startsWith(`  ${group} `));
+  const own = blocks.filter((b) => b.startsWith(`  ${group} ${action} `));
+  let body;
+  if (!groups.has(group)) body = `commands: ${[...groups].join(', ')}`;
+  else if (own.length) body = own.join('\n');
+  else if (Object.hasOwn(COMMANDS, group)) body = blocks.join('\n');
+  else body = blocks.map((b) => `  ${b.trim().split(/\s{2,}/)[0]}`).join('\n');
+  return `${USAGE.slice(0, USAGE.indexOf('\n'))}\n${body}\nfull help: claude-wt --help\n`;
+}
+
 async function main(argv) {
   // review: свои коды выхода (1 - есть находки, а не отказ), разбор и вывод - в самой команде.
   // inbox open: свои коды выхода (2 - файла нет), вывод для окна терминала, не JSON.
@@ -479,14 +494,15 @@ async function main(argv) {
   const parsed = parseArgs(argv);
   // Группы с JSON всегда (deploy): ошибка разбора и неизвестная подкоманда — тоже одна JSON-строка
   // в stdout, иначе скрипт выкатки получит пустой вывод. Справка — в stderr.
-  const group = parsed.pos?.[0] ?? firstWord(argv);
+  const group = parsed.pos[0] ?? firstWord(argv);
   const refuse = (error) => {
+    const help = shortUsage(group, parsed.pos[1]);
     if (!ALWAYS_JSON.has(group)) {
-      process.stderr.write(`claude-wt: ${error}\n${USAGE}`);
+      process.stderr.write(`claude-wt: ${error}\n${help}`);
       return EXIT.REFUSED;
     }
     const code = emit({ code: EXIT.REFUSED, error }, { json: true });
-    process.stderr.write(USAGE);
+    process.stderr.write(help);
     return code;
   };
   if (parsed.error) return refuse(parsed.error);
