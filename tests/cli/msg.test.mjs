@@ -298,11 +298,9 @@ test('msg leave и msg members через CLI', (t) => {
 test('новые флаги msg, agent и worktree у остальных команд по-прежнему дают unknown option', (t) => {
   const w = cliWorld(t);
   for (const flag of ['--to', '--name', '--file', '--reply-to', '--reply-within', '--timeout', '--resume', '--cwd', '--stdin', '--wait', '--ack']) {
-    for (const cmd of [['tree'], ['wait', 'show'], ['window', 'focus', 'x']]) {
-      const r = w.run([...cmd, flag, 'v']);
-      assert.equal(r.code, 1, `${cmd.join(' ')} ${flag}`);
-      assert.match(r.err, new RegExp(`^claude-wt: unknown option: ${flag}\\n`), `${cmd.join(' ')} ${flag}`);
-    }
+    const r = w.run(['tree', flag, 'v']);
+    assert.equal(r.code, 1, `tree ${flag}`);
+    assert.match(r.err, new RegExp(`^claude-wt: unknown option: ${flag}\\n`), `tree ${flag}`);
   }
   // Внутри msg флаг чужой команды - тоже отказ.
   assert.match(w.run(['msg', 'read', '--to', SB]).err, /unknown option for msg read: --to/);

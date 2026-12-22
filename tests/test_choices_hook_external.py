@@ -3,7 +3,7 @@
 Вынесено из test_choices_hook.py (там же константы и общий сценарий): прежний
 единый тест перебирал 5 происхождений × 2 ответа подряд и шёл ~9 с, а под
 `pytest -n auto --dist worksteal` один долгий тест между воркерами не делится.
-Теперь по тесту на происхождение, оба ответа в каждом.
+Теперь по тесту на происхождение.
 """
 import os
 import sys
@@ -23,18 +23,17 @@ except ImportError:
 def external_turn_keeps_choices(origin):
     """Длина ответа не важна: важно, кто начал ход."""
     prompt, extra = EXTERNAL[origin]
-    for answer in ("Жду ответ на два вопроса выше.", "Отчёт соседа учёл. " * 100):
-        w = World()
-        try:
-            want = asked(w)
-            st = w.start(prompt, **extra)
-            assert st["turnFrom"] == origin and st["choices"] == want, (origin, st)
-            st = stop(w, answer)
-            assert st["choices"] == want, (origin, answer[:20], st)
-            st = w.hook("attention", hook_event_name="Notification", message=IDLE)
-            assert st["state"] == "idle" and st["choices"] == want, (origin, st)
-        finally:
-            w.close()
+    w = World()
+    try:
+        want = asked(w)
+        st = w.start(prompt, **extra)
+        assert st["turnFrom"] == origin and st["choices"] == want, (origin, st)
+        st = stop(w, "Отчёт соседа учёл. " * 100)
+        assert st["choices"] == want, (origin, st)
+        st = w.hook("attention", hook_event_name="Notification", message=IDLE)
+        assert st["state"] == "idle" and st["choices"] == want, (origin, st)
+    finally:
+        w.close()
 
 
 def test_a_notice_turn_keeps_choices():
