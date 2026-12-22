@@ -173,6 +173,15 @@ def test_a_second_line_with_another_word_count_is_ignored():
     assert CC["search_query"]("rjl gfhcth", "код") == '("rjl"*) AND ("gfhcth"*)'
 
 
+def test_word_counts_are_compared_before_wordless_words_are_dropped():
+    # Пикер шлёт вторую строку в другой раскладке: там «ж» становится «;», а
+    # отдельный знак едет одинаковым в обеих. Выбрось их до сверки числа слов —
+    # и пары разъедутся или строка 2 пропадёт целиком.
+    assert CC["search_query"]("ж код", "; rjl") == '("ж"*) AND ("код"* OR "rjl"*)'
+    assert CC["search_query"]("; rjl", "ж код") == '("ж"*) AND ("rjl"* OR "код"*)'
+    assert CC["search_query"]("- rjl", "- код") == '("rjl"* OR "код"*)'
+
+
 def test_quotes_are_doubled_and_wordless_words_are_dropped():
     assert CC["search_query"]('a"b', "") == '("a""b"*)'
     assert CC["search_query"]("*** - код", "") == '("код"*)'
