@@ -35,6 +35,7 @@ claude-wt session compact <session> [--min-idle <min>] [--dry-run]
 claude-wt session extend <session> [--min-idle <min>] [--dry-run]
                                          "." into an idle session's empty input box (the picker's cache extension)
 claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]   speak the text on a machine (Silero, SAPI fallback)
+claude-wt notify-desktop (<text> | --stdin)   a toast on the desktop of nb, stays until OK
 claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--json]
                                          a code review of the branch by codex exec --sandbox read-only
 claude-wt review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--json]
@@ -1145,6 +1146,35 @@ never downloads. Settings, env or the voice file: `SILERO_DIR`, `SILERO_RU_MODEL
 `CLAUDE_WT_TTS_TIMEOUT_MS` (60000),
 `CLAUDE_WT_TTS=off` (no synthesis, always SAPI), and for tests
 `CLAUDE_WT_TTS_PYTHON`, `CLAUDE_WT_TTS_SCRIPT`.
+
+### `notify-desktop`: a toast on the desktop of nb
+
+```
+claude-wt notify-desktop (<text> | --stdin) [--json]
+```
+
+for what Stas has to know while at the computer, e.g. "I continue once you are
+idle for 30 seconds". Not [`notify`](#notify-a-message-to-stas), which writes to
+Telegram. The text is taken as by `say` (words joined by spaces or `--stdin`,
+2000 characters at most).
+
+- **Transport.** `mqtt home/room/nb/notify/notify <json>` with `mqtt` from PATH,
+  run without a shell; the broker's address and password stay in that script.
+  windows-mqtt on nb shows the toast. The JSON is
+  `{title, msg, app: "Obsidian", wait: true, icon?}`; `wait` keeps it until OK.
+- **Title** is `<project> - <session name>`. Project: the `name` of the nearest
+  ancestor of the session's cwd among `projects[]` of nb's tracker
+  (`~/.ccfzf/windows/popstas-nb.json`), else the name of the cwd directory.
+- **Icon**: `windows[<session id>].icon` of that tracker, else `icon` of the same
+  project, else no key (the toast takes it from `app`).
+- **Claude, Codex, agy** all run it. Name and cwd come from the Claude Code
+  registry or the live bus member; a session that is neither (or a plain
+  terminal) is not refused: the title is the project of the current directory.
+  A Codex sandbox (`workspace-write`) has no network, so there `mqtt` fails and
+  the command says so.
+- **Failure** (`mqtt` not in PATH, non-zero exit, timeout) is exit 1,
+  `notification not sent: ...`. Exit 0 means the broker took the message, not that
+  nb showed it: with nb off or windows-mqtt down it is lost.
 
 ### Voice messages to text (for the bot)
 

@@ -54,6 +54,10 @@ Commands:
                                          manager - else exit 2 with the list. id (for the manager's log):
                                          --id or this session's id. Exit 3: the text may already be queued,
                                          a retry may speak it twice
+  notify-desktop (<text> | --stdin)      a toast on the desktop of nb that stays until OK (not Telegram: that is
+                                         notify): published by \`mqtt\` from PATH, titled "project - session name",
+                                         with the icon of this session's window, else of its project. Exit 1 when
+                                         mqtt is missing, fails or times out
   stats models [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
                                          how often heads pick a model for their children: launches of
                                          executors with --model, --no-advisor, --effort (coord and codex
@@ -294,7 +298,7 @@ Options:
                     stats models, decisions, review: the journal to read
   --dry-run         session compact, extend: every check and the probe, nothing typed or logged
   --to MEMBER       msg send: a recipient; repeat for more
-  --stdin           msg send: read the letter from stdin; say, kb add: read the text from stdin
+  --stdin           msg send: read the letter from stdin; say, notify-desktop, kb add: read the text from stdin
   --id ID           say: the id the manager logs (default: this session's id)
   --voice NAME      say: try a Silero ru voice once (aidar, baya, kseniya, eugene, xenia); unknown
                     voice or failed synthesis - exit 1, nothing spoken (no SAPI fallback)
@@ -347,6 +351,7 @@ const GROUP_FLAGS = {
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },
   bot: { value: [], list: [], bool: ['--once'] },
   say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
+  'notify-desktop': { value: [], list: [], bool: ['--stdin'] },
   deploy: { value: ['--target', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },
   kb: { value: ['--project', '--group', '--limit', '--tags', '--source', '--replace'], list: [], bool: ['--scope', '--all-kinds', '--context', '--stdin', '--rebuild'], alias: { '-p': '--project', '-g': '--group' } },
 };
@@ -440,6 +445,7 @@ const COMMANDS = {
   notify: cmd('notify'),
   bot: cmd('bot'),
   say: cmd('say'),
+  'notify-desktop': cmd('notify-desktop'),
   'deploy claim': cmd('deploy', 'claim'),
   'deploy release': cmd('deploy', 'release'),
   'deploy check': cmd('deploy', 'check'),
