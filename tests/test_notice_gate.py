@@ -70,10 +70,10 @@ class Gate(World):
         assert res.returncode == 0, res.stderr
         return json.loads(res.stdout)
 
-    def subscribe(self, to, **extra):
+    def subscribe(self, to, idle=True, **extra):
         res = self.run("wt-progress.sh", "tool-done", stdin=self.stdin(
             hook_event_name="PostToolUse", tool_name="SendMessage",
-            tool_input={"to": to, "notify_when_idle": True}, tool_response={"success": True}, **extra))
+            tool_input={"to": to, "notify_when_idle": idle}, tool_response={"success": True}, **extra))
         assert res.returncode == 0, res.stderr
         self.stop()  # ход с подпиской кончился
 
@@ -300,6 +300,10 @@ SPOIL = [
     ("subscribed_later", lambda w: w.subscribe(".child [3fa9c1]")),
     ("subscribed_later", lambda w: w.subscribe(SOCK)),
     ("subscribed_later", lambda w: w.subscribe(CHILD)),
+    ("subscribed_later", lambda w: w.subscribe(".child", idle="true")),
+    ("head_waits", lambda w: w.wait("external", "жду .child в простое")),
+    ("head_waits", lambda w: w.wait("external", "по простою .child закрыть")),
+    ("head_waits", lambda w: w.wait("external", ".child простаивает - проверить")),
     ("head_waits", lambda w: w.wait("external", "idle .child, затем проба на nb")),
     ("head_waits", lambda w: w.wait("external", "жду, когда .child освободится")),
     ("head_waits", lambda w: w.wait("external", "закрыть .child после простоя")),

@@ -794,7 +794,7 @@ doubt, missing data or error lets the notice through.
 | `trouble_words` | the child's quoted report names an error, a failure, an exit or an expiry |
 | `unknown_name`, `ambiguous` | the name — or the `uds:…/<pid>.sock` address the head subscribed by — is not exactly one live session |
 | `not_child` | that session is not a direct child of this head |
-| `head_waits` | `<head>.wait.json` names the child and speaks of its notice or of it going idle (`notice`, `уведомл`, `idle`, `просто[йя]`, `освобод`; looked for with session names taken out): the head acts in that turn |
+| `head_waits` | `<head>.wait.json` names the child and speaks of its notice or of it going idle (`notice`, `уведомл`, `idle`, `прост(о[йяюе]|аива)`, `освобод`; looked for with session names taken out): the head acts in that turn |
 | `no_letter` | the child never wrote to its head (`messages.jsonl`) |
 | `head_wrote_later`, `typed_later`, `input_later` | after the child's last letter the head wrote to it, someone typed into it (`typed.jsonl`, other than `compact` and `extend`), or it got a prompt from a human or its head (`humanAt`) |
 | `stale_letter` | the child's turn ended more than 60 s after that letter (`updated` of its state): it may have news the letter lacks |

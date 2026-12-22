@@ -29,7 +29,7 @@ TROUBLE = re.compile(r"(?i)\b(errors?|fail(s|ed|ing|ures?)?|expired|exit(ed)?|cr
                      r"|ошиб|истек|истёк|упал|не удал|вышел|выход|сбо[йя]")
 # Слова, которыми head объявляет, что ждёт простоя потомка. Ищутся в ask без имён сессий: `.notice-gate`
 # в «отчёт .notice-gate» — не ожидание уведомления.
-WAITS = re.compile(r"(?i)notice|уведомл|idle|просто[йя]|освобод")
+WAITS = re.compile(r"(?i)notice|уведомл|idle|прост(о[йяюе]|аива)|освобод")
 SESSION_NAME = re.compile(r"(?<!\w)(?:\.|co-)[\w-]+")
 FRESH_SEC = 5
 # Потомок ещё долго работал после своего письма — в notice может быть новость, которой в письме нет.
