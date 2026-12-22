@@ -176,7 +176,7 @@ Border, height and layout are left to your `FZF_DEFAULT_OPTS`.
 
 Every run also writes down what it saw, so whatever else you script around Claude Code can read it without paying for its own scan — a sessions dump and a projects dump, both replaced on every launch, both written atomically. `ccfzf --dump` rewrites them without opening the picker.
 
-`ccfzf --state` is the richer output: one JSON answer on stdout — sessions, projects, snapshots and window information — for a picker on another machine. The window half is the one thing this side cannot derive, since it sees processes and not windows, so `CCFZF_WINDOWS_FILE` is *read* rather than written, dropped next to the dumps by whoever tracks the windows.
+`ccfzf --state` is the richer output: one JSON answer on stdout — sessions, projects, snapshots, window information and the default model — for a picker on another machine. The window half is the one thing this side cannot derive, since it sees processes and not windows, so `CCFZF_WINDOWS_FILE` is *read* rather than written, dropped next to the dumps by whoever tracks the windows.
 
 A picker polling once a second passes back the answer's `fingerprint` with `--if-changed <fp>`, and while nothing it shows has changed it gets a one-line `{"unchanged":true,...}` instead of the whole answer.
 
