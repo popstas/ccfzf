@@ -28,6 +28,10 @@
 #   ccfzf --auto-compact <id> on|off [host]
 #                               turn the picker's auto-compact of a session on or
 #                               off; --state then shows "autoCompact": false
+#   ccfzf --search              search the text of Claude sessions: the query is
+#                               line 1 of stdin, line 2 (optional) is the same
+#                               in the other keyboard layout; json on stdout
+#                               (docs/search.md)
 #   ccfzf --hidden <id>...      which of these sessions are hidden by name
 #                               (CCFZF_HIDE_CONFIG), as a json array
 #   ccfzf --tree-cost <id> [--since <unix seconds>]
@@ -58,6 +62,8 @@
 #   CCFZF_HIDE_CONFIG                {"names": [globs]} of session names left out
 #                                    of --state and the dump (default
 #                                    ~/.ccfzf/hide-config.json, empty: hide none)
+#   CCFZF_SEARCH_DB                  the index of --search
+#                                    (default ~/.ccfzf/search.db)
 #   CCFZF_CHILDREN_DIR               records written by claude-wt-new; --state
 #                                    puts head/headId on those sessions' rows,
 #                                    the sessions dump gets headId
@@ -157,6 +163,7 @@ print_mode=0
 kiosk=0
 dump_only=0
 state_only=0
+search_only=0
 dock_skills=""
 comment_id=""
 comment_host=""
@@ -196,6 +203,7 @@ while (($#)); do
     --dock-skills) dock_skills=run; shift ;;
     --dock-skills-seed) dock_skills=seed; shift ;;
     --state) state_only=1; shift ;;
+    --search) search_only=1; shift ;;
     --hidden) hidden_only=1; shift; hidden_ids=("$@"); break ;;
     --if-changed) if_changed="${2-}"
       [[ -n $if_changed && $if_changed != -* ]] || { echo "ccfzf: --if-changed requires a fingerprint" >&2; exit 2; }
@@ -314,14 +322,14 @@ claude_tail=""
 ((${#claude_args[@]})) && claude_tail=" $(printf '%q ' "${claude_args[@]}")"
 claude_tail=${claude_tail% }
 
-# Режимов без интерфейса три, и fzf не нужен ни одному: `--dump`, `--state` и
-# `--comment`. Требовать его у комментария значило отказ на машине, где ccfzf
+# Режимам без интерфейса — `--dump`, `--state`, `--comment` и другим — fzf не
+# нужен. Требовать его у комментария значило отказ на машине, где ccfzf
 # стоит только ради пикера: на маке fzf нет, python3 есть, — `--state` там
 # работал, а `--comment` падал `ccfzf: fzf not found` с кодом 127, и человек
 # читал это как отсутствие самого ccfzf. Временный каталог заводит та же
 # интерактивная ветка, и это верно: комментарий выходит из скрипта раньше,
 # чем `$tmp` кому-то понадобится.
-if ((dump_only || state_only || hidden_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
+if ((dump_only || state_only || hidden_only || search_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
   command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
 else
   for dep in fzf python3; do
@@ -338,7 +346,7 @@ Nothing here reads a history in full: cwd sits in the first jsonl line, the
 title (custom-title/ai-title) and the latest activity sit in the tail, and the
 first prompt is looked up from the start of the file under a size cap.
 """
-import datetime, fnmatch, glob, hashlib, json, os, re, stat, subprocess, sys, time, unicodedata
+import contextlib, datetime, fnmatch, glob, hashlib, json, os, re, stat, subprocess, sys, time, unicodedata
 
 # Ответ — UTF-8, какой бы ни была кодовая страница у того, кто нас позвал.
 # На Windows у python при перенаправленном stdout кодировка берётся от системы
@@ -980,7 +988,7 @@ def dir_cwd(files):
                         o = json.loads(line)
                     except Exception:
                         continue
-                    if o.get("cwd"):
+                    if isinstance(o, dict) and o.get("cwd"):
                         # Корень остаётся корнём. `"/".rstrip("/")` — пустая
                         # строка, а пустой ответ здесь значит «каталог не
                         # читается»: scan_dirs выбрасывает такой каталог
@@ -1759,6 +1767,194 @@ def stamp_of(o):
         return 0.0
 
 
+# Поиск по репликам (`--search`, docs/search.md). sqlite3 и fcntl импортируются
+# внутри функций: блок целиком исполняется и там, где fcntl нет (Windows).
+_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+_COMMAND_TAGS_RE = re.compile(
+    r"<command-message>.*?</command-message>|</?command-(?:name|args)>", re.S)
+
+
+def search_text(o):
+    """(role, text) реплики из записи транскрипта, или None."""
+    if not isinstance(o, dict) or str(o.get("entrypoint") or "").startswith("sdk-"):
+        return None
+    if is_human_message(o):
+        role = "user"
+    elif o.get("type") == "assistant" and not (
+            o.get("isMeta") or o.get("isSidechain") or o.get("isCompactSummary")):
+        role = "agent"
+    else:
+        return None
+    content = content_of(o)
+    if isinstance(content, list):
+        content = "\n".join(
+            b["text"] for b in content
+            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+    if not isinstance(content, str):
+        return None
+    if role == "user":
+        content = _REMINDER_RE.sub("", content)
+        # `!команда`: саму команду набрал человек, а её вывод — вывод инструмента.
+        if content.startswith(("<bash-stdout>", "<bash-stderr>")):
+            return None
+        if content.startswith("<bash-input>"):
+            content = content[len("<bash-input>"):].replace("</bash-input>", "")
+        if content.lstrip().startswith("<command-"):
+            content = _COMMAND_TAGS_RE.sub(" ", content)
+    # Одинокий суррогат из JSON sqlite не принимает, а \x02 и \x03 — метки фрагмента.
+    content = content.encode("utf-8", "replace").decode("utf-8")
+    content = content.replace("\x02", " ").replace("\x03", " ").strip()
+    return (role, content) if content else None
+
+
+@contextlib.contextmanager
+def search_lock(path):
+    import fcntl
+    fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def search_open(path):
+    """Открыть индекс, создав при отсутствии. В нём реплики — права только владельцу."""
+    import sqlite3
+    path = os.path.abspath(os.path.expanduser(path))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with search_lock(path):
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        os.chmod(path, 0o600)
+        db = sqlite3.connect(path, timeout=30)
+        # Коммит идёт после каждого из тысяч файлов: без WAL это fsync на каждый —
+        # под нагрузкой первая сборка стояла на них треть времени.
+        db.execute("pragma journal_mode=wal")
+        db.execute("pragma synchronous=normal")
+        db.execute("create table if not exists files(path text primary key, sid text, offset integer)")
+        db.execute("create virtual table if not exists msgs using fts5("
+                   "text, sid unindexed, role unindexed, at unindexed, tokenize='unicode61')")
+    return db
+
+
+def search_sync(db, projects_dir):
+    """Дочитать в индекс то, что дописано в транскрипты с прошлого раза.
+
+    Только `<проект>/<uuid>.jsonl`: субагенты лежат глубже. Коммит после каждого
+    файла, чтобы прерванная первая сборка продолжилась, а не началась заново.
+    """
+    with search_lock(db.execute("pragma database_list").fetchone()[2]):
+        seen = {path: (sid, offset) for path, sid, offset
+                in db.execute("select path, sid, offset from files")}
+        sizes = {}
+        for path in glob.glob(os.path.join(glob.escape(projects_dir), "*", "*.jsonl")):
+            try:
+                sizes[path] = os.path.getsize(path)
+            except OSError:
+                continue
+        # Файл пропал или стал короче — его сессия читается заново. Забываются все
+        # файлы этого id: реплики различаются только по нему.
+        stale = sorted({sid for path, (sid, offset) in seen.items()
+                        if sizes.get(path, -1) < offset})
+        if stale:
+            marks = ",".join("?" * len(stale))
+            db.execute("delete from msgs where sid in (%s)" % marks, stale)
+            db.execute("delete from files where sid in (%s)" % marks, stale)
+            db.commit()
+            seen = {path: v for path, v in seen.items() if v[0] not in stale}
+        for path, size in sizes.items():
+            offset = seen.get(path, ("", 0))[1]
+            if size <= offset:
+                continue
+            sid = sid_of(path)
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(offset)
+                    for line in fh:
+                        if not line.endswith(b"\n"):
+                            break   # дописывается прямо сейчас — в следующий раз
+                        offset += len(line)
+                        # Отсев по байтам до разбора: иначе сборка идёт минутами.
+                        if b'"type":"user"' not in line and b'"type":"assistant"' not in line:
+                            continue
+                        try:
+                            o = json.loads(line)
+                        except (ValueError, RecursionError):
+                            continue
+                        found = search_text(o)
+                        if found:
+                            db.execute("insert into msgs(text, sid, role, at) values (?,?,?,?)",
+                                       (found[1], sid, found[0], int(stamp_of(o))))
+            except OSError:
+                db.rollback()
+                continue
+            db.execute("insert or replace into files values (?,?,?)", (path, sid, offset))
+            db.commit()
+
+
+def search_query(line1, line2):
+    """Выражение FTS5 из запроса и его варианта в другой раскладке, или "".
+
+    Слово — префикс в кавычках, поэтому операторы FTS5 в нём остаются текстом.
+    """
+    words, other = line1.split(), line2.split()
+    if len(other) != len(words):
+        other = words
+    groups = []
+    for pair in zip(words, other):
+        terms = ['"%s"*' % w.replace('"', '""') for w in dict.fromkeys(pair)
+                 if any(c.isalnum() for c in w)]
+        if terms:
+            groups.append("(%s)" % " OR ".join(terms))
+    return " AND ".join(groups)
+
+
+def search_title(path, cache):
+    """Заголовок для `--search`: из памятки, пока файл не менялся, иначе из хвоста.
+
+    Не facts_for и не tail_facts: первый ради `prompts` читает транскрипт
+    целиком, второй — тоже, когда заголовка в хвосте нет (сессия без имени).
+    """
+    rec = cache.get(path) or {}
+    if rec.get("mtime") == os.path.getmtime(path) and "title" in rec:
+        return clean(rec.get("title"))
+    with open(path, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(path) - TAIL))
+        return clean(title_of(fh.read().split(b"\n")))
+
+
+def search_run(db, expr, patterns, limit=50):
+    """Ответ `--search`: до `limit` сессий, свежее совпадение сверху."""
+    results, more = [], False
+    if expr:
+        cache = load_facts(FACTS_FILE)
+        # Строка с max(at) отдаёт и свой rowid. Лимита в SQL нет: скрытые
+        # отсеиваются до него.
+        hits = db.execute("select sid, max(at), rowid from msgs where msgs match ? "
+                          "group by sid order by 2 desc", (expr,)).fetchall()
+        paths = {sid: path for path, sid in db.execute("select path, sid from files")}
+        for sid, at, rowid in hits:
+            path = paths.get(sid, "")
+            try:
+                title = search_title(path, cache)
+            except OSError:
+                continue
+            if is_hidden(title, patterns):
+                continue
+            # snippet() вместе с group by SQLite не умеет — вторым запросом.
+            row = db.execute("select snippet(msgs, 0, char(2), char(3), '…', 24), role "
+                             "from msgs where msgs match ? and rowid = ?", (expr, rowid)).fetchone()
+            if not row:
+                continue
+            if len(results) == limit:
+                more = True
+                break
+            cwd = dir_cwd([path])
+            results.append({"id": sid, "title": title, "cwd": cwd, "at": at, "role": row[1],
+                            "snippet": row[0], **({"missing": True} if dir_gone(cwd) else {})})
+    return {"results": results, "more": more}
+
+
 def cache_stamp(o):
     """Время ответа агента, продлившего кеш промпта, или 0 — «эта запись не он».
 
@@ -1856,6 +2052,25 @@ def extend_lines(lines, sid):
     return out
 
 
+def title_of(lines):
+    """Заголовок по строкам транскрипта: ручной главнее придуманного."""
+    custom = ai = ""
+    for raw in lines:
+        if b'-title"' not in raw:
+            continue
+        try:
+            o = json.loads(raw)  # a truncated first tail line is dropped here
+        except Exception:
+            continue
+        if not isinstance(o, dict):
+            continue
+        if o.get("type") == "custom-title":
+            custom = o.get("customTitle") or custom
+        elif o.get("type") == "ai-title":
+            ai = o.get("aiTitle") or ai
+    return custom or ai
+
+
 def tail_facts(path, doc_root=None):
     """(title, latest activity, turn start) from the tail of the file.
 
@@ -1889,7 +2104,7 @@ def tail_facts(path, doc_root=None):
     tail_sid = os.path.basename(path)[:-len(".jsonl")]
 
     def pick(data):
-        custom = ai = doing = entry = ""
+        doing = entry = ""
         turn_at = 0.0
         # Метка кеша промпта (`cache_stamp`) — из того же прохода. Выход из
         # цикла она не держит: ответ агента в файле стоит ниже реплики
@@ -1938,17 +2153,7 @@ def tail_facts(path, doc_root=None):
         pre = None
         boundary_at = 0.0
         lines = data.split(b"\n")
-        for raw in lines:
-            if b'-title"' not in raw:
-                continue
-            try:
-                o = json.loads(raw)  # a truncated first tail line is dropped here
-            except Exception:
-                continue
-            if o.get("type") == "custom-title":
-                custom = o.get("customTitle") or custom
-            elif o.get("type") == "ai-title":
-                ai = o.get("aiTitle") or ai
+        title = title_of(lines)
         # Бумаги ищутся по сырой строке, до разбора JSON: путь встречается и в
         # тексте реплики, и в аргументах вызова инструмента, и во втором случае
         # никакого `text` у записи нет вовсе.
@@ -2069,7 +2274,7 @@ def tail_facts(path, doc_root=None):
             agent["compactAt"] = int(boundary_at)
         # Седьмое значение — «граница найдена, и ход за неё не идёт»: начала
         # хода тогда нет законно, и второй, широкий проход его не найдёт.
-        return (custom or ai, doing, turn_at, docs, entry, agent,
+        return (title, doing, turn_at, docs, entry, agent,
                 past and not spans and (not peek or pre is not None))
 
     try:
@@ -8133,6 +8338,22 @@ elif mode == "hidden":
             found.add(sid)
     print(json.dumps(sorted(found)))
 
+elif mode == "search":
+    import sqlite3
+    # Байты не из UTF-8 приходят из окружения суррогатами, а sqlite их не берёт.
+    query = os.environ.get("CCFZF_SEARCH_QUERY", "").encode("utf-8", "replace")
+    query = query.decode("utf-8").split("\n") + [""]
+    path = os.environ.get("CCFZF_SEARCH_DB") or "~/.ccfzf/search.db"
+    try:
+        db = search_open(path)
+        search_sync(db, PROJECTS_DIR)
+        answer = search_run(db, search_query(query[0], query[1]), hide_patterns())
+    except (sqlite3.Error, OSError) as e:
+        sys.stderr.write("ccfzf: search failed: %s: %s\n" % (os.path.expanduser(path), e))
+        sys.exit(1)
+    # Суррогат в заголовке или пути не должен стоить всего ответа.
+    print(json.dumps(answer, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"))
+
 elif mode == "tree-cost":
     # Стоимость дерева head с разбивкой — для `claude-wt stats cost`: id корня,
     # `since` (unix-секунды или пусто), каталог детей. Тот же tree_cost, что
@@ -8299,6 +8520,13 @@ py() { printf '%s\n' "$PY" | python3 - "$@"; }
 if [[ -n $comment_id ]]; then
   [[ -n $COMMENTS_FILE ]] || { echo "ccfzf: comments file is off" >&2; exit 2; }
   CCFZF_COMMENT_TEXT=$(cat) py comment "$comment_id" "$COMMENTS_FILE" "$comment_host"
+  exit $?
+fi
+
+# Запрос приходит на stdin по той же причине, что и текст комментария, и тем же
+# путём уходит в python.
+if ((search_only)); then
+  CCFZF_SEARCH_QUERY=$(cat) py search
   exit $?
 fi
 

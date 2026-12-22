@@ -2,7 +2,8 @@
 
 `ccfzf --state` prints the whole answer as JSON on stdout, for a reader on
 another machine: `generated`, `sessions`, `projects`, `projectOwners`,
-`windowHost`, `windowPid` and `snapshots`.
+`windowHost`, `windowPid` and `snapshots`. Searching the text of the
+conversations is a separate call, [`--search`](search.md).
 
 `defaultModel` is the `model` string of this machine's user
 `~/.claude/settings.json`, as written there (`"opus"`, `"claude-opus-5-6[1m]"`):
