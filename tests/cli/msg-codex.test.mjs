@@ -202,7 +202,8 @@ test('deliver: после таймаута процесс codex queue завер
   const w = await world(t);
   const member = await w.enrol(X);
   w.stub.mode({ hang: true, ignoreTerm: true });
-  const r = await codex.deliver(member, 'x', { env: { ...w.bus.env, CLAUDE_WT_CODEX_TIMEOUT_MS: '200' }, proc: w.procs.get(CX) });
+  // Заглушка - node: под нагрузкой стартует сотни мс и должна успеть записать свой pid до SIGKILL.
+  const r = await codex.deliver(member, 'x', { env: { ...w.bus.env, CLAUDE_WT_CODEX_TIMEOUT_MS: '3000' }, proc: w.procs.get(CX) });
   assert.equal(r.ok, false);
   const [call] = w.stub.calls();
   // Тот самый процесс (pid и время запуска): SIGTERM он не слушал, но его уже нет.
