@@ -1784,7 +1784,7 @@ command_program='(.prompt | strings) as $p
 # остаётся.
 in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id=""
 in_hook="" in_trigger="" in_message="" in_answer="" in_question="" in_command=""
-in_prompt_norm="" in_question_norm="" in_source="" in_pr_create="" in_send_ok=""
+in_prompt_norm="" in_question_norm="" in_source="" in_pr_create="" in_send_ok="" in_subscribe=""
 JF_SLOW=""
 jq_fields "" \
   in_session_id r '.session_id // empty' '' \
@@ -1802,6 +1802,7 @@ jq_fields "" \
   in_source r '.source // empty' '' \
   in_pr_create r 'if .tool_name == "Bash" and ((.tool_input.command | strings) // "" | test("gh\\s+pr\\s+create")) and (.tool_response | tojson | contains("/pull/")) then "1" else "" end' '' \
   in_send_ok r 'if .tool_name == "SendMessage" and ((.tool_response | objects | .success) // false) == true then "1" else "" end' '' \
+  in_subscribe r 'if .tool_name == "SendMessage" and (.tool_input.notify_when_idle | tostring) == "true" then ({to: .tool_input.to, at: (now | floor)} | tojson) else "" end' '' \
   in_prompt_norm n "def norm(\$p): $normalize_prompt_program; _jf_r(.prompt // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
   in_question_norm n "def norm(\$p): $normalize_prompt_program; _jf_r([.tool_input.questions[]?.question // empty] | first // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
   || true
@@ -1810,7 +1811,39 @@ case " $JF_SLOW " in *" in_question "*) in_question_norm=$'\001' ;; esac
 [ "$in_prompt_norm" = $'\001' ] && in_prompt_norm="$(normalize_prompt "$in_prompt")"
 [ "$in_question_norm" = $'\001' ] && in_question_norm="$(normalize_prompt "$in_question")"
 
+# Idle notice, в котором нет нового, гасится (notices.py решает и пишет журнал). Выход отсюда — до
+# любой записи: ход не начнётся, stop не придёт. Метка `<id>.notice` велит следующему уведомлению о
+# простое запись не трогать. Это уведомление Claude Code всё равно озвучит сам, поэтому, как на ходу
+# продления, ставится `quiet` (только если просмотренность от этого не меняется).
+notice_gate() {
+  local out
+  [ "$event" = start ] && [ -z "$in_agent_id" ] && [ -n "$in_session_id" ] || return 1
+  case "$in_prompt" in '[Cross-session idle notice] '*) ;; *) return 1 ;; esac
+  out="$(printf '%s' "$input" | timeout 3 python3 -I "${NOTICES_PY:-$(hook_dir)/notices.py}" 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+  : 2>/dev/null >"$state_dir/$in_session_id.notice" || true
+  extend_quiet "$in_session_id" || true
+}
+
+# Подписка на простой (`notify_when_idle`) — строкой в `<id>.subs.json`: подписка без текста в журнал
+# писем не попадает, а notice после неё ждут (notices.py, `subscribed_later`).
+subscribe_log() {
+  [ -n "$in_subscribe" ] && [ -z "$in_agent_id" ] && [ -n "$in_session_id" ] && [ -d "$state_dir" ] || return 0
+  printf '%s\n' "$in_subscribe" 2>/dev/null >>"$state_dir/$in_session_id.subs.json" || true
+}
+
+notice_gate && exit 0
 extend_turn && exit 0
+
+# Ход без UserPromptSubmit (письмо шины будит сессию из Stop-хука) тоже кончает тишину после гашения:
+# иначе метка проглотила бы уведомление о простое уже после настоящей работы.
+case "$event" in
+  tool-start | stop | fail)
+    if [ -z "$in_agent_id" ] && [ -f "$state_dir/$in_session_id.notice" ]; then
+      rm -f -- "$state_dir/$in_session_id.notice" 2>/dev/null || true
+    fi ;;
+esac
 
 case "$event" in
   compact)
@@ -1897,7 +1930,7 @@ case "$event" in
     if [ "$event" = "start" ]; then
       TURN_ORIGIN="$(turn_origin || true)"
       sid="$in_session_id"
-      [ -n "$sid" ] && rm -f -- "$state_dir/$sid.autocompact" 2>/dev/null || true
+      [ -n "$sid" ] && rm -f -- "$state_dir/$sid.autocompact" "$state_dir/$sid.notice" 2>/dev/null || true
     fi
     # Файл диалога снимается до записи состояния: догон, увидевший, что файла
     # нет, не воскресит его.
@@ -1912,7 +1945,7 @@ case "$event" in
       decisions_on_prompt || true
       divergence_log || true
     fi
-    [ "$event" = "tool-done" ] && { decisions_up || true; outcomes_pr || true; outcomes_msg || true; }
+    [ "$event" = "tool-done" ] && { decisions_up || true; outcomes_pr || true; outcomes_msg || true; subscribe_log || true; }
     emit "$BAR_BUSY"
     ;;
 
@@ -1951,6 +1984,12 @@ case "$event" in
         # запись вовсе: там нечего менять, а event `compact` после ручного
         # /compact превратился бы в `attention` и снова позвал бы.
         sid="$in_session_id"
+        # Первое уведомление после погашенного idle notice (метка notice_gate):
+        # ни записи, ни бара.
+        if [ -n "$sid" ] && [ -f "$state_dir/$sid.notice" ]; then
+          rm -f -- "$state_dir/$sid.notice" 2>/dev/null || true
+          exit 0
+        fi
         prev="$(prev_state "$sid")"
         # Первое уведомление после автокомпакта из review (метка с PostCompact)
         # — тоже мимо записи: автокомпакт состояние просмотра не меняет.

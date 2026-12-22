@@ -9,7 +9,7 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, the last prompt from the human or the head (`humanAt`, [below](#turn-origin-and-quiet)), who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); `<id>.autoextend` through the turn of the picker's cache-extension dot ([below](#auto-extend)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer and the rest of its text (`message`), kept together with `choices` ([below](#divergence-log)). `<id>.dialog.json` — the questions with options and the text of the turn of an open `AskUserQuestion` ([below](#dialog-file)). `<id>.answer.json` — the full text of the last answer, for any turn ([below](#answer-file)). `<id>.answers.json` — the last significant answers: questions and marked reports ([below](#answers-history)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends each PR the session creates with `gh pr create` to `~/.ccfzf/stats/prs.jsonl` and each `SendMessage` between a head and its child to `~/.ccfzf/stats/messages.jsonl` ([below](#outcomes-journals)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, the last prompt from the human or the head (`humanAt`, [below](#turn-origin-and-quiet)), who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); `<id>.subs.json` — the idle subscriptions of the session; `<id>.notice` after a gated idle notice, which writes nothing else but a line in `~/.ccfzf/stats/notices.jsonl` ([below](#idle-notice-gate)); `<id>.autoextend` through the turn of the picker's cache-extension dot ([below](#auto-extend)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer and the rest of its text (`message`), kept together with `choices` ([below](#divergence-log)). `<id>.dialog.json` — the questions with options and the text of the turn of an open `AskUserQuestion` ([below](#dialog-file)). `<id>.answer.json` — the full text of the last answer, for any turn ([below](#answer-file)). `<id>.answers.json` — the last significant answers: questions and marked reports ([below](#answers-history)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends each PR the session creates with `gh pr create` to `~/.ccfzf/stats/prs.jsonl` and each `SendMessage` between a head and its child to `~/.ccfzf/stats/messages.jsonl` ([below](#outcomes-journals)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). Also sets the terminal progress bar (OSC 9;4) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost (`costUsd` in whole dollars; `costUsdExact` with cents, for the tree cost of `ccfzf --tree-cost` and `treeCostUsd`, never copied to `state.json`), context % (`contextPct`), tokens in context (`contextTokens`) and the share to auto-compact (`compactPct`, 0 = unknown; recomputed from the previous record when the status line sends no `used_percentage`, and by `--compact` after `/compact`), and the model (`model`, the raw `model.id`, no key without one). Hooks get none of them; the status line gets all, together with the context window size. A fresh file (under 5 s) is not rewritten, except when the model changed: `/model` redraws the line once. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
@@ -770,6 +770,63 @@ skills, answer, choices and divergence writers live in `wt-progress.sh` behind
 the early exit. A head's `quiet` looks at a child's `state`, which does not
 change. `ccfzf` keeps the pair out of the turn start and the last reply
 itself ([state.md](state.md)).
+
+## Idle notice gate
+
+A head subscribed to a child (`SendMessage` with `notify_when_idle`) gets a
+turn when the child goes idle, although the child's report has usually arrived
+already: in 14 days of history 872 of 1389 such turns ran no tool but `wait`.
+`wt-progress.sh start` hands a prompt that starts with
+`[Cross-session idle notice]` to [`notices.py`](../hooks/notices.py), which
+either lets it through or answers `decision: block` with
+`suppressOriginalPrompt` (measured on 2.1.354: the model is not called; the
+window shows the harness line and `UserPromptSubmit operation blocked by
+hook: <reason>`). Only Claude Code has such notices: Codex and `agy` are not
+affected.
+
+A prompt is gated only if **every** line of it is a gateable notice and all of
+the following holds. Each reason below is the `reason` of a journal line; any
+doubt, missing data or error lets the notice through.
+
+| Reason | Passed through when |
+|---|---|
+| `form` | the prompt is anything but `… is idle now …` notices: an exit, an expired subscription, other text |
+| `trouble_words` | the child's quoted report names an error, a failure, an exit or an expiry |
+| `unknown_name`, `ambiguous` | the name — or the `uds:…/<pid>.sock` address the head subscribed by — is not exactly one live session |
+| `not_child` | that session is not a direct child of this head |
+| `head_waits` | `<head>.wait.json` names the child and speaks of its notice or of it going idle (`notice`, `уведомл`, `idle`, `прост(о[йяюе]|аива)`, `освобод`; looked for with session names taken out): the head acts in that turn |
+| `no_letter` | the child never wrote to its head (`messages.jsonl`) |
+| `head_wrote_later`, `typed_later`, `input_later` | after the child's last letter the head wrote to it, someone typed into it (`typed.jsonl`, other than `compact` and `extend`), or it got a prompt from a human or its head (`humanAt`) |
+| `stale_letter` | the child's turn ended more than 60 s after that letter (`updated` of its state): it may have news the letter lacks |
+| `subscribed_later` | the head subscribed to the child after that letter (`<head>.subs.json`): a bare `notify_when_idle` is no letter, and the head is waiting for exactly this notice |
+| `no_state`, `not_idle` | no state file, `state` is not `review`/`idle`, or the claude registry does not say `idle` |
+| `api_error`, `question` | `apiError`, or a question: `question`, `choices`, `freeQuestion`, `<child>.dialog.json` |
+| `batched` | the prompt was drained from the queue together with others: two or more `queue-operation` `dequeue` records after the last `user`/`assistant` line of the transcript. Blocking the **first** of a batch cancels the model call for the whole batch (measured on 2.1.354), so a batch is never gated |
+| `queue_unseen` | no `dequeue` record at all. The transcript is flushed in bursts (~100 ms), so the gate waits 0.3 s and gates only on exactly one |
+| `rename_pending` | a rename waits in another `UserPromptSubmit` hook (`session-rename` queue, `session-name-from-branch`): the block would drop its `sessionTitle` |
+
+A gated notice writes nothing to the head's record: `state`, `updated`,
+`loudAt`, `turnAt`, `turnFrom`, `choices`, `<id>.wait.json` and the other
+files stay, the progress bar is not touched. Claude Code still sends its idle
+notification a minute later and rings the bell with it, so two things happen:
+the marker `<id>.notice` makes that notification leave the record alone (the
+next `start`, `tool-start`, `stop` or `fail` of the head itself removes it), and `quiet: true` is set, on the same
+terms as for the [cache-extension dot](#auto-extend), for windows11-manager to
+mute the bell.
+
+Subscriptions are recorded by `wt-progress.sh tool-done`: each `SendMessage`
+with `notify_when_idle: true` outside a subagent appends `{to, at}` to
+`<id>.subs.json` (JSON lines; pruned with the session's other files).
+
+Every decision is one line per notice in `~/.ccfzf/stats/notices.jsonl`
+(`CCFZF_NOTICES_LOG`; empty turns logging off):
+`{at, headId, child, childId, verdict: "gate"|"pass", reason, mode}`.
+
+The mode is `on` (default), `shadow` (decide and log, block nothing) or `off`.
+It comes from the first line of `~/.ccfzf/notice-gate`, else from
+`CCFZF_NOTICE_GATE`; any other value means `off`. The file wins, so it turns
+the gate off in running sessions, without a rollout:
+`echo off > ~/.ccfzf/notice-gate`.
 
 ## Why the dump hook
 
