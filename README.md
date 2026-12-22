@@ -315,15 +315,36 @@ Python tests run under pytest. pytest-xdist is an optional dev dependency, insta
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install pytest pytest-xdist
-.venv/bin/python -m pytest -n auto --dist loadfile tests   # parallel, one file per worker
+.venv/bin/python -m pytest -n auto --dist worksteal tests   # parallel
 .venv/bin/python -m pytest tests                           # sequential, works without xdist
 ```
 
 A single file is the same command with its path: `.venv/bin/python -m pytest tests/test_hooks.py`.
 
-`--dist loadfile` keeps the tests of one file in one worker. Some session tests start real stub processes, and `ccfzf` finds them by walking the live `/proc`, where tests on other workers and parallel pytest runs on the same machine see them too. So every live stub gets its own session id: a new test with a live stub must not reuse an id.
+`--dist worksteal` spreads single tests over the workers. Some session tests start real stub processes, and `ccfzf` finds them by walking the live `/proc`, where tests on other workers and parallel pytest runs on the same machine see them too. So every live stub gets its own session id: a new test with a live stub must not reuse an id.
 
 The CLI tests use `node --test 'tests/cli/**/*.test.mjs'`, see [docs/claude-wt.md](docs/claude-wt.md).
+
+### On another machine
+
+`tests/run.sh [cli|py|all]` (no argument: both suites) runs the tests on the machine named in `~/.ccfzf/test-host`, or here when that machine can't take them. The file is shell and stays out of git:
+
+```sh
+HOST=builder                    # ssh destination
+WRAP='wsl -d SomeDistro --'     # prefix for every remote command; empty on plain Linux
+DIR=/home/me/claude-wt-tests    # absolute directory on that machine
+```
+
+The first line of stderr says where the tests run: `tests: <HOST>` or `tests: local (<reason>)`, the reason being `no ~/.ccfzf/test-host`, `<HOST> unreachable`, `<HOST> busy` or `connection to <HOST> lost`. It comes with the output, once the run ends. The exit code is that of the tests; failed tests are not repeated locally. A `DIR` that is not absolute is an error (code 2).
+
+- The working copy goes by rsync to `$DIR/runs/<checksum of its path>/`, without `.git`, `.venv`, `__pycache__` and what `.gitignore` lists. Untracked files are sent too. The copy's root is added to `PATH` there.
+- That machine takes one run at a time: the next one waits `CCFZF_TEST_WAIT` seconds (120), then runs locally. The two suites run one after the other (run side by side, tests with deadlines fail under the load), the second also when the first fails; on that machine each is killed after 5 minutes.
+- Temporary files are in `/dev/shm` and removed after the run; run directories unused for a week are deleted.
+- A local run in a git worktree without `.venv` takes the one of the main checkout.
+
+That machine needs bash, rsync, flock, setsid, node, jq, fzf outside `/usr/bin` (two pytest tests fail with it there), reptyr, sqlite3, tmux, and `$DIR/.venv` with pytest, pytest-xdist and num2words from `tts/requirements.txt` (without it the TTS tests are skipped). `$DIR/env.sh`, if present, is sourced before the run, for `PATH` and `TZ`.
+
+Under WSL the tests stop on the terminal unless started with `setsid` (`run.sh` does that), and `/proc/locks` hides a lock whose taking process has exited, so tests must not rely on it.
 
 ## Related
 

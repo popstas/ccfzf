@@ -86,7 +86,8 @@ def read(path):
 
 
 def test_state_and_dump_match_the_snapshot():
-    with tempfile.TemporaryDirectory() as tmp:
+    # Снимок снят с миром внутри /tmp: такие проекты ccfzf скрывает (`in_tmp`), а TMPDIR бывает и в /dev/shm.
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         w = World(tmp)
         try:
             env = build(w)

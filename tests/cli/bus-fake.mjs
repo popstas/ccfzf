@@ -149,11 +149,18 @@ export function treeOf(bus) {
     .map(([path, e]) => [path, e.isDirectory() ? null : readFileSync(join(bus.dir, path), 'utf8')]));
 }
 
-// Сколько захватов ждут эту блокировку: строки `->` в /proc/locks с inode её файла.
+// Сколько захватов ждут эту блокировку: процессы flock с открытым её файлом. Не /proc/locks: в WSL он прячет замок, чей процесс завершился.
 export function lockWaiters(bus, name) {
-  let ino;
-  try { ({ ino } = statSync(join(bus.dir, 'locks', `${name}.lock`))); } catch { return 0; }
-  return readFileSync('/proc/locks', 'utf8').split('\n').filter((l) => l.includes('->') && l.includes(`:${ino} `)).length;
+  let lock;
+  try { lock = statSync(join(bus.dir, 'locks', `${name}.lock`)); } catch { return 0; }
+  return readdirSync('/proc').filter((pid) => {
+    try {
+      return readFileSync(`/proc/${pid}/comm`, 'utf8') === 'flock\n' && readdirSync(`/proc/${pid}/fd`).some((fd) => {
+        const st = statSync(`/proc/${pid}/fd/${fd}`);
+        return st.ino === lock.ino && st.dev === lock.dev;
+      });
+    } catch { return false; } // процесс исчез или чужой
+  }).length;
 }
 
 // Как испортить содержимое записи участника, меняя как можно меньше: способ -> новый текст из прежнего.

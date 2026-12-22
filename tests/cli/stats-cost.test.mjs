@@ -230,15 +230,17 @@ test('stats cost из Loki: итоги пересчитаны из тех же �
 });
 
 test('stats cost из Loki: период [since, until) - событие на until не входит, до since - не входит', async () => {
+  // Даты --since/--until - сутки Europe/Belgrade, а не местные: моменты заданы с зоной (в декабре +01:00).
+  const bg = (s) => Date.parse(`${s}+01:00`);
   const evs = [
-    { at: at(2026, 12, 4, 23), session: HEAD, usd: 100 },
-    { at: at(2026, 12, 5, 0), session: HEAD, usd: 1 },
-    { at: at(2026, 12, 6, 0) - 1, session: HEAD, usd: 2 },
-    { at: at(2026, 12, 6, 0), session: HEAD, usd: 200 },
+    { at: bg('2026-12-04T23:00'), session: HEAD, usd: 100 },
+    { at: bg('2026-12-05T00:00'), session: HEAD, usd: 1 },
+    { at: bg('2026-12-06T00:00') - 1, session: HEAD, usd: 2 },
+    { at: bg('2026-12-06T00:00'), session: HEAD, usd: 200 },
   ];
   const { r } = await runCost([HEAD], evs, { opts: { since: '2026-12-05', until: '2026-12-06' } });
   assert.equal(r.totalUsd, 3);
-  assert.equal(r.until, Math.floor(at(2026, 12, 6, 0) / 1000));
+  assert.equal(r.until, bg('2026-12-06T00:00') / 1000);
   assert.match(r.text, /since .* until .*: \$3\.00/);
 });
 

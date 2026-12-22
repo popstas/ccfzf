@@ -1,8 +1,7 @@
 """wt-progress.sh: окно перепроверки quiet, `loudAt` и `turnAsked`.
 
-Вторая половина test_quiet_hook.py (там `turnFrom` и сам вердикт quiet):
-отдельным файлом, чтобы под `pytest -n auto --dist loadfile` эти два файла шли
-в разных воркерах.
+Вторая половина test_quiet_hook.py (там `turnFrom` и сам вердикт quiet).
+Под `pytest -n auto --dist worksteal` тесты расходятся по воркерам по одному.
 """
 import json
 import os
