@@ -335,10 +335,10 @@ WRAP='wsl -d SomeDistro --'     # prefix for every remote command; empty on plai
 DIR=/home/me/claude-wt-tests    # absolute directory on that machine
 ```
 
-The first line of stderr says where the tests run: `tests: <HOST>` or `tests: local (<reason>)`, the reason being `no ~/.ccfzf/test-host`, `<HOST> unreachable`, `<HOST> busy` or `connection to <HOST> lost`. The exit code is that of the tests; failed tests are not repeated locally.
+The first line of stderr says where the tests run: `tests: <HOST>` or `tests: local (<reason>)`, the reason being `no ~/.ccfzf/test-host`, `<HOST> unreachable`, `<HOST> busy` or `connection to <HOST> lost`. It comes with the output, once the run ends. The exit code is that of the tests; failed tests are not repeated locally. A `DIR` that is not absolute is an error (code 2).
 
-- The working copy goes by rsync to `$DIR/runs/<checksum of its path>/`, without `.git`, `.venv` and what `.gitignore` lists. Untracked files are sent too. The copy's root is added to `PATH` there.
-- That machine takes one run at a time: the next one waits `CCFZF_TEST_WAIT` seconds (120), then runs locally. A suite is killed after 5 minutes. The two suites run in parallel there and one after the other locally.
+- The working copy goes by rsync to `$DIR/runs/<checksum of its path>/`, without `.git`, `.venv`, `__pycache__` and what `.gitignore` lists. Untracked files are sent too. The copy's root is added to `PATH` there.
+- That machine takes one run at a time: the next one waits `CCFZF_TEST_WAIT` seconds (120), then runs locally. The two suites run one after the other (run side by side, tests with deadlines fail under the load), the second also when the first fails; on that machine each is killed after 5 minutes.
 - Temporary files are in `/dev/shm` and removed after the run; run directories unused for a week are deleted.
 - A local run in a git worktree without `.venv` takes the one of the main checkout.
 

@@ -9,6 +9,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,15 @@ SSH = """#!/bin/sh
 [ -n "$SSH_DOWN" ] && exit 255
 while :; do case $1 in -o) shift 2;; -*) shift;; *) break;; esac; done
 shift
-case "$*" in *"bash -s"*) [ -n "$SSH_LOST" ] && { cat > /dev/null; echo partial; exit 255; };; esac
+case "$*" in *"bash -s"*)
+  text=$(cat)
+  case $text in *remote_run*)
+    [ -n "$SSH_LOST" ] && { echo partial; exit 255; }
+    [ -n "$SSH_HANG" ] && { : > "$SSH_HANG"; trap 'exit 255' INT; sleep 30; };;
+  esac
+  printf '%s\n' "$text" | sh -c "$*"
+  exit;;
+esac
 exec sh -c "$*"
 """
 
@@ -123,6 +132,15 @@ def test_remote_env_sh_and_repo_commands_in_path(box):
     assert r.stdout.strip() == str(box.work() / "claude-wt-new")
 
 
+def test_remote_suites_run_one_after_another(box, tmp_path):
+    # Параллельно они мешают друг другу: тесты bell-mail с дедлайнами падают под нагрузкой pytest.
+    box.configure()
+    script(tmp_path / "bin" / "node", '#!/bin/sh\nsleep 0.5\necho node-done >> "$STUB_LOG"\nexit 1\n')
+    r = box.run()
+    assert r.returncode == 1, r.stderr
+    assert [line.split()[0] for line in box.log.read_text().splitlines()] == ["node-done", "py"]
+
+
 def test_unreachable_host_falls_back(box):
     box.configure()
     r = box.run(SSH_DOWN="1", PY_CODE="3")
@@ -146,6 +164,52 @@ def test_lost_connection_falls_back(box):
     assert (r.returncode, first(r)) == (3, "tests: local (connection to box lost)"), r.stderr
     assert "partial" not in r.stdout
     assert set(box.ran()) == {"node", "py"}
+
+
+def test_suite_killed_without_final_newline_is_not_a_lost_connection(box):
+    box.configure()
+    # Так выглядит лог pytest, снятого по таймауту: точки без перевода строки и код 124.
+    script(box.remote / ".venv" / "bin" / "python", "#!/bin/sh\nprintf ....\nexit 124\n")
+    r = box.run("py")
+    assert (r.returncode, first(r)) == (124, "tests: box"), r.stderr
+    assert "py: killed after 5 min" in r.stdout
+    assert box.ran() == {}
+
+
+def test_interrupt_stops_instead_of_running_locally(box, tmp_path):
+    box.configure()
+    hung = tmp_path / "hung"
+    box.log.write_text("")
+    p = subprocess.Popen(["bash", str(box.tree / "tests" / "run.sh")], env={**box.env, "SSH_HANG": str(hung)},
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    for _ in range(500):
+        if hung.exists():
+            break
+        time.sleep(0.02)
+    os.killpg(p.pid, signal.SIGINT)
+    out, err = p.communicate(timeout=60)
+    assert p.returncode == 130, err
+    assert "tests: local" not in err and box.ran() == {}
+
+
+def test_held_copy_lock_does_not_hang(box):
+    box.configure()
+    box.run("py")
+    with open(box.work().parent / "src.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        r = box.run("py", CCFZF_TEST_WAIT="1")
+    assert first(r) == "tests: local (connection to box lost)", r.stderr
+
+
+def test_config_errors_are_visible(box):
+    (box.home / ".ccfzf").mkdir()
+    conf = box.home / ".ccfzf" / "test-host"
+    conf.write_text("HOST=box\nDIR=relative\n")
+    r = box.run()
+    assert r.returncode == 2 and "absolute" in r.stderr and box.ran() == {}
+    conf.write_text(f"HOST=box\nWRAP=no-such-wrapper\nDIR={box.remote}\n")
+    r = box.run("py")
+    assert first(r) == "tests: local (box unreachable)" and "no-such-wrapper" in r.stderr, r.stderr
 
 
 def test_sends_no_ignored_files_and_drops_deleted(box):

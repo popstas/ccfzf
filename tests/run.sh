@@ -7,6 +7,9 @@ case ${1:-all} in
   all) suites=(cli py) ;;
   *) echo "usage: tests/run.sh [cli|py|all]" >&2; exit 2 ;;
 esac
+# Ctrl-C во время удалённого прогона: ssh выходит с 255, и без trap начался бы локальный.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 
 run_local() { # <почему не на той машине> [что она успела сказать]
@@ -35,34 +38,36 @@ run_local() { # <почему не на той машине> [что она ус
 # Выполняется на той машине: уходит туда через `bash -s`, отсюда ничего не видит.
 # Последняя строка вывода - метка; без неё связь считается потерянной.
 remote_run() { # <DIR> <каталог прогона> <ждать, с> <набор>...
-  local dir=$1 run=$2 wait=$3 tmp s i set_cmd pids=() code=0
+  local dir=$1 run=$2 wait=$3 tmp s set_cmd code=0 rc
   shift 3
   exec 9> "$dir/run.lock"
   flock -w "$wait" 9 || { echo ccfzf-tests-busy; return; }
   [ -f "$dir/env.sh" ] && . "$dir/env.sh"
-  touch "$run"
   find "$dir/runs" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} +
   # Из src в work под замком rsync: следующий прогон этой копии не меняет файлы под идущим.
-  flock "$run/src.lock" rsync -a --delete "$run/src/" "$run/work/" || return
+  flock -w "$wait" "$run/src.lock" rsync -a --delete "$run/src/" "$run/work/" || return
   ln -sfn "$dir/.venv" "$run/work/.venv"
   cd "$run/work" || return
   export PATH=$run/work:$PATH # claude-wt-new из этой копии
   tmp=$(mktemp -d /dev/shm/ccfzf-tests-XXXXXX) || return
   export TMPDIR=$tmp CCFZF_TEST_TMP=$tmp
+  # Наборы по очереди: параллельно тесты с дедлайнами (bell-mail) падают под нагрузкой соседнего набора.
   for s; do
     case $s in
       cli) set_cmd=(node --test 'tests/cli/**/*.test.mjs') ;;
       py) set_cmd=(.venv/bin/python -m pytest -n auto --dist worksteal tests) ;;
     esac
     # setsid: без него тесты в WSL встают на терминале. 9>&-: брошенный тестом процесс не держит замок.
-    setsid -w timeout -k 5 300 "${set_cmd[@]}" < /dev/null > "$run/$s.log" 2>&1 9>&- &
-    pids+=($!)
+    setsid -w timeout -k 5 300 "${set_cmd[@]}" < /dev/null > "$run/$s.log" 2>&1 9>&- && continue
+    rc=$? code=$rc
+    # Снятый набор обрывает лог на полуслове и сам не объясняется.
+    case $rc in 124|137) printf '\n%s: killed after 5 min\n' "$s" >> "$run/$s.log" ;; esac
   done
-  for i in "${pids[@]}"; do wait "$i" || code=$?; done
   chmod -R u+rwx "$tmp"
   rm -rf "$tmp"
   for s; do cat "$run/$s.log"; done
-  echo "ccfzf-tests-exit=$code"
+  # Перевод строки впереди: лог снятого набора кончается без него, и метка прилипла бы к нему.
+  printf '\nccfzf-tests-exit=%s\n' "$code"
 }
 
 conf=$HOME/.ccfzf/test-host
@@ -77,10 +82,12 @@ out=$(mktemp) || exit 1
 trap 'rm -f "$out"' EXIT
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15)
 # Всё, что говорят ssh и rsync, - в $out: первой строкой stderr идёт `tests: ...`.
-timeout 10 ssh "${ssh_opts[@]}" "$HOST" "$WRAP mkdir -p $run/src" < /dev/null > "$out" 2>&1 ||
-  run_local "$HOST unreachable"
+# touch - сразу, а не под замком: иначе чужая недельная уборка сносит каталог, пока эта копия ждёт очереди.
+printf 'mkdir -p %q && touch %q\n' "$run/src" "$run" |
+  timeout 10 ssh "${ssh_opts[@]}" "$HOST" "$WRAP bash -s" > "$out" 2>&1 ||
+  run_local "$HOST unreachable" "$(tail -n 20 "$out")"
 rsync -az --delete --exclude=.git --exclude=.venv --exclude=__pycache__ --filter=':- .gitignore' \
-  -e "ssh ${ssh_opts[*]}" --rsync-path="$WRAP flock $run/src.lock rsync" "$root/" "$HOST:$run/src/" > "$out" 2>&1 ||
+  -e "ssh ${ssh_opts[*]}" --rsync-path="$WRAP flock -w ${CCFZF_TEST_WAIT:-120} $run/src.lock rsync" "$root/" "$HOST:$run/src/" > "$out" 2>&1 ||
   run_local "connection to $HOST lost" "$(tail -n 20 "$out")"
 {
   declare -f remote_run
