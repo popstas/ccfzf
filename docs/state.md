@@ -4,6 +4,13 @@
 another machine: `generated`, `sessions`, `projects`, `projectOwners`,
 `windowHost`, `windowPid` and `snapshots`.
 
+`defaultModel` is the `model` string of this machine's user
+`~/.claude/settings.json`, as written there (`"opus"`, `"claude-opus-5-6[1m]"`):
+the model a new session starts with when none is named. A project's
+`.claude/settings.json` is not read. No file, no key, broken JSON or a value
+that is not a non-empty string — the key is absent. A change of the model changes
+`fingerprint`, so `--if-changed` answers in full.
+
 The sessions are the same set as in [the dump](dumps.md). Each record carries
 `id`, `cwd`, `title`, `mtime`, `live` and `kind` always, and beyond them only
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,

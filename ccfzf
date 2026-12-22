@@ -6543,6 +6543,21 @@ STATE_FP_SKIP_TOP = ("generated",)
 STATE_FP_SKIP_WINDOW = ("lastSeen",)
 
 
+def default_model():
+    """`model` из пользовательского `~/.claude/settings.json`, или None.
+
+    Сессии запускаются на этой машине, а пикер файла не видит. Нет файла,
+    ключа или там не непустая строка — поля в ответе нет, ответ не падает.
+    """
+    try:
+        with open(os.path.expanduser("~/.claude/settings.json"), encoding="utf-8") as fh:
+            model = json.load(fh)["model"].strip()
+        model.encode("utf-8")  # одиночный суррогат уронил бы отпечаток ответа
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return None
+    return model or None
+
+
 def state_fingerprint(answer):
     """Отпечаток ответа `--state`: одинаков, пока читателю нечего менять.
 
@@ -8088,6 +8103,9 @@ elif mode == "state":
     # Отпечаток едет и в полном ответе — читатель берёт его оттуда и только
     # оттуда. Агрегатор прошлой версии поля не отдаёт, и ключа такой читатель
     # ему не пошлёт: незнакомый ключ обёртка отвергает кодом 2.
+    model = default_model()
+    if model:
+        answer["defaultModel"] = model
     fingerprint = state_fingerprint(answer)
     if if_changed and if_changed == fingerprint:
         answer = {"unchanged": True, "fingerprint": fingerprint, "generated": now}
