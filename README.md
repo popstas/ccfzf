@@ -315,13 +315,13 @@ Python tests run under pytest. pytest-xdist is an optional dev dependency, insta
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install pytest pytest-xdist
-.venv/bin/python -m pytest -n auto --dist loadfile tests   # parallel, one file per worker
+.venv/bin/python -m pytest -n auto --dist worksteal tests   # parallel
 .venv/bin/python -m pytest tests                           # sequential, works without xdist
 ```
 
 A single file is the same command with its path: `.venv/bin/python -m pytest tests/test_hooks.py`.
 
-`--dist loadfile` keeps the tests of one file in one worker. Some session tests start real stub processes, and `ccfzf` finds them by walking the live `/proc`, where tests on other workers and parallel pytest runs on the same machine see them too. So every live stub gets its own session id: a new test with a live stub must not reuse an id.
+`--dist worksteal` spreads single tests over the workers. Some session tests start real stub processes, and `ccfzf` finds them by walking the live `/proc`, where tests on other workers and parallel pytest runs on the same machine see them too. So every live stub gets its own session id: a new test with a live stub must not reuse an id.
 
 The CLI tests use `node --test 'tests/cli/**/*.test.mjs'`, see [docs/claude-wt.md](docs/claude-wt.md).
 
