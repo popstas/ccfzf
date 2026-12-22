@@ -32,7 +32,7 @@ def fake(request, timeout=None):
     if how == "crash":
         raise ValueError("Invalid header value %r" % request.header_items())
     return io.BytesIO(json.dumps({"content": [
-        {"type": "text", "text": os.environ["FAKE_NAME"]}]}).encode())
+        {"type": "text", "text": os.environ["FAKE_TEXT"]}]}).encode())
 
 urllib.request.urlopen = fake
 '''
@@ -50,13 +50,15 @@ class Stand:
     def conf(self, text="# x\nANTHROPIC_API_KEY=%s\nCLAUDE_WT_NAME_MODEL=some-model\n" % KEY):
         (self.home / ".config" / "claude-wt-name.env").write_text(text)
 
-    def run(self, task, *args, name="picker-snooze", how="", env=()):
+    def run(self, task, *args, name="picker-snooze", text=None, how="", env=()):
+        if text is None:
+            text = json.dumps({"name": name}, ensure_ascii=False)
         r = subprocess.run(
             ["bash", str(harness.SRC), "--session-name", *args],
             input=task.encode("utf-8"), capture_output=True,
             env={"PATH": os.environ["PATH"], "HOME": str(self.home),
                  "PYTHONPATH": str(self.tmp), "FAKE_LOG": str(self.log),
-                 "FAKE_NAME": name, "FAKE_HOW": how, **dict(env)})
+                 "FAKE_TEXT": text, "FAKE_HOW": how, **dict(env)})
         out, err = r.stdout.decode(), r.stderr.decode()
         assert KEY not in out + err
         return r.returncode, out, err
@@ -83,6 +85,10 @@ def test_name_and_request(s):
     body = sent["body"]
     assert (body["model"], body["max_tokens"], body["thinking"]) == \
         ("some-model", 40, {"type": "disabled"})
+    assert body["output_config"] == {"format": {"type": "json_schema", "schema": {
+        "type": "object", "properties": {"name": {
+            "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"}},
+        "required": ["name"], "additionalProperties": False}}}
     assert body["messages"] == [{"role": "user", "content": "<task>%s</task>\nSession name:" % task}]
 
 
@@ -109,6 +115,15 @@ def test_bad_reply_is_refused(s):
         assert "no usable name" in err
     assert s.run("x", name=" picker-snooze\n")[0] == 0
     assert s.run("x", "head", name="a" * 36)[0] == 1  # с -head уже 41
+
+
+@stand
+def test_reply_that_is_not_the_schema(s):
+    for text in ("picker-snooze", "готово", "", "{}", '{"title": "a"}', '{"name": 1}',
+                 '{"name": null}', '["name"]', '"name"', '{"name": "picker'):
+        code, out, err = s.run("x", text=text)
+        assert (code, out) == (1, ""), text
+        assert "no usable name" in err, (text, err)
 
 
 @stand
