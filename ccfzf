@@ -346,7 +346,7 @@ Nothing here reads a history in full: cwd sits in the first jsonl line, the
 title (custom-title/ai-title) and the latest activity sit in the tail, and the
 first prompt is looked up from the start of the file under a size cap.
 """
-import contextlib, datetime, fnmatch, glob, hashlib, json, os, re, stat, subprocess, sys, time, unicodedata
+import contextlib, datetime, fnmatch, glob, hashlib, itertools, json, os, re, stat, subprocess, sys, time, unicodedata
 
 # Ответ — UTF-8, какой бы ни была кодовая страница у того, кто нас позвал.
 # На Windows у python при перенаправленном stdout кодировка берётся от системы
@@ -1892,6 +1892,24 @@ def search_sync(db, projects_dir):
             db.commit()
 
 
+def search_spellings(word):
+    """Написания слова, где «е» и «ё» стоят на местах друг друга.
+
+    unicode61 «ё» к «е» не сводит, а другая токенизация — это переиндексация
+    общего search.db; поэтому расширяется запрос.
+    """
+    low = word.lower()
+    plain = low.replace("ё", "е")
+    spots = [i for i, c in enumerate(plain) if c == "е"]
+    if not spots:
+        return [word]
+    # shortcut: не больше двух «ё» в слове — трёх в русских словах не бывает,
+    # а все 2^n вариантов на длинном слове раздувают запрос.
+    return list(dict.fromkeys([low] + [
+        "".join("ё" if i in at else c for i, c in enumerate(plain))
+        for n in range(3) for at in itertools.combinations(spots, n)]))
+
+
 def search_query(line1, line2):
     """Выражение FTS5 из запроса и его варианта в другой раскладке, или "".
 
@@ -1902,8 +1920,8 @@ def search_query(line1, line2):
         other = words
     groups = []
     for pair in zip(words, other):
-        terms = ['"%s"*' % w.replace('"', '""') for w in dict.fromkeys(pair)
-                 if any(c.isalnum() for c in w)]
+        terms = ['"%s"*' % v.replace('"', '""') for w in dict.fromkeys(pair)
+                 if any(c.isalnum() for c in w) for v in search_spellings(w)]
         if terms:
             groups.append("(%s)" % " OR ".join(terms))
     return " AND ".join(groups)
