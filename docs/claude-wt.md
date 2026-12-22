@@ -1174,6 +1174,7 @@ name instead ([ADR 0002](adr/0002-deploy-claim.md)).
 claude-wt deploy claim   --target <t> --branch <b> [--pr N] [--session <id>] [--wait [--timeout S]]
 claude-wt deploy release --target <t> [--session <id>] [--force]
 claude-wt deploy check   --target <t> --branch <b> [--session <id>] [--no-remote]
+claude-wt deploy merge   --target <t> --branch <b> --pr <N> [--session <id>]
 claude-wt deploy status  [--target <t>]
 ```
 
@@ -1286,12 +1287,35 @@ An unknown target is exit 2 with the list in `targets`.
   without the caller's `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the like, which
   would point git at another repository; `nb:streamdock-http-button` reads
   stamps instead, see below).
-  Another branch there is exit 1 with `head`. A machine that doesn't answer (the mac
+  Another branch there is exit 1 with `head`, and in two cases with `fix`, the
+  commands that put the copy on the branch (also at the end of `error`, so a
+  person sees them on stderr): a detached HEAD there (`git checkout <b>`, over
+  ssh for a remote target), and, for the local `pc-virt:ccfzf` only, the branch
+  held by another worktree (`git -C <worktree> checkout --detach` first; that
+  worktree stays detached, run `git checkout <b>` there to go on working, and a
+  `warnings` entry names it if it has uncommitted changes). No `fix` for a branch
+  name with anything but letters, digits and `._/-`, nor for a stamp target. A machine that doesn't answer (the mac
   asleep) or a git error is not a failure: `headVerified: false` and a warning.
   The probe runs outside the lock (ssh takes up to 15 s); after it the claim is read
   again under the lock, and if it changed meanwhile in any way (an ancestor took it,
   it was released, the holder rewrote it) the answer is exit 1 with the new `holder`. `--no-remote` checks the
   claim only.
+- **`merge`**, the merge itself, gated by `check`: it runs `check` (never with
+  `--no-remote`) and on a non-zero code answers with that code and answer plus
+  `merged: false`. Then it reads PR `--pr` of the **target's** repository (the
+  table in `deploy.mjs`, not the caller's directory): it must be open, not from a
+  fork, and its head branch must be `--branch`, else exit 1, else the check would
+  guard another merge. Then `gh pr merge <N> --repo <repo> --merge
+  --match-head-commit <head of that reading>`, so a push in between refuses the
+  merge. Success is exit 0 with `merged: true`, `head` and `headVerified`. When
+  `gh pr merge` fails, the PR is read again: `MERGED` is success, otherwise exit 1
+  with `merged: false`; if it can't be read, exit 3 with `merged: null` — look at
+  the PR before retrying. It does not release the claim and does not delete the
+  branch. Like `check`, it answers 0 with `headVerified: false` for a machine that
+  doesn't answer: the merge happens, the warning is in `warnings`. It compares the
+  branch name of the working copy, not its commit. Callers are the same as for
+  `check`: Claude, `agy` and a codex outside the sandbox; a sandboxed codex is
+  refused.
 - **`status`**: `targets`, each with its `holder` or `null`, whether the holder
   is alive, and `queue`: the live waiters in order (`name`, `sessionId`, `branch`,
   `pr`, `since`, `pid`, `agent` for codex), `[]` when nobody waits. It reads

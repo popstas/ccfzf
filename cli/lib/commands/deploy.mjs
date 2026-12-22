@@ -1,4 +1,4 @@
-// claude-wt deploy claim|release|check|status: захват цели выкатки (ADR 0002).
+// claude-wt deploy claim|release|check|merge|status: захват цели выкатки (ADR 0002).
 // Ветку выкатывают на живую рабочую копию и держат там до проверки и мержа; пока
 // захват держит одна живая сессия, другая туда не выкатывает и получает отказ с
 // именем держателя. Состояние — ~/.ccfzf/deploy/<цель>.json на pc-virt (CCFZF_DEPLOY_DIR).
@@ -28,7 +28,7 @@
 // Ждущему держатель мёртв только на втором опросе подряд (один неполный снимок claude agents не в счёт).
 // Обычный claim свободной цели при живой очереди — отказ: иначе он обходил бы ждущих в окне между
 // release и их опросом.
-import { mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +38,7 @@ import { liveAgents } from '../legacy.mjs';
 import { descendants } from '../lineage.mjs';
 import { agentOf, perAgent } from '../agents.mjs';
 import { agyPresencePid } from '../agy-presence.mjs';
+import { ghRunner } from '../gh-pr.mjs';
 import { agyDirOf, readAnnotationTitle } from '../bus/adapters/agy.mjs';
 import { lockWaitMs, withLock } from '../bus/store.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
@@ -50,12 +51,13 @@ import { isFullProc, processState } from '../bus/proc.mjs';
 // git rev-parse, а deploy-stamp.json в папке каждого плагина (plugins; dir — шаблон с {plugin}, его
 // раскрывает cmd на цели; path тогда только для текста). Формат штампа — docs/claude-wt.md.
 export const TARGETS = {
-  'pc-virt:ccfzf': { host: null, os: 'local', path: '~/projects/shell/ccfzf' },
-  'nb:windows11-manager': { host: 'nb.popstas.pro', os: 'win', path: 'C:\\projects\\js\\windows11-manager' },
-  'nb:ccfzf-picker': { host: 'nb.popstas.pro', os: 'win', path: 'C:\\projects\\js\\ccfzf-picker' },
-  'mac:ccfzf-picker': { host: 'mac.popstas.pro', os: 'posix', path: '~/projects/ccfzf-picker' },
-  'mac:macos-windows-manager': { host: 'mac.popstas.pro', os: 'posix', path: '~/projects/js/macos-windows-manager' },
+  'pc-virt:ccfzf': { repo: 'popstas/ccfzf', host: null, os: 'local', path: '~/projects/shell/ccfzf' },
+  'nb:windows11-manager': { repo: 'popstas/windows11-manager', host: 'nb.popstas.pro', os: 'win', path: 'C:\\projects\\js\\windows11-manager' },
+  'nb:ccfzf-picker': { repo: 'popstas/ccfzf-picker', host: 'nb.popstas.pro', os: 'win', path: 'C:\\projects\\js\\ccfzf-picker' },
+  'mac:ccfzf-picker': { repo: 'popstas/ccfzf-picker', host: 'mac.popstas.pro', os: 'posix', path: '~/projects/ccfzf-picker' },
+  'mac:macos-windows-manager': { repo: 'popstas/macos-windows-manager', host: 'mac.popstas.pro', os: 'posix', path: '~/projects/js/macos-windows-manager' },
   'nb:streamdock-http-button': {
+    repo: 'popstas/streamdock-http-button',
     host: 'nb.popstas.pro',
     os: 'win',
     // Сборка репо ~/projects/js/streamdock-http-button (pc-virt); на nb репо нет.
@@ -67,6 +69,7 @@ export const MANUAL = 'manual';
 const CODEX = 'codex';
 const AGY = 'agy';
 const SSH_TIMEOUT_MS = 15000;
+const GH_MERGE_TIMEOUT_MS = 60000;
 const GIT_REPO_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX', 'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM']);
 
@@ -75,6 +78,7 @@ const FLAGS = {
   claim: ['target', 'branch', 'pr', 'session', 'wait', 'timeout'],
   release: ['target', 'session', 'force'],
   check: ['target', 'branch', 'session', 'no-remote'],
+  merge: ['target', 'branch', 'pr', 'session'],
   status: ['target'],
 };
 
@@ -805,6 +809,40 @@ function judgeStamps(h, branch, target) {
   return { ok: { headVerified: true, head: branch, stamps, ...(warnings.length ? { warnings } : {}) } };
 }
 
+const localPath = (t, env) => t.path.replace(/^~(?=\/|$)/, env.HOME || homedir());
+// GIT_DIR и компания (вызов из git-хука) git ставит выше -C: прочёл бы чужой репозиторий.
+const gitEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !GIT_REPO_ENV.has(k)));
+const gitOut = (path, args, env) => {
+  const r = spawnSync('git', ['-C', path, ...args], { encoding: 'utf8', timeout: SSH_TIMEOUT_MS, env: gitEnv(env), stdio: ['ignore', 'pipe', 'pipe'] });
+  return r.status === 0 ? String(r.stdout) : '';
+};
+const shellArg = (s) => (/^[\w./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+
+// Готовые команды починки, когда копия на цели не на ветке: {fix: [команды], warnings?} или {}. Два
+// случая: detached HEAD и (только локальная цель) ветка занята другим worktree — тогда checkout не
+// пройдёт. Команду выполнят не глядя: ветка с чем-то кроме букв, цифр и ./_- — без команд.
+function fixOf(target, branch, head, env) {
+  const t = TARGETS[target];
+  if (!/^(?!-)[\w./-]+$/.test(branch)) return {};
+  if (t.os !== 'local') {
+    if (head !== 'HEAD') return {};
+    const git = t.os === 'win' ? `cd /d ${t.path} && git checkout ${branch}` : `git -C ${t.path} checkout ${branch}`;
+    return { fix: [`ssh ${t.host} "${git}"`] };
+  }
+  const path = localPath(t, env);
+  const real = (p) => { try { return realpathSync(p); } catch { return p; } };
+  const holder = gitOut(path, ['worktree', 'list', '--porcelain'], env).split('\n\n')
+    .map((block) => block.split('\n'))
+    .find((lines) => lines.includes(`branch refs/heads/${branch}`));
+  const wt = holder?.[0].replace(/^worktree /, '');
+  const busy = wt && real(wt) !== real(path);
+  if (!busy && head !== 'HEAD') return {};
+  return {
+    fix: [...(busy ? [`git -C ${shellArg(wt)} checkout --detach`] : []), `git -C ${shellArg(path)} checkout ${branch}`],
+    ...(busy && gitOut(wt, ['status', '--porcelain'], env).trim() ? { warnings: [`${wt} has uncommitted changes: they are not in ${branch}`] } : {}),
+  };
+}
+
 // Ветка рабочей копии на цели: {branch} или {warning} (не дошли, не прочли).
 function remoteHead(target, env) {
   const t = TARGETS[target];
@@ -813,12 +851,9 @@ function remoteHead(target, env) {
   let argv;
   let runEnv = env;
   if (t.os === 'local') {
-    const home = env.HOME || homedir();
-    const path = t.path.replace(/^~(?=\/|$)/, home);
     bin = 'git';
-    argv = ['-C', path, 'rev-parse', '--abbrev-ref', 'HEAD'];
-    // GIT_DIR и компания (вызов из git-хука) git ставит выше -C: прочёл бы чужой репозиторий.
-    runEnv = Object.fromEntries(Object.entries(env).filter(([k]) => !GIT_REPO_ENV.has(k)));
+    argv = ['-C', localPath(t, env), 'rev-parse', '--abbrev-ref', 'HEAD'];
+    runEnv = gitEnv(env);
   } else {
     const cmd = t.os === 'win'
       ? `cd /d ${t.path} && git rev-parse --abbrev-ref HEAD`
@@ -887,9 +922,57 @@ export async function check(args, opts, env) {
     return { ...out, ...v.ok, text: v.ok.headVerified ? `${target}: claimed by you, deployed build from ${branch}${stampNote}` : `${target}: claimed by you for ${branch}${stampNote}` };
   }
   if (h.branch !== branch) {
-    return { code: EXIT.REFUSED, error: `${target}: the working copy is on ${h.branch}, not ${branch}`, target, claim: r.claim, headVerified: true, head: h.branch, ...(r.takenFrom ? { takenFrom: r.takenFrom } : {}) };
+    const fix = fixOf(target, branch, h.branch, env);
+    const how = fix.fix ? `; fix: ${fix.fix.join(' && ')}` : '';
+    return { code: EXIT.REFUSED, error: `${target}: the working copy is on ${h.branch}, not ${branch}${how}`, target, claim: r.claim, headVerified: true, head: h.branch, ...fix, ...(r.takenFrom ? { takenFrom: r.takenFrom } : {}) };
   }
   return { ...out, headVerified: true, head: h.branch, text: `${target}: claimed by you, working copy on ${branch}` };
+}
+
+// check и, только при его 0, gh pr merge. PR берётся из репо цели (не из cwd) и должен быть из той же
+// ветки, иначе проверка защищала бы не тот мерж; --match-head-commit — чтобы пуш между просмотром PR и
+// мержем не уехал вместе с ним.
+export async function merge(args, opts, env) {
+  const a = argsOf('merge', args, opts);
+  if (a.fail) return a.fail;
+  const t = targetOf(opts);
+  if (t.fail) return t.fail;
+  const { target } = t;
+  const { pr: prArg, ...rest } = opts;
+  if (!/^[1-9][0-9]*$/.test(String(prArg))) return { code: EXIT.REFUSED, error: '--pr <number> is required; nothing merged', target };
+  const pr = Number(prArg);
+
+  const checked = await check(args, rest, env);
+  if (checked.code !== EXIT.OK) return { ...checked, merged: false };
+
+  const { repo } = TARGETS[target];
+  const { branch } = checked.claim;
+  const gh = ghRunner(env);
+  const no = (error, code = EXIT.REFUSED) => ({ code, error: `${target}: ${error}`, target, pr, merged: false });
+  const view = async () => {
+    const r = await gh(['pr', 'view', String(pr), '--repo', repo, '--json', 'state,headRefName,headRefOid,isCrossRepository']);
+    if (!r.ok) return { error: r.error };
+    try { return { v: JSON.parse(r.stdout) }; } catch { return { error: 'gh gave bad JSON' }; }
+  };
+  const before = await view();
+  if (before.error) return no(`cannot read PR #${pr} of ${repo} (${before.error}); nothing merged`);
+  const { state, headRefName, headRefOid, isCrossRepository } = before.v ?? {};
+  if (state !== 'OPEN') return no(`PR #${pr} of ${repo} is ${state}, not OPEN; nothing merged`);
+  if (isCrossRepository !== false || headRefName !== branch) {
+    return no(`PR #${pr} of ${repo} is from ${isCrossRepository !== false ? 'a fork, ' : ''}branch ${headRefName}, not ${branch}; nothing merged`);
+  }
+  if (!/^[0-9a-f]{40,64}$/.test(headRefOid ?? '')) return no(`PR #${pr} of ${repo} has no head commit in the answer of gh; nothing merged`);
+  const run = await gh(['pr', 'merge', String(pr), '--repo', repo, '--merge', '--match-head-commit', headRefOid], { timeoutMs: GH_MERGE_TIMEOUT_MS });
+  if (!run.ok) {
+    // Отказ gh ещё не значит «не смержено» (таймаут, обрыв после запроса): спрашиваем PR.
+    const after = await view();
+    if (after.error) return { ...no(`${run.error}; PR #${pr} cannot be read back: check it before retrying`, EXIT.UNKNOWN), merged: null };
+    if (after.v?.state !== 'MERGED') return no(`${run.error}; not merged`);
+  }
+  return {
+    code: EXIT.OK, target, pr, repo, branch, merged: true, head: headRefOid, headVerified: checked.headVerified,
+    ...(checked.warnings ? { warnings: checked.warnings } : {}), ...(checked.takenFrom ? { takenFrom: checked.takenFrom } : {}),
+  };
 }
 
 export async function status(args, opts, env) {
