@@ -86,7 +86,8 @@ def test_name_and_request(s):
     assert (body["model"], body["max_tokens"], body["thinking"]) == \
         ("some-model", 40, {"type": "disabled"})
     assert body["output_config"] == {"format": {"type": "json_schema", "schema": {
-        "type": "object", "properties": {"name": {"type": "string"}},
+        "type": "object", "properties": {"name": {
+            "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"}},
         "required": ["name"], "additionalProperties": False}}}
     assert body["messages"] == [{"role": "user", "content": "<task>%s</task>\nSession name:" % task}]
 
