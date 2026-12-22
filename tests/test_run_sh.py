@@ -111,6 +111,18 @@ def test_remote_run_reports_host_and_exit_code(box):
     assert set(box.ran()) == {"node", "py"}
 
 
+def test_remote_env_sh_and_repo_commands_in_path(box):
+    box.configure()
+    # claude-wt-new тестам --agent нужен в PATH, а work/ у каждой копии свой - в env.sh его не прописать.
+    script(box.tree / "claude-wt-new", "#!/bin/sh\n")
+    script(box.tree / "tests" / "cmd.sh", "#!/bin/sh\ncommand -v claude-wt-new\n")
+    (box.remote / "env.sh").write_text("export PY_CODE=7\n")
+    script(box.remote / ".venv" / "bin" / "python", "#!/bin/sh\ntests/cmd.sh\nexit $PY_CODE\n")
+    r = box.run("py")
+    assert (r.returncode, first(r)) == (7, "tests: box"), r.stderr
+    assert r.stdout.strip() == str(box.work() / "claude-wt-new")
+
+
 def test_unreachable_host_falls_back(box):
     box.configure()
     r = box.run(SSH_DOWN="1", PY_CODE="3")

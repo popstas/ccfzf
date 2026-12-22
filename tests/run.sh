@@ -46,6 +46,7 @@ remote_run() { # <DIR> <каталог прогона> <ждать, с> <наб�
   flock "$run/src.lock" rsync -a --delete "$run/src/" "$run/work/" || return
   ln -sfn "$dir/.venv" "$run/work/.venv"
   cd "$run/work" || return
+  export PATH=$run/work:$PATH # claude-wt-new из этой копии
   tmp=$(mktemp -d /dev/shm/ccfzf-tests-XXXXXX) || return
   export TMPDIR=$tmp CCFZF_TEST_TMP=$tmp
   for s; do
