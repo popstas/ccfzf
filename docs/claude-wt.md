@@ -1132,7 +1132,7 @@ answered `{ok: true, queued: true, position}` (`position` 1 is playing now) or
   `queued`, `position`, `fallback`, `why`, `audio` (`format`, `bytes`, `duration`,
   `synth` seconds, `voices`; never the base64). Exit 3 (timeout, connection
   lost) means the text may already be queued: a retry may speak it twice. With
-  audio the request waits at least 30 s (`CLAUDE_WT_TIMEOUT_MS` if longer): 2000
+  audio the request waits 30 s (`CLAUDE_WT_TIMEOUT_MS`, when set, replaces it): 2000
   characters make about 1.6 MB of mp3 and 20-35 s of synthesis.
 
 Setup on pc-virt, once: `cli/scripts/voice-setup.sh` makes `.venv` (an existing

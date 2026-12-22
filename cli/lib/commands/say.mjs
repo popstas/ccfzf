@@ -25,7 +25,7 @@ import { voiceEnv } from '../voice-config.mjs';
 // до синтеза, чтобы не синтезировать то, что не примут. Текст не режется.
 export const MAX_TEXT = 2000;
 // mp3 на 2000 символов — около 1,6 МБ (2,1 МБ в base64): 5 с общего таймаута на
-// такое тело мало, ждём не меньше этого.
+// такое тело мало, без CLAUDE_WT_TIMEOUT_MS ждём столько.
 export const AUDIO_POST_TIMEOUT_MS = 30000;
 
 export function sayText(args, opts, readStdin = () => readFileSync(0, 'utf8')) {
@@ -97,7 +97,8 @@ export default async function say(args, opts, env, { readStdin, synth = silero }
   } else {
     warnings.push(`Silero failed, the manager will read the text with SAPI: ${a.error}`);
   }
-  const ms = body.audio ? Math.max(timeoutMs(env), AUDIO_POST_TIMEOUT_MS) : timeoutMs(env);
+  // Заданный CLAUDE_WT_TIMEOUT_MS действует и здесь; без него аудио ждём дольше.
+  const ms = body.audio && !(Number(env.CLAUDE_WT_TIMEOUT_MS) > 0) ? AUDIO_POST_TIMEOUT_MS : timeoutMs(env);
   const r = await post(m.url, '/claude-wt/say', body, { timeoutMs: ms });
   const res = answer(r);
   const out = { ...base, url: m.url, audio, warnings: warn() };
