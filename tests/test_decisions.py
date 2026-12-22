@@ -26,6 +26,15 @@ def test_answers_in_prose():
         2: ("c", False), 1: ("b", False)}
 
 
+def test_three_digit_numbers():
+    qs = {n: {"n": n, "options": {"a": "x", "b": "y"}} for n in (101, 102, 103, 104, 120, 300)}
+    assert find_answers("head: 101a, 102b. вопрос 103 - a, а по 104: b", qs) == {
+        101: ("a", False), 102: ("b", False), 103: ("a", False), 104: ("b", False)}
+    # Секунды и «тысячи» из прозы: букв s/m/k у этих вопросов нет.
+    assert find_answers("ждал 120s, лимит 500k, это 300m", qs) == {}
+    assert find_answers("1000a, 2026a", {1000: qs[101], 2026: qs[101]}) == {}
+
+
 def test_not_answers():
     # хеш, путь, якорь, буква вне вариантов, номер вне вопросов, слово
     assert find_answers("коммит 4df3a67, файл docs/1a.md, #2b, 3d, 7a, 1abc", QS) == {}

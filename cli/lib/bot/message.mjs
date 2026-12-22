@@ -49,7 +49,7 @@ export function splitText(text, max = CHUNK) {
 
 // Вопросы из choices.py --questions → то, что хранится в записи.
 export const storeQuestions = (qs) => (Array.isArray(qs) ? qs : [])
-  .filter((q) => Number.isInteger(q?.n) && q.n >= 1 && q.n <= 99 && q.options && typeof q.options === 'object')
+  .filter((q) => Number.isInteger(q?.n) && q.n >= 1 && q.n <= 999 && q.options && typeof q.options === 'object')
   .map((q) => ({ n: q.n, options: Object.keys(q.options).filter((l) => /^[a-z]$/.test(l)), recommended: /^[a-z]$/.test(q.recommended ?? '') ? q.recommended : null }))
   .filter((q) => q.options.length >= 2);
 
@@ -83,7 +83,7 @@ export function keyboard(rec) {
 export function parseData(data) {
   const s = String(data ?? '');
   let m;
-  if ((m = s.match(/^p:([1-9]\d?)([a-z])$/))) return { kind: 'pick', n: Number(m[1]), letter: m[2] };
+  if ((m = s.match(/^p:([1-9]\d{0,2})([a-z])$/))) return { kind: 'pick', n: Number(m[1]), letter: m[2] };
   if (s === 's') return { kind: 'send' };
   if (s === 'v') return { kind: 'veto' };
   if (s === 'rc') return { kind: 'rc' };
@@ -101,4 +101,4 @@ export function answerOf(rec) {
   return { text: qs.map((q) => `${q.n}${rec.selected[q.n]}`).join(' ') };
 }
 
-export const ANSWER = /^[1-9]\d?[a-z](?: [1-9]\d?[a-z])*$/;
+export const ANSWER = /^[1-9]\d{0,2}[a-z](?: [1-9]\d{0,2}[a-z])*$/;

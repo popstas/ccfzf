@@ -57,7 +57,8 @@ asks to copy the files and repeat the whole final answer (the board takes
 On `stop`, [`choices.py`](../hooks/choices.py) (next to the real hook file, so
 the symlink in `~/.claude/hooks` is fine; `CHOICES_PY` overrides the path) reads
 the answer from `last_assistant_message` in the hook input and finds numbered
-questions with lettered options. The result goes to `choices` in `state.json`,
+questions with lettered options. A question number is 1–999: four digits are a
+year (`2026.`), not a question. The result goes to `choices` in `state.json`,
 for the answer buttons of windows11-manager:
 
 ```
