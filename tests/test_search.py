@@ -197,6 +197,12 @@ def test_quotes_are_doubled_and_wordless_words_are_dropped():
     assert CC["search_query"]("", "") == ""
 
 
+def test_e_and_yo_are_spellings_of_one_word():
+    assert CC["search_query"]("отчет", "") == '("отчет"* OR "отчёт"*)'
+    assert CC["search_query"]("Отчёт", "") == '("отчёт"* OR "отчет"*)'
+    assert CC["search_query"]("Claude код", "") == '("Claude"*) AND ("код"*)'
+
+
 # --- команда ---
 
 class Box:
@@ -241,6 +247,22 @@ def test_all_words_must_be_in_one_reply(box):
     box.session(1, user("парсер упал"), agent("прайс пустой"))
     box.session(2, user("Парсер теряет прайсы"))
     assert ids(box.search("парсер прайс")) == [sid(2)]
+
+
+@pytest.mark.parametrize("query, text", [
+    ("отчет", "готов Отчёт"),
+    ("отчёт", "готов отчет"),
+    ("Ёлк", "елка"),
+    ("перевел", "перевёл строки"),                  # «ё» на третьей «е» слова
+    ("трехколесный", "трёхколёсный велосипед"),     # две «ё» в слове
+    ("трёхколёсный", "трехколесный велосипед"),
+])
+def test_e_finds_yo_and_back(box, query, text):
+    box.session(1, user(text))
+    got = box.search(query)
+    assert ids(got) == [sid(1)]
+    # Фрагмент — исходный текст, с тем написанием, что в реплике.
+    assert got["results"][0]["snippet"].replace("\x02", "").replace("\x03", "") == text
 
 
 def test_a_result_describes_the_freshest_matching_reply(box):

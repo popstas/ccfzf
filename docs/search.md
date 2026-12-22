@@ -38,6 +38,9 @@ exit 1 with the reason on stderr. fzf is not needed.
 
 - All words must be in one reply.
 - A word matches by its beginning, case does not matter; no stemming.
+- `е` and `ё` are one letter, both ways: `отчет` finds `отчёт`. A word typed
+  with `е` finds spellings with up to two `ё`. The snippet keeps the text as it
+  was written.
 - Quotes and FTS5 operators (`OR`, `-`, `NEAR`) are plain text. Punctuation
   inside a word splits it: `claude-wt` is `claude` followed by `wt…`.
 

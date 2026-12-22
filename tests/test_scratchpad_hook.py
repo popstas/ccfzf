@@ -60,6 +60,15 @@ def test_blocks_and_records_nothing(s):
 
 
 @with_stop
+def test_returned_turn_still_drops_the_notice_marker(s):
+    s.state_dir.mkdir(parents=True, exist_ok=True)
+    marker = s.state_dir / (SID + ".notice")
+    marker.write_text("")
+    assert s.stop(f"Снимок: {SHOT}")["decision"] == "block"
+    assert not marker.exists()
+
+
+@with_stop
 def test_second_stop_of_the_turn_ends_it(s):
     assert "terminalSequence" in s.stop(f"Снимок: {SHOT}", stop_hook_active=True)
     assert s.recorded()
