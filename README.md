@@ -325,6 +325,27 @@ A single file is the same command with its path: `.venv/bin/python -m pytest tes
 
 The CLI tests use `node --test 'tests/cli/**/*.test.mjs'`, see [docs/claude-wt.md](docs/claude-wt.md).
 
+### On another machine
+
+`tests/run.sh [cli|py|all]` (no argument: both suites) runs the tests on the machine named in `~/.ccfzf/test-host`, or here when that machine can't take them. The file is shell and stays out of git:
+
+```sh
+HOST=builder                    # ssh destination
+WRAP='wsl -d SomeDistro --'     # prefix for every remote command; empty on plain Linux
+DIR=/home/me/claude-wt-tests    # absolute directory on that machine
+```
+
+The first line of stderr says where the tests run: `tests: <HOST>` or `tests: local (<reason>)`, the reason being `no ~/.ccfzf/test-host`, `<HOST> unreachable`, `<HOST> busy` or `connection to <HOST> lost`. The exit code is that of the tests; failed tests are not repeated locally.
+
+- The working copy goes by rsync to `$DIR/runs/<checksum of its path>/`, without `.git`, `.venv` and what `.gitignore` lists. Untracked files are sent too. The copy's root is added to `PATH` there.
+- That machine takes one run at a time: the next one waits `CCFZF_TEST_WAIT` seconds (120), then runs locally. A suite is killed after 5 minutes. The two suites run in parallel there and one after the other locally.
+- Temporary files are in `/dev/shm` and removed after the run; run directories unused for a week are deleted.
+- A local run in a git worktree without `.venv` takes the one of the main checkout.
+
+That machine needs bash, rsync, flock, setsid, node, jq, fzf outside `/usr/bin` (two pytest tests fail with it there), reptyr, sqlite3, tmux, and `$DIR/.venv` with pytest, pytest-xdist and num2words from `tts/requirements.txt` (without it the TTS tests are skipped). `$DIR/env.sh`, if present, is sourced before the run, for `PATH` and `TZ`.
+
+Under WSL the tests stop on the terminal unless started with `setsid` (`run.sh` does that), and `/proc/locks` hides a lock whose taking process has exited, so tests must not rely on it.
+
 ## Related
 
 - [ccfzf-picker](https://github.com/popstas/ccfzf-picker) — the desktop interface built on `--state`.
