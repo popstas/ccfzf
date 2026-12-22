@@ -2294,6 +2294,9 @@ never a failed registration.
 
 `ccfzf --skills` (the `/` suggestions of the picker's ask window) reads only
 Claude Code's `.claude` directories: skills of codex and agy are not in it.
+`ccfzf --session-name` (README, Machine-readable output) names a session from
+its task text alone, so it is the same for any agent; the ask window uses it
+for Claude only.
 
 ### agy (Antigravity CLI)
 

@@ -91,6 +91,7 @@ ccfzf --tree-cost <id> [--since <unix>]
                             cost of a session's tree (itself and every descendant), json
 ccfzf --search              search the text of Claude sessions, query on stdin, json
 ccfzf --skills              skills and commands of a project, its directory on stdin, json
+ccfzf --session-name [head] a name for a new session from its task on stdin, json
 ```
 
 `--session` is for scripts, not people: a missing or unknown id is a hard error (message on stderr, exit 1) rather than a fall back to the picker, which would hang with nobody at the keyboard. It composes with `--kiosk` (runs the session as a child and exits with it — a window opened for one session closes with it, and an exit by HUP, INT or TERM is code 0, so a terminal that keeps windows open on failure lets it go) and with `--print` (prints the command instead of running it).
@@ -188,6 +189,8 @@ A picker polling once a second passes back the answer's `fingerprint` with `--if
 `ccfzf --search` finds a session by the words of its conversation, across all Claude transcripts of the machine: the query goes on stdin, the answer is JSON. → [docs/search.md](docs/search.md).
 
 `ccfzf --skills` lists what can be typed as `/name` in a project, for the `/` suggestions of a picker's ask window. The project's absolute directory goes on stdin, the answer is `{"skills": [{"name", "description", "scope"}]}`: the skills and commands of `<dir>/.claude` (`scope: "project"`) and of `~/.claude` (`"user"`), a name present in both once, as `project`. First come the ones the project usually starts with (`start` of `CCFZF_DOCK_SKILLS_FILE`), the rest by name. `description` is one line of up to 120 characters, or empty; skills with `user-invocable: false`, plugin skills and Claude's built-in commands are not listed. An empty or relative directory is exit 2; a missing one gives only the `user` entries.
+
+`ccfzf --session-name [head]` names a session before it starts, so a picker's ask window opens it as `picker-snooze` rather than by its directory. The task goes on stdin (the first 2000 characters are used), the answer is `{"name": "..."}`: 2-3 English words in kebab-case, at most 40 characters, with `-head` added when `head` is given. A small model of the Anthropic API writes it — the key and the model are in `~/.config/claude-wt-name.env` (`ANTHROPIC_API_KEY`, `CLAUDE_WT_NAME_MODEL`, see [the example](deploy/claude-wt-name.env.example)), and **the task text is sent to that API**. No file, no key, no answer within 3 seconds or an answer that is not such a name is exit 1 with the reason on stderr.
 
 → File formats, fields and the facts memo: [docs/dumps.md](docs/dumps.md).
 
