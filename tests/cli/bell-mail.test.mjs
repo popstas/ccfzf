@@ -7,6 +7,7 @@ import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSyn
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { codex } from '../../cli/lib/bus/adapters/codex.mjs';
+import { timesOf } from '../../cli/lib/bus/adapters/codex-bell-mail.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
 import { gate, leaseFile, soon, until } from './bus-fake.mjs';
 import { tempDir } from './bus-guard.mjs';
@@ -25,6 +26,11 @@ const ROUTE = '/claude-wt/bell-mail';
 const helper = new URL('../../cli/lib/bus/adapters/codex-bell-mail.mjs', import.meta.url);
 const hash = (message) => createHash('sha256').update(message).digest('hex');
 const ack = (request) => ({ ok: true, applied: true, ...request });
+// Боевой бюджет 1000 мс тратится на 3-4 запуска node: под нагрузкой они не укладываются. Здесь бюджет и окна
+// внутри него растянуты в SCALE раз, и на столько же - задержки и пороги проверок времени.
+const SCALE = 5;
+const scaled = (ms) => ms * SCALE;
+const BUDGET_MS = scaled(1000);
 
 function world({ exit = 0 } = {}) {
   const home = tempDir('bell-mail-');
@@ -35,6 +41,7 @@ function world({ exit = 0 } = {}) {
     CCFZF_BUS_DIR: join(home, 'bus'),
     CCFZF_CODEX_SESSIONS_FILE: join(home, 'sessions.jsonl'),
     CODEX_BIN: join(home, 'codex'),
+    CLAUDE_WT_BELL_MAIL_BUDGET_MS: String(BUDGET_MS),
   };
   const members = join(env.CCFZF_BUS_DIR, 'members');
   mkdirSync(members, { recursive: true });
@@ -70,7 +77,7 @@ function world({ exit = 0 } = {}) {
     },
     hook(request) {
       return new Promise((resolve, reject) => {
-        const deadline = process.hrtime.bigint() + 1_000_000_000n;
+        const deadline = process.hrtime.bigint() + BigInt(BUDGET_MS) * 1_000_000n;
         const child = spawn(process.execPath, [helper.pathname, String(deadline)], {
           env, stdio: ['pipe', 'pipe', 'inherit'],
         });
@@ -107,6 +114,12 @@ async function gatedManager(t, handler) {
   return server.address().port;
 }
 
+test('bell-mail: без переменной бюджет 1000 мс, окна 50, 250 и 150 мс; с ней растут пропорционально', () => {
+  assert.deepEqual(timesOf({}), { budget: 1000, trackerRetry: 50, clearReserve: 250, downTimeout: 150 });
+  assert.deepEqual(timesOf({ CLAUDE_WT_BELL_MAIL_BUDGET_MS: '5000' }),
+    { budget: 5000, trackerRetry: 250, clearReserve: 1250, downTimeout: 750 });
+});
+
 function original(letter = LETTER) {
   return renderLetter(letter).replaceAll('\0', '\uFFFD');
 }
@@ -128,7 +141,7 @@ test('bell-mail: tracker со снятием lease через 15 мс участ
   const w = world();
   const a = await manager(t);
   w.tracker('a', a.port);
-  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 15);
+  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), scaled(15));
   assert.deepEqual(await w.deliver(), { ok: true });
   assert.equal(a.requests[0]?.body.operation, 'prepare');
   assert.match(w.readQueue()[0].at(-1).split('\n')[1], /^\[claude-wt bell-mail /);
@@ -140,8 +153,8 @@ test('bell-mail: два последовательных lease по 30 мс пр
   const b = await manager(t);
   w.tracker('a', a.port);
   w.tracker('b', b.port);
-  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), 30);
-  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'b.json'), 30);
+  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'), scaled(30));
+  await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'b.json'), scaled(30));
   assert.deepEqual(await w.deliver(), { ok: true });
   assert.deepEqual(a.requests, []);
   assert.deepEqual(b.requests, []);
@@ -157,7 +170,7 @@ test('bell-mail: постоянный EAGAIN у одного tracker остав�
   await leaseFile(t, join(w.env.CCFZF_WINDOWS_DIR, 'a.json'));
   const started = performance.now();
   assert.deepEqual(await w.deliver(), { ok: true });
-  assert.ok(performance.now() - started < 1500);
+  assert.ok(performance.now() - started < scaled(1500));
   assert.deepEqual(a.requests, []);
   assert.deepEqual(b.requests, []);
   assert.deepEqual(w.readQueue().map((args) => args.at(-1)), [original()]);
@@ -180,11 +193,11 @@ test('bell-mail: зависший open блокировки registry не зад
   mkdirSync(locks, { recursive: true });
   const lock = join(locks, `bell-mail-${SID}.lock`);
   writeFileSync(lock, '');
-  await leaseFile(t, lock, 2500);
+  await leaseFile(t, lock, scaled(2500));
   const start = performance.now();
   assert.deepEqual(await w.deliver(), { ok: true });
   const ms = performance.now() - start;
-  assert.ok(ms >= 800 && ms < 1800, `took ${ms} ms`);
+  assert.ok(ms >= scaled(800) && ms < scaled(1800), `took ${ms} ms`);
   assert.deepEqual(w.readQueue().map((args) => args.at(-1)), [original()]);
   assert.equal(existsSync(w.registry()), false);
 });
@@ -201,7 +214,7 @@ test('bell-mail: resume возвращает адрес, прежний movedFro
   assert.equal(act.operation, 'activateV2');
   assert.equal(act.protocol, 2);
   assert.equal(act.generation, 123);
-  assert.ok(Number.isSafeInteger(act.deadlineAt) && act.deadlineAt > before && act.deadlineAt <= Date.now() + 750);
+  assert.ok(Number.isSafeInteger(act.deadlineAt) && act.deadlineAt > before && act.deadlineAt <= Date.now() + scaled(750));
 });
 
 test('bell-mail: неподтверждённый human после resume запрещает ACT до успешного повтора', async (t) => {
@@ -399,7 +412,7 @@ test('bell-mail: параллельные HTTP цели укладываются
   const start = performance.now();
   assert.deepEqual(await w.deliver(), { ok: true });
   const took = performance.now() - start;
-  assert.ok(took >= 800 && took < 1700, `took ${took} ms`);
+  assert.ok(took >= scaled(800) && took < scaled(1700), `took ${took} ms`);
   assert.equal(a.requests.length, 1);
   assert.equal(b.requests.length, 1);
   assert.deepEqual(w.readQueue().map((a) => a.at(-1)), [original()]);
@@ -413,12 +426,12 @@ test('bell-mail: медленный обход tracker не лишает human �
   // Один файл на диске, много чтений и разборов JSON в пределах лимита 2 МиБ.
   const file = join(w.env.CCFZF_WINDOWS_DIR, 'a.json');
   writeFileSync(file, JSON.stringify({ windows: {}, padding: 'x'.repeat(2000000) }));
-  for (let i = 0; i < 512; i++) linkSync(file, join(w.env.CCFZF_WINDOWS_DIR, i + '.json'));
+  for (let i = 0; i < scaled(512); i++) linkSync(file, join(w.env.CCFZF_WINDOWS_DIR, i + '.json'));
   const request = { operation: 'human', sessionId: SID, turnId: TURN };
   const start = performance.now();
   assert.equal((await w.hook(request)).ok, false);
   assert.deepEqual(a.requests.slice(1).map((r) => r.body), [request]);
-  assert.ok(performance.now() - start < 1300);
+  assert.ok(performance.now() - start < scaled(1300));
 });
 
 test('bell-mail: недоступный менеджер из registry не держит каждый human до конца срока', async (t) => {
@@ -438,7 +451,7 @@ test('bell-mail: недоступный менеджер из registry не де
       res.on('close', () => held.push(Math.round(performance.now() - start)));
       return;
     }
-    if (mode === 'slow') await new Promise((resolve) => setTimeout(resolve, 300));
+    if (mode === 'slow') await new Promise((resolve) => setTimeout(resolve, scaled(300)));
     res.end(JSON.stringify(ack(JSON.parse(raw))));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -466,8 +479,8 @@ test('bell-mail: недоступный менеджер из registry не де
   assert.equal(second.ok, false);
   // Запрос всё равно уходит, но с коротким сроком.
   assert.deepEqual(seen, ['silent', 'silent']);
-  assert.ok(held[0] > 400, `первый запрос ждал полный срок: ${held[0]} мс`);
-  assert.ok(held[1] < 400, `повторный запрос с коротким сроком: ${held[1]} мс`);
+  assert.ok(held[0] > scaled(400), `первый запрос ждал полный срок: ${held[0]} мс`);
+  assert.ok(held[1] < scaled(400), `повторный запрос с коротким сроком: ${held[1]} мс`);
   assert.equal(a.requests.length, 3);
   // Вернувшийся менеджер получает human, успех снимает отметку.
   mode = 'fast';
@@ -484,7 +497,7 @@ test('bell-mail: запрос в полёте к медленному живом
   const port = await gatedManager(t, async (req) => {
     if (req.operation === 'human' && ++humans === 1) arrived.open();
     // Живой, но медленнее короткого срока 150 мс.
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => setTimeout(resolve, scaled(300)));
     return ack(req);
   });
   w.tracker('a', port);
@@ -532,7 +545,7 @@ test('bell-mail: долгий обход трекеров не оставляе�
   w.journal([{ id: SID, movedFrom: [OLD] }]);
   const file = join(w.env.CCFZF_WINDOWS_DIR, 'slow.json');
   writeFileSync(file, JSON.stringify({ windows: {}, padding: 'x'.repeat(2000000) }));
-  for (let i = 0; i < 512; i++) linkSync(file, join(w.env.CCFZF_WINDOWS_DIR, i + '.json'));
+  for (let i = 0; i < scaled(512); i++) linkSync(file, join(w.env.CCFZF_WINDOWS_DIR, i + '.json'));
   const human = { operation: 'human', sessionId: SID, turnId: TURN };
   assert.equal((await w.hook(human)).ok, false);
   assert.deepEqual(old.requests.slice(1).map((r) => r.body.operation), ['retire']);
@@ -572,12 +585,12 @@ test('bell-mail: зависший текущий registry не мешает huma
   w.tracker('a', a.port);
   await w.deliver();
   const lock = join(w.env.CLAUDE_WT_STATE_DIR, 'locks', `bell-mail-${SID}.lock`);
-  await leaseFile(t, lock, 2500);
+  await leaseFile(t, lock, scaled(2500));
   const request = { operation: 'human', sessionId: SID, turnId: TURN };
   const start = performance.now();
   assert.equal((await w.hook(request)).ok, false);
   assert.deepEqual(a.requests.slice(1).map((r) => r.body), [request]);
-  assert.ok(performance.now() - start < 1300);
+  assert.ok(performance.now() - start < scaled(1300));
 });
 
 test('bell-mail: зависший повтор registry после ACT сохраняет прежние адреса и новый трекер', async (t) => {
@@ -600,7 +613,7 @@ test('bell-mail: зависший повтор registry после ACT сохр�
       w.tracker('current', port, {});
       w.tracker('latest', latest.port);
       const lock = join(w.env.CLAUDE_WT_STATE_DIR, 'locks', `bell-mail-${SID}.lock`);
-      await leaseFile(t, lock, 2500);
+      await leaseFile(t, lock, scaled(2500));
       stage('current', req, { reply: 'unconfirmed' });
       return { ...ack(req), applied: false, reason: 'unconfirmed' };
     }
@@ -632,12 +645,12 @@ test('bell-mail: зависший повтор registry после ACT сохр�
     assert.deepEqual(latest.requests.map((r) => r.body), [clear]);
     const humans = stages.filter((s) => s.op === 'human');
     assert.equal(humans.length, 3);
-    assert.ok(Math.max(...humans.map((s) => s.ms)) < 1000, 'все три адреса получили human в общем бюджете');
+    assert.ok(Math.max(...humans.map((s) => s.ms)) < scaled(1000), 'все три адреса получили human в общем бюджете');
     // Известные до ACT адреса не ждут повторного поиска: registry висит до конца бюджета.
     const exit = stages.find((s) => s.who === 'hook').ms;
     const known = humans.filter((s) => s.who !== 'latest').map((s) => s.ms);
-    assert.ok(exit - Math.max(...known) > 250, 'human на известные адреса до повторного поиска');
-    assert.ok(performance.now() - start < 1300);
+    assert.ok(exit - Math.max(...known) > scaled(250), 'human на известные адреса до повторного поиска');
+    assert.ok(performance.now() - start < scaled(1300));
   } catch (error) {
     error.message += `\nстадии: ${log()}`;
     throw error;
@@ -883,13 +896,13 @@ test('bell-mail: зависший open registry предка оставляет 
   w.tracker('current', current.port);
   await w.deliver();
   const act = { ...current.requests[0].body, operation: 'activate', turnId: TURN };
-  await leaseFile(t, join(w.env.CLAUDE_WT_STATE_DIR, 'locks', `bell-mail-${OLD}.lock`), 2500);
+  await leaseFile(t, join(w.env.CLAUDE_WT_STATE_DIR, 'locks', `bell-mail-${OLD}.lock`), scaled(2500));
   const start = performance.now();
   assert.equal((await w.hook(act)).ok, false);
   assert.deepEqual(current.requests.slice(1).map((r) => r.body), [
     { operation: 'human', sessionId: SID, turnId: TURN },
   ]);
-  assert.ok(performance.now() - start < 1300);
+  assert.ok(performance.now() - start < scaled(1300));
 });
 
 test('bell-mail: зависший retire оставляет время отправить human текущему менеджеру', async (t) => {
