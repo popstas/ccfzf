@@ -102,7 +102,7 @@ def indent_of(line):
 
 
 def to_number(digits):
-    return int(digits) if len(digits) <= 2 else 0  # 0 — не номер вопроса
+    return int(digits) if len(digits) <= 3 else 0  # 0 — не номер вопроса: 4 цифры — уже год («2026.»)
 
 
 def following(letters):
@@ -179,7 +179,7 @@ class Question:
         self.asks = bool(ASKS.search(LINK.sub(r"\1", CODE_SPAN.sub(" ", rest))))
         self.adjacent = True  # после номера ещё не было пустой строки
         self.children = []
-        self.valid = 1 <= n <= 99
+        self.valid = 1 <= n <= 999
         # Варианты на своих строках важнее букв внутри текста: те бывают и
         # просто упоминанием («на диск c: …», «вариант a) из плана»).
         self.own = ""

@@ -86,7 +86,7 @@ def test_boundaries_pass():
     for c in (good(questions=[{"n": 1, "options": az}], marks=["я" * 20] * 60),
               good(marks=["7" * 40]),
               good(questions=[{"n": 2, "options": ["a", "b", "c"], "text": "лишнее"},
-                              {"n": 99, "options": ["a", "b"]}], extra=1)):
+                              {"n": 999, "options": ["a", "b"]}], extra=1)):
         assert CC["has_choices"](c) is True, c
 
 
@@ -95,7 +95,7 @@ def test_a_broken_record_is_rejected_whole():
     bad = [None, "x", 1, [], {}]
     bad += [good(id=v) for v in ("", None, 7)]
     bad += [good(questions=[{"n": 5, "options": two}, {"n": n, "options": two}])
-            for n in (0, 100, 1.5, "1", None, -1, True, [1], 5)]
+            for n in (0, 1000, 1.5, "1", None, -1, True, [1], 5)]
     bad += [good(questions=[{"n": 1, "options": o}]) for o in (
         ["a"], ["a", "c"], ["b", "c"], ["a", "b\r"], ["а", "б"], ["A", "B"],
         ["a", 1], "ab", list("abcdefghijklmnopqrstuvwxyz{"), None, [["a"], "b"])]

@@ -113,3 +113,12 @@ def test_ok_question_is_marked(tmp_path):
     rows = run(tmp_path, "1a 2b", asked)
     assert [r.get("ok") for r in rows] == [True, None]
     assert "ok" not in rows[1]
+
+
+def test_three_digit_numbers(tmp_path):
+    asked = {"id": "q3", "questions": [{**q, "n": n} for n, q in zip((101, 102), ASKED["questions"])]}
+    lines = run(tmp_path, "101a 102b", asked)
+    assert [(l["n"], l["kind"], l["chosen"]) for l in lines] == [
+        (101, "match", "a"), (102, "diverge", "b")], lines
+    lines = run(tmp_path, "102 - своё", asked)
+    assert (lines[-1]["n"], lines[-1]["kind"]) == (102, "free"), lines

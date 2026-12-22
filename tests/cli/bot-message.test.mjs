@@ -33,7 +33,8 @@ test('нарезка: части не длиннее предела, текст 
 
 test('callback_data: только свои формы', () => {
   assert.deepEqual(parseData('p:12c'), { kind: 'pick', n: 12, letter: 'c' });
-  for (const bad of ['p:0a', 'p:100a', 'p:1A', 'p:1ab', 'p:1a ', 'vv', 'rc2', null, undefined, '']) assert.equal(parseData(bad), null, String(bad));
+  for (const bad of ['p:0a', 'p:1000a', 'p:1A', 'p:1ab', 'p:1a ', 'vv', 'rc2', null, undefined, '']) assert.equal(parseData(bad), null, String(bad));
+  assert.deepEqual(parseData('p:101a'), { kind: 'pick', n: 101, letter: 'a' });
   assert.deepEqual(parseData('s'), { kind: 'send' });
   assert.deepEqual(parseData('v'), { kind: 'veto' });
   assert.deepEqual(parseData('rc'), { kind: 'rc' });
@@ -46,6 +47,8 @@ test('ответ: порядок вопросов, недостающие наз
   assert.deepEqual(answerOf(rec), { text: '2a 1b' });
   assert.ok(ANSWER.test('1a 2b'));
   assert.ok(!ANSWER.test('1a; rm'));
+  assert.ok(ANSWER.test('101a 102b'));
+  assert.ok(!ANSWER.test('1000a'));
 });
 
 test('вопросы из choices.py: мусор отбрасывается', () => {
@@ -56,6 +59,8 @@ test('вопросы из choices.py: мусор отбрасывается', ()
     { n: 3, options: { a: 'x', B: 'y', b: 'z' }, recommended: '<script>' },
   ]), [{ n: 1, options: ['a', 'b'], recommended: 'b' }, { n: 3, options: ['a', 'b'], recommended: null }]);
   assert.deepEqual(storeQuestions(null), []);
+  const ab = { a: 'x', b: 'y' };
+  assert.deepEqual(storeQuestions([100, 999, 1000].map((n) => ({ n, options: ab }))).map((q) => q.n), [100, 999]);
 });
 
 test('клавиатура: кнопки /rc нет и у head; после ответа и вето — пусто', () => {
