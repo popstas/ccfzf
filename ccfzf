@@ -1909,6 +1909,20 @@ def search_query(line1, line2):
     return " AND ".join(groups)
 
 
+def search_title(path, cache):
+    """Заголовок для `--search`: из памятки, пока файл не менялся, иначе из хвоста.
+
+    Не facts_for и не tail_facts: первый ради `prompts` читает транскрипт
+    целиком, второй — тоже, когда заголовка в хвосте нет (сессия без имени).
+    """
+    rec = cache.get(path) or {}
+    if rec.get("mtime") == os.path.getmtime(path) and "title" in rec:
+        return clean(rec.get("title"))
+    with open(path, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(path) - TAIL))
+        return clean(title_of(fh.read().split(b"\n")))
+
+
 def search_run(db, expr, patterns, limit=50):
     """Ответ `--search`: до `limit` сессий, свежее совпадение сверху."""
     results, more = [], False
@@ -1922,10 +1936,9 @@ def search_run(db, expr, patterns, limit=50):
         for sid, at, rowid in hits:
             path = paths.get(sid, "")
             try:
-                mtime = os.path.getmtime(path)
+                title = search_title(path, cache)
             except OSError:
                 continue
-            title = facts_for(path, mtime, cache, want_gist=False)["title"]
             if is_hidden(title, patterns):
                 continue
             # snippet() вместе с group by SQLite не умеет — вторым запросом.
@@ -2039,6 +2052,25 @@ def extend_lines(lines, sid):
     return out
 
 
+def title_of(lines):
+    """Заголовок по строкам транскрипта: ручной главнее придуманного."""
+    custom = ai = ""
+    for raw in lines:
+        if b'-title"' not in raw:
+            continue
+        try:
+            o = json.loads(raw)  # a truncated first tail line is dropped here
+        except Exception:
+            continue
+        if not isinstance(o, dict):
+            continue
+        if o.get("type") == "custom-title":
+            custom = o.get("customTitle") or custom
+        elif o.get("type") == "ai-title":
+            ai = o.get("aiTitle") or ai
+    return custom or ai
+
+
 def tail_facts(path, doc_root=None):
     """(title, latest activity, turn start) from the tail of the file.
 
@@ -2072,7 +2104,7 @@ def tail_facts(path, doc_root=None):
     tail_sid = os.path.basename(path)[:-len(".jsonl")]
 
     def pick(data):
-        custom = ai = doing = entry = ""
+        doing = entry = ""
         turn_at = 0.0
         # Метка кеша промпта (`cache_stamp`) — из того же прохода. Выход из
         # цикла она не держит: ответ агента в файле стоит ниже реплики
@@ -2121,17 +2153,7 @@ def tail_facts(path, doc_root=None):
         pre = None
         boundary_at = 0.0
         lines = data.split(b"\n")
-        for raw in lines:
-            if b'-title"' not in raw:
-                continue
-            try:
-                o = json.loads(raw)  # a truncated first tail line is dropped here
-            except Exception:
-                continue
-            if o.get("type") == "custom-title":
-                custom = o.get("customTitle") or custom
-            elif o.get("type") == "ai-title":
-                ai = o.get("aiTitle") or ai
+        title = title_of(lines)
         # Бумаги ищутся по сырой строке, до разбора JSON: путь встречается и в
         # тексте реплики, и в аргументах вызова инструмента, и во втором случае
         # никакого `text` у записи нет вовсе.
@@ -2252,7 +2274,7 @@ def tail_facts(path, doc_root=None):
             agent["compactAt"] = int(boundary_at)
         # Седьмое значение — «граница найдена, и ход за неё не идёт»: начала
         # хода тогда нет законно, и второй, широкий проход его не найдёт.
-        return (custom or ai, doing, turn_at, docs, entry, agent,
+        return (title, doing, turn_at, docs, entry, agent,
                 past and not spans and (not peek or pre is not None))
 
     try:

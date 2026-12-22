@@ -104,6 +104,7 @@ def test_marks_and_broken_surrogates_are_scrubbed_from_a_reply():
 # --- догон индекса ---
 
 def index(tmp_path):
+    tmp_path.mkdir(exist_ok=True)
     db = CC["search_open"](str(tmp_path / "s.db"))
     projects = tmp_path / "projects"
     projects.mkdir(exist_ok=True)
@@ -305,6 +306,66 @@ def test_a_query_that_is_not_utf8_still_searches_the_rest(box):
                        input="парсер x".encode() + b"\xff\n")
     assert p.returncode == 0, p.stderr
     assert ids(json.loads(p.stdout)) == [sid(1)]
+
+
+def bytes_read_by_search(tmp_path, monkeypatch, cache):
+    """(ответ search_run, прочитано из транскрипта, его размер). Сессия без
+    заголовка и втрое больше хвоста — на такой и видно чтение целиком."""
+    projects, sync = index(tmp_path)
+    path = write(projects, sid(1), {"type": "system", "cwd": str(tmp_path)}, user("парсер"),
+                 *[{"type": "system", "content": "х" * 1000}] * 400)
+    sync()
+    read = []
+
+    class Counted:
+        def __init__(self, *args, **kw):
+            self.fh = open(*args, **kw)
+            self.counted = str(args[0]) == path
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.fh.close()
+
+        def count(self, data):
+            if self.counted:
+                read.append(len(data))
+            return data
+
+        def read(self, *args):
+            return self.count(self.fh.read(*args))
+
+        def readline(self, *args):
+            return self.count(self.fh.readline(*args))
+
+        def __iter__(self):
+            return (self.count(x) for x in self.fh)
+
+        def seek(self, *args):
+            return self.fh.seek(*args)
+
+    monkeypatch.setitem(CC, "open", Counted)
+    monkeypatch.setitem(CC, "load_facts", lambda _: cache(path))
+    db = CC["search_open"](str(tmp_path / "s.db"))
+    return CC["search_run"](db, '"парсер"*', ["скрытая*"]), sum(read), os.path.getsize(path)
+
+
+def test_search_does_not_read_a_transcript_whole(tmp_path, monkeypatch):
+    got, read, size = bytes_read_by_search(tmp_path, monkeypatch, lambda path: {})
+    assert ids(got) == [sid(1)] and got["results"][0]["title"] == ""
+    # Хвост ради заголовка и начало ради cwd.
+    assert read < CC["TAIL"] + 4096 < size
+
+
+def test_the_title_comes_from_the_memo_while_the_file_is_unchanged(tmp_path, monkeypatch):
+    def memo(title):
+        return lambda path: {path: {"mtime": os.path.getmtime(path), "title": title}}
+
+    got, read, _ = bytes_read_by_search(tmp_path, monkeypatch, memo("из памятки"))
+    assert got["results"][0]["title"] == "из памятки" and read < 4096
+    got, _, _ = bytes_read_by_search(tmp_path / "2", monkeypatch, memo("скрытая-1"))
+    assert got["results"] == []
 
 
 def test_two_searches_at_once_do_not_duplicate_replies(box):
