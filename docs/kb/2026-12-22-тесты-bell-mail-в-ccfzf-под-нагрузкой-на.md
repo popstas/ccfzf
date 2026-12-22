@@ -1,8 +1,9 @@
 ---
 kind: fact
 tags: [tests, bell-mail]
-by: e0b3cfc8-c71a-4b3a-9b25-7aed31c063d6
+by: 95da1c30-d56d-4868-a29b-a345d0b53186
 date: 2026-12-22
-source: https://github.com/popstas/ccfzf/pull/162
+source: ccfzf#165
 ---
-Тесты bell-mail в ccfzf под нагрузкой на pc-virt (load average 12-24) падают таймингом и на чистом origin/main: tests/test_codex_bell_mail.py и CLI bell-mail, число падений меняется от прогона к прогону. Прежде чем чинить свою правку, прогони по одному: pytest -n 4 --dist loadfile tests; node --test --test-concurrency=1 (без путей). Так оба набора зелёные. Python и CLI наборы параллельно друг другу не запускать.
+Бюджет bell-mail 1000 мс тратится на 3-4 запуска node: внутри помощника старт node 40 мс без нагрузки и 160 мс (p90 300) под 20 busy-loop. При load ~20 настоящий хук, вероятно, не укладывается (на настоящем хуке не мерили, это тестовые сценарии).
+Python-тест tests/test_codex_bell_mail.py под нагрузкой всё ещё может падать таймингом: прежде чем чинить свою правку, прогони его отдельно.

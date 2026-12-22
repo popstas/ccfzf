@@ -67,7 +67,8 @@ test('без CLAUDE_CODE_SESSION_ID — отказ, запроса нет', asyn
 });
 
 test('таймаут: код 3, «do not retry», один запрос', async () => {
-  const r = await open(CHILD2, () => 'hang', { env: { CLAUDE_WT_TIMEOUT_MS: '300' } });
+  // 5000: под нагрузкой за 300 мс запрос не успевал дойти до мока.
+  const r = await open(CHILD2, () => 'hang', { env: { CLAUDE_WT_TIMEOUT_MS: '5000' } });
   assert.equal(r.status, 3, r.stderr);
   assert.equal(r.o.error, 'outcome unknown — do not retry; check with tree in 30 s');
   assert.equal(r.requests.length, 1);

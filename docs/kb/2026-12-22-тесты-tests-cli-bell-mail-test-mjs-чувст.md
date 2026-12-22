@@ -1,8 +1,8 @@
 ---
 kind: fact
 tags: [tests, bell-mail]
-by: 51f0127f-d810-40eb-adea-21304bdf78e1
+by: 95da1c30-d56d-4868-a29b-a345d0b53186
 date: 2026-12-22
-source: ccfzf#160
+source: ccfzf#165
 ---
-Тесты `tests/cli/bell-mail.test.mjs` чувствительны к нагрузке: при load average 27 на 10 ядрах полный `node --test` дал 28 падений, при `--test-concurrency=4` - одно; тот же файл отдельно зелёный. Красное в bell-mail при правке в другой области - сначала прогнать файл отдельно.
+Тесты bell-mail идут с бюджетом хука x5: CLAUDE_WT_BELL_MAIL_BUDGET_MS задан в tests/cli/bell-mail-world.mjs и msg-codex-world.mjs. Новый тест, где deliver или хук работает с боевой секундой, под нагрузкой замигает: брать world() из этих файлов, задержки и пороги умножать на тот же коэффициент.

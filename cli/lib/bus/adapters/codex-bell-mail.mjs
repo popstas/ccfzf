@@ -26,6 +26,20 @@ const DOWN_TTL_MS = 60 * 1000;
 const DOWN_TIMEOUT_MS = 150;
 const MAX_MEMBERS = 2048;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const BUDGET_ENV = 'CLAUDE_WT_BELL_MAIL_BUDGET_MS';
+// BUDGET_ENV - для тестов под нагрузкой: растягивает бюджет и окна внутри него в той же пропорции.
+// Секунду самого hook (hooks/codex-bell-mail.py) он не продлевает.
+export function timesOf(env) {
+  const ms = Number(env?.[BUDGET_ENV]);
+  const budget = ms > 0 ? ms : BUDGET_MS;
+  const scaled = (value) => value * budget / BUDGET_MS;
+  return {
+    budget,
+    trackerRetry: scaled(TRACKER_RETRY_MS),
+    clearReserve: scaled(CLEAR_RESERVE_MS),
+    downTimeout: scaled(DOWN_TIMEOUT_MS),
+  };
+}
 const MARKER_LINE = /^\[claude-wt bell-mail [0-9a-f-]{36}\]\r?$/i;
 const validId = (id) => typeof id === 'string' && UUID.test(id);
 const remaining = (deadline) => Math.floor(deadline - performance.now());
@@ -142,7 +156,7 @@ async function readTracker(bus, file, deadline) {
     } catch (error) {
       if (error.code !== 'EAGAIN') return;
       // Один bus на вызов, включая все проходы retire и human.
-      bus.trackerRetryDeadline ??= performance.now() + TRACKER_RETRY_MS;
+      bus.trackerRetryDeadline ??= performance.now() + timesOf(bus.env).trackerRetry;
       const until = Math.min(deadline, bus.trackerRetryDeadline);
       const wait = Math.min(backoff, remaining(until));
       if (wait < 1) return;
@@ -343,13 +357,14 @@ async function requestAll(bus, urls, payload, deadline) {
   const echoes = Object.keys(payload).filter((key) => key !== 'promptHash');
   const down = readDown(bus);
   const now = Date.now();
+  const { downTimeout } = timesOf(bus.env);
   const recent = (url) => recentDown(down, url, now);
   // Отметку ставим до запроса: hook могут убить ровно по сроку, до ответа.
   // Действует она только после этого срока. Короткий срок её не продлевает:
   // живой, но медленный менеджер снова получит полный срок после TTL.
-  if (ms > DOWN_TIMEOUT_MS) markDown(bus, [...urls].filter((url) => !recent(url)), now + ms);
+  if (ms > downTimeout) markDown(bus, [...urls].filter((url) => !recent(url)), now + ms);
   const results = await Promise.all([...urls].map(async (url) => {
-    const timeoutMs = recent(url) ? Math.min(ms, DOWN_TIMEOUT_MS) : ms;
+    const timeoutMs = recent(url) ? Math.min(ms, downTimeout) : ms;
     const reply = await post(url, ROUTE, payload, { timeoutMs, redirect: 'error' });
     // Менеджер ответил или принял соединение - он доступен.
     if (reply.status !== undefined || reply.lost) markDown(bus, [url], null);
@@ -364,7 +379,7 @@ async function requestAll(bus, urls, payload, deadline) {
 
 // Таймер в родителе не зависит от open/read/fsync в помощнике. Даже
 // SIGKILL не обязан сразу завершить процесс, ожидающий диск в ядре.
-function runHelper(env, task, budgetMs = BUDGET_MS) {
+function runHelper(env, task, budgetMs = timesOf(env).budget) {
   if (budgetMs < 1) return;
   const end = process.hrtime.bigint() + BigInt(budgetMs) * 1000000n;
   return new Promise((resolve) => {
@@ -389,7 +404,7 @@ function runHelper(env, task, budgetMs = BUDGET_MS) {
         stdio: ['pipe', 'pipe', 'ignore'],
         env: { PATH: process.env.PATH, CCFZF_WINDOWS_DIR: windowsDir,
           CLAUDE_WT_STATE_DIR: stateDir, CCFZF_BUS_DIR: busDir,
-          CCFZF_CODEX_SESSIONS_FILE: sessionsFile({ env }) },
+          CCFZF_CODEX_SESSIONS_FILE: sessionsFile({ env }), [BUDGET_ENV]: env?.[BUDGET_ENV] },
       });
       let raw = '';
       child.on('error', () => finish());
@@ -531,7 +546,7 @@ function lineage(bus, sessionId) {
 // Как sources в hook: долгий обход трекеров не отнимает срок у registry,
 // и на сам запрос остаётся резерв.
 async function knownTargets(bus, sessionId, deadline) {
-  const until = deadline - Math.min(CLEAR_RESERVE_MS, Math.max(0, remaining(deadline)) / 2);
+  const until = deadline - Math.min(timesOf(bus.env).clearReserve, Math.max(0, remaining(deadline)) / 2);
   const [current, known] = await Promise.all([
     targets(bus, sessionId, until),
     registry(bus, sessionId, until).then(
@@ -638,16 +653,17 @@ async function syncBellMail(request, env, deadline) {
   const { sessionId, turnId } = request;
   if (!validId(sessionId) || typeof turnId !== 'string' || !turnId.trim() || turnId.length > 128) return false;
   const bus = busFor(env);
+  const { clearReserve } = timesOf(env);
   // Даже open блокировки предка может зависнуть. Срок контролирует
   // родитель, оставляя время на human текущего UUID независимо от результата.
   const left = remaining(deadline);
-  const budget = Math.min(Math.floor(left / 2), left - CLEAR_RESERVE_MS);
+  const budget = Math.min(Math.floor(left / 2), left - clearReserve);
   const history = await runHelper(env, { ancestorsOf: sessionId }, budget);
   const current = history?.current;
   const lineageOk = history?.ok === true;
   if (!current) note(bus, 'hook', sessionId, 'lineage unavailable');
   // PREPARE мог зарегистрировать новый адрес, пока мы ждали retire.
-  const { urls, complete, registered, registryOk } = await currentTargets(bus, sessionId, deadline, CLEAR_RESERVE_MS);
+  const { urls, complete, registered, registryOk } = await currentTargets(bus, sessionId, deadline, clearReserve);
   const generation = bellGeneration(current);
   const activate = lineageOk && generation && bellMailRecipientCurrent(current, env) && complete && registryOk && urls.size > 0 &&
       [...urls].every((url) => registered.has(url)) && request.operation === 'activate' &&
@@ -663,7 +679,7 @@ async function syncBellMail(request, env, deadline) {
   if (activate) {
     // Точный consumed duplicate уже обработан менеджером. При любом
     // неизвестном исходе оставляем время снять mute и на прежних хостах.
-    const until = deadline - CLEAR_RESERVE_MS;
+    const until = deadline - clearReserve;
     const ms = remaining(until);
     const payload = {
       ...request, operation: 'activateV2', protocol: 2, generation, deadlineAt: Date.now() + ms,
@@ -678,7 +694,7 @@ async function syncBellMail(request, env, deadline) {
       return fresh.size ? requestAll(bus, fresh, clear, deadline) : true;
     };
     const jobs = [send(all)];
-    const latest = sources(bus, sessionId, deadline, CLEAR_RESERVE_MS / 2, (url) => jobs.push(send([url])));
+    const latest = sources(bus, sessionId, deadline, clearReserve / 2, (url) => jobs.push(send([url])));
     await Promise.all([
       latest.trackers.then(({ complete: done }) => { clearComplete &&= done; }),
       latest.registered.then(({ registered: found, registryOk: done }) => {
@@ -699,7 +715,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let output = { ok: false };
   try {
     // В Linux hrtime и Python monotonic_ns читают CLOCK_MONOTONIC.
-    const ms = Math.min(BUDGET_MS, Number(BigInt(process.argv[2]) - process.hrtime.bigint()) / 1e6);
+    const ms = Math.min(timesOf(process.env).budget, Number(BigInt(process.argv[2]) - process.hrtime.bigint()) / 1e6);
     const deadline = performance.now() + ms;
     if (ms > 0 && process.argv[3] === 'helper') {
       output = await helperTask(JSON.parse(readFileSync(0, 'utf8')), process.env, deadline);
