@@ -137,7 +137,13 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          plugin is read instead: on the branch - ok, on master/main - a note (the
                                          other plugin of a one-plugin deploy; not with --branch master/main), a
                                          third branch or HEAD, or nowhere on the branch - refused; no valid stamp
-                                         at all - headVerified: false (docs/claude-wt.md, "deploy")
+                                         at all - headVerified: false (docs/claude-wt.md, "deploy"). A copy
+                                         on a detached HEAD, or a branch another worktree holds - "fix":
+                                         the commands that put the copy on the branch
+  deploy merge --target <t> --branch <b> --pr <N> [--session <id>]
+                                         the merge, gated by check: check (same answer and exit code when it
+                                         refuses), then PR N of the target's repo must be open and from <b>,
+                                         then gh pr merge --merge --match-head-commit. Exit 3 - outcome unknown
   deploy status [--target <t>]           who holds what, whether the holder is alive, and who waits ("queue")
   Targets: pc-virt:ccfzf, nb:windows11-manager, nb:ccfzf-picker, mac:ccfzf-picker, mac:macos-windows-manager,
   nb:streamdock-http-button (both OpenDeck plugins of the board: one target for the repo);
@@ -437,6 +443,7 @@ const COMMANDS = {
   'deploy claim': cmd('deploy', 'claim'),
   'deploy release': cmd('deploy', 'release'),
   'deploy check': cmd('deploy', 'check'),
+  'deploy merge': cmd('deploy', 'merge'),
   'deploy status': cmd('deploy', 'status'),
   'kb search': cmd('kb', 'search'),
   'kb get': cmd('kb', 'get'),

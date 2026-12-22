@@ -1774,6 +1774,20 @@ command_program='(.prompt | strings) as $p
     // ""
   | sub("[.:-]+$"; "") | if . == "" then "" else "/" + . end'
 
+# `stop` сессии без head (она говорит со Стасом): в ответе файл для человека
+# назван путём в scratchpad — печатается решение `block`, и ход возвращается.
+# Один раз на ход (`stop_hook_active`). Что считать таким путём — scratchpad.py;
+# любой сбой — 1, ход кончается как обычно.
+scratchpad_block() {
+  local out
+  [ -z "$in_stop_again" ] && [ -z "$in_agent_id" ] && [ -n "$in_session_id" ] || return 1
+  case "$in_answer" in */scratchpad/*) ;; *) return 1 ;; esac
+  [ -z "$(head_of "$in_session_id")" ] || return 1
+  out="$(printf '%s' "$in_answer" | timeout 2 python3 -I "$(hook_dir)/scratchpad.py" 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
+
 # Поля stdin - одним запуском jq на всё событие (jq_fields). Запрос человека и
 # вопрос AskUserQuestion приводятся (normalize_prompt) тем же запуском; где
 # поле читалось прежним одиночным вызовом, приводятся отдельно, как раньше.
@@ -1784,7 +1798,7 @@ command_program='(.prompt | strings) as $p
 # остаётся.
 in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id=""
 in_hook="" in_trigger="" in_message="" in_answer="" in_question="" in_command=""
-in_prompt_norm="" in_question_norm="" in_source="" in_pr_create="" in_send_ok="" in_subscribe=""
+in_prompt_norm="" in_question_norm="" in_source="" in_pr_create="" in_send_ok="" in_subscribe="" in_stop_again=""
 JF_SLOW=""
 jq_fields "" \
   in_session_id r '.session_id // empty' '' \
@@ -1800,6 +1814,7 @@ jq_fields "" \
   in_question r '[.tool_input.questions[]?.question // empty] | first // empty' '' \
   in_command r "$command_program" '' \
   in_source r '.source // empty' '' \
+  in_stop_again r 'if .stop_hook_active == true then "1" else "" end' '' \
   in_pr_create r 'if .tool_name == "Bash" and ((.tool_input.command | strings) // "" | test("gh\\s+pr\\s+create")) and (.tool_response | tojson | contains("/pull/")) then "1" else "" end' '' \
   in_send_ok r 'if .tool_name == "SendMessage" and ((.tool_response | objects | .success) // false) == true then "1" else "" end' '' \
   in_subscribe r 'if .tool_name == "SendMessage" and (.tool_input.notify_when_idle | tostring) == "true" then ({to: .tool_input.to, at: (now | floor)} | tojson) else "" end' '' \
@@ -2017,6 +2032,8 @@ case "$event" in
     ;;
 
   stop)
+    # Возвращённый ход не кончился: ни записи, ни бара, ни звонка.
+    scratchpad_block && exit 0
     # Работа закончена, результат ещё никто не смотрел. Тихий ли это конец
     # (quiet), решается до записи: менеджер звонит и мигает по первой же
     # версии review, переправлять её поздно.

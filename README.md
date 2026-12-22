@@ -202,6 +202,8 @@ ccfzf/hooks/install.sh   # symlinks into ~/.claude/hooks/ and ~/bin/claude-wt, p
 
 The installer never edits `~/.claude/settings.json` or `~/.codex/config.toml`; merge the printed fragments by hand. The hooks are Linux-only: on Windows and macOS there is no `~/.claude/claude-wt/`, and `ccfzf` reads the agent's state from the transcript tail instead (`tail_facts`), without cost and context.
 
+The `Stop` hook also returns a turn once when a session that talks to you names a scratchpad screenshot or report as the thing to look at ([docs/hooks.md](docs/hooks.md#scratchpad-files)).
+
 → What each hook writes, install details, requirements: [docs/hooks.md](docs/hooks.md).
 
 ### `claude-wt`: windows for agents
@@ -218,6 +220,7 @@ claude-wt session open <session>        # open a window for your session that ha
 claude-wt mark important                # keep this turn's report in the picker's Answer window (Claude Code only)
 claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge
 claude-wt deploy claim --target nb:windows11-manager --branch <b> --wait  # queue for a held one (run in background)
+claude-wt deploy merge --target nb:windows11-manager --branch <b> --pr 12  # gh pr merge, only if deploy check passes
 claude-wt inbox open --spec <base64>    # one inbox file -> processed/ + claude session (run by windows11-manager, ADR 0004)
 claude-wt review --context-file pr.md   # code review of the branch by codex exec --sandbox read-only
 claude-wt review --plan plan.md         # review a plan by codex before handing its tasks out
