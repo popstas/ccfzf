@@ -89,6 +89,7 @@ ccfzf --agy-new <dir>       open a new Antigravity CLI (agy) in <dir>
 ccfzf --limit <n>           how many newest sessions to look at at all (500)
 ccfzf --tree-cost <id> [--since <unix>]
                             cost of a session's tree (itself and every descendant), json
+ccfzf --search              search the text of Claude sessions, query on stdin, json
 ```
 
 `--session` is for scripts, not people: a missing or unknown id is a hard error (message on stderr, exit 1) rather than a fall back to the picker, which would hang with nobody at the keyboard. It composes with `--kiosk` (runs the session as a child and exits with it — a window opened for one session closes with it, and an exit by HUP, INT or TERM is code 0, so a terminal that keeps windows open on failure lets it go) and with `--print` (prints the command instead of running it).
@@ -166,6 +167,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_DOCK_SKILLS_SEED` | `~/.ccfzf/dock-skills-seed.jsonl` | the same journal seeded from history by `ccfzf --dock-skills-seed` |
 | `CCFZF_DOCK_SKILLS_CONFIG` | `~/.ccfzf/dock-skills-config.json` | `{"ignore": [...], "inbox": [...]}`, command names that override the defaults per key |
 | `CCFZF_HIDE_CONFIG` | `~/.ccfzf/hide-config.json` | `{"names": [...]}`, glob patterns of session names left out of `--state`, the sessions dump and the stats ([hidden sessions](docs/state.md#hidden-sessions)); empty hides nothing |
+| `CCFZF_SEARCH_DB` | `~/.ccfzf/search.db` | the index of `ccfzf --search` ([search](docs/search.md)) |
 | `FZF_MARKS_FILE` | `~/.fzf-marks` | where the marks live |
 
 An empty command drops both its list entry and its hotkey. A command may carry arguments (`CCFZF_PROJECT_COMMAND2="codex --yolo"`). Every command value is a shell fragment, so quoting works as usual (`CCFZF_CLAUDE_COMMAND='"/opt/my tools/claude"'`).
@@ -179,6 +181,8 @@ Every run also writes down what it saw, so whatever else you script around Claud
 `ccfzf --state` is the richer output: one JSON answer on stdout — sessions, projects, snapshots, window information and the default model — for a picker on another machine. The window half is the one thing this side cannot derive, since it sees processes and not windows, so `CCFZF_WINDOWS_FILE` is *read* rather than written, dropped next to the dumps by whoever tracks the windows.
 
 A picker polling once a second passes back the answer's `fingerprint` with `--if-changed <fp>`, and while nothing it shows has changed it gets a one-line `{"unchanged":true,...}` instead of the whole answer.
+
+`ccfzf --search` finds a session by the words of its conversation, across all Claude transcripts of the machine: the query goes on stdin, the answer is JSON. → [docs/search.md](docs/search.md).
 
 → File formats, fields and the facts memo: [docs/dumps.md](docs/dumps.md).
 
@@ -302,6 +306,7 @@ For `--state` a session also names one owning project, `projectCwd` (sent only w
 - [docs/kiosk.md](docs/kiosk.md) — kiosk mode in full
 - [docs/dumps.md](docs/dumps.md) — the sessions and projects dumps, and the facts memo
 - [docs/state.md](docs/state.md) — the `--state` answer and the windows file it reads
+- [docs/search.md](docs/search.md) — `--search`: sessions by the text of their replies
 - [docs/live-detection.md](docs/live-detection.md) — how a running session is recognised
 - [docs/hooks.md](docs/hooks.md) — the session state hooks in `hooks/` and how to install them
 - [docs/children.md](docs/children.md) — `claude-wt-new`: a session started with a fixed id and name, and the `head` it reports in `--state`

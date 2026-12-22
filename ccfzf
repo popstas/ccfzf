@@ -28,6 +28,10 @@
 #   ccfzf --auto-compact <id> on|off [host]
 #                               turn the picker's auto-compact of a session on or
 #                               off; --state then shows "autoCompact": false
+#   ccfzf --search              search the text of Claude sessions: the query is
+#                               line 1 of stdin, line 2 (optional) is the same
+#                               in the other keyboard layout; json on stdout
+#                               (docs/search.md)
 #   ccfzf --hidden <id>...      which of these sessions are hidden by name
 #                               (CCFZF_HIDE_CONFIG), as a json array
 #   ccfzf --tree-cost <id> [--since <unix seconds>]
@@ -58,6 +62,8 @@
 #   CCFZF_HIDE_CONFIG                {"names": [globs]} of session names left out
 #                                    of --state and the dump (default
 #                                    ~/.ccfzf/hide-config.json, empty: hide none)
+#   CCFZF_SEARCH_DB                  the index of --search
+#                                    (default ~/.ccfzf/search.db)
 #   CCFZF_CHILDREN_DIR               records written by claude-wt-new; --state
 #                                    puts head/headId on those sessions' rows,
 #                                    the sessions dump gets headId
@@ -157,6 +163,7 @@ print_mode=0
 kiosk=0
 dump_only=0
 state_only=0
+search_only=0
 dock_skills=""
 comment_id=""
 comment_host=""
@@ -196,6 +203,7 @@ while (($#)); do
     --dock-skills) dock_skills=run; shift ;;
     --dock-skills-seed) dock_skills=seed; shift ;;
     --state) state_only=1; shift ;;
+    --search) search_only=1; shift ;;
     --hidden) hidden_only=1; shift; hidden_ids=("$@"); break ;;
     --if-changed) if_changed="${2-}"
       [[ -n $if_changed && $if_changed != -* ]] || { echo "ccfzf: --if-changed requires a fingerprint" >&2; exit 2; }
@@ -314,14 +322,14 @@ claude_tail=""
 ((${#claude_args[@]})) && claude_tail=" $(printf '%q ' "${claude_args[@]}")"
 claude_tail=${claude_tail% }
 
-# Режимов без интерфейса три, и fzf не нужен ни одному: `--dump`, `--state` и
-# `--comment`. Требовать его у комментария значило отказ на машине, где ccfzf
+# Режимам без интерфейса — `--dump`, `--state`, `--comment` и другим — fzf не
+# нужен. Требовать его у комментария значило отказ на машине, где ccfzf
 # стоит только ради пикера: на маке fzf нет, python3 есть, — `--state` там
 # работал, а `--comment` падал `ccfzf: fzf not found` с кодом 127, и человек
 # читал это как отсутствие самого ccfzf. Временный каталог заводит та же
 # интерактивная ветка, и это верно: комментарий выходит из скрипта раньше,
 # чем `$tmp` кому-то понадобится.
-if ((dump_only || state_only || hidden_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
+if ((dump_only || state_only || hidden_only || search_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
   command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
 else
   for dep in fzf python3; do
@@ -1814,6 +1822,10 @@ def search_open(path):
         os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         os.chmod(path, 0o600)
         db = sqlite3.connect(path, timeout=30)
+        # Коммит идёт после каждого из тысяч файлов: без WAL это fsync на каждый —
+        # под нагрузкой первая сборка стояла на них треть времени.
+        db.execute("pragma journal_mode=wal")
+        db.execute("pragma synchronous=normal")
         db.execute("create table if not exists files(path text primary key, sid text, offset integer)")
         db.execute("create virtual table if not exists msgs using fts5("
                    "text, sid unindexed, role unindexed, at unindexed, tokenize='unicode61')")
@@ -1890,6 +1902,39 @@ def search_query(line1, line2):
         if terms:
             groups.append("(%s)" % " OR ".join(terms))
     return " AND ".join(groups)
+
+
+def search_run(db, expr, patterns, limit=50):
+    """Ответ `--search`: до `limit` сессий, свежее совпадение сверху."""
+    results, more = [], False
+    if expr:
+        cache = load_facts(FACTS_FILE)
+        # Строка с max(at) отдаёт и свой rowid. Лимита в SQL нет: скрытые
+        # отсеиваются до него.
+        hits = db.execute("select sid, max(at), rowid from msgs where msgs match ? "
+                          "group by sid order by 2 desc", (expr,)).fetchall()
+        paths = {sid: path for path, sid in db.execute("select path, sid from files")}
+        for sid, at, rowid in hits:
+            path = paths.get(sid, "")
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            title = facts_for(path, mtime, cache, want_gist=False)["title"]
+            if is_hidden(title, patterns):
+                continue
+            # snippet() вместе с group by SQLite не умеет — вторым запросом.
+            row = db.execute("select snippet(msgs, 0, char(2), char(3), '…', 24), role "
+                             "from msgs where msgs match ? and rowid = ?", (expr, rowid)).fetchone()
+            if not row:
+                continue
+            if len(results) == limit:
+                more = True
+                break
+            cwd = dir_cwd([path])
+            results.append({"id": sid, "title": title, "cwd": cwd, "at": at, "role": row[1],
+                            "snippet": row[0], **({"missing": True} if dir_gone(cwd) else {})})
+    return {"results": results, "more": more}
 
 
 def cache_stamp(o):
@@ -8266,6 +8311,20 @@ elif mode == "hidden":
             found.add(sid)
     print(json.dumps(sorted(found)))
 
+elif mode == "search":
+    import sqlite3
+    query = os.environ.get("CCFZF_SEARCH_QUERY", "").split("\n") + [""]
+    path = os.environ.get("CCFZF_SEARCH_DB") or "~/.ccfzf/search.db"
+    try:
+        db = search_open(path)
+        search_sync(db, PROJECTS_DIR)
+        answer = search_run(db, search_query(query[0], query[1]), hide_patterns())
+    except (sqlite3.Error, OSError) as e:
+        sys.stderr.write("ccfzf: search failed: %s: %s\n" % (os.path.expanduser(path), e))
+        sys.exit(1)
+    # Суррогат в заголовке или пути не должен стоить всего ответа.
+    print(json.dumps(answer, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"))
+
 elif mode == "tree-cost":
     # Стоимость дерева head с разбивкой — для `claude-wt stats cost`: id корня,
     # `since` (unix-секунды или пусто), каталог детей. Тот же tree_cost, что
@@ -8432,6 +8491,13 @@ py() { printf '%s\n' "$PY" | python3 - "$@"; }
 if [[ -n $comment_id ]]; then
   [[ -n $COMMENTS_FILE ]] || { echo "ccfzf: comments file is off" >&2; exit 2; }
   CCFZF_COMMENT_TEXT=$(cat) py comment "$comment_id" "$COMMENTS_FILE" "$comment_host"
+  exit $?
+fi
+
+# Запрос приходит на stdin по той же причине, что и текст комментария, и тем же
+# путём уходит в python.
+if ((search_only)); then
+  CCFZF_SEARCH_QUERY=$(cat) py search
   exit $?
 fi
 
