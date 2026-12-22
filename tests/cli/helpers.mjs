@@ -11,7 +11,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const CLI = join(ROOT, 'cli', 'claude-wt.mjs');
 
 // Окружение без живых каталогов: HOME и все пути — во временном каталоге.
-const BASE_ENV = { PATH: process.env.PATH, LANG: 'C.UTF-8' };
+// NODE_COMPILE_CACHE - байт-код CLI между запусками: полный прогон быстрее на ~10%.
+const BASE_ENV = { PATH: process.env.PATH, LANG: 'C.UTF-8', NODE_COMPILE_CACHE: join(TEST_TMP, 'claude-wt-compile-cache') };
 
 // HOME для запусков без world(): пустой каталог процесса, а не общий /tmp. Создаётся при первом
 // запуске и убирается при выходе.
