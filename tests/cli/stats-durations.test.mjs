@@ -2,7 +2,7 @@
 // Транскрипты, дерево, журнал сна и вольт - синтетические, во временном HOME.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runCli } from './helpers.mjs';
 import { TEST_TMP } from './tmp.mjs';
@@ -369,13 +369,133 @@ test('подпись из вольта: подпункт tasks.md - текст �
     writeFileSync(join(dir, 'tasks.md'), '- [x] Задача A ✅ 2026-12-10\n\t- Сессия a-head\n');
     mkdirSync(join(dir, 'Log', '2026', '12'), { recursive: true });
     writeFileSync(join(dir, 'Log', '2026', '12', '2026-12-10.md'), '- Сессия b-head сделала B\n- Сессия a-head-2 другое\n');
-    const label = vaultLabels(dir);
+    const label = vaultLabels([{ vault: dir, tasks: 'tasks.md' }]);
     assert.deepEqual(label(['a-head']), { label: 'Задача A', source: 'tasks.md' });
     assert.equal(label(['b-head']).label, 'Сессия b-head сделала B');
     assert.equal(label(['a-head-2']).source, join('Log', '2026', '12', '2026-12-10.md'));
     assert.equal(label(['c-head']), null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// --- сохранённые подписи и несколько вольтов ---
+
+const storeOf = (w) => join(w.dir, '.ccfzf', 'stats', 'task-labels.json');
+const append = (w, sid, rec) => appendFileSync(join(w.dir, '.claude', 'projects', '-work-home', `${sid}.jsonl`), `${JSON.stringify(rec)}\n`);
+const tasksMd = (w, text) => writeFileSync(join(w.vault, 'tasks.md'), text);
+const labelled = async (w, sid = H) => {
+  const r = await w.run({ by: 'task', json: true }, { gh: merged });
+  const t = r.tasks.find((x) => x.id === sid);
+  return { label: t.label, source: t.labelSource, warnings: r.warnings, code: r.code };
+};
+const BLOCK = '- [x] Задача H\n\t- Сессия x-head\n';
+
+test('подпись: вольты из CCFZF_VAULTS_CONFIG, секция без tasks пропущена; нет конфига - домашний вольт', () => inWorld(async (w) => {
+  scene(w);
+  delete w.env.CCFZF_VAULT_DIR;
+  const put = (rel, text) => { mkdirSync(dirname(join(w.dir, rel)), { recursive: true }); writeFileSync(join(w.dir, rel), text); };
+  put('a/tasks.md', '- [ ] Другое\n');
+  put('b/todo.md', '- [x] Задача из второго\n\t- Сессия x-head\n');
+  put('c/tasks.md', '- [x] Не та\n\t- Сессия x-head\n');
+  put('projects/text/obsidian/home/tasks.md', '- [x] Задача домашнего\n\t- Сессия x-head\n');
+  w.env.CCFZF_VAULTS_CONFIG = join(w.dir, 'vaults.md');
+  assert.equal((await labelled(w)).label, 'Задача домашнего'); // файла конфига нет
+  rmSync(storeOf(w));
+  writeFileSync(w.env.CCFZF_VAULTS_CONFIG, `## sync\n\n- \`vault\`: \`${join(w.dir, 'c')}\`\n\n## one\n\n- \`vault\`: \`${join(w.dir, 'a')}\`\n- \`tasks\`: \`tasks.md\`\n\n## two\n\n- \`vault\`: \`~/b\`\n- \`tasks\`: \`todo.md\`\n`);
+  const r = await labelled(w);
+  assert.deepEqual([r.label, r.source], ['Задача из второго', 'todo.md']);
+}));
+
+test('подпись сохраняется: удалённый из tasks.md блок и переименование её не теряют', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, BLOCK);
+  assert.equal((await labelled(w)).label, 'Задача H');
+  assert.deepEqual(JSON.parse(readFileSync(storeOf(w), 'utf8')), { [H]: { label: 'Задача H', source: 'tasks.md' } });
+  assert.equal(statSync(storeOf(w)).mode & 0o777, 0o600);
+  const ino = statSync(storeOf(w)).ino;
+  await labelled(w);
+  assert.equal(statSync(storeOf(w)).ino, ino); // без изменений файл не переписывается
+  tasksMd(w, '- [ ] Другое\n');
+  const gone = await labelled(w);
+  assert.deepEqual([gone.label, gone.source], ['Задача H', 'tasks.md']);
+  append(w, H, title('y-head'));
+  assert.equal((await labelled(w)).label, 'Задача H');
+}));
+
+test('подпись: сохранённая не переходит к сессии, занявшей старое имя', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, BLOCK);
+  await labelled(w);
+  append(w, H, title('y-head'));
+  w.session(S, [title('x-head'), { ...human('15:00'), cwd: '/work/job' }, say('15:10'), turnEnd('15:10')], '-work-job');
+  tasksMd(w, '- [ ] Другое\n');
+  assert.equal((await labelled(w, S)).label, null);
+  tasksMd(w, '- [x] Задача S\n\t- Сессия x-head\n');
+  assert.equal((await labelled(w, S)).label, 'Задача S');
+  assert.equal((await labelled(w, H)).label, 'Задача H');
+}));
+
+test('подпись: новая сессия с именем закрытой не перезаписывает её сохранённую', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, BLOCK);
+  await labelled(w);
+  w.session(S, [title('x-head'), { ...human('15:00'), cwd: '/work/job' }, say('15:10'), turnEnd('15:10')], '-work-job');
+  tasksMd(w, '- [x] Задача S\n\t- Сессия x-head\n');
+  assert.equal((await labelled(w, H)).label, 'Задача H');
+  assert.equal((await labelled(w, S)).label, 'Задача S');
+  const saved = JSON.parse(readFileSync(storeOf(w), 'utf8'));
+  assert.deepEqual([saved[H].label, saved[S].label], ['Задача H', 'Задача S']);
+}));
+
+test('подпись: изменённый текст задачи обновляет сохранённую', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, BLOCK);
+  await labelled(w);
+  tasksMd(w, '- [x] Задача H, уточнённая\n\t- Сессия x-head\n');
+  assert.equal((await labelled(w)).label, 'Задача H, уточнённая');
+  assert.equal(JSON.parse(readFileSync(storeOf(w), 'utf8'))[H].label, 'Задача H, уточнённая');
+}));
+
+test('подпись: подпункт второго вольта важнее Log/ первого; из Log/ не сохраняется', () => inWorld(async (w) => {
+  scene(w);
+  delete w.env.CCFZF_VAULT_DIR;
+  w.env.CCFZF_VAULTS_CONFIG = join(w.dir, 'vaults.md');
+  const second = join(w.dir, 'second');
+  mkdirSync(join(w.vault, 'Log'), { recursive: true });
+  mkdirSync(second);
+  writeFileSync(join(w.vault, 'Log', '2026-12-10.md'), '- Сессия x-head: строка лога\n');
+  writeFileSync(w.env.CCFZF_VAULTS_CONFIG, [w.vault, second].map((v, i) => `## v${i}\n- \`vault\`: \`${v}\`\n- \`tasks\`: \`tasks.md\`\n`).join(''));
+  assert.equal((await labelled(w)).label, 'Сессия x-head: строка лога');
+  assert.equal(existsSync(storeOf(w)), false);
+  writeFileSync(join(second, 'tasks.md'), BLOCK);
+  assert.equal((await labelled(w)).label, 'Задача H');
+  // Сохранённая тоже важнее строки лога.
+  writeFileSync(join(second, 'tasks.md'), '');
+  assert.equal((await labelled(w)).label, 'Задача H');
+}));
+
+test('подпись: битый task-labels.json - предупреждение, файл не тронут; не записалось - отчёт цел', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, BLOCK);
+  for (const bad of ['{битый', '[1]']) {
+    writeFileSync(storeOf(w), bad);
+    const r = await labelled(w);
+    assert.deepEqual([r.code, r.label], [0, 'Задача H']);
+    assert.ok(r.warnings.some((x) => x.includes('task-labels.json')), bad);
+    assert.equal(readFileSync(storeOf(w), 'utf8'), bad);
+  }
+  // Запись без строки source не роняет отчёт.
+  writeFileSync(storeOf(w), JSON.stringify({ [H]: { label: 'x' } }));
+  tasksMd(w, '');
+  assert.equal((await labelled(w)).label, null);
+  tasksMd(w, BLOCK);
+  rmSync(storeOf(w));
+  chmodSync(dirname(storeOf(w)), 0o500);
+  try {
+    const r = await labelled(w);
+    assert.deepEqual([r.code, r.label], [0, 'Задача H']);
+    assert.ok(r.warnings.some((x) => x.includes('task labels not saved')));
+  } finally { chmodSync(dirname(storeOf(w)), 0o700); }
+}));
 
 // --- до main: merged / closed ---
 
