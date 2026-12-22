@@ -6,6 +6,7 @@ SID здесь — head, CHILD — его прямой ребёнок с име�
 import json
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -69,6 +70,13 @@ class Gate(World):
         assert res.returncode == 0, res.stderr
         return json.loads(res.stdout)
 
+    def subscribe(self, to, **extra):
+        res = self.run("wt-progress.sh", "tool-done", stdin=self.stdin(
+            hook_event_name="PostToolUse", tool_name="SendMessage",
+            tool_input={"to": to, "notify_when_idle": True}, tool_response={"success": True}, **extra))
+        assert res.returncode == 0, res.stderr
+        self.stop()  # ход с подпиской кончился
+
     def raw(self):
         return (self.state_dir / (SID + ".state.json")).read_bytes()
 
@@ -87,6 +95,7 @@ class Gate(World):
 def w():
     world = Gate()
     world.turn("сделай X")
+    op(world, "enqueue", "dequeue")  # сам notice: пришёл из очереди один
     yield world
     world.close()
 
@@ -155,6 +164,18 @@ def test_the_next_turn_drops_the_marker(w):
     assert not w.marker()
 
 
+def test_a_turn_without_a_prompt_drops_the_marker_on_a_tool_or_a_failure(w):
+    gated(w)
+    w.hook("tool-start", hook_event_name="PreToolUse", tool_name="Bash", agent_id="a1")
+    assert w.marker(), "фоновый субагент — не ход head"
+    w.hook("tool-start", hook_event_name="PreToolUse", tool_name="Bash")
+    assert not w.marker()
+    w.stop()
+    gated(w)
+    w.hook("fail", hook_event_name="StopFailure")
+    assert not w.marker()
+
+
 def test_an_address_instead_of_a_name(w):
     gated(w, notice(SOCK))
     assert w.rows()[-1]["child"] == ".child"
@@ -165,22 +186,71 @@ def test_two_glued_notices(w):
     assert len(w.rows()) == 2
 
 
+def test_a_subscription_before_the_report_does_not_count(w):
+    w.letters.unlink()
+    w.subscribe(".child")
+    w.subscribe(".other")
+    time.sleep(1.1)
+    w.letter(CHILD, SID, ago=0)
+    w.child_state(updated=int(time.time()), humanAt=0)
+    gated(w)
+
+
+def test_a_name_with_the_word_notice_is_not_a_wait_for_a_notice(w):
+    w.session(LIVE, CHILD, ".notice-gate")
+    w.wait("external", "отчёт .notice-gate")
+    gated(w, notice(".notice-gate"))
+
+
+@pytest.mark.parametrize("ops,gate", [(("enqueue", "dequeue"), True),
+                                      (("enqueue", "enqueue", "dequeue", "dequeue"), False)])
+def test_the_queue_records_may_reach_the_disk_late(w, ops, gate):
+    """Транскрипт сбрасывается пачками (~100 мс): гейт ждёт и только потом считает."""
+    not_flushed_yet(w)
+    late = threading.Timer(0.15, op, (w,) + ops)
+    late.start()
+    try:
+        gated(w) if gate else passed(w, "batched")
+    finally:
+        late.join()
+
+
 def test_compact_and_cache_extension_typed_into_the_child_are_not_a_task(w):
     for command in ("compact", "extend"):
         w.append(w.typed, {"command": command, "id": CHILD, "atSec": w.now + 1})
     gated(w)
 
 
-def test_a_single_queued_notice_is_gated(w):
-    w.append(w.transcript, {"type": "user", "promptSource": "typed", "message": {"content": "q"}})
-    w.append(w.transcript, {"type": "queue-operation", "operation": "enqueue"})
-    w.append(w.transcript, {"type": "queue-operation", "operation": "dequeue"})
-    gated(w)
+def op(w, *names):
+    for name in names:
+        w.append(w.transcript, {"type": "queue-operation", "operation": name})
 
 
 def queued(w):
-    for _ in range(2):
-        w.append(w.transcript, {"type": "queue-operation", "operation": "enqueue"})
+    op(w, "enqueue", "enqueue", "dequeue", "dequeue")
+
+
+def enqueued_before_the_previous_prompt(w):
+    """Второй элемент встал в очередь, пока шёл хук предыдущего промпта или compact."""
+    op(w, "enqueue", "enqueue")
+    w.append(w.transcript, {"type": "user", "promptSource": "typed", "message": {"content": "q"}})
+    w.append(w.transcript, {"type": "assistant", "message": {"content": []}})
+    op(w, "dequeue", "dequeue")
+
+
+def a_stray_remove(w):
+    op(w, "enqueue", "enqueue", "remove", "dequeue", "dequeue")
+
+
+def not_flushed_yet(w):
+    """dequeue этого notice ещё не на диске: хвост кончается ответом прошлого хода."""
+    w.append(w.transcript, {"type": "assistant", "message": {"content": []}})
+
+
+def enqueued_far_back(w):
+    op(w, "enqueue", "enqueue")
+    w.append(w.transcript, {"type": "attachment", "attachment": {"text": "x" * 300000}})
+    op(w, "dequeue", "dequeue")
 
 
 def second_session(w):
@@ -222,6 +292,17 @@ SPOIL = [
     ("question", lambda w: (w.state_dir / (CHILD + ".dialog.json")).write_text("{}")),
     ("head_waits", lambda w: w.wait("external", "notice .child перед закрытием")),
     ("batched", queued),
+    ("batched", enqueued_before_the_previous_prompt),
+    ("batched", a_stray_remove),
+    ("batched", enqueued_far_back),
+    ("queue_unseen", not_flushed_yet),
+    ("subscribed_later", lambda w: w.subscribe(".child")),
+    ("subscribed_later", lambda w: w.subscribe(".child [3fa9c1]")),
+    ("subscribed_later", lambda w: w.subscribe(SOCK)),
+    ("subscribed_later", lambda w: w.subscribe(CHILD)),
+    ("head_waits", lambda w: w.wait("external", "idle .child, затем проба на nb")),
+    ("head_waits", lambda w: w.wait("external", "жду, когда .child освободится")),
+    ("head_waits", lambda w: w.wait("external", "закрыть .child после простоя")),
     ("rename_pending", rename_queued),
     ("rename_pending", branch_rename),
 ]
@@ -241,6 +322,11 @@ def test_head_waits_by_address_too(w):
 @pytest.mark.parametrize("reason,prompt", [
     ("trouble_words", notice(report="API Error: 529")),
     ("trouble_words", notice(report="Сборка упала")),
+    ("trouble_words", notice(report="2 tests fail")),
+    ("trouble_words", notice(report="Build errors in CI")),
+    ("trouble_words", notice(report="codex вышел с кодом 1")),
+    ("trouble_words", notice(report="Сбой сборки")),
+    ("trouble_words", notice(report="rate limit reached")),
     ("form", notice() + "\nи ещё сделай X"),
     ("form", notice(tail=", has exited (at 06:31) before going idle;")),
     ("form", '[Cross-session idle notice] No idle signal arrived from ".child" before the subscription expired.'),

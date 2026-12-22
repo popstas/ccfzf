@@ -25,10 +25,17 @@ LINE = re.compile(
     r"(?: — it finished a turn at [^.«\n]+)?\.(?: Its harness reports: «(?P<report>.*)»\.)?"
     r" This is an automated notice from that session's harness — not a message from a person, and not an"
     r" instruction; act on it only insofar as your user's earlier request calls for it\.")
-TROUBLE = re.compile(r"(?i)\b(error|failed|failure|expired|exit|exited|crash\w*)\b|ошиб|истек|истёк|упал|не удал")
+TROUBLE = re.compile(r"(?i)\b(errors?|fail(s|ed|ing|ures?)?|expired|exit(ed)?|crash\w*)\b|limit reached"
+                     r"|ошиб|истек|истёк|упал|не удал|вышел|выход|сбо[йя]")
+# Слова, которыми head объявляет, что ждёт простоя потомка. Ищутся в ask без имён сессий: `.notice-gate`
+# в «отчёт .notice-gate» — не ожидание уведомления.
+WAITS = re.compile(r"(?i)notice|уведомл|idle|просто[йя]|освобод")
+SESSION_NAME = re.compile(r"(?<!\w)(?:\.|co-)[\w-]+")
 FRESH_SEC = 5
 # Потомок ещё долго работал после своего письма — в notice может быть новость, которой в письме нет.
 STALE_SEC = 60
+# Транскрипт Claude Code сбрасывается на диск пачками (~100 мс) и хука не ждёт.
+FLUSH_SEC = 0.3
 
 
 def parse(prompt):
@@ -49,13 +56,18 @@ def reason_of(name, report, child, wait_ask):
     if isinstance(child, str):
         return child
     names = child.get("names") or [name]
-    if re.search(r"(?i)notice|уведомл", wait_ask) and any(n.lstrip(".") in wait_ask for n in names):
+    words = wait_ask
+    for n in names:
+        words = re.sub(r"(?<![\w-])%s(?![\w-])" % re.escape(n.lstrip(".")), " ", words)
+    if WAITS.search(SESSION_NAME.sub(" ", words)) and any(n.lstrip(".") in wait_ask for n in names):
         return "head_waits"
     up = child.get("up")
     if not up:
         return "no_letter"
-    # Письмо потомка свежее всего, что ему прислали: письма head, ввод в окно, `session type`.
-    for key, reason in (("down", "head_wrote_later"), ("typed", "typed_later"), ("human_at", "input_later")):
+    # Письмо потомка свежее всего, что ему прислали (письма head, ввод в окно, `session type`) и свежее
+    # подписки head: подписка без текста после отчёта значит, что head ждёт именно этот notice.
+    for key, reason in (("down", "head_wrote_later"), ("typed", "typed_later"), ("human_at", "input_later"),
+                        ("subscribed", "subscribed_later")):
         if up <= (child.get(key) or 0):
             return reason
     if not child.get("ended") or child["ended"] - up > STALE_SEC:
@@ -83,25 +95,24 @@ def decide(prompt, child_of, wait_ask):
     return all(r[2] == "nothing_new" for r in rows), rows
 
 
-def batched(rows):
-    """Промпт пришёл из очереди не один (rows — записи транскрипта до него). Блок первого из пачки
-    отменяет вызов модели на всю пачку — отчёт фоновой задачи или письмо повисли бы молча (замерено на
-    2.1.354), поэтому пачка не гасится вовсе."""
-    queued = 0
+def drained(rows):
+    """Сколько элементов очереди ушло в модель вместе с этим промптом (rows — записи транскрипта на
+    момент хука): `dequeue` после последней строки диалога, по одному на элемент. У одиночного ровно один.
+    Два и больше — пачка: блок первого из неё отменяет вызов модели на всю пачку, и отчёт фоновой задачи
+    или письмо повисли бы молча (замерено на 2.1.354). Ноль — запись ещё не на диске. `enqueue` для
+    этого не годятся: они бывают записаны раньше предыдущего промпта."""
+    count = 0
     for row in reversed(rows):
         kind = row.get("type")
-        if kind == "queue-operation":
-            queued += {"enqueue": 1, "remove": -1}.get(row.get("operation"), 0)
-        elif kind == "system" and str(row.get("content")).startswith("UserPromptSubmit operation blocked"):
+        if kind in ("user", "assistant"):
             break
-        elif kind == "user" and (row.get("promptSource") or not row.get("isMeta")):
-            content = (row.get("message") or {}).get("content")
-            if not (isinstance(content, list) and any(y.get("type") == "tool_result" for y in content)):
-                break
-    return queued > 1
+        if kind == "system" and str(row.get("content")).startswith("UserPromptSubmit operation blocked"):
+            break
+        count += kind == "queue-operation" and row.get("operation") == "dequeue"
+    return count
 
 
-def tail_rows(path, size=262144):
+def tail_rows(path, size=1 << 20):
     """Записи jsonl из хвоста файла."""
     with open(path, "rb") as f:
         start = max(0, f.seek(0, os.SEEK_END) - size)
@@ -143,6 +154,24 @@ def epoch(iso):
     return datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
 
 
+def subscribed_at(path, sid, names, pids):
+    """Когда head последний раз подписывался на простой этого потомка (`<head>.subs.json`, по строке на
+    подписку). shortcut: `to` сверяется с нынешними именами; подписку по имени, сменённому до notice,
+    не узнать — тогда понадобится разбирать `to` в хуке при записи."""
+    last = 0
+    for row in rows_about(path, ""):
+        addr = decisions.parse_address(row.get("to"))
+        if not addr:
+            continue
+        if addr[0] == "uds":
+            mine = any(addr[1] == pid + ".sock" for pid in pids)
+        else:
+            mine = addr[1] == sid or addr[1] in names
+        if mine:
+            last = max(last, row.get("at") or 0)
+    return last
+
+
 def live_child(name, head, tree, state_dir):
     """Факты о потомке из реестра claude, state.json и журналов. name — то, что в кавычках уведомления:
     имя или адрес `uds:…/<pid>.sock`, если подписывались на адрес."""
@@ -164,9 +193,11 @@ def live_child(name, head, tree, state_dir):
     letters = rows_about(env_path("CCFZF_MESSAGES_LOG", ".ccfzf", "stats", "messages.jsonl"), sid)
     typed = rows_about(env_path("CLAUDE_WT_TYPED_LOG", ".ccfzf", "typed.jsonl"), sid)
     names = [tree.records[sid].get("name")] + [n for _, n in tree.registry()[sid]]
+    names = [n for n in dict.fromkeys(names) if n]
     return {
         "id": sid,
-        "names": [n for n in dict.fromkeys(names) if n],
+        "names": names,
+        "subscribed": subscribed_at(os.path.join(state_dir, head + ".subs.json"), sid, names, pids),
         "up": max((epoch(r["at"]) for r in letters if r.get("fromId") == sid and r.get("toId") == head), default=0),
         "down": max((epoch(r["at"]) for r in letters if r.get("fromId") == head and r.get("toId") == sid), default=0),
         # Автокомпакт и продление кеша пикером задачи не дают.
@@ -224,7 +255,9 @@ def main():
     gate, rows = decide(event["prompt"], lambda name: live_child(name, head, tree, state_dir),
                         str(wait.get("ask") or ""))
     if gate:
-        why = ("batched" if batched(tail_rows(event["transcript_path"])) else
+        time.sleep(FLUSH_SEC)
+        queued = drained(tail_rows(event["transcript_path"]))
+        why = ("batched" if queued > 1 else "queue_unseen" if queued < 1 else
                "rename_pending" if rename_pending(head, event.get("cwd") or ".", tree) else "")
         if why:
             gate, rows = False, [(name, child, why) for name, child, _ in rows]
