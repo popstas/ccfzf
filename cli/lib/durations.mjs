@@ -654,7 +654,9 @@ export async function durationsReport(args, opts, env, deps = {}) {
     const s = slice(t, fromMs, toMs);
     const kept = stored?.[t.id];
     const saved = typeof kept?.label === 'string' && typeof kept.source === 'string' ? kept : undefined;
-    const found = labels ? labels([...t.names].reverse().filter(ownName(t)), saved) : null;
+    // Имя взяла более новая задача: строка вольта теперь про неё, у этой остаётся сохранённая.
+    const taken = saved && tasks.some((o) => o.name === t.name && o.start > t.start);
+    const found = taken ? saved : labels ? labels([...t.names].reverse().filter(ownName(t)), saved) : null;
     // Запоминается только подпись из tasks.md и projects.md, не из Log/.
     if (stored && found?.label && !found.source.startsWith('Log') && (found.label !== saved?.label || found.source !== saved.source)) {
       stored[t.id] = { label: found.label, source: found.source };

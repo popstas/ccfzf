@@ -434,6 +434,18 @@ test('подпись: сохранённая не переходит к сесс
   assert.equal((await labelled(w, H)).label, 'Задача H');
 }));
 
+test('подпись: новая сессия с именем закрытой не перезаписывает её сохранённую', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, BLOCK);
+  await labelled(w);
+  w.session(S, [title('x-head'), { ...human('15:00'), cwd: '/work/job' }, say('15:10'), turnEnd('15:10')], '-work-job');
+  tasksMd(w, '- [x] Задача S\n\t- Сессия x-head\n');
+  assert.equal((await labelled(w, H)).label, 'Задача H');
+  assert.equal((await labelled(w, S)).label, 'Задача S');
+  const saved = JSON.parse(readFileSync(storeOf(w), 'utf8'));
+  assert.deepEqual([saved[H].label, saved[S].label], ['Задача H', 'Задача S']);
+}));
+
 test('подпись: изменённый текст задачи обновляет сохранённую', () => inWorld(async (w) => {
   scene(w);
   tasksMd(w, BLOCK);

@@ -1005,7 +1005,8 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   `~/projects/text/obsidian/home`.
 * **Saved labels**: a label found in a tasks file or `projects.md` is kept in `~/.ccfzf/stats/task-labels.json`
   (`{<root sessionId>: {label, source}}`), so it survives the task being deleted from the vault or the session
-  renamed; a changed task text updates it, a `Log/` line is never saved. Only a report that shows labels (`--by
+  renamed; a changed task text updates it, a `Log/` line is never saved. When a newer task of the report bears
+  the same name, the older one keeps its saved label: the vault line is now about the newer one. Only a report that shows labels (`--by
   task` or `--json`) writes it. A file that does not parse is left as is, with a warning.
 
 The parse of each transcript and rollout is cached in `~/.ccfzf/stats/cache/durations-v4.json` by path, size
