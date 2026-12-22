@@ -195,6 +195,17 @@ def test_mid_turn_insertion_keeps_texts(t):
 
 
 @with_turn
+def test_turn_at_later_than_records_does_not_cut_turn(t):
+    """turnAt - секунды хука: записи хода бывают раньше него, границу даёт promptId."""
+    t.start()
+    t.now -= 5
+    t.add(user(t.now))
+    t.mark()
+    t.stop(REPORT)
+    assert [i["kind"] for i in t.items()] == ["marked"]
+
+
+@with_turn
 def test_sidechain_text_is_not_taken(t):
     t.start()
     t.add(user(t.now), said(t.now, ASK, isSidechain=True), tool(t.now))

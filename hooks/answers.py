@@ -87,8 +87,6 @@ def read_turn(path, turn_at):
             texts += pending
             pending = []
             continue
-        if prompt_id is None and at < turn_at:
-            break  # promptId не встретился: ход кончается на turnAt
         message = row.get("message")
         if not isinstance(message, dict) or row.get("isApiErrorMessage"):
             continue
@@ -99,6 +97,8 @@ def read_turn(path, turn_at):
         bounded = prompt_id is not None and os.path.getsize(path) <= TAIL_MAX
         if not bounded:  # начало хода за пределом чтения
             texts += [t for t in pending if t[2] >= turn_at]
+    if prompt_id is None:  # promptId не встретился: ход начинается с turnAt
+        texts = [t for t in texts if t[2] >= turn_at]
     merged = []
     for mid, text, at in reversed(texts):
         if mid and merged and merged[-1][0] == mid:
