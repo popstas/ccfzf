@@ -17,6 +17,7 @@
 |---|---|
 | пикера, проектов, переменных `CCFZF_*` | `README.md` |
 | `--state` и `--if-changed` | `docs/state.md` |
+| `ccfzf --search`, поиска по транскриптам | `docs/search.md` |
 | дампов для windows11-manager и HA | `docs/dumps.md` |
 | хуков `hooks/`, `~/.claude/claude-wt/` | `docs/hooks.md` |
 | маркера `●`, поля `live` | `docs/live-detection.md` |
