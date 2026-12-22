@@ -530,6 +530,16 @@ choices_from_answer() {
   printf '%s' "$out"
 }
 
+# `<id>.answers.json` — значимые ответы хода (answers.py: вопросы из любого его
+# текста и итог, помеченный `claude-wt mark important`). Живёт через ходы и
+# закрытие сессии. Сбой молчит: ход важнее.
+answers_history() {
+  local script="${ANSWERS_PY:-$(hook_dir)/answers.py}"
+  [ -n "$in_transcript" ] || return 0
+  printf '%s' "$in_answer" | timeout 2 python3 -I "$script" stop --dir "$state_dir" \
+    --session "$in_session_id" --transcript "$in_transcript" --turn-at "${1:-0}" >/dev/null 2>&1 || true
+}
+
 # Блоки огражденного кода из ответа, которым кончился ход (`codeBlocks`), —
 # JSON-массивом в файл $1. Источник тот же, что у choices_from_answer: stdin
 # (`last_assistant_message`), транскрипт на stop ещё без финального ответа.
@@ -974,6 +984,8 @@ save_state() {
   if [ "$event" != start ] && [ "$choices" = null ] && [ -e "$asked_file" ]; then
     rm -f "$asked_file" 2>/dev/null || true
   fi
+  # До записи state.json: кто увидел `review`, историю уже находит.
+  [ "$event" = stop ] && { answers_history "$turn_at" || true; }
 
   # `freeQuestion` — ответ, которым кончился ход, спрашивает без вариантов:
   # `choices` нет, а последний абзац кончается вопросом (free_question в
