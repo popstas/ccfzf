@@ -71,6 +71,13 @@ def test_a_slash_command_keeps_its_name_and_arguments():
     assert text.split() == ["/do", "почини", "прайс"]
 
 
+def test_a_bang_command_keeps_the_command_and_drops_its_output():
+    # `!ls` человек набрал сам, а вывод — это вывод инструмента, его не ищут.
+    assert CC["search_text"](user("<bash-input>ls -la</bash-input>")) == ("user", "ls -la")
+    assert CC["search_text"](user("<bash-stdout>итого 0</bash-stdout><bash-stderr></bash-stderr>")) is None
+    assert CC["search_text"](user("<bash-stderr>нет файла</bash-stderr>")) is None
+
+
 @pytest.mark.parametrize("record", [
     user([{"type": "tool_result", "content": "вывод"}]),
     user("вывод", toolUseResult={"stdout": "вывод"}),
@@ -271,17 +278,33 @@ def test_a_removed_directory_is_marked_missing(box):
     assert first["missing"] is True and "missing" not in second
 
 
-@pytest.mark.parametrize("query", [
-    'OR', '"', 'a" OR "b', "-", "claude-wt", "C:\\x", "NEAR(a b)", "text:a", "^a", "*** -", ""])
-def test_fts5_operators_and_quotes_are_plain_text(box, query):
+@pytest.mark.parametrize("query, found", [
+    ("OR", True), ('a" OR "b', True), ('a" NOT "b', False), ("claude-wt", True), ("C:\\x", True), ('"a', True),
+    ("NEAR(a b)", False), ("text:a", False), ('"', False), ("-", False), ("^a", True),
+    ("*** -", False), ("", False)])
+def test_fts5_operators_and_quotes_are_plain_text(box, query, found):
     box.session(1, user('OR claude-wt C:\\x "a b"'))
-    box.search(query)
+    assert ids(box.search(query)) == ([sid(1)] if found else [])
 
 
 def test_an_operator_word_finds_itself(box):
     box.session(1, user("это OR то"))
     box.session(2, user("ни то ни это"))
     assert ids(box.search("OR")) == [sid(1)]
+
+
+def test_a_junk_line_before_cwd_does_not_cost_the_answer(box):
+    write(box.projects, sid(1), ["не словарь"], {"type": "system", "cwd": str(box.work)},
+          user("парсер"))
+    assert [r["cwd"] for r in box.search("парсер")["results"]] == [str(box.work)]
+
+
+def test_a_query_that_is_not_utf8_still_searches_the_rest(box):
+    box.session(1, user("парсер xyz"))
+    p = subprocess.run(["bash", SRC, "--search"], env=box.env, capture_output=True, timeout=60,
+                       input="парсер x".encode() + b"\xff\n")
+    assert p.returncode == 0, p.stderr
+    assert ids(json.loads(p.stdout)) == [sid(1)]
 
 
 def test_two_searches_at_once_do_not_duplicate_replies(box):

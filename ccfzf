@@ -988,7 +988,7 @@ def dir_cwd(files):
                         o = json.loads(line)
                     except Exception:
                         continue
-                    if o.get("cwd"):
+                    if isinstance(o, dict) and o.get("cwd"):
                         # Корень остаётся корнём. `"/".rstrip("/")` — пустая
                         # строка, а пустой ответ здесь значит «каталог не
                         # читается»: scan_dirs выбрасывает такой каталог
@@ -1794,6 +1794,11 @@ def search_text(o):
         return None
     if role == "user":
         content = _REMINDER_RE.sub("", content)
+        # `!команда`: саму команду набрал человек, а её вывод — вывод инструмента.
+        if content.startswith(("<bash-stdout>", "<bash-stderr>")):
+            return None
+        if content.startswith("<bash-input>"):
+            content = content[len("<bash-input>"):].replace("</bash-input>", "")
         if content.lstrip().startswith("<command-"):
             content = _COMMAND_TAGS_RE.sub(" ", content)
     # Одинокий суррогат из JSON sqlite не принимает, а \x02 и \x03 — метки фрагмента.
@@ -8313,7 +8318,9 @@ elif mode == "hidden":
 
 elif mode == "search":
     import sqlite3
-    query = os.environ.get("CCFZF_SEARCH_QUERY", "").split("\n") + [""]
+    # Байты не из UTF-8 приходят из окружения суррогатами, а sqlite их не берёт.
+    query = os.environ.get("CCFZF_SEARCH_QUERY", "").encode("utf-8", "replace")
+    query = query.decode("utf-8").split("\n") + [""]
     path = os.environ.get("CCFZF_SEARCH_DB") or "~/.ccfzf/search.db"
     try:
         db = search_open(path)
