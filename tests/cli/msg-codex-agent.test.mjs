@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import fs, { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  X, Y, Z, N, U, CX, WINDOW, done, ev, boxIds, boxes, mid, letter, startEv, codexProc, hold, world, STOPS, TITLE, NO_TITLE, agentWorld, SPAWN, spawnWorld,
+  X, Y, Z, N, U, CX, WINDOW, done, ev, boxIds, boxes, mid, letter, startEv, codexProc, hold, world, STOPS, TITLE, NO_TITLE, agentWorld, SPAWN, spawnWorld, BELL_SCALE,
 } from './msg-codex-world.mjs';
 import { codex, FIRST_PROMPT } from '../../cli/lib/bus/adapters/codex.mjs';
 import { FLAGS_ENV, readCodexSessions, sessionsFile } from '../../cli/lib/bus/adapters/codex-sessions.mjs';
@@ -233,11 +233,11 @@ for (const reason of ['clear', 'resume']) {
     mkdirSync(join(state, 'locks'), { recursive: true });
     const lock = join(state, 'locks', `bell-mail-${X}.lock`);
     writeFileSync(lock, '');
-    const release = await leaseFile(t, lock, 3000);
+    const release = await leaseFile(t, lock, 3000 * BELL_SCALE);
     const started = performance.now();
     await done(w.hook(startEv(N, reason)));
     const elapsed = performance.now() - started;
-    assert.ok(elapsed < 1800, `SessionStart ${elapsed} ms`);
+    assert.ok(elapsed < 1800 * BELL_SCALE, `SessionStart ${elapsed} ms`);
     assert.ok(w.delivers().includes(N));
     assert.deepEqual(manager.requests, []);
     await release();

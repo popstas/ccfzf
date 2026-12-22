@@ -156,6 +156,9 @@ export async function hold(bus, name) {
 // 40 - окно codex, 41 - оболочка хука под ним, 10 и 11 - отправители. Часы: каждый вызов - следующая
 // миллисекунда, advance двигает их вперёд. Метка и имя окна - в окружении шины, как у хука окна.
 // noBus - каталога шины ещё нет, и отправители не записаны.
+// Бюджет bell-mail растянут, как в bell-mail-world.mjs: боевая секунда под нагрузкой не вмещает запуски node.
+export const BELL_SCALE = 5;
+
 export async function world(t, { noBus = false } = {}) {
   const f = fakeBus(noBus ? { switchedAt: () => null, dir: join(tempDir('codex-nobus-'), 'bus') } : { switchedAt: () => null });
   t.after(f.cleanup);
@@ -167,7 +170,7 @@ export async function world(t, { noBus = false } = {}) {
   bus.adapters.claude = claude;
   bus.adapters.wait = { ...bus.adapters.fake, tool: 'wait', wake: 'waiter' };
   bus.env = {
-    ...bus.env, HOME: stub.dir, PATH: stub.dir, CODEX_BIN: stub.bin, CLAUDE_WT_AGENT: 'codex', CLAUDE_WT_AGENT_NAME: 'proj-codex',
+    ...bus.env, CLAUDE_WT_BELL_MAIL_BUDGET_MS: String(1000 * BELL_SCALE), HOME: stub.dir, PATH: stub.dir, CODEX_BIN: stub.bin, CLAUDE_WT_AGENT: 'codex', CLAUDE_WT_AGENT_NAME: 'proj-codex',
   };
   procs.set(1, fakeProc(1, { comm: 'init', ppid: 0 }));
   procs.set(TM, fakeProc(TM, { comm: 'tmux', ppid: 1 }));
