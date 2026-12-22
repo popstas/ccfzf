@@ -995,11 +995,19 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
 * **Type** is `work`/`home` of the root session's project: `projectType` of the session in `ccfzf --state`, else
   the closest project of `--state` with a type above its cwd (a worktree counts as its main repo), else `unknown`.
   **Project** is the main repo of the root session.
-* **Label** of a task (`--by task`, `--json`): the line `Сессия <name>` in the vault's `tasks.md`, `projects.md`,
-  then `Log/` (newest first), for any name the root session had (renames included), except an old name that
-  another session bears now (its `Сессия` lines are about that one). In `tasks.md` and
-  `projects.md` a sub-item `- Сессия <name>` is labelled with its parent item's text, without the dates; in
-  `Log/` with its own line. The vault is `~/projects/text/obsidian/home` (`CCFZF_VAULT_DIR`). No label — the name.
+* **Label** of a task (`--by task`, `--json`): the line `Сессия <name>` for any name the root session had (renames
+  included), except an old name that another session bears now (its `Сессия` lines are about that one). Looked up
+  in this order: the tasks file and `projects.md` of every vault, then the saved label, then `Log/` of every vault
+  (newest first). In the tasks file and `projects.md` a sub-item `- Сессия <name>` is labelled with its parent
+  item's text, without the dates; in `Log/` with its own line. No label — the name.
+* **Vaults**: `CCFZF_VAULT_DIR` alone when set; else the sections of `CCFZF_VAULTS_CONFIG`
+  (`~/.claude/vaults-config.md`) that have both `vault` and `tasks`; no file or no such section —
+  `~/projects/text/obsidian/home`.
+* **Saved labels**: a label found in a tasks file or `projects.md` is kept in `~/.ccfzf/stats/task-labels.json`
+  (`{<root sessionId>: {label, source}}`), so it survives the task being deleted from the vault or the session
+  renamed; a changed task text updates it, a `Log/` line is never saved. When a newer task of the report bears
+  the same name, the older one keeps its saved label: the vault line is now about the newer one. Only a report that shows labels (`--by
+  task` or `--json`) writes it. A file that does not parse is left as is, with a warning.
 
 The parse of each transcript and rollout is cached in `~/.ccfzf/stats/cache/durations-v4.json` by path, size
 and mtime: a second run reads only the files that changed (`cache` in `--json`: hits and misses).
