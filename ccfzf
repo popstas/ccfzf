@@ -338,7 +338,7 @@ Nothing here reads a history in full: cwd sits in the first jsonl line, the
 title (custom-title/ai-title) and the latest activity sit in the tail, and the
 first prompt is looked up from the start of the file under a size cap.
 """
-import datetime, fnmatch, glob, hashlib, json, os, re, stat, subprocess, sys, time, unicodedata
+import contextlib, datetime, fnmatch, glob, hashlib, json, os, re, stat, subprocess, sys, time, unicodedata
 
 # Ответ — UTF-8, какой бы ни была кодовая страница у того, кто нас позвал.
 # На Windows у python при перенаправленном stdout кодировка берётся от системы
@@ -1757,6 +1757,139 @@ def stamp_of(o):
         return datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return 0.0
+
+
+# Поиск по репликам (`--search`, docs/search.md). sqlite3 и fcntl импортируются
+# внутри функций: блок целиком исполняется и там, где fcntl нет (Windows).
+_REMINDER_RE = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+_COMMAND_TAGS_RE = re.compile(
+    r"<command-message>.*?</command-message>|</?command-(?:name|args)>", re.S)
+
+
+def search_text(o):
+    """(role, text) реплики из записи транскрипта, или None."""
+    if not isinstance(o, dict) or str(o.get("entrypoint") or "").startswith("sdk-"):
+        return None
+    if is_human_message(o):
+        role = "user"
+    elif o.get("type") == "assistant" and not (
+            o.get("isMeta") or o.get("isSidechain") or o.get("isCompactSummary")):
+        role = "agent"
+    else:
+        return None
+    content = content_of(o)
+    if isinstance(content, list):
+        content = "\n".join(
+            b["text"] for b in content
+            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str))
+    if not isinstance(content, str):
+        return None
+    if role == "user":
+        content = _REMINDER_RE.sub("", content)
+        if content.lstrip().startswith("<command-"):
+            content = _COMMAND_TAGS_RE.sub(" ", content)
+    # Одинокий суррогат из JSON sqlite не принимает, а \x02 и \x03 — метки фрагмента.
+    content = content.encode("utf-8", "replace").decode("utf-8")
+    content = content.replace("\x02", " ").replace("\x03", " ").strip()
+    return (role, content) if content else None
+
+
+@contextlib.contextmanager
+def search_lock(path):
+    import fcntl
+    fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def search_open(path):
+    """Открыть индекс, создав при отсутствии. В нём реплики — права только владельцу."""
+    import sqlite3
+    path = os.path.abspath(os.path.expanduser(path))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with search_lock(path):
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        os.chmod(path, 0o600)
+        db = sqlite3.connect(path, timeout=30)
+        db.execute("create table if not exists files(path text primary key, sid text, offset integer)")
+        db.execute("create virtual table if not exists msgs using fts5("
+                   "text, sid unindexed, role unindexed, at unindexed, tokenize='unicode61')")
+    return db
+
+
+def search_sync(db, projects_dir):
+    """Дочитать в индекс то, что дописано в транскрипты с прошлого раза.
+
+    Только `<проект>/<uuid>.jsonl`: субагенты лежат глубже. Коммит после каждого
+    файла, чтобы прерванная первая сборка продолжилась, а не началась заново.
+    """
+    with search_lock(db.execute("pragma database_list").fetchone()[2]):
+        seen = {path: (sid, offset) for path, sid, offset
+                in db.execute("select path, sid, offset from files")}
+        sizes = {}
+        for path in glob.glob(os.path.join(glob.escape(projects_dir), "*", "*.jsonl")):
+            try:
+                sizes[path] = os.path.getsize(path)
+            except OSError:
+                continue
+        # Файл пропал или стал короче — его сессия читается заново. Забываются все
+        # файлы этого id: реплики различаются только по нему.
+        stale = sorted({sid for path, (sid, offset) in seen.items()
+                        if sizes.get(path, -1) < offset})
+        if stale:
+            marks = ",".join("?" * len(stale))
+            db.execute("delete from msgs where sid in (%s)" % marks, stale)
+            db.execute("delete from files where sid in (%s)" % marks, stale)
+            db.commit()
+            seen = {path: v for path, v in seen.items() if v[0] not in stale}
+        for path, size in sizes.items():
+            offset = seen.get(path, ("", 0))[1]
+            if size <= offset:
+                continue
+            sid = sid_of(path)
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(offset)
+                    for line in fh:
+                        if not line.endswith(b"\n"):
+                            break   # дописывается прямо сейчас — в следующий раз
+                        offset += len(line)
+                        # Отсев по байтам до разбора: иначе сборка идёт минутами.
+                        if b'"type":"user"' not in line and b'"type":"assistant"' not in line:
+                            continue
+                        try:
+                            o = json.loads(line)
+                        except (ValueError, RecursionError):
+                            continue
+                        found = search_text(o)
+                        if found:
+                            db.execute("insert into msgs(text, sid, role, at) values (?,?,?,?)",
+                                       (found[1], sid, found[0], int(stamp_of(o))))
+            except OSError:
+                db.rollback()
+                continue
+            db.execute("insert or replace into files values (?,?,?)", (path, sid, offset))
+            db.commit()
+
+
+def search_query(line1, line2):
+    """Выражение FTS5 из запроса и его варианта в другой раскладке, или "".
+
+    Слово — префикс в кавычках, поэтому операторы FTS5 в нём остаются текстом.
+    """
+    words, other = line1.split(), line2.split()
+    if len(other) != len(words):
+        other = words
+    groups = []
+    for pair in zip(words, other):
+        terms = ['"%s"*' % w.replace('"', '""') for w in dict.fromkeys(pair)
+                 if any(c.isalnum() for c in w)]
+        if terms:
+            groups.append("(%s)" % " OR ".join(terms))
+    return " AND ".join(groups)
 
 
 def cache_stamp(o):
