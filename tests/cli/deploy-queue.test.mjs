@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import {
   A, B, KID, T, env, dep, OLD, qenv, waiter, SLOW, untilQueue, selfEntry,
 } from './deploy-world.mjs';
+import { until } from './bus-fake.mjs';
 
 test('ждущий из чужого пространства pid: живёт по аренде renewed, просроченная — снимается', () => {
   const x = qenv();
@@ -60,10 +61,12 @@ test('claim --wait: SIGTERM во время первого снимка claude a
   const x = qenv();
   try {
     const slow = join(x.w.dir, 'bin', 'claude-slow');
-    writeFileSync(slow, `#!/bin/sh\nsleep 1\ncat '${join(x.w.dir, 'agents.json')}'\n`);
+    const started = join(x.w.dir, 'snapshot-started');
+    writeFileSync(slow, `#!/bin/sh\n: > '${started}'\nsleep 1\ncat '${join(x.w.dir, 'agents.json')}'\n`);
     chmodSync(slow, 0o755);
     const b = waiter(x, B, 'feat/b', [], { CLAUDE_BIN: slow });
-    await new Promise((r) => setTimeout(r, 400));
+    // Сигнал - когда снимок уже идёт (обработчик к этому времени стоит): пауза в 400 мс под нагрузкой меньше старта node.
+    await until(() => existsSync(started), 15000);
     b.p.kill('SIGTERM');
     const r = await b.done;
     assert.equal(r.signal, null, 'не убит сигналом');

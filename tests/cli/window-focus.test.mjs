@@ -145,7 +145,8 @@ test('протухший трекер — отказ с именем файла'
 });
 
 test('таймаут — код 3', async () => {
-  const r = await focus(CHILD1, () => 'hang', { env: { CLAUDE_WT_TIMEOUT_MS: '300' } });
+  // 5000: под нагрузкой за 300 мс запрос не успевал дойти до мока.
+  const r = await focus(CHILD1, () => 'hang', { env: { CLAUDE_WT_TIMEOUT_MS: '5000' } });
   assert.equal(r.status, 3);
   assert.equal(r.o.error, 'timeout');
   assert.equal(r.requests.length, 1);

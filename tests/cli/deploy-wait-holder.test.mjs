@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  A, B, HEAD, KID, GRANDKID, KID2, T, agent, dep, qenv, waiter, SLOW, untilQueue, selfEntry,
+  A, B, HEAD, KID, GRANDKID, KID2, T, agent, dep, qenv, waiter, untilQueue, selfEntry,
 } from './deploy-world.mjs';
 
 test('claim --wait: держатель мёртв на одном снимке, на следующем жив — замены нет; два подряд — replaced', { timeout: 60000 }, async () => {
@@ -122,7 +122,8 @@ test('ждущий в очереди, а его сессия взяла цель
   const x = qenv();
   try {
     dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
-    const b = waiter(x, B, 'feat/b', [], SLOW);
+    // Опрос реже, чем под нагрузкой идут release и claim (два запуска node): иначе ждущий возьмёт цель раньше.
+    const b = waiter(x, B, 'feat/b', [], { CCFZF_DEPLOY_POLL_MS: '6000' });
     await untilQueue(x, [B]);
     assert.equal(dep(['release', '--target', T], x.as(A)).status, 0);
     // Обычный claim своей сессии при своём ждущем — отказ; захват на другую ветку появляется в обход
