@@ -2262,6 +2262,9 @@ never a failed registration.
   `ccfzf --codex-new <dir>` opens a new codex in a directory, with the codex
   config's rights.
 
+`ccfzf --skills` (the `/` suggestions of the picker's ask window) reads only
+Claude Code's `.claude` directories: skills of codex and agy are not in it.
+
 ### agy (Antigravity CLI)
 
 `claude-wt agent agy [--name <n>] [--resume <id>] [--prompt-file <f>] [-- <agy flags>]`
