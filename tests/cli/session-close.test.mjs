@@ -630,6 +630,7 @@ const setReg = (o = {}) => e.write(`.claude/sessions/${selfProc.pid}.json`, {
 });
 // Свой мир: pid сессии - живой процесс; метки head нет (--self она не нужна).
 function selfWorld({ state = 'active', status = 'busy' } = {}) {
+  selfProc?.kill(); // второй мир в том же тесте: прежний sleep 60 держал бы процесс файла до своего конца
   selfProc = liveProcess();
   e.cleanup();
   e = makeEnv({ pid: selfProc.pid });
