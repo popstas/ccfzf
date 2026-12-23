@@ -87,3 +87,16 @@ def test_a_background_agent_is_still_recognised_by_its_host():
     assert agents.get(BG) == {"kind": "background", "parent": HEAD}, agents
     assert CHILD not in agents, agents
     assert procs[HEAD]["pid"] == 100 and procs[CHILD]["pid"] == 201, procs
+
+
+def test_a_clarify_fork_is_not_a_session():
+    """`claude-wt session clarify`: `--resume <родитель> --fork-session` без
+    своего `--session-id` и без транскрипта. Без отсева процесс форка записывался
+    на родителя и отбирал у него pid, окно и статус."""
+    t = table()
+    t["901"] = ("900", [CLAUDE, "-p", "--resume", HEAD, "--fork-session",
+                        "--no-session-persistence", "--model", "m"])
+    live, agents, procs = run(t)
+    assert live == {HEAD, CHILD}, live
+    assert procs[HEAD]["pid"] == 100, procs
+    assert 901 not in [p["pid"] for p in procs.values()], procs

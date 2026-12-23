@@ -16,6 +16,9 @@
 
 set -euo pipefail
 
+# Форк-уточнение (`claude-wt session clarify`): сессия не настоящая, по ней не пишем ничего.
+[ "${CLAUDE_WT_CLARIFY:-}" = 1 ] && { cat >/dev/null 2>&1 || true; exit 0; }
+
 action="${1:-}"
 input="$(cat 2>/dev/null || true)"
 

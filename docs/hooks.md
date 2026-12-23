@@ -26,6 +26,17 @@ the previous `state.json` stays. `--hook` and `--compact` never touch it.
 Files of sessions silent for a week are pruned on UserPromptSubmit, all of a
 session's files at once.
 
+## Clarification forks
+
+[`claude-wt session clarify`](claude-wt.md#session-clarify-the-pickers--key)
+runs a throwaway fork of a session with `CLAUDE_WT_CLARIFY=1` in its
+environment. Under it `wt-progress.sh`, `claude-wt-agent-state.sh`,
+`claude-wt-statusline.sh`, `ccfzf-dump.sh` and `claude-wt msg hook claude` exit
+0 before anything else: no `state.json`, no journal line, no bell, no bus
+member, no letter taken. A hook of your own that writes per session needs the
+same first line. `disableAllHooks` won't do: it would also switch off the hook
+that denies the fork its tools.
+
 ## Scratchpad files
 
 A file meant for a person goes to `~/tmp/claude/`, and the answer names that

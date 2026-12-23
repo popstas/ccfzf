@@ -32,6 +32,9 @@
 
 set -u
 
+# Форк-уточнение (`claude-wt session clarify`): сессия не настоящая, по ней не пишем ничего.
+[ "${CLAUDE_WT_CLARIFY:-}" = 1 ] && { cat >/dev/null 2>&1 || true; exit 0; }
+
 # stdin хука не нужен, но дочитать его надо: писатель не должен получить SIGPIPE.
 cat >/dev/null 2>&1 || true
 

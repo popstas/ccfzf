@@ -44,6 +44,8 @@ function lstatCode(path) {
 // регистрирует и создаёт каталог шины сам.
 export async function hook(rest, opts, env, ctx = {}) {
   const quiet = { code: EXIT.OK, text: (rest.length === 1 ? AGENTS[rest[0]]?.hookQuietStdout : null) ?? '' };
+  // Форк-уточнение (`claude-wt session clarify`): ни участника шины, ни писем родителя.
+  if (env.CLAUDE_WT_CLARIFY === '1') return quiet;
   try {
     let next = ctx;
     if (!ctx.bus && rest.length === 1 && rest[0] === 'claude') {
