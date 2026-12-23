@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_choices_hook import asked_file, stop
+from test_divergence_hook import pasted
 from test_hooks import SID, SUPPORTED
 from test_quiet_hook import CHILD, FAST, GRAND, HEAD, HEAD_PID, OTHER_PID, World, peer
 
@@ -234,6 +235,16 @@ def test_veto_consultant():
             ("veto", "stas", 1, None, None, None),
             ("veto", "stas", 1, None, None, None)], rows
         assert all("of" not in r and "k" not in r for r in rows[4:]), "обычное вето — без новых полей"
+    finally:
+        w.close()
+
+
+def test_veto_pasted():
+    w = World()
+    try:
+        w.start("смотри:" + pasted("вето 0007"))
+        w.start(pasted("вето 0005\nи длинное объяснение почему"))
+        assert [(r["kind"], r["adr"]) for r in journal(w)] == [("veto", "0005")]
     finally:
         w.close()
 
