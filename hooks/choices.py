@@ -427,7 +427,6 @@ RECOMMENDED = re.compile(r"\((?:рекоменд|recommend)", re.I)
 # выкатка, «отправить? да») решением не считается: журнал решений его не
 # засчитывает (docs/hooks.md, «Decisions journal»).
 OK_MARK = re.compile(r"\((?:ок|ok)\)\s*$", re.I)
-TEXT_MAX = 300
 MESSAGE_MAX = 16 * 1024
 
 
@@ -534,9 +533,8 @@ def full_questions(questions):
     for q in questions:
         options = q.option_texts()
         item = {
-            "n": q.n, "text": q.text[:TEXT_MAX],
-            "options": {k: v[:TEXT_MAX] for k, v in options.items()},
-            # Пометка обычно в конце строки: ищется до обрезки.
+            "n": q.n, "text": q.text,
+            "options": options,
             "recommended": recommended(options),
         }
         # Только когда метка есть: у прочих вопросов формат файла прежний.
