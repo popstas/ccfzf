@@ -30,7 +30,6 @@ LETTER = re.compile(SEP + r"([0-9]{1,3})([a-zA-Z])(\+)?(?=[\s,;.]|$)")
 # `1 - своё`, `1: своё` — ответ мимо вариантов; «1. сделай X» — не ответ.
 FREE = re.compile(SEP + r"([0-9]{1,3})\s*[-–—:]\s+([^\n]*)")
 NEXT_FREE = re.compile(r"\s*([0-9]{1,3})\s*[-–—:]\s")
-TOKEN = re.compile(r"([0-9]{1,3})[a-zA-Z]\+?\.?")
 
 
 def cut(text):
@@ -39,15 +38,11 @@ def cut(text):
 
 
 def ends_own(line, asked):
-    """Строка, на которой свой текст кончился: пустая, `N - ` или одни `Na`."""
-    words = [w for w in re.split(r"[\s,;]+", line) if w]
-    if not words:
+    """Строка, на которой свой текст кончился: пустая, `N - …` или `Na …`."""
+    if not line.strip():
         return True
-    m = NEXT_FREE.match(line)
-    if m:
-        return int(m.group(1)) in asked
-    tokens = [TOKEN.fullmatch(w) for w in words]
-    return all(t and int(t.group(1)) in asked for t in tokens)
+    m = NEXT_FREE.match(line) or LETTER.match(line)
+    return bool(m) and int(m.group(1)) in asked
 
 
 def own_end(prompt, pos, asked):

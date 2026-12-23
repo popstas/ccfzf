@@ -274,3 +274,10 @@ def test_typed_letter_line_after_own_text():
         (121, None, False, "free", "своё"),
         (122, "b", False, "diverge", None),
         (123, "a", False, "match", None)]
+
+
+def test_typed_letter_line_with_a_comment_after_own_text():
+    assert answered("121 - своё\n122b, 123a и ещё комментарий") == [
+        (121, None, False, "free", "своё"),
+        (122, "b", False, "diverge", "и ещё комментарий"),
+        (123, "a", False, "match", "и ещё комментарий")]

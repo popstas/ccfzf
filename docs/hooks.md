@@ -179,8 +179,8 @@ colon and a space, an answer past the options. `1. сделай X` is not an ans
 
 The text of `N - text` for a question that was asked may take several lines. It
 ends at an empty line, at the next `N - ` with an asked number, or at a line
-that is only letter answers to asked questions (`2a 3b`). `N - ` with a number
-that was not asked stays part of the text. `1b` and, below it, `1 - text` for
+that starts with a letter answer to an asked question (`2a 3b`, `2a - why`).
+`N - ` with a number that was not asked stays part of the text. `1b` and, below it, `1 - text` for
 the same question (the picker's Answer window) are one line: `chosen` is `b`,
 `plus` is true and `comment` is that text, `kind` follows the letter.
 
