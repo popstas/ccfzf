@@ -230,3 +230,54 @@ def test_start_lifted_to_human_takes_asked_without_log():
         assert not asked_file(w).exists() and not mark.exists()
     finally:
         w.close()
+
+
+# Свой ответ из окна Answer пикера: строки `N - текст` после строки вариантов.
+ASK_THREE = "Вступление ответа, по нему видно экран.\n\n" + "\n\n".join(
+    "**%d.** Вопрос %d?\n- a) да (рекомендую)\n- b) нет" % (n, n) for n in (121, 122, 123))
+
+
+def answered(prompt):
+    """Строки журнала на ответ `prompt` к вопросам 121-123."""
+    w = World()
+    try:
+        w.start("что дальше?")
+        assert stop(w, ASK_THREE)["choices"]
+        w.start(prompt)
+        return [(l["n"], l["chosen"], l["plus"], l["kind"], l["comment"]) for l in journal(w)]
+    finally:
+        w.close()
+
+
+def test_option_with_own_text():
+    assert answered("121a 123b\n\n123 - но без иконки") == [
+        (121, "a", False, "match", None),
+        (123, "b", True, "diverge", "но без иконки")]
+
+
+def test_multiline_own_answers():
+    assert answered("121 - один\nвторая строка\n\n123 - два\n\nи ещё общее") == [
+        (121, None, False, "free", "один\nвторая строка"),
+        (123, None, False, "free", "два")]
+
+
+def test_own_text_ends_at_next_asked_number_only():
+    """`5 - ` не спрашивали: это строка своего текста, а не ответ."""
+    assert answered("121 - шаги:\n5 - пять\n122 - два") == [
+        (121, None, False, "free", "шаги:\n5 - пять"),
+        (122, None, False, "free", "два")]
+
+
+def test_typed_letter_line_after_own_text():
+    """Набранное руками `121 - своё` и строкой ниже `122b` — два ответа, как раньше."""
+    assert answered("121 - своё\n122b 123a") == [
+        (121, None, False, "free", "своё"),
+        (122, "b", False, "diverge", None),
+        (123, "a", False, "match", None)]
+
+
+def test_typed_letter_line_with_a_comment_after_own_text():
+    assert answered("121 - своё\n122b, 123a и ещё комментарий") == [
+        (121, None, False, "free", "своё"),
+        (122, "b", False, "diverge", "и ещё комментарий"),
+        (123, "a", False, "match", "и ещё комментарий")]
