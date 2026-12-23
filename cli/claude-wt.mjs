@@ -235,6 +235,11 @@ codes are compatible with the skill scripts: one JSON line on stdout, always):
                                          request (picker w): no head mark or kinship check; refused if busy;
                                          SIGINT (Claude) / SIGTERM (agy, codex), wait 15 s; JSON {ok, error:
                                          usage|not-running|unknown-session|unknown-agent|busy|pid-mismatch|unavailable|timeout}
+  session clarify --session-id <id>      a background fork of a Claude Code session explains one of its questions to the
+                                         human (picker ?); stdin {n, question, options, ask, earlier}, same model and
+                                         effort, tools denied by a hook, nothing saved, 120 s; JSON {ok, text, costUsd,
+                                         cacheRead, cacheWrite, ms} or {ok:false, error: usage|unknown-session|
+                                         unsupported-agent|failed|empty|timeout, why}; codex and agy: unsupported-agent
   session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
                                          Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
@@ -466,6 +471,7 @@ const LEGACY = {
   'session rename': cmd('session-rename'),
   'session close': cmd('session-close'),
   'session end': cmd('session-end'),
+  'session clarify': cmd('session-clarify'),
   'head adopt': cmd('head-adopt'),
   'session spawn': cmd('session-spawn'),
 };

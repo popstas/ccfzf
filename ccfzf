@@ -6021,6 +6021,10 @@ def running_sessions():
         sub = args[1] if len(args) > 1 else ""
         if sub in NOT_A_SESSION or "--bg-spare" in args:
             continue
+        # Форк-уточнение (`claude-wt session clarify`): транскрипта у него не будет,
+        # а `--resume <родитель>` записал бы его процесс на родителя.
+        if "--no-session-persistence" in args and "--fork-session" in args:
+            continue
 
         resumed = arg_value(args, "--resume")
         resumed_id = ""

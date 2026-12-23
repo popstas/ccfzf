@@ -67,7 +67,7 @@ function findVendorTarget(env, sid) {
   return null;
 }
 
-function hasAgyHistory(env, sid) {
+export function hasAgyHistory(env, sid) {
   const dir = agyDirOf(env);
   if (existsSync(join(dir, 'annotations', `${sid}.pbtxt`))) return true;
   if (existsSync(join(dir, 'brain', sid))) return true;
@@ -76,7 +76,7 @@ function hasAgyHistory(env, sid) {
   return st?.source === 'agy';
 }
 
-function hasCodexHistory(env, sid, { fullScan = true } = {}) {
+export function hasCodexHistory(env, sid, { fullScan = true } = {}) {
   try {
     const sessions = readCodexSessions(openBus(env));
     for (const [id, rec] of sessions) {

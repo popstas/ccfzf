@@ -48,6 +48,7 @@ claude-wt session rename --session-id <id> --to <name> | --cancel [--settings f]
 claude-wt session close --session-id <id> [--force] [--kill] [--wait s]
 claude-wt session close --self [--wait-idle s] [--wait s] [--force]
 claude-wt session end --session-id <id>
+claude-wt session clarify --session-id <id>   (stdin: the question as JSON)
 claude-wt session spawn --task <slug> --prompt-file <f> [...]
 claude-wt session spawn --agent codex|agy --task <slug> --cwd <repo> [--name <n>] [--prompt-file <f>]
 claude-wt head mark
@@ -495,6 +496,50 @@ mark and no "own child" check; `session close` keeps those for agents.
   | `busy` | 1 | the session is working; nothing touched (`pid` given) |
   | `pid-mismatch` | 1 | the pid could not be verified as the session's process; nothing signalled |
   | `timeout` | 3 | still running 15 s after `SIGINT` / `SIGTERM` (`pid`, `waitedMs`) |
+
+### `session clarify`: the picker's `?` key
+
+`session clarify --session-id <uuid>` explains one question of a Claude Code
+session to the human who is answering it: the `?` key of the picker's answer
+frame calls it over ssh. The session itself sees nothing of it. Input on stdin:
+`{"n": 3, "question": "…", "options": [{"letter": "a", "text": "…"}], "ask":
+"…", "earlier": [{"ask": "…", "text": "…"}]}`; an empty `ask` means "explain
+in more detail".
+
+- **A background fork**, from the session's directory (taken from its
+  transcript): `claude -p --resume <id> --fork-session --no-session-persistence
+  --model <model> --effort <effort> --max-turns 3 --output-format json
+  --settings <json>`, the prompt on stdin. The model and effort are those of
+  the last `assistant` record of the transcript, not of the settings: the fork
+  is meant to reuse the session's prompt cache. A working or closed session is
+  not refused — the fork reads the transcript.
+- **Tools are denied by a `PreToolUse` hook** of `--settings`, not by `--tools`,
+  `--disallowedTools` or `permissions.deny`: those change the request and miss
+  the cache.
+- **The environment** is the caller's without `CLAUDE*`, plus
+  `CLAUDE_WT_CLARIFY=1`, under which this repo's hooks stay silent
+  ([hooks.md](hooks.md#clarification-forks)).
+- **The fork does not outlive the call:** after 120 s, on `SIGINT`/`SIGTERM`/
+  `SIGHUP` of the command and when its caller is gone (a dropped ssh) its whole
+  process group is killed. Nothing is saved, so no session stays behind.
+- **Not a session for `ccfzf`.** A process with `--fork-session
+  --no-session-persistence` is skipped by the `/proc` scan: it gets no row in
+  `--state` and does not take over its parent's pid, though its record sits in
+  `~/.claude/sessions` while it runs.
+- **The cache is not guaranteed.** A fork whose request differs from the
+  session's (`claude -p` offers another set of tools; the session's `CLAUDE*`
+  variables are not passed on) pays for the whole context again.
+- **One JSON line, always.** `{ok: true, text, costUsd, cacheRead, cacheWrite,
+  ms}` with code 0 (`text` is cut at 8 KB), or `{ok: false, error, why}`:
+
+  | `error` | code | meaning |
+  |---|---|---|
+  | `usage` | 1 | no `--session-id`, or stdin is not JSON with a `question` |
+  | `unknown-session` | 1 | no Claude transcript and no codex or `agy` history |
+  | `unsupported-agent` | 1 | a codex or `agy` session |
+  | `failed` | 1 | `claude` did not start or answered with an error, the session's directory is gone, or the call was interrupted |
+  | `empty` | 1 | an answer without text |
+  | `timeout` | 3 | no answer in 120 s |
 
 ### The period of the reports
 
