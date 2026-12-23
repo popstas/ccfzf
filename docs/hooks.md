@@ -158,6 +158,13 @@ empty turns logging off, the file is still taken). The head answers for the
 human — no line. Any other prompt runs no new process: the file and the digit
 are checked by bash builtins. Errors are silent; the state is written anyway.
 
+Claude Code wraps a long pasted text as
+`<pasted_content id="X">…</pasted_content id="X">`. When the prompt *starts*
+with such a block, its two tags are removed first (the text typed after the
+block stays): the digit check, `divergence.py` and the `вето` check of the
+[decisions journal](#decisions-journal) see the answer as if it was typed. A
+block further down is a quote, not an answer.
+
 ```
 {"ts": "2026-12-04T21:10:00+01:00", "session": "<id>", "cwd": "<cwd>",
  "askedId": "<id of asked.json>", "n": 1, "question": "…", "options": {"a": "…"},

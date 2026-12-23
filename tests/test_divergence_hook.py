@@ -8,6 +8,7 @@
 import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_choices_hook import ANSWERERS, EXTERNAL, asked_file, stop
@@ -47,6 +48,48 @@ def spy(w):
     script = w.root / "spy.py"
     script.write_text("open(%r, 'a').write('x')\n" % str(mark), encoding="utf-8")
     return {"DIVERGENCE_PY": str(script)}, mark
+
+
+def pasted(text, pid="0de7"):
+    """Как Claude Code оборачивает длинную вставку: id есть и в закрывающем теге."""
+    return '\n\n<pasted_content id="%s">\n%s\n</pasted_content id="%s">\n' % (pid, text, pid)
+
+
+def test_pasted_answer_is_logged_without_tags():
+    w = World()
+    try:
+        ask(w)
+        w.start(pasted("1b 2a\n\nB сразу проще") + "и ещё")
+        lines = journal(w)
+        assert [(l["n"], l["chosen"]) for l in lines] == [(1, "b"), (2, "a")], lines
+        assert lines[0]["comment"] == "B сразу проще\n\nи ещё"
+    finally:
+        w.close()
+
+
+def test_huge_paste_is_unwrapped_fast():
+    """`%%`/`#*` в bash квадратичны: на такой вставке они заняли бы десятки секунд."""
+    w = World()
+    try:
+        ask(w)
+        started = time.monotonic()
+        w.start(pasted("1a\n" + "строка лога " * 20000))
+        assert time.monotonic() - started < 15
+        assert [l["chosen"] for l in journal(w)] == ["a"]
+    finally:
+        w.close()
+
+
+def test_paste_in_the_middle_is_a_quote():
+    w = World()
+    try:
+        env, mark = spy(w)
+        ask(w)
+        w.hook("start", env=env, hook_event_name="UserPromptSubmit",
+               prompt="вот что он ответил:" + pasted("1a 2b"))
+        assert not mark.exists() and journal(w) == [] and not asked_file(w).exists()
+    finally:
+        w.close()
 
 
 def test_human_answer_appends_lines():

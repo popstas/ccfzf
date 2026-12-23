@@ -1357,6 +1357,20 @@ answer_clear() {
   return 0
 }
 
+# Длинную вставку Claude Code оборачивает в `<pasted_content id="X">…</pasted_content id="X">`.
+# Обёртка в самом начале промпта — это ответ человека: PROMPT_BODY — промпт без её тегов.
+# Вставка в середине — цитата, не трогаем. Только встроенные средства bash.
+unwrap_paste() {
+  local re='^[[:space:]]*<pasted_content id="([^"<>]*)">' open close rest
+  PROMPT_BODY="$in_prompt"
+  [[ "$in_prompt" =~ $re ]] || return 0
+  open="${BASH_REMATCH[0]}"
+  close="</pasted_content id=\"${BASH_REMATCH[1]}\">"
+  rest="${in_prompt#"$open"}"
+  # Замена, не `%%`/`#*`: те квадратичны — 26 с на вставке в 300 тыс. знаков.
+  case "$rest" in *"$close"*) PROMPT_BODY="${rest/"$close"/}" ;; esac
+}
+
 # Журнал расхождений (divergence.py, docs/hooks.md «Divergence log»): ответ
 # человека вида `1a 2c+` против рекомендованного варианта вопросов прошлого
 # ответа. Вопросы — `<id>.asked.json` (его кладёт stop вместе с `choices`, см.
@@ -1376,9 +1390,10 @@ divergence_log() {
   [ -e "$asked" ] || return 0
   case "${START_TURN_FROM:-${TURN_ORIGIN:-}}" in human | head) ;; *) return 0 ;; esac
   log="${CCFZF_DIVERGENCE_LOG-$HOME/.ccfzf/decisions/divergence.jsonl}"
-  if [ "$TURN_ORIGIN" = human ] && [ -n "$log" ] && [[ "$in_prompt" =~ ^[[:space:]]*[0-9] ]]; then
+  unwrap_paste
+  if [ "$TURN_ORIGIN" = human ] && [ -n "$log" ] && [[ "$PROMPT_BODY" =~ ^[[:space:]]*[0-9] ]]; then
     script="${DIVERGENCE_PY:-$(hook_dir)/divergence.py}"
-    printf '%s' "$in_prompt" | timeout 2 python3 -I "$script" --prompt-file - --asked "$asked" \
+    printf '%s' "$PROMPT_BODY" | timeout 2 python3 -I "$script" --prompt-file - --asked "$asked" \
       --session "$sid" --cwd "$in_cwd" --log "$log" >/dev/null 2>&1 || true
   fi
   [ -e "$asked" ] && { rm -f -- "$asked" 2>/dev/null || true; }
@@ -1436,7 +1451,8 @@ decisions_on_prompt() {
       printf '%s' "$in_prompt" | decisions_run "$log" answer --asked "$state_dir/$sid.asked.json"
       ;;
     human)
-      raw="${in_prompt#"${in_prompt%%[![:space:]]*}"}"
+      unwrap_paste
+      raw="${PROMPT_BODY#"${PROMPT_BODY%%[![:space:]]*}"}"
       case "$raw" in
         'вето' | 'вето'[[:space:]]* | 'Вето' | 'Вето'[[:space:]]* | 'ВЕТО' | 'ВЕТО'[[:space:]]*) ;;
         *) return 0 ;;
