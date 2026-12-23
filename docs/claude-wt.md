@@ -526,9 +526,14 @@ in more detail".
   --no-session-persistence` is skipped by the `/proc` scan: it gets no row in
   `--state` and does not take over its parent's pid, though its record sits in
   `~/.claude/sessions` while it runs.
-- **The cache is not guaranteed.** A fork whose request differs from the
-  session's (`claude -p` offers another set of tools; the session's `CLAUDE*`
-  variables are not passed on) pays for the whole context again.
+- **The cache is not guaranteed.** If the session's first request carried all
+  MCP tools inline and later ones switched to deferred tools (seen as 83 → 24),
+  the fork builds the full set again, misses the cache and pays for the whole
+  context ($0.77 on a ~150k Sonnet session). A session deferred from its first
+  request gives the fork the same set, word for word. `ENABLE_TOOL_SEARCH`, the
+  model alias, `--permission-mode` and the advisor don't change that. Taken as it
+  is. The source: two paid probes and a comparison of the requests against a
+  stand-in API (`ANTHROPIC_BASE_URL`).
 - **One JSON line, always.** `{ok: true, text, costUsd, cacheRead, cacheWrite,
   ms}` with code 0 (`text` is cut at 8 KB), or `{ok: false, error, why}`:
 
