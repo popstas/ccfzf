@@ -470,10 +470,14 @@ const LEGACY = {
   'session spawn': cmd('session-spawn'),
 };
 
+// Флаги со свободным текстом: только после них `-h` — значение, а не справка.
+const LEGACY_TEXT_FLAGS = new Set(['--name', '--to', '--task']);
+
 async function legacy(argv) {
   const key = `${argv[0]} ${argv[1]}`;
-  // Справка — только первым словом после команды: дальше `-h` может быть значением (`--to -h`).
-  if (argv[2] === '-h' || argv[2] === '--help') {
+  // Справка — в любом месте: команды отсюда необратимы (`close --self`). `--help` значением не бывает
+  // (parseLegacyArgs не берёт значением слова с `--`).
+  if (argv.some((a, i) => i > 1 && (a === '--help' || (a === '-h' && !LEGACY_TEXT_FLAGS.has(argv[i - 1]))))) {
     process.stdout.write(USAGE);
     return EXIT.OK;
   }
