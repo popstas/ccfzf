@@ -138,10 +138,9 @@ code block may be left open by the cut). No `message` key when nothing is left.
 
 Numbers and letters come from the same parse as `choices`. `text` and the
 options are the visible text of the line without the number or letter marker
-and without `**`, at most 300 characters. The recommended option is the first
+and without `**`, whole, however long. The recommended option is the first
 one with a parenthesis starting with `(рекоменд` or `(recommend`, any case —
-"(рекомендую)", "(рекомендую: причина…)", "(Recommended)" — searched before
-the 300-character cut; none gives `null`.
+"(рекомендую)", "(рекомендую: причина…)", "(Recommended)"; none gives `null`.
 
 A question whose line ends with the ok mark ` (ок)` (or `(ok)`, any case),
 like `**3.** Мержим PR? (ок)`, gets `"ok": true`; other questions have no `ok`

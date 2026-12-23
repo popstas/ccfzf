@@ -276,12 +276,14 @@ def test_asked_recommended_forms():
     assert rec("так (рекомендую: картина проекта у head)", "иначе") == "a"
     assert rec("так", "иначе (Recommended)") == "b"
     assert rec("так", "иначе **(РЕКОМЕНДУЮ)**") == "b"
-    long = "слово " * 80 + "(рекомендую)"
-    assert rec("так", long) == "b", "пометка после 300-го символа"
-    got = asked(INTRO + "1. Как?\n- a) так\n- b) " + long, "i")["questions"][0]["options"]["b"]
-    assert len(got) == 300, len(got)
     assert rec("так", "иначе") is None
     assert rec("так (не рекомендую)", "иначе") is None, "скобка начинается не с «рекоменд»"
+
+
+def test_asked_keeps_long_texts_whole():
+    ask, option = "слово " * 200 + "да?", "слово " * 200 + "(рекомендую)"
+    got = asked(INTRO + "**1.** " + ask + "\n- a) так\n- b) " + option, "i")["questions"][0]
+    assert got == {"n": 1, "text": ask, "options": {"a": "так", "b": option}, "recommended": "b"}, got
 
 
 def test_asked_inline_and_numbered_options():
