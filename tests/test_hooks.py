@@ -790,8 +790,8 @@ def test_install_backs_up_a_different_file():
         (hooks_dir / "ccfzf-dump.sh").write_bytes((HOOKS / "ccfzf-dump.sh").read_bytes())
         res = install(h, clone)
         assert res.returncode == 0, res.stderr
-        day = time.strftime("%Y-%m-%d")
-        bak = hooks_dir / ("wt-progress.sh.bak-" + day)
+        # Дату ставит `date` установщика в своём поясе (env без TZ) и может смениться до проверки.
+        [bak] = hooks_dir.glob("wt-progress.sh.bak-????-??-??")
         assert bak.read_text() == "# старая версия\n"
         assert (hooks_dir / "wt-progress.sh").is_symlink()
         assert (hooks_dir / "ccfzf-dump.sh").is_symlink()
@@ -834,8 +834,8 @@ def test_install_backs_up_a_different_claude_wt():
         bindir.mkdir(parents=True)
         (bindir / "claude-wt").write_text("#!/bin/sh\necho old\n")
         assert install(h, clone).returncode == 0
-        day = time.strftime("%Y-%m-%d")
-        assert (bindir / ("claude-wt.bak-" + day)).read_text() == "#!/bin/sh\necho old\n"
+        [bak] = bindir.glob("claude-wt.bak-????-??-??")
+        assert bak.read_text() == "#!/bin/sh\necho old\n"
         assert (bindir / "claude-wt").is_symlink()
     finally:
         h.close()
