@@ -309,3 +309,12 @@ test('--self codex watcher: movedTo A -> B после запуска наблю�
   assert.equal(e.exists(`.ccfzf/bus/members/${idB}.json`), false);
   assert.equal(e.exists(`.ccfzf/bus/members/${idA}.json`), false);
 });
+
+test('--self --help и -h — справка, наблюдателя нет', async () => {
+  const env = selfWorld();
+  for (const args of [['--help'], ['-h'], ['--force', '-h']]) {
+    const r = await selfClose(env, args);
+    assert.match(r.stdout, /^usage: claude-wt/, args.join(' '));
+    assert.equal(r.code, 0);
+  }
+});

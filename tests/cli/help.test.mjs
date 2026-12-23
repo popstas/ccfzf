@@ -35,3 +35,23 @@ test('-h как значение не справка: session find --name -h и�
     assert.notEqual(n.json, null, 'rename с --to -h отвечает JSON, а не справкой');
   } finally { e.cleanup(); }
 });
+
+test('--help и -h после флагов — справка, а не действие', async () => {
+  const { legacyWorld, run } = await import('./legacy-world.mjs');
+  const e = legacyWorld();
+  const id = e.me.sessionId;
+  try {
+    for (const [cmd, args] of [
+      [['session', 'close'], ['--session-id', id, '--help']],
+      [['session', 'end'], ['--session-id', id, '-h']],
+      [['session', 'rename'], ['--session-id', id, '--to', 'x', '--help']],
+      // --dry-run: без правки команда не должна открыть настоящее окно.
+      [['session', 'spawn'], ['--dry-run', '--help']],
+      [['head', 'adopt'], ['--release', '-h']],
+    ]) {
+      const r = run(cmd, args, e.env);
+      assert.match(r.stdout, /^usage: claude-wt/, `${cmd.join(' ')} ${args.join(' ')}`);
+      assert.equal(r.code, 0);
+    }
+  } finally { e.cleanup(); }
+});
