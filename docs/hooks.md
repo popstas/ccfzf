@@ -169,14 +169,22 @@ block further down is a quote, not an answer.
 {"ts": "2026-12-04T21:10:00+01:00", "session": "<id>", "cwd": "<cwd>",
  "askedId": "<id of asked.json>", "n": 1, "question": "…", "options": {"a": "…"},
  "recommended": "a", "chosen": "c", "plus": false, "kind": "diverge",
- "comment": "<prompt text after the answers, up to 500 characters, or null>"}
+ "comment": "<the question's own text, else the prompt text after the answers, up to 500 characters, or null>"}
 ```
 
 The answer is read from the start of the prompt: tokens `1a`, `2c+` (number,
 letter, optional `+` kept as `plus`) separated by spaces or commas, and
 `1 - text` / `1: text` — a number without a letter followed by a dash or
 colon and a space, an answer past the options. `1. сделай X` is not an answer.
-What follows the tokens is `comment`. One line per question, matches
+
+The text of `N - text` for a question that was asked may take several lines. It
+ends at an empty line, at the next `N - ` with an asked number, or at a line
+that is only letter answers to asked questions (`2a 3b`). `N - ` with a number
+that was not asked stays part of the text. `1b` and, below it, `1 - text` for
+the same question (the picker's Answer window) are one line: `chosen` is `b`,
+`plus` is true and `comment` is that text, `kind` follows the letter.
+
+What follows the answers is `comment`. One line per question, matches
 included, so the share of divergences has a denominator:
 
 | `kind` | When |
@@ -184,7 +192,7 @@ included, so the share of divergences has a denominator:
 | `match` | the chosen letter is the recommended one |
 | `diverge` | another letter |
 | `norec` | the question had no recommended option |
-| `free` | a number without a letter; `chosen` is `null`, its text is `comment` |
+| `free` | a number without a letter and no option for it; `chosen` is `null`, its text is `comment` |
 
 A number not among the questions writes nothing; the rest are written. The
 lines go in one `O_APPEND` write. A second answer to the same questions

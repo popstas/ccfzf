@@ -11,6 +11,9 @@
 
 `kind`: `match` — выбран рекомендованный, `diverge` — другая буква, `norec` —
 рекомендации не было, `free` — номер без буквы («1 - своё»), текст в `comment`.
+Буква и ниже `1 - своё` на тот же номер (окно Answer пикера) — вариант вместе со
+своим текстом: `plus`, текст в `comment`. Свой текст на заданный вопрос может
+быть в несколько строк, см. `own_end`.
 После записи `--asked` удаляется: второй ответ на те же вопросы не пишется.
 Хук удаляет его и сам; ошибки здесь молчат — ход важнее журнала.
 """
@@ -26,6 +29,8 @@ SEP = r"[\s,;]*"
 LETTER = re.compile(SEP + r"([0-9]{1,3})([a-zA-Z])(\+)?(?=[\s,;.]|$)")
 # `1 - своё`, `1: своё` — ответ мимо вариантов; «1. сделай X» — не ответ.
 FREE = re.compile(SEP + r"([0-9]{1,3})\s*[-–—:]\s+([^\n]*)")
+NEXT_FREE = re.compile(r"\s*([0-9]{1,3})\s*[-–—:]\s")
+TOKEN = re.compile(r"([0-9]{1,3})[a-zA-Z]\+?\.?")
 
 
 def cut(text):
@@ -33,7 +38,31 @@ def cut(text):
     return text or None
 
 
-def parse_answer(prompt):
+def ends_own(line, asked):
+    """Строка, на которой свой текст кончился: пустая, `N - ` или одни `Na`."""
+    words = [w for w in re.split(r"[\s,;]+", line) if w]
+    if not words:
+        return True
+    m = NEXT_FREE.match(line)
+    if m:
+        return int(m.group(1)) in asked
+    tokens = [TOKEN.fullmatch(w) for w in words]
+    return all(t and int(t.group(1)) in asked for t in tokens)
+
+
+def own_end(prompt, pos, asked):
+    """Конец своего текста, первая строка которого кончается на `pos`."""
+    while pos < len(prompt):
+        end = prompt.find("\n", pos + 1)
+        if end < 0:
+            end = len(prompt)
+        if ends_own(prompt[pos + 1:end], asked):
+            break
+        pos = end
+    return pos
+
+
+def parse_answer(prompt, asked=()):
     """Ответы из начала промпта и комментарий после них.
 
     Ответ — (номер, буква или None, plus, текст свободного ответа или None).
@@ -47,24 +76,28 @@ def parse_answer(prompt):
             continue
         m = FREE.match(prompt, pos)
         if m:
-            answers.append((int(m.group(1)), None, False, cut(m.group(2))))
-            pos = m.end()
+            n, pos = int(m.group(1)), m.end()
+            if n in asked:  # чужой номер — как был: одна строка, в журнал не идёт
+                pos = own_end(prompt, pos, asked)
+            answers.append((n, None, False, cut(prompt[m.start(2):pos])))
             continue
         break
     return answers, (cut(prompt[pos:]) if answers else None)
 
 
 def lines(prompt, asked, session, cwd, now=None):
-    answers, comment = parse_answer(prompt)
     questions = {}
     for q in asked["questions"]:
         if not isinstance(q["n"], int) or not isinstance(q.get("options"), dict):
             raise ValueError("asked: кривой вопрос")
         questions[q["n"]] = q
+    answers, comment = parse_answer(prompt, questions)
     chosen = {}
     for n, letter, plus, free in answers:
         if n in questions:
-            chosen.pop(n, None)  # «1a 1b» — поправил себя: последний ответ
+            had = chosen.pop(n, None)  # «1a 1b» — поправил себя: последний ответ
+            if letter is None and had and had[0]:
+                letter, plus = had[0], True  # `1b` и `1 - текст` — вариант со своим текстом
             chosen[n] = (letter, plus, free)
     ts = (now or datetime.datetime.now().astimezone()).isoformat(timespec="seconds")
     out = []
@@ -81,7 +114,7 @@ def lines(prompt, asked, session, cwd, now=None):
             "ts": ts, "session": session, "cwd": cwd, "askedId": asked.get("id"),
             "n": n, "question": q.get("text"), "options": q["options"],
             "recommended": rec, "chosen": letter, "plus": plus, "kind": kind,
-            "comment": free if letter is None else comment,
+            "comment": free if letter is None or free else comment,
         }
         # Вопрос-ок (метка в choices.py): строка пишется, в счёт решений не идёт.
         if q.get("ok") is True:
