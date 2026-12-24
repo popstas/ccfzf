@@ -57,7 +57,7 @@ import { readJson, readTrackers, UUID } from '../sources.mjs';
 import { lc } from '../hosts.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { sessionCwd } from '../lineage.mjs';
-import { managerFor } from '../manager.mjs';
+import { managerFor, neverSent } from '../manager.mjs';
 import {
   exit, legacyPaths, LegacyExit, liveAgents,
 } from '../legacy.mjs';
@@ -806,7 +806,7 @@ async function spawnChild(argv, env) {
   };
 
   // Ровно одна попытка: путь не идемпотентен, повтор открывает второе окно. Свой fetch, не post():
-  // error — сырой код (его читают вызывающие), а «не дошло» — только по этому короткому списку.
+  // error — сырой код (его читают вызывающие), а «не дошло» — тот же neverSent, что у post().
   const timeoutMs = Number(args.timeout ?? 20) * 1000;
   let res;
   try {
@@ -818,7 +818,7 @@ async function spawnChild(argv, env) {
     });
   } catch (e) {
     const code = e.cause?.code || e.name;
-    const notSent = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH'].includes(code);
+    const notSent = neverSent(e);
     if (notSent) dropCopies();
     return notSent ? {
       code: 1,

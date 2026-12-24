@@ -435,3 +435,28 @@ test('вступление ребёнку зовёт CLI: claude-wt session find
   }
   assert.match(dry('--session-id', SID, '--fork').json.intro, /и вызов claude-wt session spawn, которым head открыл тебя/);
 });
+
+// Ошибку соединения без недоступной сети не получить: fetch подменяется в процессе spawn.
+const fetchThrows = (cause) => ({
+  ...e.env,
+  NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(
+    `globalThis.fetch=async()=>{throw new TypeError('fetch failed',{cause:Object.assign(new Error('x'),${JSON.stringify(cause)})})}`,
+  )}`,
+});
+
+for (const code of ['UND_ERR_CONNECT_TIMEOUT', 'ENETUNREACH', 'ERR_INVALID_URL', undefined]) {
+  test(`соединения не было (${code ?? 'без кода'}): код 1, копии удалены`, async () => {
+    const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', 'http://127.0.0.1:9', '--session-id', SID], fetchThrows(code ? { code } : {}));
+    assert.equal(r.code, 1, r.stdout);
+    assert.equal(r.json.ok, false);
+    assert.equal(r.json.error, code ?? 'TypeError');
+    assert.match(r.json.hint, /safe to fix the address and spawn again/);
+    assert.deepEqual(prompts(), []);
+  });
+}
+
+test('обрыв после соединения: код 3, копии остаются', async () => {
+  const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', 'http://127.0.0.1:9', '--session-id', SID], fetchThrows({ code: 'UND_ERR_SOCKET' }));
+  assert.equal(r.code, 3, r.stdout);
+  assert.deepEqual(prompts(), [`${SID}.md`, `${SID}.task.md`]);
+});

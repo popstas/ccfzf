@@ -34,6 +34,11 @@ export function managerFor({ host, trackers, url, machine }) {
 // Остальные коды (сброс, обрыв сокета) и обрыв на чтении ответа — запрос мог
 // уже исполняться: исход неизвестен, повторять restore нельзя.
 const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'EHOSTUNREACH', 'ENETUNREACH', 'EADDRNOTAVAIL', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_INVALID_URL']);
+// Общий таймаут (AbortSignal) сюда не попадает: у DOMException числовой `code`.
+export const neverSent = (e) => {
+  const code = e.cause?.code || e.code;
+  return !code || NOT_CONNECTED.has(code);
+};
 
 // {status, body} | {timeout: true} | {error} (соединение не случилось) |
 // {lost} (соединение было, ответа нет — исход неизвестен).
@@ -54,7 +59,7 @@ export async function post(url, path, body, { timeoutMs: ms = DEFAULT_TIMEOUT_MS
     if (e.name === 'AbortError') return { timeout: true };
     const code = e.cause?.code || e.code;
     const why = code || e.cause?.message || e.message;
-    if (!code || NOT_CONNECTED.has(code)) return { error: `manager unreachable: ${why}` };
+    if (neverSent(e)) return { error: `manager unreachable: ${why}` };
     return { lost: `connection lost after the request was sent: ${why}` };
   }
   try {
