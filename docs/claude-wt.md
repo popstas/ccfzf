@@ -1990,7 +1990,9 @@ letter first and then delivers it itself. Linux only, like the hooks.
 
 Only sessions that joined are members:
 
-- **Claude** joins with `msg join` or with its first `msg send`. The id and
+- **Claude** joins with `msg join` or with its first `msg send` (and again by
+  itself at SessionStart while a [Telegram
+  subscription](#telegram-replies-into-a-session) of a removed member is alive). The id and
   the name come from the window's record in `~/.claude/sessions/<pid>.json`
   (`kind: interactive`, the same process start), never from a flag. The name
   others see is the live session name, so `/rename` shows at once.
@@ -2567,8 +2569,10 @@ without its text).
 
 The subscription lives 24 h without a touch; the receiver touches it on every
 pass. A session resumed within a day (`claude --resume`) gets what piled up,
-unless it was closed with `session close` or `session end`: those remove it from
-the bus, `connect` again. `/clear` ends the connection, compact does not.
+also after `session close` or `session end`: those remove it from the bus, and
+its SessionStart hook joins it again while the subscription or an undelivered
+batch is there. Letters that were already in its mailbox are deleted with it.
+`/clear` ends the connection, compact does not.
 Messages sent while the resender is down or restarting are lost.
 
 Files, in `~/projects/python/telegram-resender/data/connect/`

@@ -9,7 +9,7 @@ import {
 import { join } from 'node:path';
 import { runWaiter, worthWaiting } from '../../cli/lib/bus/waiter.mjs';
 import { put, ackLetters, peek } from '../../cli/lib/bus/mailbox.mjs';
-import { register, getMember } from '../../cli/lib/bus/members.mjs';
+import { register, getMember, removeMember } from '../../cli/lib/bus/members.mjs';
 import { ADAPTERS } from '../../cli/lib/bus/adapters/index.mjs';
 import { importBatches, renderTelegram } from '../../cli/lib/bus/telegram-in.mjs';
 import * as telegram from '../../cli/lib/commands/telegram.mjs';
@@ -281,4 +281,56 @@ test('connect: отказ codex, плохие аргументы и нет па�
   assert.match((await telegram.connect(['a'], {}, env, w.ctx)).error, /no telegram-resender data folder/);
   assert.equal(getMember(w.bus, A), null);
   assert.equal(existsSync(w.root), false);
+});
+
+// SessionStart настоящего адаптера после session close/end: участника нет, окно - новый процесс 30.
+async function closed(t) {
+  const home = tempDir('telegram-home-');
+  const w = world(t);
+  w.bus.adapters = { claude: ADAPTERS.claude };
+  Object.assign(w.bus.env, { HOME: home, CLAUDE_WT_STATE_DIR: home });
+  w.proc(W);
+  const claudeProc = (pid) => { w.procs.set(pid, fakeProc(pid, { comm: 'claude' })); return w.procs.get(pid); };
+  const join20 = (id) => register(w.bus, {
+    id, tool: 'claude', name: 'a', cwd: '/w', reason: 'startup', proc: claudeProc(20),
+  });
+  await join20(A);
+  await removeMember(w.bus, A);
+  writeFileSync(join(home, `${A}.state.json`), JSON.stringify({ state: 'idle' }));
+  const written = [];
+  const start = (source, id = A, pid = 30) => soon(ADAPTERS.claude.hook(w.bus, {
+    event: { hook_event_name: 'SessionStart', session_id: id, source }, proc: claudeProc(pid),
+  }, { write: (text) => { written.push(text); }, waiter: { waiterPid: W, safetyMs: 600000 } }), 30000);
+  return {
+    ...w, written, start, join20,
+  };
+}
+
+test('SessionStart: участника нет, подписка есть - вступает заново и отдаёт накопленное', async (t) => {
+  const w = await closed(t);
+  w.sub();
+  w.file('100-1.json', batch([msg(1, 'пока сессия была закрыта')]));
+  assert.deepEqual(await w.start('resume'), { code: 2 });
+  assert.equal(getMember(w.bus, A).pid, 30);
+  assert.match(w.written[0], /> пока сессия была закрыта$/);
+});
+
+test('SessionStart: /resume внутри окна другого участника - прежняя запись отдаёт процесс', async (t) => {
+  const w = await closed(t);
+  const Y = 'bbbbbbbb-2222-4222-8222-222222222222';
+  await w.join20(Y);
+  w.file('100-1.json', batch([msg(1, 'x')])); // подписки уже нет, осталась пачка
+  assert.deepEqual(await w.start('resume', A, 20), { code: 2 });
+  assert.equal(getMember(w.bus, A).pid, 20);
+  assert.equal(getMember(w.bus, Y).pid, null);
+});
+
+test('SessionStart: без подписки и после clear с новым id участник не создаётся', async (t) => {
+  const w = await closed(t);
+  assert.deepEqual(await w.start('resume'), { code: 0 });
+  assert.equal(getMember(w.bus, A), null);
+  w.sub(); // подписка прежнего id
+  const N = 'cccccccc-3333-4333-8333-333333333333';
+  assert.deepEqual(await w.start('clear', N), { code: 0 });
+  assert.deepEqual([getMember(w.bus, A), getMember(w.bus, N)], [null, null]);
 });
