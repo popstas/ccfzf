@@ -131,11 +131,14 @@ test('notify: шапка с именем, кнопки по вопросам, п
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.o.result, 'sent');
   assert.equal(r.o.questions, 2);
-  const [call] = s.tg.of('sendMessage');
+  const [call] = s.tg.of('sendRichMessage');
   assert.equal(String(call.body.chat_id), String(USER));
-  // Markdown → HTML; пустые строки между абзацами на месте.
-  assert.equal(call.body.parse_mode, 'HTML');
-  assert.equal(call.body.text, '[.child-one]\n\n<b>1.</b> Мержим?\n- a) Да (рекомендую)\n- b) Нет\n\n<b>2.</b> Куда?\n- a) main\n- b) dev\n- c) обе');
+  // Markdown → Rich HTML, поле html.
+  assert.deepEqual(Object.keys(call.body).sort(), ['chat_id', 'reply_markup', 'rich_message']);
+  assert.deepEqual(call.body.rich_message, {
+    html: '<p><code>.child-one</code></p><p><b>1.</b> Мержим?</p><ul><li>a) Да (рекомендую)</li><li>b) Нет</li></ul>'
+      + '<p><b>2.</b> Куда?</p><ul><li>a) main</li><li>b) dev</li><li>c) обе</li></ul>',
+  });
   const kb = call.body.reply_markup.inline_keyboard;
   assert.deepEqual(kb.map((row) => row.map((b) => b.callback_data)), [['p:1a', 'p:1b'], ['p:2a', 'p:2b', 'p:2c'], ['s']]);
   assert.equal(kb[0][0].text, '1a ⭐');
@@ -146,7 +149,7 @@ test('notify: шапка с именем, кнопки по вопросам, п
   const again = await s.run(['notify', '--session', CHILD1, '--op', 'op-1', '--stdin'], 'другой текст');
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /^replayed: message_id \d+/);
-  assert.equal(s.tg.of('sendMessage').length, 1, 'повтор ничего не шлёт');
+  assert.equal(s.tg.of('sendRichMessage').length, 1, 'повтор ничего не шлёт');
   noToken(s);
 }));
 
@@ -171,8 +174,8 @@ test('notify: ADR автопилота - строка журнала решен�
 test('notify: имя уже в начале текста — шапка не дублируется; короткий вопрос — кнопки', () => withSetup({}, async (s) => {
   const r = await s.notify('.child-one: готово.\n\n**1.** Мержим?\n- a) Да\n- b) Нет');
   assert.equal(r.status, 0, r.stderr);
-  const call = s.tg.of('sendMessage')[0].body;
-  assert.ok(call.text.startsWith('.child-one: готово.'));
+  const call = s.tg.of('sendRichMessage')[0].body;
+  assert.ok(call.rich_message.html.startsWith('<p>.child-one: готово.</p>'));
   assert.deepEqual(call.reply_markup.inline_keyboard.map((row) => row.map((b) => b.text)), [['1a', '1b']]);
 }));
 
@@ -181,67 +184,72 @@ test('notify: ADR в первой строке — «Вето», у head кно�
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.o.veto, '0002');
   assert.equal(r.o.head, true);
-  const kb = s.tg.of('sendMessage')[0].body.reply_markup.inline_keyboard;
+  const kb = s.tg.of('sendRichMessage')[0].body.reply_markup.inline_keyboard;
   assert.deepEqual(kb.map((row) => row.map((b) => [b.text, b.callback_data])), [[['Вето', 'v']]]);
   // Метка head в записи остаётся: по ней callback `rc` со старых сообщений.
   assert.equal(JSON.parse(readFileSync(join(s.botDir, 'msg', `${r.o.messageId}.json`), 'utf8')).head, true);
   const plain = await s.notify('Просто текст.', 'op-plain');
   assert.equal(plain.status, 0);
-  assert.equal(s.tg.of('sendMessage')[1].body.reply_markup, undefined);
+  assert.equal(s.tg.of('sendRichMessage')[1].body.reply_markup, undefined);
 }));
 
-test('notify: 400 can\'t parse entities — та же часть простым текстом, кнопки на месте', () => withSetup({}, async (s) => {
+const REFUSAL = (description) => ({ status: 400, body: { ok: false, error_code: 400, description } });
+
+test('notify: 400 на sendRichMessage у части с кнопками — тот же текст простым sendMessage, кнопки у последнего', () => withSetup({}, async (s) => {
   const para = (i) => `Абзац ${i}: **жирный** и a < b & c ${'x'.repeat(80)}`;
-  const text = `${Array.from({ length: 60 }, (_, i) => para(i)).join('\n\n')}\n\n**1.** Мержим?\n- a) Да\n- b) Нет`;
-  // HTML длиннее исходника: частей может быть больше, чем по длине текста.
+  const text = `${Array.from({ length: 400 }, (_, i) => para(i)).join('\n\n')}\n\n**1.** Мержим?\n- a) Да\n- b) Нет`;
   const n = renderParts(text, { header: '[.child-one]\n\n' }).length;
   assert.ok(n >= 2);
-  for (let i = 0; i < n - 1; i++) s.tg.fail('sendMessage', null); // эти части уходят HTML
-  s.tg.fail('sendMessage', { status: 400, body: { ok: false, error_code: 400, description: "Bad Request: can't parse entities: unsupported start tag" } });
+  for (let i = 0; i < n - 1; i++) s.tg.fail('sendRichMessage', null); // эти части уходят Rich
+  s.tg.fail('sendRichMessage', REFUSAL("Bad Request: can't parse rich message"));
   const r = await s.notify(text, 'op-fallback');
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.o.result, 'sent');
-  assert.equal(r.o.messageIds.length, n);
   assert.equal(r.o.questions, 1, 'вопросы — по исходному тексту');
-  assert.match(r.o.warnings.join('\n'), new RegExp(`part ${n}: .*can't parse entities.*plain text`));
+  assert.match(r.o.warnings.join('\n'), new RegExp(`part ${n}: .*can't parse rich message; sent as plain text`));
+  assert.equal(s.tg.of('sendRichMessage').length, n);
   const calls = s.tg.of('sendMessage').map((c) => c.body);
-  assert.equal(calls.length, n + 1);
-  assert.ok(calls.slice(0, n).every((c) => c.parse_mode === 'HTML' && c.text.length <= 4096));
-  assert.ok(calls[0].text.startsWith('[.child-one]\n\nАбзац 0: <b>жирный</b> и a &lt; b &amp; c'));
-  const [failed, last] = calls.slice(n - 1);
-  assert.equal(last.parse_mode, undefined);
-  // Повтор — исходный markdown той же части (хвост текста), с теми же кнопками.
-  assert.ok(text.endsWith(last.text));
-  assert.ok(last.text.includes('a < b & c'));
-  assert.deepEqual(last.reply_markup, failed.reply_markup);
-  assert.deepEqual(last.reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)), [['p:1a', 'p:1b']]);
+  assert.ok(calls.length >= 2, 'простой текст режется по 4096');
+  assert.ok(calls.every((c) => c.parse_mode === undefined && c.text.length <= 4096));
+  // Простым текстом ушёл исходный markdown той же части - хвост текста, без потерь.
+  assert.ok(calls.every((c) => text.includes(c.text)));
+  assert.ok(calls.at(-1).text.endsWith('- b) Нет'));
+  assert.equal(r.o.messageIds.length, n - 1 + calls.length);
+  assert.equal(r.o.messageId, r.o.messageIds.at(-1));
+  assert.ok(calls.slice(0, -1).every((c) => c.reply_markup === undefined));
+  assert.deepEqual(calls.at(-1).reply_markup.inline_keyboard.map((row) => row.map((b) => b.callback_data)), [['p:1a', 'p:1b']]);
   const op = JSON.parse(readFileSync(join(s.botDir, 'ops', 'op-fallback.json'), 'utf8'));
-  assert.equal(op.state, 'sent');
+  assert.deepEqual([op.state, op.messageIds], ['sent', r.o.messageIds]);
 }));
 
-test('notify: другой отказ Telegram при HTML — не повтор простым текстом', () => withSetup({}, async (s) => {
-  s.tg.fail('sendMessage', { status: 400, body: { ok: false, error_code: 400, description: 'Bad Request: chat not found' } });
+test('notify: chat not found на оба метода — отказ, метка OP_ID снята', () => withSetup({}, async (s) => {
+  for (const m of ['sendRichMessage', 'sendMessage']) s.tg.fail(m, REFUSAL('Bad Request: chat not found'));
   const r = await s.notify('**Текст**');
   assert.equal(r.status, 1);
   assert.match(r.stderr, /chat not found/);
+  assert.equal(s.tg.of('sendRichMessage').length, 1);
   assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.equal(existsSync(join(s.botDir, 'ops', 'op-1.json')), false);
 }));
 
 test('notify: отказ Telegram — метка снята, повтор шлёт; обрыв — код 3, повтор не шлёт', () => withSetup({}, async (s) => {
+  s.tg.fail('sendRichMessage', { status: 400 });
   s.tg.fail('sendMessage', { status: 400 });
   const r1 = await s.notify('Текст');
   assert.equal(r1.status, 1);
   assert.match(r1.stderr, /telegram sendMessage: 400/);
   const r2 = await s.notify('Текст');
   assert.equal(r2.status, 0, r2.stderr);
-  s.tg.fail('sendMessage', 'destroy');
+  const plain = s.tg.of('sendMessage').length;
+  s.tg.fail('sendRichMessage', 'destroy');
   const r3 = await s.notify('Текст', 'op-2');
   assert.equal(r3.status, 3, r3.stderr);
-  const sends = s.tg.of('sendMessage').length;
+  assert.equal(s.tg.of('sendMessage').length, plain, 'после обрыва простым текстом не повторяем: был бы дубль');
+  const sends = s.tg.of('sendRichMessage').length;
   const r4 = await s.notify('Текст', 'op-2');
   assert.equal(r4.status, 3);
   assert.match(r4.stderr, /unknown outcome/);
-  assert.equal(s.tg.of('sendMessage').length, sends);
+  assert.equal(s.tg.of('sendRichMessage').length, sends);
   noToken(s);
 }));
 
@@ -271,7 +279,7 @@ test('bot --once: чужой отправитель (сообщение и кн�
   assert.equal(r.status, 0, r.stderr);
   assert.equal(s.calls().length, 0, 'ssh не вызывался');
   assert.equal(s.journal().length, 0);
-  assert.deepEqual(s.tg.calls.map((c) => c.method).filter((m) => m !== 'getUpdates'), ['sendMessage'], 'только уведомление notify');
+  assert.deepEqual(s.tg.calls.map((c) => c.method).filter((m) => m !== 'getUpdates'), ['sendRichMessage'], 'только уведомление notify');
   assert.ok(!r.stderr.includes('ЧУЖОЙ ТЕКСТ'));
   assert.match(r.stderr, /"event":"ignored"/);
   noToken(s);
@@ -359,7 +367,7 @@ test('notify --when-away: ввод 10 с назад, бот опрашивал -
   const r = await s.notify(Q, 'op-h', CHILD1, AWAY);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.o.result, 'held');
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
   assert.deepEqual(heldFiles(s), ['op-h.json']);
   const rec = JSON.parse(readFileSync(join(s.botDir, 'held', 'op-h.json'), 'utf8'));
   assert.equal(rec.op, 'op-h');
@@ -385,7 +393,7 @@ test('notify --when-away: ввод 130 с назад - ушло сразу, held
   const r = await s.notify(Q, 'op-h', CHILD1, AWAY);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.o.result, 'sent');
-  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.equal(s.tg.of('sendRichMessage').length, 1);
   assert.deepEqual(heldFiles(s), []);
 }));
 
@@ -397,7 +405,7 @@ test('notify --when-away: нет поля lastInputAt ни у кого - ушл�
 test('notify без флага: ввод 10 с назад - ушло сразу, held/ нет', () => withSetup({ input: 10, polled: true }, async (s) => {
   const r = await s.notify(Q);
   assert.equal(r.o.result, 'sent');
-  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.equal(s.tg.of('sendRichMessage').length, 1);
   assert.equal(existsSync(join(s.botDir, 'held')), false);
 }));
 
@@ -408,7 +416,7 @@ test('notify --when-away: повтор того же OP_ID - held, запись 
   assert.equal(again.o.result, 'held');
   assert.deepEqual(heldFiles(s), ['op-h.json']);
   assert.equal(JSON.parse(readFileSync(join(s.botDir, 'held', 'op-h.json'), 'utf8')).text, Q, 'запись не перезаписана');
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
 }));
 
 test('notify --when-away: повтор OP_ID, снятого ботом (dropped) - код 0, dropped, ничего не шлёт', () => withSetup({ input: 10, polled: true }, async (s) => {
@@ -417,7 +425,7 @@ test('notify --when-away: повтор OP_ID, снятого ботом (dropped
   const again = await s.notify(Q, 'op-h', CHILD1, AWAY);
   assert.equal(again.status, 0, again.stderr);
   assert.equal(again.o.result, 'dropped');
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
 }));
 
 test('notify --when-away: новый OP_ID той же сессии снимает прежнюю запись (superseded) - и когда новый встал в очередь, и когда ушёл сразу', async () => {
@@ -490,10 +498,10 @@ test('bot --once: Стас отошёл - вопрос дослан с кноп�
   await queued(s);
   const r = await s.run(['bot', '--once']);
   assert.equal(r.status, 0, r.stderr);
-  const [call] = s.tg.of('sendMessage');
-  assert.ok(call.body.text.startsWith('[.child-one]'));
+  const [call] = s.tg.of('sendRichMessage');
+  assert.ok(call.body.rich_message.html.startsWith('<p><code>.child-one</code></p>'));
   assert.deepEqual(call.body.reply_markup.inline_keyboard[0].map((b) => b.callback_data), ['p:1a', 'p:1b']);
-  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.equal(s.tg.of('sendRichMessage').length, 1);
   assert.deepEqual(heldFiles(s), []);
   assert.equal(readOp(s, 'op-h').state, 'sent');
   const sentLog = logOf(r).find((l) => l.event === 'held-sent');
@@ -505,11 +513,11 @@ test('bot --once: Стас отошёл - вопрос дослан с кноп�
   noToken(s);
 }));
 
-test('bot --once: Стас за компом - 0 вызовов sendMessage, запись и op на месте', () => withSetup({ input: 10, polled: true }, async (s) => {
+test('bot --once: Стас за компом - 0 вызовов отправки, запись и op на месте', () => withSetup({ input: 10, polled: true }, async (s) => {
   await queued(s, { away: false });
   const r = await s.run(['bot', '--once']);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
   assert.deepEqual(heldFiles(s), ['op-h.json']);
   assert.equal(readOp(s, 'op-h').state, 'held');
 }));
@@ -517,7 +525,7 @@ test('bot --once: Стас за компом - 0 вызовов sendMessage, з�
 test('bot --once: Стас ответил в окне (новый ход human) - не слать, op dropped answered', () => withSetup({ input: 10, polled: true }, async (s) => {
   await queued(s, { turn: { state: 'active', turnAt: 200, turnFrom: 'human' } });
   const r = await s.run(['bot', '--once']);
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
   assert.deepEqual(heldFiles(s), []);
   assert.deepEqual({ state: readOp(s, 'op-h').state, reason: readOp(s, 'op-h').reason }, { state: 'dropped', reason: 'answered' });
   assert.deepEqual(logOf(r).filter((l) => l.event === 'held-dropped').map((l) => [l.op, l.reason]), [['op-h', 'answered']]);
@@ -528,25 +536,25 @@ test('bot --once: Стас ответил в окне (новый ход human) 
 test('bot --once: ход извне (notice) после вопроса - вопрос остаётся и уходит', () => withSetup({ input: 10, polled: true }, async (s) => {
   await queued(s, { turn: { state: 'review', turnAt: 200, turnFrom: 'notice' } });
   await s.run(['bot', '--once']);
-  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.equal(s.tg.of('sendRichMessage').length, 1);
   assert.equal(readOp(s, 'op-h').state, 'sent');
 }));
 
 test('bot --once: вопрос задан посреди хода - ждёт конца хода и asked.json, потом уходит', () => withSetup({ input: 10, polled: true }, async (s) => {
   await queued(s, { turn: { state: 'active', turnAt: 100, turnFrom: 'human' }, asked: false });
   await s.run(['bot', '--once']);
-  assert.equal(s.tg.of('sendMessage').length, 0, 'ход идёт, asked.json ещё нет');
+  assert.equal(s.tg.of('sendRichMessage').length, 0, 'ход идёт, asked.json ещё нет');
   assert.deepEqual(heldFiles(s), ['op-h.json']);
   writeAsked(s);
   writeTurn(s, STATE);
   await s.run(['bot', '--once']);
-  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.equal(s.tg.of('sendRichMessage').length, 1);
 }));
 
 test('bot --once: ход закончился без asked.json (ответили в окне) - снят answered', () => withSetup({ input: 10, polled: true }, async (s) => {
   await queued(s, { asked: false });
   await s.run(['bot', '--once']);
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
   assert.equal(readOp(s, 'op-h').reason, 'answered');
 }));
 
@@ -554,28 +562,28 @@ test('bot --once: упали посреди отправки (op sending) - вт
   await queued(s);
   writeFileSync(join(s.botDir, 'ops', 'op-h.json'), JSON.stringify({ state: 'sending', sessionId: CHILD1, at: Date.now() }));
   const r = await s.run(['bot', '--once']);
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
   assert.deepEqual(heldFiles(s), []);
   assert.equal(logOf(r).find((l) => l.event === 'held-dropped').reason, 'interrupted');
 }));
 
 test('bot --once: отказ Telegram - запись на месте, op снова held, следующий опрос шлёт', () => withSetup({ input: 10, polled: true }, async (s) => {
   await queued(s);
-  s.tg.fail('sendMessage', { status: 400, body: { ok: false, error_code: 400, description: 'Bad Request: chat not found' } });
+  for (const m of ['sendRichMessage', 'sendMessage']) s.tg.fail(m, REFUSAL('Bad Request: chat not found'));
   const r = await s.run(['bot', '--once']);
-  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.equal(s.tg.of('sendRichMessage').length, 1);
   assert.deepEqual(heldFiles(s), ['op-h.json']);
   assert.equal(readOp(s, 'op-h').state, 'held');
   assert.ok(logOf(r).some((l) => l.event === 'held-retry' && l.op === 'op-h'));
   await s.run(['bot', '--once']);
-  assert.equal(s.tg.of('sendMessage').length, 2);
+  assert.equal(s.tg.of('sendRichMessage').length, 2);
   assert.deepEqual(heldFiles(s), []);
 }));
 
 test('bot --once: вопрос без номеров (questions 0) - шлётся без кнопок ответа, когда ход кончился', () => withSetup({ input: 10, polled: true }, async (s) => {
   await queued(s, { asked: false, text: 'Готово, ждите.' });
   await s.run(['bot', '--once']);
-  const [call] = s.tg.of('sendMessage');
+  const [call] = s.tg.of('sendRichMessage');
   assert.equal(call.body.reply_markup, undefined);
 }));
 
@@ -583,7 +591,7 @@ test('bot --once: сессия закрыта - вопрос снят closed', (
   await queued(s);
   writeFileSync(join(s.dir, '.claude', 'sessions', '2.json'), JSON.stringify({ pid: 2 ** 22 + 12345, sessionId: CHILD1, name: '.child-one', status: 'idle' }));
   await s.run(['bot', '--once']);
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
   assert.equal(readOp(s, 'op-h').reason, 'closed');
 }));
 
@@ -620,7 +628,7 @@ test('notify: codex - участник шины: имя в шапке, метк�
   assert.equal(r.o.result, 'sent');
   assert.equal(r.o.name, 'co-codex');
   assert.equal(r.o.head, true);
-  assert.match(s.tg.of('sendMessage')[0].body.text, /^\[co-codex\]\n\n/);
+  assert.match(s.tg.of('sendRichMessage')[0].body.rich_message.html, /^<p><code>co-codex<\/code><\/p>/);
   assert.equal(readMsg(s, r.o.messageId).sessionId, CODEX);
   assert.equal(readOp(s, 'op-c').state, 'sent');
 }));
@@ -633,7 +641,7 @@ test('notify: agy по id запуска из реестра детей - сес
   assert.equal(r.o.sessionId, AGY);
   assert.equal(r.o.name, 'exec-agy');
   assert.equal(r.o.head, false);
-  assert.match(s.tg.of('sendMessage')[0].body.text, /^\[exec-agy\]/);
+  assert.match(s.tg.of('sendRichMessage')[0].body.rich_message.html, /^<p><code>exec-agy<\/code>/);
 }));
 
 test('notify: codex и agy, чей процесс закрыт, и переехавший id - отказ, в Telegram пусто', () => withSetup({}, async (s) => {
@@ -645,7 +653,7 @@ test('notify: codex и agy, чей процесс закрыт, и переех�
     assert.match(r.stdout + r.stderr, /no live session/);
     assert.equal(existsSync(join(s.botDir, 'ops', `${op}.json`)), false, 'OP_ID не занят');
   }
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
 }));
 
 test('notify: запись участника шины не читается - codex отказ, Claude шлётся как раньше', () => withSetup({}, async (s) => {
@@ -674,7 +682,7 @@ test('notify --when-away: вопрос agy с дробным turnAt не сни�
   writeFileSync(join(s.stateDir, `${AGY}.asked.json`), '{}');
   await s.run(['bot', '--once']);
   assert.equal(readOp(s, 'op-a').state, 'sent');
-  assert.match(s.tg.of('sendMessage')[0].body.text, /^\[exec-agy\]/);
+  assert.match(s.tg.of('sendRichMessage')[0].body.rich_message.html, /^<p><code>exec-agy<\/code>/);
 }));
 
 test('notify --when-away: новый ход Стаса у agy снимает вопрос (answered)', () => withSetup({ input: 10, polled: true }, async (s) => {
@@ -684,7 +692,7 @@ test('notify --when-away: новый ход Стаса у agy снимает в�
   stateOf(s, AGY, { state: 'active', turnAt: 1796911300.5, turnFrom: 'human' });
   await s.run(['bot', '--once']);
   assert.equal(readOp(s, 'op-a').reason, 'answered');
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
 }));
 
 test('notify --when-away: codex без файла состояния ждёт, живой уходит, закрытый снят (closed)', () => withSetup({ input: 10, polled: true }, async (s) => {
@@ -696,7 +704,7 @@ test('notify --when-away: codex без файла состояния ждёт, �
   stepAway(s);
   await s.run(['bot', '--once']);
   assert.equal(readOp(s, 'op-c').state, 'sent');
-  assert.match(s.tg.of('sendMessage')[0].body.text, /^\[co-codex\]/);
+  assert.match(s.tg.of('sendRichMessage')[0].body.rich_message.html, /^<p><code>co-codex<\/code>/);
 
   const inputNow = join(s.dir, 'windows', 'box-a.json');
   writeFileSync(inputNow, JSON.stringify({ ...JSON.parse(readFileSync(inputNow, 'utf8')), lastInputAt: now() }));
@@ -705,7 +713,7 @@ test('notify --when-away: codex без файла состояния ждёт, �
   stepAway(s);
   await s.run(['bot', '--once']);
   assert.equal(readOp(s, 'op-d').reason, 'closed');
-  assert.equal(s.tg.of('sendMessage').length, 1);
+  assert.equal(s.tg.of('sendRichMessage').length, 1);
 }));
 
 test('notify --when-away: запись codex в шине не читается - вопрос остаётся в очереди', () => withSetup({ input: 10, polled: true }, async (s) => {
@@ -716,7 +724,7 @@ test('notify --when-away: запись codex в шине не читается -
   await s.run(['bot', '--once']);
   assert.equal(readOp(s, 'op-c').state, 'held');
   assert.deepEqual(heldFiles(s), ['op-c.json']);
-  assert.equal(s.tg.of('sendMessage').length, 0);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
 }));
 
 // Ответ в окно codex/agy - отдельная задача: сейчас бот отказывает и ничего не печатает.
