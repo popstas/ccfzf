@@ -219,7 +219,8 @@ Telegram bot @popstas_claude_wt_bot (docs/claude-wt.md, "Telegram bot"; config ~
                                          also sends the questions held by notify --when-away once Stas is away
 
 Session and head commands (moved from the skill scripts; arguments, JSON and exit
-codes are compatible with the skill scripts: one JSON line on stdout, always):
+codes are compatible with the skill scripts: one JSON line on stdout, always;
+an unknown flag is refused with exit 1 before anything is done):
   session find --session-id <id> [--timeout s] [--interval s] | --name <n> | --list [--cwd c]
                                          a live session, its current name and window place (0 / 2 not found)
   session rename --session-id <id> --to <name> | --cancel [--settings f]
@@ -479,6 +480,30 @@ const LEGACY = {
 // Флаги со свободным текстом: только после них `-h` — значение, а не справка.
 const LEGACY_TEXT_FLAGS = new Set(['--name', '--to', '--task']);
 
+// Все флаги команд LEGACY. Незнакомый - отказ до действия: `session close --dry-run` закрывал сессию.
+const LEGACY_FLAGS = {
+  'head mark': '',
+  'head adopt': 'release',
+  'session find': 'session-id timeout interval name list cwd',
+  'session rename': 'session-id to cancel settings',
+  'session close': 'session-id force kill wait self wait-idle',
+  'session end': 'session-id',
+  'session clarify': 'session-id',
+  'session spawn': 'cwd name task prompt-file url machine zone agent session-id mcp-config dev-channels fork model '
+    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run timeout',
+};
+// Флаги без значения: слово с дефисом после них - ещё один флаг, а не значение.
+const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run']);
+
+function unknownFlag(key, args) {
+  const known = new Set(LEGACY_FLAGS[key].split(' ').map((f) => `--${f}`));
+  return args.find((a, i) => {
+    if (!a.startsWith('-') || known.has(a)) return false;
+    const prev = args[i - 1];
+    return a.startsWith('--') || !prev?.startsWith('--') || LEGACY_BOOL_FLAGS.has(prev);
+  });
+}
+
 async function legacy(argv) {
   const key = `${argv[0]} ${argv[1]}`;
   // Справка — в любом месте: команды отсюда необратимы (`close --self`). `--help` значением не бывает
@@ -486,6 +511,14 @@ async function legacy(argv) {
   if (argv.some((a, i) => i > 1 && (a === '--help' || (a === '-h' && !LEGACY_TEXT_FLAGS.has(argv[i - 1]))))) {
     process.stdout.write(USAGE);
     return EXIT.OK;
+  }
+  const bad = unknownFlag(key, argv.slice(2));
+  if (bad !== undefined) {
+    const twin = LEGACY_FLAGS[key].split(' ').includes(bad.slice(1)) ? ` (flags take two dashes: -${bad})` : '';
+    const why = `unknown flag: ${bad}${twin}`;
+    // У end и clarify `error` - перечисление, его читает пикер.
+    const error = key === 'session end' || key === 'session clarify' ? 'usage' : why;
+    return emitLegacy({ code: EXIT.REFUSED, out: { ok: false, error, why, ...(key === 'session close' && { closed: false }) } });
   }
   const run = await LEGACY[key]();
   return emitLegacy(await runLegacy(run, argv.slice(2), process.env));

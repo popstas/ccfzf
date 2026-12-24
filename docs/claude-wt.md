@@ -1932,6 +1932,12 @@ printed always, without `--json`. The scripts become thin wrappers that call
 `claude-wt` with their arguments, so every caller that reads `next`, `hint`,
 `prevHead` or `sessionId` by name keeps working.
 
+The one difference: a flag the command does not know is refused (exit 1,
+`why: "unknown flag: --x"`, nothing done), where the scripts silently ignored
+it — `session close --dry-run` closed the session for real. This covers every
+command of this group, `session end` and `session clarify` included (their
+`error` stays `usage`).
+
 | Command | What it does | Exit codes |
 |---|---|---|
 | `session find` | a live session by id (waits up to `--timeout`, 45 s), by name, or the list; name, registry name history, window place (`windowHost`, `monitor`, `zone`, `slot`). From Claude: Claude sessions plus the live codex and agy bus members (`kind: "codex"` / `"agy"`, `agentId`); from codex or agy: the bus members of both kinds | 0 found, 2 not found, 1 error |

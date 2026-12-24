@@ -55,3 +55,34 @@ test('--help и -h после флагов — справка, а не дейс�
     }
   } finally { e.cleanup(); }
 });
+
+// 23.12 `session close --dry-run` закрыл сессию по-настоящему: незнакомый флаг пропускался молча.
+test('незнакомый флаг у команд сессий и head - отказ с его именем до действия', async () => {
+  const { legacyWorld, run } = await import('./legacy-world.mjs');
+  const e = legacyWorld();
+  const id = '11111111-2222-4333-8444-000000000000';
+  try {
+    for (const [cmd, args, flag] of [
+      [['session', 'close'], ['--session-id', id, '--dry-run'], '--dry-run'],
+      [['session', 'close'], ['--session-id', id, '--force', '-n'], '-n'],
+      [['session', 'close'], ['--self', '--dryrun'], '--dryrun'],
+      [['session', 'end'], ['--session-id', id, '--dry-run'], '--dry-run'],
+      [['session', 'clarify'], ['--session-id', id, '--dry-run'], '--dry-run'],
+      [['session', 'rename'], ['--session-id', id, '--to', 'x', '--dry-run'], '--dry-run'],
+      [['session', 'find'], [`--session-id=${id}`], `--session-id=${id}`],
+      [['session', 'spawn'], ['--task', 't', '--dry-run', '--forck'], '--forck'],
+      [['head', 'adopt'], ['--dry-run', 'boss'], '--dry-run'],
+      [['head', 'mark'], ['--dry-run'], '--dry-run'],
+    ]) {
+      const r = run(cmd, args, e.env);
+      const label = `${cmd.join(' ')} ${args.join(' ')}`;
+      assert.equal(r.code, 1, `${label}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.json.ok, false, label);
+      assert.equal(r.json.why, `unknown flag: ${flag}`, label);
+    }
+    assert.ok(!e.exists(`.ccfzf/heads/${e.me.sessionId}.json`), 'head mark не выполнился');
+    // Значение с одним дефисом после флага со значением - не флаг.
+    const v = run(['session', 'find'], ['--name', '-x'], e.env);
+    assert.deepEqual(v.json, { found: false, name: '-x' });
+  } finally { e.cleanup(); }
+});
