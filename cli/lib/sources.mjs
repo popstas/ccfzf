@@ -22,6 +22,8 @@ export function paths(env = process.env) {
     // Реестр процессов Claude Code (<pid>.json); подмена - то же правило, что у session type.
     sessionsDir: env.CLAUDE_WT_SESSIONS_DIR || join(home, '.claude', 'sessions'),
     busDir: env.CCFZF_BUS_DIR || join(home, '.ccfzf', 'bus'),
+    // Обмен файлами с telegram-resender (claude-wt telegram, ADR 0009).
+    telegramDir: env.CLAUDE_WT_TELEGRAM_DIR || join(home, 'projects', 'python', 'telegram-resender', 'data', 'connect'),
   };
 }
 
