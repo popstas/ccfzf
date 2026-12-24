@@ -94,6 +94,36 @@ test('details: только в начале строки, незакрытый �
   assert.equal(mdToRich('```\n<details>\n```'), '<pre>&lt;details&gt;</pre>');
 });
 
+test('details: </details> посреди строки и в таблице не прячет остаток сообщения', () => {
+  const A = '<details><summary>A</summary>';
+  assert.equal(mdToRich(`${A}\n\n| a | b |\n|---|---|\n| 1 | 2 |</details>\nВАЖНО`),
+    `${A}<table bordered><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table></details><p>ВАЖНО</p>`);
+  assert.equal(mdToRich(`${A}\nx</details>.\nВАЖНО`), `${A}<p>x</p></details><p>.<br>ВАЖНО</p>`);
+  assert.equal(mdToRich(`${A}\n<details><summary>B</summary>\ny</details></details>\nВАЖНО`),
+    `${A}<details><summary>B</summary><p>y</p></details></details><p>ВАЖНО</p>`);
+  assert.equal(mdToRich(`${A}\nx</details><details><summary>B</summary>\ny</details>`),
+    `${A}<p>x</p></details><details><summary>B</summary><p>y</p></details>`);
+  assert.equal(mdToRich(`${A}\nтег \`</details>\` тут\n</details>`), `${A}<p>тег <code>&lt;/details&gt;</code> тут</p></details>`);
+});
+
+test('details: строка прозы, начатая с <details>, - текст, а не свёрнутый блок', () => {
+  assert.equal(mdToRich('тег\n<details> - сворачиваемый блок.\n\nОт тебя'), '<p>тег<br>&lt;details&gt; - сворачиваемый блок.</p><p>От тебя</p>');
+});
+
+test('блок кода с отступом под пунктом списка: <pre>, отступ ограды снят', () => {
+  assert.equal(mdToRich('1. Конфиг:\n   - yaml\n     ```yaml\n     a:\n       - name: x\n     ```\n2. дальше'),
+    '<ol><li value="1">Конфиг:<ul><li>yaml</li></ul></li></ol><pre><code class="language-yaml">a:\n  - name: x</code></pre><ol><li value="2">дальше</li></ol>');
+});
+
+test('знак > перед числом, CRLF, табы, строка после таблицы', () => {
+  assert.equal(mdToRich('Время\n>500 мс\n>= 5'), '<p>Время<br>&gt;500 мс<br>&gt;= 5</p>');
+  assert.equal(mdToRich('- a\r\n- b\r\n'), '<ul><li>a</li><li>b</li></ul>');
+  assert.equal(mdToRich('1. a\n\t- b'), '<ol><li value="1">a<ul><li>b</li></ul></li></ol>');
+  const table = '<table bordered><tr><th>a</th></tr><tr><td>1</td></tr></table>';
+  assert.equal(mdToRich('| a |\n|---|\n| 1 |\n## Итог | дня'), `${table}<h2>Итог | дня</h2>`);
+  assert.equal(mdToRich('| a |\n|---|\n| 1 |\n- пункт | x'), `${table}<ul><li>пункт | x</li></ul>`);
+});
+
 test('блок кода: <pre>, язык, разметка внутри не разбирается', () => {
   assert.equal(mdToRich('```js\nif (a<b && c) { **x** }\n```'), '<pre><code class="language-js">if (a&lt;b &amp;&amp; c) { **x** }</code></pre>');
   assert.equal(mdToRich('до\n```\n_x_ `y`\n```\nпосле **z**'), '<p>до</p><pre>_x_ `y`</pre><p>после <b>z</b></p>');

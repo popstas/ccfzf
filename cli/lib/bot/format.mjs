@@ -88,12 +88,12 @@ function inline(line) {
 }
 
 const join = (segs) => segs.map((x) => x.html).join('');
-const FENCE_OPEN = /^ {0,3}(`{3,})\s*([^\s`]*)[^`]*$/;
+const FENCE_OPEN = /^\s*(`{3,})\s*([^\s`]*)[^`]*$/; // любой отступ: код под пунктом списка
 // Регэксп закрытия по длине открывающей ограды: строится один раз на длину, а не на каждую строку блока.
 const closers = new Map();
 const fenceClose = (ticks) => {
   let re = closers.get(ticks.length);
-  if (!re) { re = new RegExp(`^ {0,3}\`{${ticks.length},}\\s*$`); closers.set(ticks.length, re); }
+  if (!re) { re = new RegExp(`^\\s*\`{${ticks.length},}\\s*$`); closers.set(ticks.length, re); }
   return re;
 };
 
@@ -101,14 +101,15 @@ const ITEM = /^(\s*)(?:[-*+]|(\d{1,9})\.)\s+(.*)$/;
 const CHECKBOX = /^\[([ xX])\](?:\s+|$)(.*)$/;
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
 const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
-const QUOTE = /^ {0,3}>\s?(.*)$/;
+const QUOTE = /^ {0,3}>(?![\d=])\s?(.*)$/; // `>500 мс` - не цитата
 const TABLE_SEP = /^(?=.*\|)\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
-const DETAILS = /^<details( open)?>\s*(.*)$/;
+const DETAILS = /^<details( open)?>\s*(|<summary>.*)$/; // иначе это проза о теге
 const SUMMARY = /^<summary>(.*?)<\/summary>\s*(.*)$/;
 const DETAILS_END = /^\s*<\/details>\s*(.*)$/;
 const MAX_COLUMNS = 20;
 
 const rich = (s) => join(inline(s));
+const indentOf = (s) => s.length - s.trimStart().length;
 // Ячейки строки таблицы; `\|` и `|` внутри кода не разделяют.
 const cellsOf = (row) => row.replace(/`[^`]*`/g, (c) => c.replace(/(?<!\\)\|/g, '\\|'))
   .trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '')
@@ -117,11 +118,11 @@ const rowOf = (cells, tag) => `<tr>${cells.map((c) => `<${tag}>${rich(c)}</${tag
 
 // Markdown → Rich HTML. Незакрытые блок кода и <details> закрываются в конце.
 export function mdToRich(text) {
-  const lines = String(text).split('\n');
+  const lines = String(text).split(/\r?\n/);
   const out = [];
   const lists = []; // открытые списки { indent, tag }, в каждом открыт <li>
   let buf = null; // { tag: 'p' | 'blockquote', lines }
-  let code = null; // { ticks, lang, lines }
+  let code = null; // { ticks, lang, indent, lines }
   let details = 0;
   let blank = false; // пустая строка внутри списка: продолжить его может только пункт
   const flush = () => { if (buf) out.push(`<${buf.tag}>${buf.lines.join('<br>')}</${buf.tag}>`); buf = null; };
@@ -140,17 +141,25 @@ export function mdToRich(text) {
     code = null;
   };
 
+  // Внутри <details> закрывающий тег вне кода режет строку: не заметить его -
+  // значит спрятать в свёрнутом блоке весь остаток сообщения.
+  const cut = (n) => {
+    if (!details || n >= lines.length) return;
+    const at = lines[n].replace(CODE, (m) => ' '.repeat(m.length)).indexOf('</details>');
+    if (at > 0) lines.splice(n, 1, lines[n].slice(0, at), lines[n].slice(at));
+  };
+
   // lines растёт по ходу: остаток строки после тега details разбирается как своя строка.
   for (let i = 0; i < lines.length; i++) {
-    let line = lines[i];
+    if (!code) cut(i);
+    const line = lines[i];
     const rest = (s) => { if (s) lines.splice(i + 1, 0, s); };
     if (code) {
-      if (fenceClose(code.ticks).test(line)) endCode(); else code.lines.push(line);
+      // Отступ ограды снимается и с тела блока.
+      if (fenceClose(code.ticks).test(line)) endCode();
+      else code.lines.push(line.slice(Math.min(code.indent, indentOf(line))));
       continue;
     }
-    // `текст</details>`: не заметить тег - значит спрятать весь остаток сообщения.
-    const tail = (details || DETAILS.test(line)) && line.match(/^(.*\S)\s*<\/details>\s*$/);
-    if (tail) { line = tail[1]; rest('</details>'); }
     const open = line.match(DETAILS);
     if (open) { end(); out.push(`<details${open[1] ?? ''}>`); details++; rest(open[2]); continue; }
     const summary = out.at(-1)?.startsWith('<details') && line.match(SUMMARY);
@@ -163,7 +172,7 @@ export function mdToRich(text) {
     }
     if (!line.trim()) { flush(); blank = true; continue; }
     const f = line.match(FENCE_OPEN);
-    if (f) { end(); code = { ticks: f[1], lang: f[2], lines: [] }; continue; }
+    if (f) { end(); code = { ticks: f[1], lang: f[2], indent: indentOf(line), lines: [] }; continue; }
     if (RULE.test(line)) { end(); out.push('<hr/>'); continue; }
     const h = line.match(HEADING);
     if (h) {
@@ -175,7 +184,7 @@ export function mdToRich(text) {
     const item = line.match(ITEM);
     if (item) {
       const [, space, num, body] = item;
-      const indent = space.length;
+      const indent = space.replace(/\t/g, '  ').length;
       const tag = num ? 'ol' : 'ul';
       flush();
       while (lists.length > 1 && indent <= lists.at(-2).indent) closeList();
@@ -198,7 +207,12 @@ export function mdToRich(text) {
     if (line.includes('|') && TABLE_SEP.test(lines[i + 1] ?? '') && cellsOf(line).length <= MAX_COLUMNS) {
       end();
       const rows = [rowOf(cellsOf(line), 'th')];
-      for (i += 2; lines[i]?.includes('|'); i++) rows.push(rowOf(cellsOf(lines[i]), 'td'));
+      for (i += 2; ; i++) {
+        cut(i);
+        const row = lines[i];
+        if (!row?.includes('|') || DETAILS_END.test(row) || ITEM.test(row) || HEADING.test(row)) break;
+        rows.push(rowOf(cellsOf(row), 'td'));
+      }
       i--;
       out.push(`<table bordered>${rows.join('')}</table>`);
       continue;

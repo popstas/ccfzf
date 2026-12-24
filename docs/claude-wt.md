@@ -2557,7 +2557,8 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [-
 - **Formatting.** The agent's markdown goes as a Telegram Rich Message (Bot API
   `sendRichMessage`, field `rich_message.html`, `cli/lib/bot/format.mjs`, no
   dependencies): `**x**` and `__x__` bold, `*x*` and `_x_` italic, `` `x` ``
-  code, `[text](https://…)` links, fenced blocks `<pre>` (with the language),
+  code, `[text](https://…)` links, fenced blocks `<pre>` (with the language, at
+  any indent),
   `#` headings, lists (`- `, `* `, `+ `, `1. `, nested by two spaces, `- [ ]`
   and `- [x]` checkboxes, an ordered item keeps its number), `>` quotes, tables
   with a `|---|` separator row (up to 20 columns), `---` rules. A single line
@@ -2571,7 +2572,10 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [-
   </details>
   ```
 
-  `<details open>` starts expanded, an unclosed block is closed at the end.
+  `<details open>` starts expanded, an unclosed block is closed at the end. The
+  opening tag counts only when nothing or `<summary>` follows it on its line;
+  inside a block `</details>` closes it anywhere outside a code span. `>` before
+  a digit or `=` is not a quote.
   Any other HTML in the text is escaped and shows as written. Anything doubtful
   stays as is: `snake_case`, `2*3`, `tests/**/*.mjs`, `__init__.py`. Code is
   never put inside bold (Telegram does not allow it): ``**a `x`**`` becomes
