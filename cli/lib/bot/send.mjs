@@ -1,6 +1,6 @@
 // Отправка уведомления Стасу: всё, что `notify` делает после занятия OP_ID, и то же
 // самое делает бот, когда досылает вопрос из очереди (bot/held.mjs). Один путь на
-// оба случая: шапка, кнопки, разбор HTML, снятие кнопок прошлого уведомления.
+// оба случая: шапка, кнопки, Rich Message, снятие кнопок прошлого уведомления.
 //
 // Вызывающий уже занял `ops/<OP_ID>.json` (notify - `sending`, бот - `held` →
 // `sending`). Исход пишется сюда: `sent`, `unknown`. Отказ Telegram до первой
@@ -10,8 +10,8 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EXIT } from '../out.mjs';
-import { headerOf, keyboard, storeQuestions, vetoOf } from './message.mjs';
-import { isParseError, renderParts } from './format.mjs';
+import { headerOf, keyboard, splitText, storeQuestions, vetoOf } from './message.mjs';
+import { isRefusal, renderParts } from './format.mjs';
 import { adrOfOp, appendDecisions, decisionRow, decisionsFile, readTree } from '../decisions.mjs';
 
 const CHOICES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'hooks', 'choices.py');
@@ -40,19 +40,24 @@ export async function sendNotification({ api, store, config, env, op, session, n
   const ids = [];
   try {
     for (let i = 0; i < parts.length; i++) {
-      const last = i === parts.length - 1;
-      const kb = last ? keyboard(record) : null;
-      const base = { chat_id: config.userId, ...(kb ? { reply_markup: kb } : {}) };
+      const kb = i === parts.length - 1 ? keyboard(record) : null;
+      const send = async (method, body, buttons) => {
+        const m = await api.call(method, { chat_id: config.userId, ...body, ...(buttons ? { reply_markup: buttons } : {}) });
+        ids.push(m.message_id);
+      };
       const { html, plain } = parts[i];
-      let m;
-      try {
-        m = await api.call('sendMessage', html === null ? { ...base, text: plain } : { ...base, text: html, parse_mode: 'HTML' });
-      } catch (e) {
-        if (html === null || !isParseError(e)) throw e;
-        warnings.push(`part ${i + 1}: ${e.message}; sent as plain text`);
-        m = await api.call('sendMessage', { ...base, text: plain });
+      if (html !== null) {
+        try {
+          await send('sendRichMessage', { rich_message: { html } }, kb);
+          continue;
+        } catch (e) {
+          if (!isRefusal(e)) throw e;
+          warnings.push(`part ${i + 1}: ${e.message}; sent as plain text`);
+        }
       }
-      ids.push(m.message_id);
+      // Простой текст: у sendMessage свой предел (4096), кнопки - у последнего куска.
+      const texts = splitText(plain).filter((t) => t.trim());
+      for (let j = 0; j < texts.length; j++) await send('sendMessage', { text: texts[j] }, j === texts.length - 1 ? kb : null);
     }
   } catch (e) {
     if (e.delivered === false && ids.length === 0) {

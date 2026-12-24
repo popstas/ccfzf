@@ -2630,22 +2630,42 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [-
   the text already starts with the session name (`wt-bot-head: ...`), no
   header is added. Text over the Telegram limit is split by lines, and the
   buttons go on the last part.
-- **Formatting.** The agent's markdown goes as Telegram HTML (`parse_mode:
-  HTML`, `cli/lib/bot/format.mjs`, no dependencies): `**x**` and `__x__` bold,
-  `*x*` and `_x_` italic, `` `x` `` code, fenced blocks `<pre>` (with the
-  language), `[text](https://…)` links, `#` headings a bold line. `&`, `<`, `>`
-  are escaped, the header too. Lists (`- `) stay text. Anything doubtful stays
-  as is: `snake_case`, `2*3`, `tests/**/*.mjs`, `__init__.py`. Code is never
-  put inside bold (Telegram does not allow it): ``**a `x`**`` becomes bold `a`
-  next to code `x`. Blank lines between paragraphs are kept as they are: put
-  an empty line between paragraphs in the text itself. The text is split
-  before the conversion, each part converted on its own; a code block cut by
-  a part border is closed in one part and opened again in the next. A part
-  whose HTML would go over 4096 is split smaller. If Telegram answers `400
-  can't parse entities`, the same part goes again as the original text
-  without `parse_mode`, and the result carries a warning. MarkdownV2 was
-  rejected: its escaping breaks on arbitrary agent text. Questions and
-  `ADR NNNN` are parsed from the original text.
+- **Formatting.** The agent's markdown goes as a Telegram Rich Message (Bot API
+  `sendRichMessage`, field `rich_message.html`, `cli/lib/bot/format.mjs`, no
+  dependencies): `**x**` and `__x__` bold, `*x*` and `_x_` italic, `` `x` ``
+  code, `[text](https://…)` links, fenced blocks `<pre>` (with the language, at
+  any indent),
+  `#` headings, lists (`- `, `* `, `+ `, `1. `, nested by two spaces, `- [ ]`
+  and `- [x]` checkboxes, an ordered item keeps its number), `>` quotes, tables
+  with a `|---|` separator row (up to 20 columns), `---` rules. A single line
+  break stays a line break, a blank line starts a new paragraph. A collapsed
+  block is written as HTML, with the tags at the start of a line:
+
+  ```
+  <details><summary>Technical details</summary>
+
+  - any markdown
+  </details>
+  ```
+
+  `<details open>` starts expanded, an unclosed block is closed at the end. The
+  opening tag counts only when nothing or `<summary>` follows it on its line;
+  inside a block `</details>` closes it anywhere outside a code span. `>` before
+  a digit or `=` is not a quote.
+  Any other HTML in the text is escaped and shows as written. Anything doubtful
+  stays as is: `snake_case`, `2*3`, `tests/**/*.mjs`, `__init__.py`. Code is
+  never put inside bold (Telegram does not allow it): ``**a `x`**`` becomes
+  bold `a` next to code `x`. The header is a paragraph with the name as code.
+  The text is split before the conversion, each part converted on its own; a
+  code block cut by a part border is closed in one part and opened again in
+  the next. A part that would go over 32768 characters or 500 blocks is split
+  smaller. If Telegram answers 400, the same part goes again as the original
+  text through `sendMessage`, split at 4096 with the buttons on the last
+  piece, and the result carries a warning. A network failure is not retried:
+  the message may have gone out. The `markdown` field of `sendRichMessage` was
+  rejected: it drops `<sessionId>`, turns `__init__.py` into a link and joins
+  single line breaks. Questions and `ADR NNNN` are parsed from the original
+  text.
 - **Answer buttons.** Numbered questions (the format of Stas's questions:
   `**1.**` at the start of a line, options `- a) ...` one per line) are
   parsed by `hooks/choices.py --questions`, the same parser the board buttons
