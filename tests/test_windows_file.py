@@ -144,6 +144,17 @@ def test_junk_minimized_reads_as_an_ordinary_window():
         assert windows[UUID_A]["title"] == "ccfzf", (junk, windows[UUID_A])
 
 
+def test_background_reaches_the_reader_only_as_a_real_true():
+    # То же правило, что у minimized: старый трекер поля не пишет, мусор —
+    # обычное окно.
+    base = {"title": "ccfzf", "desktop": 1, "lastSeen": NOW}
+    for sent, got in ((True, True), (None, False), ("true", False), (1, False)):
+        windows, _, _, _ = _read(_payload(dict(base, background=sent)))
+        assert windows[UUID_A]["background"] is got, (sent, windows[UUID_A])
+    windows, _, _, _ = _read(_payload(base))
+    assert windows[UUID_A]["background"] is False, windows[UUID_A]
+
+
 def test_stale_file_is_dropped_whole():
     # Срок годности проверяется до полей: демон, который умер, не должен
     # оставлять после себя ни пометок об окнах, ни отметок о просмотре.

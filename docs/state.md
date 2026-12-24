@@ -431,6 +431,12 @@ older version writes no such field, and anything else reads as an ordinary
 window — a dimmed row for an open window costs more than an undimmed one for a
 hidden window.
 
+A window's `background` says the user sent it to the background and it is still
+minimized (windows11-manager's `window taskbar <session> background`); the
+picker offers "From background" for it. Such a window is reported with
+`minimized: false`, so this field is the only sign. Same rule: only a real
+`true` counts.
+
 ## `--auto-compact <id> on|off [host]`
 
 The picker's auto-compact (it types `/compact` into a session idle for almost
