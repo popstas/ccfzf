@@ -2534,14 +2534,16 @@ claude-wt telegram disconnect
 ```
 
 Only your own session, and only Claude Code: codex and agy are refused. `<chat>`
-is `@login`, a `t.me/...` link (with a topic number) or a numeric id; `--topic`
-is a forum topic, `--delay` (1..600) is how many seconds of silence in the chat
-end a batch (a busy chat is cut at 2 minutes). `connect` joins the bus like
+is `@login`, a `t.me/...` link (with a topic number) or a numeric id of a chat
+the resender's account is in, nothing else (no chat titles); `--topic` is a forum
+topic, `--delay` (1..120) is how many seconds of silence in the chat end a batch
+(a busy chat is cut at 2 minutes). `connect` joins the bus like
 `msg join`, writes the subscription and waits 15 s for the resender: it prints
-`подключено: <title>`, or removes the subscription and exits with code 1 (the
+`подключено: <title>` (`, топик N` for a topic), or removes the subscription and exits with code 1 (the
 resender's error, or no answer). A second `connect` replaces the chat.
 `disconnect` also drops the batch files not yet turned into letters (letters
-already in the mailbox still arrive); without a subscription it is code 0.
+already in the mailbox still arrive); without a subscription it is code 0. `status` shows the resender's error if it refused the subscription
+later.
 
 The receiver of the session (see [Delivery and holding](#delivery-and-holding))
 stays up while there is a subscription, turns every batch into a letter and
@@ -2561,11 +2563,13 @@ times are local:
 > [вложение: photo]
 ```
 
-Every line of a message starts with `> `, names are one line: a message can't
-fake a header. A message over 20000 characters is cut (`[обрезано]`); a batch
-over 65536 bytes becomes several letters. A full mailbox leaves the file for the
-next pass; a broken file is renamed to `.bad` (journal line `telegram-bad`,
-without its text).
+Every line of a message starts with `> `, names are one line and their round
+brackets become square: a message can't fake a header or the mark of an own
+message. `<system-reminder>` in any of it is defused (`‹`). A message over 20000
+characters is cut (`[обрезано]`); a batch over 65536 bytes becomes several
+letters. With 8 letters or more in the mailbox the next batches wait in `out/`,
+so a held session doesn't fill it; a broken file is renamed to `.bad` (journal
+line `telegram-bad`, without its text).
 
 The subscription lives 24 h without a touch; the receiver touches it on every
 pass. A session resumed within a day (`claude --resume`) gets what piled up,
@@ -2585,7 +2589,7 @@ and renamed; `<sid>` is a lowercase UUID:
 | `state/<sid>.json` | resender | `{v:1, requestId, ok, chatId, title, topic, error}` |
 | `out/<sid>/<unix ms>-<first message id>.json` | resender writes, claude-wt deletes | `{v:1, chatId, title, topic, messages:[{id, name, username, own, date, text, replyTo:{name,text}\|null, media}]}`; `date` in unix seconds |
 
-If only some letters of a split batch fit into the mailbox, the file is renamed
+If only some letters of a split batch went into the mailbox, the file is renamed
 to `….from<N>.json`, so the delivered ones don't come twice.
 
 ## Telegram bot

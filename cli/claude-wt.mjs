@@ -276,9 +276,10 @@ Bus mail between agent sessions (Claude Code and codex), run from inside a sessi
 Telegram chat replies into your own Claude Code session (docs/claude-wt.md, "telegram"; needs the
 telegram-resender service; codex and agy are refused):
   telegram connect <chat> [--topic N] [--delay S]
-                                         subscribe this session: <chat> is @login, a t.me link or a numeric id;
-                                         messages arrive as bus letters, S seconds of silence in the chat after
-                                         the last one (1..600, default 10). Again: replaces the chat
+                                         subscribe this session: <chat> is @login, a t.me link or a numeric id
+                                         of a chat the resender's account is in; messages arrive as bus letters,
+                                         S seconds of silence in the chat after the last one (1..120, default
+                                         10). Again: replaces the chat
   telegram disconnect                    drop the subscription and the batch files not yet turned into
                                          letters (letters already in the mailbox still arrive)
   telegram status                        chat, topic and delay of this session

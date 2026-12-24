@@ -159,20 +159,15 @@ async function sessionStart(bus, { event, id, proc, at }, opts) {
     });
     return { code: 0 };
   };
-  // Возвращаем в шину тем же путём, что msg join. arrive первым: после /resume внутри окна процесс ещё записан
-  // за прежним разговором, и join отказал бы.
-  if (isFullProc(proc) && lostChat(bus, id)) {
-    await arrive(bus, { ...args, proc }, { waitMs: opts.waitMs });
-    const { member } = await joinBus(bus, {
-      ...args, name: null, newName: args.name, proc,
-    });
-    return member ? startWaiter(bus, member, opts) : { code: 0 };
-  }
   let cur = proc;
   let first = isFullProc(proc) ? proc : null;
   let error = null;
   for (let attempt = 1; ; attempt += 1) {
-    const pre = precheck(bus, id, cur);
+    // Записи участника нет, а чат подключён (lostChat): возвращаем в шину тем же путём, что msg join. precheck
+    // не спрашиваем - новому процессу не с чем совпасть. arrive всё равно первым: после /resume внутри окна
+    // процесс ещё записан за прежним разговором, и join отказал бы.
+    const lost = isFullProc(cur) && lostChat(bus, id);
+    const pre = lost ? { go: true } : precheck(bus, id, cur);
     if (!pre.go) {
       if (error) return end(attempt - 1, error, 'not a member');
       if (pre.unreadable) journal(bus, { ev: 'arrive-skipped', id, reason, error: pre.unreadable });
@@ -180,7 +175,14 @@ async function sessionStart(bus, { event, id, proc, at }, opts) {
     }
     let r;
     try {
-      r = await arrive(bus, { ...args, proc: cur }, { waitMs: opts.waitMs });
+      let res = await arrive(bus, { ...args, proc: cur }, { waitMs: opts.waitMs });
+      if (lost) {
+        res = await joinBus(bus, {
+          ...args, name: null, newName: args.name, proc: cur,
+        });
+        if (res.refused === 'stopped') throw new Error(MEMBERS_UNREADABLE);
+      }
+      r = res;
     } catch (e) {
       error = errorCode(e);
       // Строка сразу: если хук завершат во время пауз, след сорвавшейся регистрации останется.

@@ -18,7 +18,8 @@ import {
 
 const WAIT_MS = 15000;
 const POLL_MS = 300;
-const DELAY = { def: 10, max: 600 };
+// Больше 120 с не действует: столько resender копит пачку самое большее.
+const DELAY = { def: 10, max: 120 };
 
 const refused = (error) => ({ code: EXIT.REFUSED, error });
 
@@ -78,8 +79,9 @@ export async function connect(rest, opts, env, ctx = {}) {
       : `not connected: telegram-resender did not answer in ${Math.round((ctx.waitMs ?? WAIT_MS) / 1000)} s`);
   }
   const title = cleanName(state.title) || cleanName(chat);
+  const used = state.topic ?? topic;
   return {
-    code: EXIT.OK, chat, chatId: state.chatId ?? null, title, topic: state.topic ?? topic, delaySec, text: `подключено: ${title}`,
+    code: EXIT.OK, chat, chatId: state.chatId ?? null, title, topic: used, delaySec, text: `подключено: ${title}${used == null ? '' : `, топик ${used}`}`,
   };
 }
 
@@ -101,7 +103,15 @@ export async function status(rest, opts, env, ctx = {}) {
   const sub = readJson(subFile(bus.env, who.id));
   if (!sub) return { code: EXIT.OK, connected: false, text: 'не подключено' };
   const state = readJson(stateFile(bus.env, who.id));
-  const ok = state?.requestId === sub.requestId && state?.ok === true;
+  const mine = state?.requestId === sub.requestId;
+  // Подписка есть, а resender потом отказал: сообщения не приходят.
+  if (mine && state.ok === false) {
+    const reason = cleanName(state.error, REASON_MAX) || 'telegram-resender refused';
+    return {
+      code: EXIT.OK, connected: false, chat: sub.chat, reason, text: `не подключено: ${reason}\nчат: ${cleanName(sub.chat)}`,
+    };
+  }
+  const ok = mine && state.ok === true;
   const title = (ok && cleanName(state.title)) || cleanName(sub.chat);
   const topic = (ok ? state.topic : null) ?? sub.topic ?? null;
   return {
