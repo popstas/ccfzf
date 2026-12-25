@@ -366,6 +366,9 @@ export function vaultList(env, home) {
   return found.length ? found : own;
 }
 
+// Текст пункта без маркера, чекбокса и дат Obsidian Tasks.
+export const cleanLabel = (s) => s.replace(/^\s*[-*]\s*(\[.\]\s*)?/, '').replace(/\s*[➕✅📅⏳🛫][^➕✅📅⏳🛫]*$/u, '').replace(/\s*[➕✅📅⏳🛫]\s*\d{4}-\d{2}-\d{2}/gu, '').trim();
+
 // Подписи задач из вольтов: строка `Сессия <имя>`. Порядок: tasks.md и projects.md всех вольтов → saved (подпись,
 // сохранённая прошлым прогоном) → Log/ всех вольтов (новые дни первыми). В tasks.md и projects.md подпункт
 // `- Сессия <имя>` подписывается текстом пункта-родителя; в Log/ - своей строкой.
@@ -387,7 +390,6 @@ export function vaultLabels(vaults) {
     for (const rel of days) read(logs, vault, rel);
   }
   logs.sort((a, b) => b.rel.localeCompare(a.rel));
-  const clean = (s) => s.replace(/^\s*[-*]\s*(\[.\]\s*)?/, '').replace(/\s*[➕✅📅⏳🛫][^➕✅📅⏳🛫]*$/u, '').replace(/\s*[➕✅📅⏳🛫]\s*\d{4}-\d{2}-\d{2}/gu, '').trim();
   const find = (list, names) => {
     for (const name of names) {
       if (!name) continue;
@@ -400,10 +402,10 @@ export function vaultLabels(vaults) {
         if (!doc.rel.startsWith('Log') && /^\s*[-*]\s*Сессия\s/u.test(line)) {
           for (let j = i - 1; j >= 0; j--) {
             const l = doc.lines[j];
-            if (l.trim() && l.match(/^\s*/)[0].length < indent) return { label: clean(l).slice(0, 160), source: doc.rel };
+            if (l.trim() && l.match(/^\s*/)[0].length < indent) return { label: cleanLabel(l).slice(0, 160), source: doc.rel };
           }
         }
-        return { label: clean(line).slice(0, 160), source: doc.rel };
+        return { label: cleanLabel(line).slice(0, 160), source: doc.rel };
       }
     }
     return null;
