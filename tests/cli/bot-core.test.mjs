@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TEST_TMP } from './tmp.mjs';
 import { fakeTelegram, msgUpdate, cbUpdate, TOKEN, USER, STRANGER } from './tg-fake.mjs';
+import { createServer } from 'node:net';
 import { createApi } from '../../cli/lib/bot/api.mjs';
 import { createStore } from '../../cli/lib/bot/store.mjs';
 import { createBot, TEXTS, VOICE_MARK } from '../../cli/lib/bot/core.mjs';
@@ -412,6 +413,15 @@ test('токен не попадает в ошибки API и лог', async () 
     const dead = createApi({ token: TOKEN, base: 'http://127.0.0.1:1' });
     await assert.rejects(dead.call('getMe'), (e) => !e.message.includes(TOKEN) && /network error/.test(e.message));
   } finally { await tg.close(); }
+});
+
+test('соединения не было - delivered false: сообщение точно не ушло', async () => {
+  // Порт освобождён только что: на нём никто не слушает, ECONNREFUSED.
+  const port = await new Promise((resolve) => {
+    const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
+  });
+  const api = createApi({ token: TOKEN, base: `http://127.0.0.1:${port}` });
+  await assert.rejects(api.call('sendMessage', { chat_id: 1, text: 'x' }), (e) => e.delivered === false && /ECONNREFUSED/.test(e.message));
 });
 
 test('сбой фоновой работы (голос) — в лог, процесс не падает', async () => {

@@ -2614,9 +2614,10 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [-
 
 - **Idempotent by OP_ID**, like `morning-time.sh --send`. A repeat with the
   same `--op` prints `replayed: message_id N` and sends nothing. The OP_ID is
-  taken before sending (`ops/<OP_ID>.json`). If Telegram refuses the message,
-  the mark is dropped and the same command can be repeated. If no answer comes
-  back (network, timeout), the result is exit 3: the message may have gone out.
+  taken before sending (`ops/<OP_ID>.json`). If Telegram refuses the message, or
+  no connection to it could be made, nothing went out: the mark is dropped and
+  the same command can be repeated. If no answer comes back after that (broken
+  connection, timeout), the result is exit 3: the message may have gone out.
   The same OP_ID then answers exit 3 again and sends nothing, so look in
   Telegram before you send it again with a new OP_ID.
 - **Claude Code, Codex and agy.** `--session` is looked up in the Claude Code

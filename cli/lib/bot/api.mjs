@@ -5,12 +5,13 @@
 //
 // CLAUDE_WT_BOT_API — базовый адрес (фейковый сервер в тестах).
 import { writeFileSync } from 'node:fs';
+import { neverSent } from '../manager.mjs';
 
 export const apiBase = (env) => (env.CLAUDE_WT_BOT_API || 'https://api.telegram.org').replace(/\/+$/, '');
 
 export class TelegramError extends Error {
-  // delivered: false — Telegram ответил отказом, запрос точно не выполнен;
-  // null — ответа нет (сеть, таймаут): выполнен ли, неизвестно.
+  // delivered: false — запрос точно не выполнен: Telegram ответил отказом или
+  // соединения не было; null — ответа нет (обрыв, таймаут): выполнен ли, неизвестно.
   constructor(message, { delivered = false, code = null, retryAfter = null } = {}) {
     super(message);
     this.name = 'TelegramError';
@@ -30,7 +31,7 @@ export function createApi({ token, base, timeoutMs = 30000, fetchImpl = globalTh
       res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(ms) });
     } catch (e) {
       const why = e?.name === 'TimeoutError' ? `timeout after ${ms} ms` : `network error (${e?.cause?.code || e?.name || 'unknown'})`;
-      throw fail(method, why, { delivered: null });
+      throw fail(method, why, { delivered: neverSent(e) ? false : null });
     }
     return res;
   }
