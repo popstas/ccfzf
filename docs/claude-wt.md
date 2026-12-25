@@ -546,6 +546,16 @@ in more detail".
   | `empty` | 1 | an answer without text |
   | `timeout` | 3 | no answer in 120 s |
 
+### `task statuses`, `task jev-key`: the task status settings
+
+`task statuses` prints the list of task statuses as JSON: `{ok, owner, statuses, custom, keyTail, orphans}`. A status is `{id, name, turn, when, detail, date}`: `turn` is whose move it is (`you`, `agent`, `nobody`, `unclear`, `done`), `when` is the description sent to the model (`{owner}` is replaced by `owner`), `detail` is what agents write after the dash, `date` is where the date goes (`name`, `detail` or null). The order is the priority. The list lives in `~/.config/claude-wt-statuses.json`; with no file it is built in (`custom: false`); a broken file is an error, never silently the built-in list. `orphans` are the names found in `Статус:` lines of open tasks that are not in the list (`{name, count}`): renaming a status does not rewrite old lines.
+
+- `--table` - a markdown table `Чей ход | Название | Что писать после тире` without the `done` status, for agents;
+- `--save` - `{owner, statuses}` from stdin; refused (`error: invalid`) for an empty or repeated name, a name with a line break or ` - `, an empty `when`, an unknown `turn`, not exactly one `turn: done`, fewer than two statuses. A status without `id` gets `custom-<n>`;
+- `--reset` - remove the file.
+
+`task jev-key --save` takes the TypeSafe API key from stdin and writes it to `~/.config/claude-wt-jev.env` (`TYPESAFE_API_KEY=...`, mode 0600). Only its last 4 characters are ever printed. These two commands do not depend on a session or an agent.
+
 ### The period of the reports
 
 `stats models`, `stats decisions`, `stats codex`, `stats review`, `stats outcomes`, `stats advisor` and `stats durations` take

@@ -1,0 +1,43 @@
+// claude-wt task statuses [--table | --save | --reset]: список статусов задач. Зовут пикер (настройки) и агенты
+// (--table вместо таблиц в правилах вольтов). --save берёт {owner, statuses} из stdin.
+import { homedir } from 'node:os';
+import { parseLegacyArgs } from '../args.mjs';
+import { exit } from '../legacy.mjs';
+import { vaultList } from '../durations.mjs';
+import { loadStatuses, saveStatuses, resetStatuses } from '../task-status/statuses.mjs';
+import { readKey, keyTail } from '../task-status/jev-key.mjs';
+import { readTasks, statusSub, parseStatus } from '../task-status/task-file.mjs';
+import { readCapped } from './msg-hook.mjs';
+
+const TURN_LABEL = { agent: 'Агент', nobody: 'Никто', unclear: 'Неясно' };
+const no = (error, why) => exit(1, { ok: false, error, why });
+
+// Названия из строк Статус открытых задач, которых нет в списке (переименованные, удалённые).
+function orphans(env, statuses) {
+  const known = new Set(statuses.map((s) => s.name.toLowerCase()));
+  const count = new Map();
+  for (const task of readTasks(vaultList(env, env.HOME || homedir()))) {
+    const sub = statusSub(task);
+    const name = sub && parseStatus(sub.body).name;
+    if (name && !known.has(name.toLowerCase())) count.set(name, (count.get(name) ?? 0) + 1);
+  }
+  return [...count].map(([name, n]) => ({ name, count: n }));
+}
+
+export default async function taskStatuses(argv, env) {
+  const { flags } = parseLegacyArgs(argv, { bool: ['table', 'save', 'reset'] });
+  if (Object.keys(flags).length > 1) no('usage', 'usage: claude-wt task statuses [--table | --save | --reset]');
+  if (flags.reset) resetStatuses(env);
+  if (flags.save) {
+    try { saveStatuses(env, JSON.parse(readCapped(0, 1024 * 1024).toString('utf8'))); } catch (e) { no('invalid', e.message); }
+  }
+  const { owner, statuses, custom } = loadStatuses(env);
+  if (flags.table) {
+    const rows = statuses.filter((s) => s.turn !== 'done')
+      .map((s) => `| ${TURN_LABEL[s.turn] ?? owner} | \`${s.name}\` | ${s.detail} |`);
+    process.stdout.write(`| Чей ход | Название | Что писать после тире |\n|---|---|---|\n${rows.join('\n')}\n`);
+    return { code: 0 };
+  }
+  const key = readKey(env);
+  return { code: 0, out: { ok: true, owner, statuses, custom, keyTail: key && keyTail(key), orphans: orphans(env, statuses) } };
+}
