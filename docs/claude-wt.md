@@ -554,7 +554,7 @@ in more detail".
 - `--save` - `{owner, statuses}` from stdin; refused (`error: invalid`) for an empty or repeated name, a name with a line break or ` - `, an empty `when`, an unknown `turn`, not exactly one `turn: done`, fewer than two statuses. A status without `id` gets `custom-<n>`;
 - `--reset` - remove the file.
 
-`task jev-key --save` takes the TypeSafe API key from stdin and writes it to `~/.config/claude-wt-jev.env` (`TYPESAFE_API_KEY=...`, mode 0600). Only its last 4 characters are ever printed. These two commands do not depend on a session or an agent.
+`task jev-key --save` takes the TypeSafe API key from stdin and writes it to `~/.config/claude-wt-jev.env` (`TYPESAFE_API_KEY=...`, mode 0600). Only its last 4 characters are ever printed. `task jev-key --test` makes one request with the saved key and answers `{ok, ms}`. These two commands do not depend on a session or an agent.
 
 ### The period of the reports
 

@@ -252,8 +252,8 @@ an unknown flag is refused with exit 1 before anything is done):
                                          task statuses: list, owner, key tail and orphan names as JSON; --table: a
                                          markdown table for agents; --save: {owner, statuses} from stdin; --reset:
                                          back to the built-in list
-  task jev-key --save                    TypeSafe key from stdin into ~/.config/claude-wt-jev.env (0600);
-                                         prints the last 4 characters only
+  task jev-key --save | --test           --save: TypeSafe key from stdin into ~/.config/claude-wt-jev.env (0600),
+                                         prints the last 4 characters only; --test: one request with that key
   head mark                              mark this session as a head
   head adopt [--release] <name|id>...    take live sessions in as children (or let them go)
 
@@ -515,13 +515,13 @@ const LEGACY_FLAGS = {
   'session end': 'session-id',
   'session clarify': 'session-id',
   'task statuses': 'table save reset',
-  'task jev-key': 'save',
+  'task jev-key': 'save test',
   'session spawn': 'cwd name task prompt-file url machine zone agent session-id mcp-config dev-channels fork model '
     + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run timeout',
 };
 // Флаги без значения: слово с дефисом после них - ещё один флаг, а не значение.
 const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run',
-  '--table', '--save', '--reset']);
+  '--table', '--save', '--reset', '--test']);
 
 function unknownFlag(key, args) {
   const known = new Set(LEGACY_FLAGS[key].split(' ').map((f) => `--${f}`));
