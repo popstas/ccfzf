@@ -3,6 +3,7 @@
 // Точка входа: разбор argv, диспетчер команд, код выхода. Сами команды — cli/lib/commands/.
 import { EXIT, emit } from './lib/out.mjs';
 import { runLegacy, emitLegacy } from './lib/legacy.mjs';
+import { parseLegacyArgs } from './lib/args.mjs';
 import { MSG_GROUP_FLAGS } from './lib/msg-flags.mjs';
 
 const USAGE = `usage: claude-wt <group> <action> [args] [--json] [--url URL] [--machine HOST]
@@ -495,7 +496,8 @@ const LEGACY = {
 // Флаги со свободным текстом: только после них `-h` — значение, а не справка.
 const LEGACY_TEXT_FLAGS = new Set(['--name', '--to', '--task']);
 
-// Все флаги команд LEGACY. Незнакомый - отказ до действия: `session close --dry-run` закрывал сессию.
+// Все флаги команд LEGACY. Незнакомый флаг или лишнее слово - отказ до действия: `session close --dry-run`
+// и `session close … dry-run` закрывали сессию.
 const LEGACY_FLAGS = {
   'head mark': '',
   'head adopt': 'release',
@@ -519,6 +521,14 @@ function unknownFlag(key, args) {
   });
 }
 
+// Слово без дефиса, которое не значение флага. Пустое - не слово (незаданная переменная в обёртке).
+// `--fork x` и `--no-advisor x` отсюда уходят значением: у spawn на них свой отказ.
+function extraWord(key, args) {
+  if (key === 'head adopt') return undefined; // цели - позиционные
+  const bool = [...LEGACY_BOOL_FLAGS].map((f) => f.slice(2)).filter((f) => f !== 'fork' && f !== 'no-advisor');
+  return parseLegacyArgs(args, { bool }).positional.find((w) => w && !w.startsWith('-'));
+}
+
 async function legacy(argv) {
   const key = `${argv[0]} ${argv[1]}`;
   // Справка — в любом месте: команды отсюда необратимы (`close --self`). `--help` значением не бывает
@@ -527,10 +537,13 @@ async function legacy(argv) {
     process.stdout.write(USAGE);
     return EXIT.OK;
   }
-  const bad = unknownFlag(key, argv.slice(2));
+  const flag = unknownFlag(key, argv.slice(2));
+  const bad = flag ?? extraWord(key, argv.slice(2));
   if (bad !== undefined) {
-    const twin = LEGACY_FLAGS[key].split(' ').includes(bad.slice(1)) ? ` (flags take two dashes: -${bad})` : '';
-    const why = `unknown flag: ${bad}${twin}`;
+    const name = bad.replace(/^-+/, '');
+    const twin = LEGACY_FLAGS[key].split(' ').includes(name) && !bad.startsWith('--')
+      ? ` (flags take two dashes: --${name})` : '';
+    const why = `${flag === undefined ? 'unexpected argument' : 'unknown flag'}: ${bad}${twin}`;
     // У end и clarify `error` - перечисление, его читает пикер.
     const error = key === 'session end' || key === 'session clarify' ? 'usage' : why;
     return emitLegacy({ code: EXIT.REFUSED, out: { ok: false, error, why, ...(key === 'session close' && { closed: false }) } });

@@ -1932,11 +1932,12 @@ printed always, without `--json`. The scripts become thin wrappers that call
 `claude-wt` with their arguments, so every caller that reads `next`, `hint`,
 `prevHead` or `sessionId` by name keeps working.
 
-The one difference: a flag the command does not know is refused (exit 1,
-`why: "unknown flag: --x"`, nothing done), where the scripts silently ignored
+The one difference: a flag the command does not know, or a word that is not the
+value of a flag, is refused (exit 1, `why: "unknown flag: --x"` or
+`"unexpected argument: x"`, nothing done), where the scripts silently ignored
 it — `session close --dry-run` closed the session for real. This covers every
 command of this group, `session end` and `session clarify` included (their
-`error` stays `usage`).
+`error` stays `usage`); only `head adopt` takes such words, its targets.
 
 | Command | What it does | Exit codes |
 |---|---|---|
@@ -2613,9 +2614,10 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [-
 
 - **Idempotent by OP_ID**, like `morning-time.sh --send`. A repeat with the
   same `--op` prints `replayed: message_id N` and sends nothing. The OP_ID is
-  taken before sending (`ops/<OP_ID>.json`). If Telegram refuses the message,
-  the mark is dropped and the same command can be repeated. If no answer comes
-  back (network, timeout), the result is exit 3: the message may have gone out.
+  taken before sending (`ops/<OP_ID>.json`). If Telegram refuses the message, or
+  no connection to it could be made, nothing went out: the mark is dropped and
+  the same command can be repeated. If no answer comes back after that (broken
+  connection, timeout), the result is exit 3: the message may have gone out.
   The same OP_ID then answers exit 3 again and sends nothing, so look in
   Telegram before you send it again with a new OP_ID.
 - **Claude Code, Codex and agy.** `--session` is looked up in the Claude Code

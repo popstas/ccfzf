@@ -146,6 +146,26 @@ test('две параллельные индексации одной базы -
   assert.equal(find(db, { query: 'Раздел 399' }).length >= 1, true);
 });
 
+// 23-24.12 «две параллельные индексации» изредка падали здесь: переключение в WAL отвечает BUSY мимо busy_timeout.
+test('openKb ждёт соседа, который держит новую базу на записи', async () => {
+  const { d } = fixture();
+  const dir = join(d, 'kb3');
+  mkdirSync(dir);
+  const { DatabaseSync } = await import('node:sqlite');
+  const holder = new DatabaseSync(join(dir, 'home.db'));
+  holder.exec('create table t(x); begin immediate; insert into t values (1)');
+  const { spawn } = await import('node:child_process');
+  const mod = new URL('../../cli/lib/kb/store.mjs', import.meta.url).href;
+  const c = spawn(process.execPath, ['--input-type=module', '-e',
+    `const { openKb } = await import('${mod}'); console.log('go'); openKb('home', ${JSON.stringify(dir)});`]);
+  let err = '';
+  c.stderr.on('data', (b) => { err += b; });
+  c.stdout.once('data', () => setTimeout(() => holder.exec('commit'), 300));
+  const code = await new Promise((res) => c.on('close', res));
+  holder.close();
+  assert.equal(code, 0, err);
+});
+
 test('ревью: битый файл ругается один раз на mtime, его старые куски уходят', () => {
   const { repo, db, sync, warns } = fixture();
   sync();
