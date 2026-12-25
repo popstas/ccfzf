@@ -32,6 +32,8 @@
 #                               line 1 of stdin, line 2 (optional) is the same
 #                               in the other keyboard layout; json on stdout
 #                               (docs/search.md)
+#   ccfzf --answers <sessionId> past answers of a Claude session as json, from its
+#                               transcript and <id>.answers.json (docs/hooks.md)
 #   ccfzf --skills              the skills and commands of a project and of
 #                               ~/.claude, as json: the project's absolute
 #                               directory is line 1 of stdin; hidden ones
@@ -182,6 +184,9 @@ project=""
 session_id=""
 codex_new=""
 agy_new=""
+# --answers <id>: прошлые ответы сессии из лога, для окна Answer пикера.
+answers_only=0
+answers_id=""
 # --tree-cost <id> [--since <unix>]: стоимость дерева head с разбивкой для
 # `claude-wt stats cost`.
 tree_cost_id=""
@@ -218,6 +223,7 @@ while (($#)); do
     --state) state_only=1; shift ;;
     --search) search_only=1; shift ;;
     --skills) skills_only=1; shift ;;
+    --answers) answers_only=1; answers_id="${2-}"; shift; if (($#)); then shift; fi ;;
     --session-name) name_only=1; shift; if [[ ${1-} == head ]]; then name_head=head; shift; fi ;;
     --hidden) hidden_only=1; shift; hidden_ids=("$@"); break ;;
     --if-changed) if_changed="${2-}"
@@ -269,6 +275,9 @@ done
 ((name_only && (kiosk || print_mode || dump_only || state_only || search_only || skills_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
   echo "ccfzf: --session-name takes no other mode flags" >&2; exit 2;
 }
+((answers_only && (kiosk || print_mode || dump_only || state_only || search_only || skills_only || name_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
+  echo "ccfzf: --answers takes no other mode flags" >&2; exit 2;
+}
 ((${#if_changed} && !state_only)) && { echo "ccfzf: --if-changed goes only with --state" >&2; exit 2; }
 ((${#tree_since} && !${#tree_cost_id})) && { echo "ccfzf: --since goes only with --tree-cost" >&2; exit 2; }
 ((${#tree_cost_id} && (kiosk || print_mode || dump_only || state_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
@@ -304,6 +313,23 @@ launch_in_dir() {
   cd "$1"
   exec "$SHELL" -ic "$(in_dir "$1" "$2")"
 }
+
+# --- прошлые ответы сессии ---------------------------------------------------
+# Только чтение и без fzf: пикер зовёт это по ssh на первом Ctrl+Up в Answer.
+if ((answers_only)); then
+  uuid_re='^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
+  [[ $answers_id =~ $uuid_re ]] || { echo "ccfzf: --answers requires a session id (UUID)" >&2; exit 2; }
+  command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
+  transcript=""
+  for f in "$HOME"/.claude/projects/*/"$answers_id".jsonl; do
+    [[ -f $f && (-z $transcript || $f -nt $transcript) ]] && transcript=$f
+  done
+  [[ -n $transcript ]] || { echo "ccfzf: session $answers_id has no transcript" >&2; exit 1; }
+  # ~/bin/ccfzf — симлинк, hooks/ лежит у настоящего файла; readlink -f на стоковом macOS нет.
+  self=$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$0")
+  exec python3 "${self%/*}/hooks/answers.py" log --dir "${CLAUDE_WT_STATE_DIR:-$HOME/.claude/claude-wt}" \
+    --session "$answers_id" --transcript "$transcript"
+fi
 
 # --- agy: открыть новый Antigravity CLI в каталоге ---------------------------
 # «Open in Antigravity» пикера: через менеджер (`claude-agy-new`) или напрямую

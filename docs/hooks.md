@@ -327,6 +327,38 @@ replaces its item of the same kind.
 The file is written atomically, before `state.json` gets `review`; a turn with
 nothing significant does not touch it, and any failure is silent.
 
+### Past answers from the transcript: `ccfzf --answers`
+
+`ccfzf --answers <sessionId>` gives the answers that were never kept, so the
+picker can page further back than the file above. It only reads: the newest
+transcript `~/.claude/projects/*/<sessionId>.jsonl` from the end, with no byte
+limit, plus `<id>.answers.json`. Claude Code sessions only. Old to new:
+
+```text
+{"id": "<sessionId>", "items": [
+  {"id": "log-<record uuid>", "at": 1798235345, "text": "…"},
+  {"id": "9f…", "at": 1798235400, "stored": true}
+]}
+```
+
+- a `log-` item is the last text of a turn (cut at 16 KB); the same answer has
+  the same `id` on the next read. Sidechain records and API errors are skipped.
+  A turn is bounded by a change of `promptId`; in a log with no `promptId` at
+  all, by a `user` record with a person's text;
+- at most 50 `log-` items; reading stops when they are collected;
+- the last turn of the log gets no `log-` item: the live frame of the picker
+  shows it, and it may still be running;
+- a quiet turn gets none either — the last `claude-wt wait set|clear` command of
+  the turn is `set --kind external`;
+- a `stored` item is one of `<id>.answers.json`, placed in the turn whose time
+  span holds its `at`. It is given for quiet turns and for the last turn too;
+  an item of a turn older than the ones read is not given;
+- no `log-` item when the text repeats a stored one: the turn has a `questions`
+  item and its last text has questions, or the text equals a `marked` item.
+
+Exit codes: 2 — the argument is not a UUID (or comes with another mode flag),
+1 — `ccfzf: session <id> has no transcript` (a Codex or agy session has none).
+
 ## Decisions journal
 
 Who made which decision — Stas, the autopilot, a head, a coord — as a count
