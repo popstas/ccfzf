@@ -350,6 +350,8 @@ limit, plus `<id>.answers.json`. Claude Code sessions only. Old to new:
   shows it, and it may still be running;
 - a quiet turn gets none either — the last `claude-wt wait set|clear` command of
   the turn is `set --kind external`;
+- nor a turn whose last text is a single `.` — the reply to the picker's
+  cache-extension dot;
 - a `stored` item is one of `<id>.answers.json`, placed in the turn whose time
   span holds its `at`. It is given for quiet turns and for the last turn too;
   an item of a turn older than the ones read is not given;

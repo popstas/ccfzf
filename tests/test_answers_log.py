@@ -154,6 +154,11 @@ def test_wait_cleared_turn_kept(run, commands):
     assert run.texts(*rows, *turn(2, "дальше")) == ["готово"]
 
 
+def test_cache_ping_reply_skipped(run):
+    assert run.texts(*turn(1, "первый"), user(T0 + 200, "p2", "."), said(T0 + 201, "."),
+                     *turn(3, "дальше")) == ["первый"]
+
+
 def item(id, at, kind="marked", **extra):
     return dict({"id": id, "at": at, "kind": kind}, **extra)
 

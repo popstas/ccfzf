@@ -238,7 +238,8 @@ def log_items(path, stored, keep=LOG_KEEP):
         turn = [{"id": i["id"], "at": i["at"], "stored": True} for i in own]
         # Последний ход лога показывает живой кадр пикера.
         found = None if latest or quiet_turn(rows) else last_text(rows)
-        if found:
+        # «.» — ответ на пинг продления кеша, листать там нечего.
+        if found and found[1].strip() != ".":
             uid, text, at = found
             text = choices.limited(text)
             asked = any(i.get("kind") == "questions" for i in own) and choices.analyze(text, "")[1]
