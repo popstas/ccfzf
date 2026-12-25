@@ -546,6 +546,35 @@ in more detail".
   | `empty` | 1 | an answer without text |
   | `timeout` | 3 | no answer in 120 s |
 
+### `task status`: the picker's task line in Answer
+
+`task status --session-id <uuid>` answers which task a session works on and whose move it is, judged from its last answer; the status is the `Статус:` sub-item of the task in `tasks.md`. The picker calls it over ssh. stdin is always JSON `{text}` (`--set`: `{text, name}`), the output is one JSON line.
+
+| Mode | What it does |
+|---|---|
+| no flag | reads the task; returns the remembered detection if it is for this `text`. Never calls the model |
+| `--detect` | the remembered result for this `text`, otherwise [TypeSafe](https://typesafe.ai) Jev (`jev-1.16.0`). `--force` asks again. `--write` records it if the confidence is at least `--min-confidence` (default 0.6), the status is not `done`, the task is exactly one and there is no manual choice for this `text` |
+| `--set` | records `name` (a status of `task statuses`, any case; not the `done` one) and marks this `text` as chosen by hand |
+| `--undo` | puts back the line that stood before the last write for this `text`, if the file still holds what was written (`error: changed` otherwise); this `text` is then not rewritten automatically |
+
+Success, exit 0:
+
+```json
+{"ok":true,"session":"kb-head",
+ "task":{"title":"...","vault":"home","status":{"name":"В работе","turn":"agent","detail":"kb-head"}},
+ "taskWhy":null,
+ "detected":{"name":"Решить","turn":"you","confidence":0.93,"manual":false,"top":[{"name":"Решить","turn":"you","p":0.93}]},
+ "written":true,"canUndo":true,"previous":"Осталась проверка"}
+```
+
+`task`, `status`, `detected` and `previous` can be null; `taskWhy` is `none`, `many` or null; `status.turn` is null for a name that is not in the list; a manual choice has `confidence: 1`; `previous` is the name of the status `--undo` would restore. Refusal, exit 1: `{ok:false, error, why}`, `error` is `usage`, `unknown-session`, `no-key`, `key-refused`, `limit`, `timeout`, `busy`, `changed` or `failed`. When the model or the write refuses, the same answer also has `session`, `task`, `taskWhy` and `detected`.
+
+**Which task.** The open top-level `- [ ]` item of a `tasks.md` of the vaults (`CCFZF_VAULTS_CONFIG`, see `durations`) that has a direct sub-item `- Сессия <name>`. Names are the session's current one and its earlier ones (`custom-title` records of the transcript), except names another live session holds now. No such task or two of them: the status is shown, nothing is written. **Claude Code** sessions are found by all their names; **codex** and **agy** sessions by their current bus name only, so one that is not on the bus gets `taskWhy: none`.
+
+**What changes in the file.** Exactly one line: the `Статус:` sub-item is replaced, or inserted after the last of `Сессия`, `Задача`, `Проект`; every other byte, line ends included, stays. A status with the same name as the one in the file is left alone, with the detail the agent wrote. `working` becomes `Статус: В работе - <session>`, the rest `Статус: <name> - см. ответ <session> dd.mm hh:mm`; a waiting status takes the first date of the answer from today to 180 days ahead (`Отложена` without one: in 7 days). The file is re-read before the rename, up to 3 times, then `busy`.
+
+**What is sent and kept.** The text goes to `api.typesafe.ai` with tokens, passwords, API keys and any 32+ character run replaced by `***`. It is never stored: `~/.ccfzf/task-status/<sid>.json` holds the sha256 of the last message and its result, `~/.ccfzf/stats/task-status.jsonl` one row per model call, write, `--set` and `--undo` (`{at, sid, mode, id, confidence, top, written, manual, was}`, `was` is the status id that stood in the file), with no text and no task title. `CLAUDE_WT_JEV_URL` and `CLAUDE_WT_JEV_TIMEOUT_MS` replace the address and the 10 s limit, for tests.
+
 ### `task statuses`, `task jev-key`: the task status settings
 
 `task statuses` prints the list of task statuses as JSON: `{ok, owner, statuses, custom, keyTail, orphans}`. A status is `{id, name, turn, when, detail, date}`: `turn` is whose move it is (`you`, `agent`, `nobody`, `unclear`, `done`), `when` is the description sent to the model (`{owner}` is replaced by `owner`), `detail` is what agents write after the dash, `date` is where the date goes (`name`, `detail` or null). The order is the priority. The list lives in `~/.config/claude-wt-statuses.json`; with no file it is built in (`custom: false`); a broken file is an error, never silently the built-in list. `orphans` are the names found in `Статус:` lines of open tasks that are not in the list (`{name, count}`): renaming a status does not rewrite old lines.

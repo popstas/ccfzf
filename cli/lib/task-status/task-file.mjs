@@ -77,7 +77,7 @@ export function findTask(vaults, names, statuses) {
   if (sub) {
     const { name, detail } = parseStatus(sub.body);
     const known = statuses.find((s) => s.name.toLowerCase() === name.toLowerCase());
-    status = { name, id: known?.id ?? null, detail, line: sub.i };
+    status = { name, id: known?.id ?? null, detail, line: sub.i, body: sub.body };
   }
   return { task: { file: t.file, vault: t.vault, title: t.title, status }, why: null };
 }

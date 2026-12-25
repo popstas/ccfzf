@@ -40,7 +40,7 @@ test('меняется одна строка: diff файла - ровно од�
   const { task, why } = find('kb');
   assert.equal(why, null);
   assert.equal(task.title, 'первая задача');
-  assert.deepEqual(task.status, { name: 'Решить', id: 'decide', detail: 'вопрос', line: 3 });
+  assert.deepEqual(task.status, { name: 'Решить', id: 'decide', detail: 'вопрос', line: 3, body: 'Статус: Решить - вопрос' });
   const r = await write(task, ['kb'], 'Статус: В работе - kb');
   assert.deepEqual(r, { previous: 'Статус: Решить - вопрос', line: 'Статус: В работе - kb' });
   assert.equal(get(), BASE.replace('\t- Статус: Решить - вопрос', '\t- Статус: В работе - kb'));

@@ -248,6 +248,13 @@ an unknown flag is refused with exit 1 before anything is done):
                                          independently or together; launch flags are saved for resume
                                          --agent codex [--sandbox workspace-write|danger-full-access]
                                          use the selected sandbox directly. Omit it for the usual probe and fallback.
+  task status --session-id <id> [--detect [--force] [--write] [--min-confidence <0..1>] | --set | --undo]
+                                         the task of a session (Claude Code, codex, agy) in the vaults' tasks.md and
+                                         its "Статус:" line; stdin {text} (the last answer), --set: {text, name}.
+                                         --detect asks TypeSafe Jev (once per text, --force again), --write records it
+                                         from confidence 0.6; --set records the human's choice; --undo takes the last
+                                         write back. JSON {ok, session, task, taskWhy, detected, written, canUndo,
+                                         previous} or {ok:false, error, why}
   task statuses [--table | --save | --reset]
                                          task statuses: list, owner, key tail and orphan names as JSON; --table: a
                                          markdown table for agents; --save: {owner, statuses} from stdin; --reset:
@@ -497,6 +504,7 @@ const LEGACY = {
   'session clarify': cmd('session-clarify'),
   'head adopt': cmd('head-adopt'),
   'session spawn': cmd('session-spawn'),
+  'task status': cmd('task-status'),
   'task statuses': cmd('task-statuses'),
   'task jev-key': cmd('task-jev-key'),
 };
@@ -514,6 +522,7 @@ const LEGACY_FLAGS = {
   'session close': 'session-id force kill wait self wait-idle',
   'session end': 'session-id',
   'session clarify': 'session-id',
+  'task status': 'session-id detect force write min-confidence set undo',
   'task statuses': 'table save reset',
   'task jev-key': 'save test',
   'session spawn': 'cwd name task prompt-file url machine zone agent session-id mcp-config dev-channels fork model '
@@ -521,7 +530,8 @@ const LEGACY_FLAGS = {
 };
 // Флаги без значения: слово с дефисом после них - ещё один флаг, а не значение.
 const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run',
-  '--table', '--save', '--reset', '--test']);
+  '--table', '--save', '--reset', '--test',
+  '--detect', '--write', '--set', '--undo']);
 
 function unknownFlag(key, args) {
   const known = new Set(LEGACY_FLAGS[key].split(' ').map((f) => `--${f}`));
