@@ -8,6 +8,8 @@ import { isReadOnly, kbDir } from './paths.mjs';
 
 export { kbDir };
 
+const BUSY_MS = 5000;
+
 const SCHEMA = `
 create table if not exists chunks(
   rowid_ integer primary key, id text unique not null, project text, grp text, path text, heading text,
@@ -34,6 +36,18 @@ export function tx(db, fn) {
   } catch (e) {
     db.exec('rollback');
     throw e;
+  }
+}
+
+// Переключение в WAL берёт исключительную блокировку и при соседе отвечает BUSY сразу, мимо
+// busy_timeout: две первые индексации падали с `database is locked`. Ждём сами те же BUSY_MS.
+function walMode(db) {
+  const until = Date.now() + BUSY_MS;
+  for (;;) {
+    try { return db.exec('pragma journal_mode = wal'); } catch (e) {
+      if ((e.errcode & 0xff) !== 5 || Date.now() > until) throw e; // не SQLITE_BUSY или ждать хватит
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
   }
 }
 
@@ -69,8 +83,8 @@ export function openKb(scope, dir = kbDir()) {
     return openReadOnly(file);
   }
   const db = new DatabaseSync(file);
-  db.exec('pragma busy_timeout = 5000');
-  db.exec('pragma journal_mode = wal');
+  db.exec(`pragma busy_timeout = ${BUSY_MS}`);
+  walMode(db);
   db.exec('pragma synchronous = normal'); // индекс пересобирается из md: fsync на каждый файл не нужен
   tx(db, () => db.exec(SCHEMA));
   return db;
