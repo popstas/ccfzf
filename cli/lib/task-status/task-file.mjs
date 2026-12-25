@@ -1,4 +1,5 @@
 // Задачи в tasks.md вольтов: открытые пункты верхнего уровня и их прямые подпункты.
+import { randomBytes } from 'node:crypto';
 import { closeSync, fchmodSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -44,7 +45,8 @@ export function parseStatus(body) {
   return { name: head.replace(/\s+до\s+(\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{2}(\.\d{4})?)$/, ''), detail };
 }
 
-// Файл задач вольта. Нет файла - пусто.
+// Файл задач вольта. Нет файла - пусто; другая ошибка чтения не проглатывается: без одного вольта две задачи
+// выглядели бы одной.
 const tasksFile = ({ vault, tasks }) => resolve(vault, tasks);
 
 export function readTasks(vaults) {
@@ -55,15 +57,20 @@ export function readTasks(vaults) {
     if (seen.has(path)) continue;
     seen.add(path);
     let text;
-    try { text = readFileSync(path, 'utf8'); } catch { continue; }
+    try {
+      text = readFileSync(path, 'utf8');
+    } catch (e) {
+      if (e.code === 'ENOENT') continue;
+      throw e;
+    }
     for (const t of tasksIn(text)) out.push({ ...t, file: path, vault: basename(v.vault) });
   }
   return out;
 }
 
-// Подпись `Сессия <имя>`; граница имени - как в vaultLabels: kb не находит kb-head.
+// Подпись `Сессия <имя>`; kb не находит kb-head, тест - тестирование (\w в JS - только латиница).
 function signed(task, names) {
-  const res = names.map((n) => new RegExp(`^Сессия\\s+\`?${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`?(?![\\w.-])`, 'u'));
+  const res = names.map((n) => new RegExp(`^Сессия\\s+\`?${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`?(?![\\p{L}\\p{N}_.-])`, 'u'));
   return task.subs.some((s) => res.some((re) => re.test(s.body)));
 }
 
@@ -192,18 +199,19 @@ function edit(text, task, body) {
 
 function rewrite(task, names, body, { expect, beforeRename }) {
   const path = realpathSync(task.file);
-  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
   for (let n = 0; n < TRIES; n++) {
     const before = readFileSync(path);
     const text = before.toString('utf8');
     if (!Buffer.from(text).equals(before)) throw fail('failed', `${path} is not UTF-8`);
     const hits = tasksIn(text).filter((t) => signed(t, names));
-    if (hits.length !== 1) throw fail('changed', `the task is no longer found once in ${path}`);
+    if (hits.length !== 1 || hits[0].title !== task.title) throw fail('changed', `the task is no longer found once in ${path}`);
     const previous = statusSub(hits[0])?.body ?? null;
-    if (expect !== undefined && previous !== expect) throw fail('changed', 'the status line was edited after it was written');
+    if (expect !== undefined && previous !== expect) throw fail('changed', 'the status line was changed meanwhile');
     const mode = statSync(path).mode & 0o7777;
+    // Случайное имя и 'wx': по подложенной ссылке чужой файл не перезаписать.
+    const tmp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString('hex')}.tmp`);
+    const fd = openSync(tmp, 'wx', mode);
     try {
-      const fd = openSync(tmp, 'w', mode);
       try {
         fchmodSync(fd, mode);
         writeFileSync(fd, edit(text, hits[0], body));

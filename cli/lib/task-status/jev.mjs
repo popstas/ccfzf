@@ -11,9 +11,10 @@ export class JevError extends Error {
   constructor(error, why) { super(why); this.error = error; }
 }
 
-// Токены и пароли не уходят наружу.
+// Токены и пароли не уходят наружу; кавычка после слова - это JSON ("password":"...").
 const mask = (text) => text
-  .replace(/((?:token|токен|пароль|password|api[_-]?key|secret)\s*[:=]\s*)\S+/giu, '$1***')
+  .replace(/((?:token|токен|пароль|password|api[_-]?key|secret)["'`]?\s*[:=]\s*)\S+/giu, '$1***')
+  .replace(/(\bbearer\s+)[\w.~+/=-]{6,}/giu, '$1***')
   .replace(/\b[A-Za-z0-9_\-]{32,}\b/g, '***');
 
 const failed = (why) => new JevError('failed', why);
@@ -40,7 +41,8 @@ async function post(env, key, body) {
   }
 }
 
-// {id, confidence, top, tokens, ms}; confidence - наибольшая вероятность (порог подобран по ней).
+// {id, confidence, top, tokens, ms}; confidence - вероятность выбранного статуса из probabilities (у согласного
+// ответа она наибольшая; порог подобран по ней, не по полю confidence).
 export async function detect(env, text, { owner, statuses }) {
   const key = readKey(env);
   if (!key) throw new JevError('no-key', 'no TypeSafe key: claude-wt task jev-key --save');
@@ -56,9 +58,10 @@ export async function detect(env, text, { owner, statuses }) {
   const answer = data?.answers?.status;
   const known = new Set(statuses.map((s) => s.id));
   const top = Object.entries(answer?.probabilities ?? {})
-    .filter(([id, p]) => known.has(id) && Number.isFinite(p))
+    .filter(([id, p]) => known.has(id) && typeof p === 'number' && p >= 0 && p <= 1)
     .map(([id, p]) => ({ id, p }))
     .sort((a, b) => b.p - a.p);
-  if (!known.has(answer?.choice) || !top.length) throw failed('unexpected answer from TypeSafe');
-  return { id: answer.choice, confidence: top[0].p, top: top.slice(0, 3), tokens: data.usage?.input_tokens ?? null, ms: Date.now() - t0 };
+  const chosen = top.find((t) => t.id === answer?.choice);
+  if (!chosen) throw failed('unexpected answer from TypeSafe');
+  return { id: chosen.id, confidence: chosen.p, top: top.slice(0, 3), tokens: data.usage?.input_tokens ?? null, ms: Date.now() - t0 };
 }

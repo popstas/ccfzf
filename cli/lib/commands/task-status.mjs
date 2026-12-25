@@ -98,12 +98,13 @@ async function status(env, { sid, mode, force, write, min }, { text, name }) {
     } catch (e) {
       if (!['busy', 'changed', 'failed'].includes(e.code)) throw e;
       if (memory) writeJson(memoryFile, memory); // ответ Jev уже есть - второй раз не спрашивать
+      found = findTask(vaults, info.names, statuses); // в ответе - то, что в файле сейчас
       return no(e.code, e.message, view());
     }
   };
-  const record = async (s) => {
+  const record = async (s, opts) => {
     const at = new Date();
-    const r = await put(statusLine(s, { session: info.current, at, date: futureDate(text, at) }));
+    const r = await put(statusLine(s, { session: info.current, at, date: futureDate(text, at) }), opts);
     memory = { ...memory, line: r.line, previous: r.previous };
   };
 
@@ -137,7 +138,8 @@ async function status(env, { sid, mode, force, write, min }, { text, name }) {
     }
     const s = byId(memory.id);
     if (write && !memory.manual && memory.confidence >= min && s.turn !== 'done' && found.task && differs(s)) {
-      await record(s);
+      // Пока спрашивали Jev, строку могли править руками или агентом - тогда не пишем.
+      await record(s, { expect: found.task.status?.body ?? null });
       written = true;
     }
   }

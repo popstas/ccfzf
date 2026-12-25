@@ -1,7 +1,7 @@
 import './bus-guard.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { legacyWorld } from './legacy-world.mjs';
 import { findTask, futureDate, parseStatus, sessionNames, statusLine, writeStatus } from '../../cli/lib/task-status/task-file.mjs';
@@ -178,4 +178,35 @@ test('statusLine', () => {
   assert.equal(statusLine(byId('wait_reply'), { ...o, date: '2026-12-28' }), 'Статус: Ждём ответа - до 2026-12-28, см. ответ kb 26.12 09:05');
   assert.equal(statusLine(byId('check'), o), 'Статус: Осталась проверка - см. ответ kb 26.12 09:05');
   assert.equal(statusLine(byId('decide'), { ...o, date: '2026-12-28' }), 'Статус: Решить - см. ответ kb 26.12 09:05');
+});
+
+test('подставленная ссылка на месте временного файла не затирает чужой файл', async () => {
+  put(BASE);
+  const other = join(e.home, 'other.md');
+  writeFileSync(other, 'keep');
+  symlinkSync(other, join(vaults[0].vault, `.tasks.md.${process.pid}.tmp`));
+  await write(find('kb').task, ['kb'], 'Статус: В работе - kb');
+  assert.equal(readFileSync(other, 'utf8'), 'keep');
+  assert.ok(lstatSync(file()).isFile());
+});
+
+test('граница имени - и для кириллицы', () => {
+  put('- [ ] a\n\t- Сессия тестирование\n');
+  assert.equal(find('тест').why, 'none');
+  assert.equal(find('тестирование').why, null);
+});
+
+test('под подписью уже другая задача - changed, файл цел', async () => {
+  put(BASE);
+  const { task } = find('kb');
+  const other = BASE.replace('первая задача', 'другая задача');
+  put(other);
+  await assert.rejects(write(task, ['kb'], 'Статус: В работе - kb'), { code: 'changed' });
+  assert.equal(get(), other);
+});
+
+test('вольт не читается - ошибка, а не единственная задача в другом', () => {
+  put('- [ ] a\n\t- Сессия kb\n');
+  mkdirSync(file(1));
+  assert.throws(() => find('kb'), { code: 'EISDIR' });
 });

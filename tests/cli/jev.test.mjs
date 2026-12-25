@@ -116,3 +116,16 @@ test('jev-key --test: один запрос с ping, ok и ms; отказ - erro
   assert.equal(no.json.error, 'key-refused');
   assert.ok(!(no.stdout + no.stderr).includes(KEY));
 });
+
+test('маска: пароль в JSON и Bearer', async () => {
+  await detect(e.env, '{"password":"hunter2", \'api_key\': \'zz9\'}\nAuthorization: Bearer abc123def', opts);
+  const sent = seen[0].body.state;
+  for (const secret of ['hunter2', 'zz9', 'abc123def']) assert.ok(!sent.includes(secret), sent);
+});
+
+test('confidence - вероятность выбранного статуса; вне 0..1 - failed', async () => {
+  reply = answer('decide', { working: 0.9, decide: 0.05 });
+  assert.equal((await detect(e.env, 'x', opts)).confidence, 0.05);
+  reply = answer('decide', { decide: 7 });
+  await assert.rejects(detect(e.env, 'x', opts), { error: 'failed' });
+});

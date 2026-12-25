@@ -22,6 +22,7 @@ before(async () => {
     req.on('data', (d) => (body += d));
     req.on('end', () => {
       asked++;
+      reply.during?.();
       res.writeHead(reply.status ?? 200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ answers: { status: { choice: reply.choice, probabilities: { [reply.choice]: reply.p, unsorted: 0.01 } } }, usage: { input_tokens: 10 } }));
     });
@@ -250,4 +251,14 @@ test('unknown-session и usage', async () => {
     assert.equal(r.json.error, 'usage', `${args} ${r.stdout}`);
   }
   assert.equal(asked, 0);
+});
+
+test('статус правили, пока спрашивали Jev - changed, правка цела', async () => {
+  const edited = TASKS.replace('Осталась проверка - бот до 2026-12-30', 'Ждём ответа - руками');
+  reply = { choice: 'decide', p: 0.9, during: () => writeFileSync(join(e.home, 'vault', 'tasks.md'), edited) };
+  const r = await status(['--detect', '--write']);
+  assert.equal(r.json.error, 'changed', r.stdout);
+  assert.equal(r.json.task.status.name, 'Ждём ответа');
+  assert.equal(r.json.detected.name, 'Решить');
+  assert.equal(file(), edited);
 });
