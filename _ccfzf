@@ -7,6 +7,7 @@ _arguments -C -s \
   '(-k --kiosk)'{-k,--kiosk}'[run commands inside and return to the session list]' \
   '--print[print the command instead of running it]' \
   '--search[search the text of sessions, query on stdin]' \
+  '--answers[past answers of a session, as json]:session id:' \
   '(- *)'{-h,--help}'[show usage]' \
   '1:project:->project' \
   '*::claude arguments:->args' && ret=0

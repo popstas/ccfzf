@@ -14,11 +14,16 @@
 state.json для этого не годится (ход от task-notification его не двигает, а
 вставка посреди хода двигает вперёд). `--turn-at` — запасной, когда promptId в
 прочитанном хвосте нет.
+
+`answers.py log --dir D --session S --transcript T` (его зовёт `ccfzf
+--answers`) только читает: прошлые ответы из всего транскрипта вместе с
+пунктами `<id>.answers.json`, json в stdout.
 """
 import argparse
 import datetime
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -31,14 +36,17 @@ KEEP = 10
 # потеряются — поднять, если такое встретится.
 TAIL_MAX = 8 << 20
 CHUNK = 1 << 18
+LOG_KEEP = 50
+WAIT_CALL = re.compile(r"claude-wt\s+wait\s+(set|clear)\b([^\n;&|]*)")
+EXTERNAL = re.compile(r"--kind[\s=]+external\b")
 
 
-def lines_from_tail(path):
-    """Строки файла с конца, не дальше TAIL_MAX байт."""
+def lines_from_tail(path, limit=TAIL_MAX):
+    """Строки файла с конца, не дальше limit байт."""
     with open(path, "rb") as fh:
         pos = end = fh.seek(0, os.SEEK_END)
         rest = b""
-        while pos > 0 and end - pos < TAIL_MAX:
+        while pos > 0 and end - pos < limit:
             size = min(CHUNK, pos)
             pos -= size
             fh.seek(pos)
@@ -147,6 +155,112 @@ def turn_items(texts, final, marked, asked):
     return sorted(items, key=lambda item: item["at"])
 
 
+def log_turns(path, by_text=False):
+    """Ходы с конца: `(начало, записи assistant хода с конца)`. Граница — смена
+    promptId; в логе без единого promptId — запись user с текстом человека."""
+    key, start, rows, pending = None, 0, [], []
+    for line in lines_from_tail(path, float("inf")):
+        if b'"type":"user"' not in line and b'"type":"assistant"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("isSidechain") or row.get("type") not in ("user", "assistant"):
+            continue
+        message = row.get("message")
+        if not isinstance(message, dict):
+            continue
+        if row["type"] == "assistant":
+            if not row.get("isApiErrorMessage"):
+                pending.append(row)
+            continue
+        if not by_text:
+            pid = row.get("promptId")
+        else:
+            typed = isinstance(message.get("content"), str) or text_of(message)
+            pid = row.get("uuid") if typed and not row.get("isMeta") else None
+        if not pid:
+            continue
+        if key not in (None, pid):
+            yield start, rows
+            rows = []
+        key, start = pid, epoch(row.get("timestamp")) or start
+        rows += pending
+        pending = []
+    if key is not None:
+        yield start, rows
+    elif not by_text:
+        yield from log_turns(path, True)
+
+
+def quiet_turn(rows):
+    """Тихий ход: последняя в нём команда `claude-wt wait set|clear` — `set --kind external`."""
+    from outcomes import shell_code  # стоп-хуку он не нужен
+    for row in rows:
+        content = row["message"].get("content")
+        for block in reversed(content if isinstance(content, list) else []):
+            if not isinstance(block, dict) or block.get("type") != "tool_use" or block.get("name") != "Bash":
+                continue
+            command = str((block.get("input") or {}).get("command", ""))
+            if "claude-wt" not in command:
+                continue
+            calls = WAIT_CALL.findall(shell_code(command.replace("\\\n", " ")))
+            if calls:
+                return calls[-1][0] == "set" and bool(EXTERNAL.search(calls[-1][1]))
+    return False
+
+
+def last_text(rows):
+    """`(uuid, текст, at)` последнего текста хода или None; rows — с конца."""
+    parts, last = [], None
+    for row in rows:
+        text = text_of(row["message"])
+        if not text:
+            continue
+        if last is None:
+            last = row
+        elif not last["message"].get("id") or row["message"].get("id") != last["message"]["id"]:
+            break
+        parts.append(text)
+    if last is None:
+        return None
+    text = "\n".join(reversed(parts)).encode("utf-8", "replace").decode("utf-8")  # без одиночных суррогатов
+    return last.get("uuid"), text, int(epoch(last.get("timestamp")))
+
+
+def log_items(path, stored, keep=LOG_KEEP):
+    """Прошлые ответы от старых к новым: не больше keep строк `log-…` и пункты
+    `stored` из прочитанных ходов."""
+    items, count, after, latest = [], 0, float("inf"), True
+    for start, rows in log_turns(path):
+        own = [i for i in stored if start <= i["at"] < after]
+        turn = [{"id": i["id"], "at": i["at"], "stored": True} for i in own]
+        # Последний ход лога показывает живой кадр пикера.
+        found = None if latest or quiet_turn(rows) else last_text(rows)
+        if found:
+            uid, text, at = found
+            text = choices.limited(text)
+            asked = any(i.get("kind") == "questions" for i in own) and choices.analyze(text, "")[1]
+            marked = any(i.get("kind") == "marked" and str(i.get("text", "")).strip() == text.strip() for i in own)
+            if not asked and not marked:
+                turn.append({"id": "log-%s" % uid, "at": at, "text": text})
+                count += 1
+        items += sorted(turn, key=lambda i: i["at"])[::-1]
+        after, latest = start, False
+        if count >= keep:
+            break
+    return items[::-1]
+
+
+def log(args):
+    old = read_json(os.path.join(args.dir, args.session) + ".answers.json").get("items")
+    stored = [i for i in (old if isinstance(old, list) else []) if isinstance(i, dict)
+              and isinstance(i.get("id"), str) and isinstance(i.get("at"), (int, float))]
+    out = {"id": args.session, "items": log_items(args.transcript, stored)}
+    sys.stdout.buffer.write((json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8", "replace"))
+
+
 def stop(args, last):
     base = os.path.join(args.dir, args.session)
     try:
@@ -173,9 +287,13 @@ def stop(args, last):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("event", choices=["stop"])
+    parser.add_argument("event", choices=["stop", "log"])
     parser.add_argument("--dir", required=True)
     parser.add_argument("--session", required=True)
     parser.add_argument("--transcript", required=True)
     parser.add_argument("--turn-at", type=int, default=0)
-    stop(parser.parse_args(), sys.stdin.buffer.read().decode("utf-8", "replace").strip())
+    args = parser.parse_args()
+    if args.event == "log":
+        log(args)
+    else:
+        stop(args, sys.stdin.buffer.read().decode("utf-8", "replace").strip())
