@@ -22,6 +22,9 @@ import {
   cleanName, errorMessage, errorText, REASON_MAX, renderLetter, renderNotice,
 } from './render.mjs';
 import { aboutLetter, waiterAlive } from './core.mjs';
+import {
+  batchDir, hasBatches, hasSub, importBatches, touchSub,
+} from './telegram-in.mjs';
 import { realSleep } from './adapters/common.mjs';
 
 // Весь текст одного выхода, вместе с разделителями. Одно письмо уходит целиком, даже если оно больше.
@@ -109,7 +112,8 @@ function earliestAfter(dues, now) {
   return later.length > 0 ? Math.min(...later) : null;
 }
 
-// Есть ли участнику id чего ждать: свой срок (любой dueAt), письма в ящике или живой участник, у которого нет
+// Есть ли участнику id чего ждать: свой срок (любой dueAt), подписка на чат Telegram или несданная пачка из него,
+// письма в ящике или живой участник, у которого нет
 // своего канала между агентами (nativePeer): он пишет только через шину и может ответить в любой момент. Участник
 // без movedTo, процесс не доказанно закрыт; адаптера нет - тоже такой участник. Не прочитали что-то из этого - есть: лишний процесс дешевле потерянного
 // письма. Без блокировок, ничего не пишет и не бросает. nextDue - самый ранний свой dueAt позже bus.now() или null.
@@ -121,7 +125,7 @@ export function worthWaiting(bus, id) {
     go = dues.length > 0;
     nextDue = earliestAfter(dues, bus.now());
   } catch { return { go: true, nextDue }; }
-  if (go) return { go, nextDue };
+  if (go || hasSub(bus.env, id) || hasBatches(bus.env, id)) return { go: true, nextDue };
   try {
     if (letterIds(bus, id).length > 0) return { go: true, nextDue };
     const other = listMembers(bus).some((m) => m.id !== id && !bus.adapters?.[m.tool]?.nativePeer && m.movedTo == null
@@ -310,6 +314,9 @@ async function serve(w, mine) {
     if (s.wait) { paused(w, s.wait); continue; }
     // Запись приёмника пропала (leave и новое вступление), а участник есть: пишем снова.
     if (!present(waiterFile(w.bus, w.id))) writeJson(waiterFile(w.bus, w.id), mine);
+    // Подписка жива, пока жив приёмник; пачки из чата становятся письмами до чтения ящика.
+    touchSub(w.bus.env, w.id);
+    await importBatches(w.bus, w.id);
     const due = dueExpects(w.bus, w.id).map((e) => e.msgId);
     const ids = letterIds(w.bus, w.id);
     if (due.length === 0 && ids.length === 0) {
@@ -402,6 +409,9 @@ function busWatcher(w) {
       add('box', mailDir(w.bus, w.id));
       add('expect', join(dir, 'expect'));
       add('members', join(dir, 'members'));
+      // Пачки из Telegram. Папку убрал disconnect - наблюдатель мёртв, следующий arm возьмёт новую.
+      const batches = batchDir(w.bus.env, w.id);
+      if (batches) add('telegram', batches, (n) => !n.startsWith('.'), (n) => { if (n === w.id) drop('telegram'); });
       if (hold === undefined) return;
       const keys = new Set();
       for (const t of hold) {

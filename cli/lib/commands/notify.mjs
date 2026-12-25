@@ -16,9 +16,9 @@
 // `ADR NNNN` — «Вето». Remote Control head — командой боту `/rc [имя]`, кнопки
 // нет; метка head (~/.ccfzf/heads/<id>.json) пишется в запись для старых кнопок.
 //
-// Текст — markdown агента, уходит HTML (parse_mode HTML, bot/format.mjs).
-// Telegram не разобрал HTML (400 can't parse entities) — та же часть уходит
-// исходным текстом без parse_mode. Саму отправку делает bot/send.mjs.
+// Текст — markdown агента, уходит Rich Message (sendRichMessage, поле html,
+// bot/format.mjs). Telegram отказал (400) — та же часть уходит исходным текстом
+// через sendMessage. Саму отправку делает bot/send.mjs.
 //
 // --when-away: Стас за компом (bot/away.mjs) - вопрос не уходит, а кладётся в
 // очередь held/ (результат `held`); службу `claude-wt-bot` досылает или снимает

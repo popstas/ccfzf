@@ -10,12 +10,13 @@ import {
   checkId, isObject, journal, memberFile, readJson, withLock,
 } from '../store.mjs';
 import {
-  arrive, getMember, MEMBERS_UNREADABLE, sameServed,
+  arrive, getMember, joinBus, MEMBERS_UNREADABLE, sameServed,
 } from '../members.mjs';
 import { SESSION_CHANGED, UNKNOWN_SESSION } from '../identity.mjs';
 import { isFullProc, procOf } from '../proc.mjs';
 import { cleanName, errorCode } from '../render.mjs';
 import { runWaiter, worthWaiting } from '../waiter.mjs';
+import { hasBatches, hasSub } from '../telegram-in.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, text,
 } from './common.mjs';
@@ -134,6 +135,13 @@ function startWaiter(bus, member, opts) {
   return (opts.runWaiter ?? runWaiter)(bus, member, { ...opts.waiter, write });
 }
 
+// Записи участника нет (session close и end удаляют её), а подписка на чат Telegram или несданная пачка из него
+// остались (ADR 0009). Нечитаемая запись - не «нет».
+function lostChat(bus, id) {
+  if (!hasSub(bus.env, id) && !hasBatches(bus.env, id)) return false;
+  try { return getMember(bus, id) === null; } catch { return false; }
+}
+
 // SessionStart: arrive (не register) после проверки без блокировок. Сорвалась - повтор с теми же id, at и
 // reason, пока проверка без блокировок (она идёт заново перед каждой попыткой) говорит «звать», не больше
 // 1 + RETRY_PAUSES_MS.length попыток. Перед каждым повтором процесс читается заново (findProc: цепочка родителей и запись реестра того же
@@ -155,7 +163,11 @@ async function sessionStart(bus, { event, id, proc, at }, opts) {
   let first = isFullProc(proc) ? proc : null;
   let error = null;
   for (let attempt = 1; ; attempt += 1) {
-    const pre = precheck(bus, id, cur);
+    // Записи участника нет, а чат подключён (lostChat): возвращаем в шину тем же путём, что msg join. precheck
+    // не спрашиваем - новому процессу не с чем совпасть. arrive всё равно первым: после /resume внутри окна
+    // процесс ещё записан за прежним разговором, и join отказал бы.
+    const lost = isFullProc(cur) && lostChat(bus, id);
+    const pre = lost ? { go: true } : precheck(bus, id, cur);
     if (!pre.go) {
       if (error) return end(attempt - 1, error, 'not a member');
       if (pre.unreadable) journal(bus, { ev: 'arrive-skipped', id, reason, error: pre.unreadable });
@@ -163,7 +175,14 @@ async function sessionStart(bus, { event, id, proc, at }, opts) {
     }
     let r;
     try {
-      r = await arrive(bus, { ...args, proc: cur }, { waitMs: opts.waitMs });
+      let res = await arrive(bus, { ...args, proc: cur }, { waitMs: opts.waitMs });
+      if (lost) {
+        res = await joinBus(bus, {
+          ...args, name: null, newName: args.name, proc: cur,
+        });
+        if (res.refused === 'stopped') throw new Error(MEMBERS_UNREADABLE);
+      }
+      r = res;
     } catch (e) {
       error = errorCode(e);
       // Строка сразу: если хук завершат во время пауз, след сорвавшейся регистрации останется.

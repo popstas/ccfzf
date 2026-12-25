@@ -1,6 +1,7 @@
 // Фейковый Telegram Bot API для тестов бота claude-wt: POST /bot<token>/<method>
 // и GET /file/bot<token>/<path>. Запоминает вызовы, getUpdates отдаёт
-// очередь апдейтов с учётом offset, sendMessage выдаёт message_id по порядку.
+// очередь апдейтов с учётом offset, sendMessage и sendRichMessage выдают
+// message_id по порядку.
 // fail(method, reply) — следующий вызов метода отвечает reply ({status, body}
 // или 'destroy' — соединение рвётся).
 import { createServer } from 'node:http';
@@ -41,7 +42,7 @@ export async function fakeTelegram({ token = TOKEN } = {}) {
         const out = updates.filter((u) => u.update_id >= off);
         return send(200, { ok: true, result: out });
       }
-      if (method === 'sendMessage') {
+      if (method === 'sendMessage' || method === 'sendRichMessage') {
         const id = nextMessage++;
         return send(200, { ok: true, result: { message_id: id, chat: { id: body.chat_id }, text: body.text } });
       }

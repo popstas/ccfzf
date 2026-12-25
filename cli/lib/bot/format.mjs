@@ -1,22 +1,25 @@
-// Markdown агента → HTML Telegram (parse_mode HTML) для уведомлений бота
-// claude-wt. Свой небольшой конвертер без зависимостей: MarkdownV2 отвергнут —
-// его экранирование ломается на произвольном тексте агента.
+// Markdown агента → Rich HTML Telegram (sendRichMessage, поле rich_message.html)
+// для уведомлений бота claude-wt. Свой небольшой конвертер без зависимостей:
+// поле `markdown` того же метода и MarkdownV2 отвергнуты - они портят
+// произвольный текст агента (`<sessionId>`, `__init__.py`, `**/`, переводы строк).
 //
 // Что разбирается: **x** / __x__ → <b>, *x* / _x_ → <i>, `x` → <code>,
-// ``` блоки → <pre>, [t](https://…) → <a>, заголовок # → жирная строка.
-// Остальное (списки `- `, цитаты, таблицы) — текстом, с экранированием & < >.
+// ``` блоки → <pre>, [t](https://…) → <a>, # → <h1>-<h6>, списки (вложенные,
+// чекбоксы, номера) → <ul>/<ol>, `>` → <blockquote>, таблицы → <table>,
+// --- → <hr/>, <details>/<summary> в начале строки. Остальное - абзацы <p>,
+// одиночный перевод строки - <br>. Любой другой HTML агента экранируется.
 //
-// Правила Telegram (Bot API, Formatting options): code и pre не содержат
-// других сущностей и сами не бывают внутри b/i — поэтому жирный вокруг кода
-// режется на соседние теги: `**a `x` b**` → <b>a </b><code>x</code><b> b</b>.
+// Правила Telegram: code и pre не содержат других сущностей и сами не бывают
+// внутри b/i — поэтому жирный вокруг кода режется на соседние теги:
+// `**a `x` b**` → <b>a </b><code>x</code><b> b</b>.
 // Сомнительное не форматируется: тексты агентов полны путей и глобов
 // (`tests/**/*.mjs`, `__init__.py`, `2*3`, snake_case).
 //
 // Нарезка: по исходному тексту (splitText), каждая часть конвертируется
 // отдельно; блок кода, разрезанный границей, закрывается в одной части и
-// открывается заново в следующей. HTML длиннее исходника (&amp;, теги) —
-// часть, которая после конвертации не влезла в 4096, режется мельче.
-import { splitText, TG_MAX } from './message.mjs';
+// открывается заново в следующей. Часть, не влезшая после конвертации в
+// 32768 знаков или 500 блоков, режется мельче.
+import { splitText } from './message.mjs';
 
 export const escapeHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const escapeAttr = (s) => escapeHtml(s).replace(/"/g, '&quot;');
@@ -85,19 +88,50 @@ function inline(line) {
 }
 
 const join = (segs) => segs.map((x) => x.html).join('');
-const FENCE_OPEN = /^ {0,3}(`{3,})\s*([^\s`]*)[^`]*$/;
+const FENCE_OPEN = /^\s*(`{3,})\s*([^\s`]*)[^`]*$/; // любой отступ: код под пунктом списка
 // Регэксп закрытия по длине открывающей ограды: строится один раз на длину, а не на каждую строку блока.
 const closers = new Map();
 const fenceClose = (ticks) => {
   let re = closers.get(ticks.length);
-  if (!re) { re = new RegExp(`^ {0,3}\`{${ticks.length},}\\s*$`); closers.set(ticks.length, re); }
+  if (!re) { re = new RegExp(`^\\s*\`{${ticks.length},}\\s*$`); closers.set(ticks.length, re); }
   return re;
 };
 
-// Markdown → HTML Telegram. Незакрытый блок кода закрывается в конце.
-export function mdToHtml(text) {
+const ITEM = /^(\s*)(?:[-*+]|(\d{1,9})\.)\s+(.*)$/;
+const CHECKBOX = /^\[([ xX])\](?:\s+|$)(.*)$/;
+const HEADING = /^ {0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/;
+const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
+const QUOTE = /^ {0,3}>(?![\d=])\s?(.*)$/; // `>500 мс` - не цитата
+const TABLE_SEP = /^(?=.*\|)\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
+const DETAILS = /^<details( open)?>\s*(|<summary>.*)$/; // иначе это проза о теге
+const SUMMARY = /^<summary>(.*?)<\/summary>\s*(.*)$/;
+const DETAILS_END = /^\s*<\/details>\s*(.*)$/;
+const MAX_COLUMNS = 20;
+
+const rich = (s) => join(inline(s));
+const indentOf = (s) => s.length - s.trimStart().length;
+// Ячейки строки таблицы; `\|` и `|` внутри кода не разделяют.
+const cellsOf = (row) => row.replace(/`[^`]*`/g, (c) => c.replace(/(?<!\\)\|/g, '\\|'))
+  .trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '')
+  .split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, '|').trim());
+const rowOf = (cells, tag) => `<tr>${cells.map((c) => `<${tag}>${rich(c)}</${tag}>`).join('')}</tr>`;
+
+// Markdown → Rich HTML. Незакрытые блок кода и <details> закрываются в конце.
+export function mdToRich(text) {
+  const lines = String(text).split(/\r?\n/);
   const out = [];
-  let code = null; // { ticks, lang, lines }
+  const lists = []; // открытые списки { indent, tag }, в каждом открыт <li>
+  let buf = null; // { tag: 'p' | 'blockquote', lines }
+  let code = null; // { ticks, lang, indent, lines }
+  let details = 0;
+  let blank = false; // пустая строка внутри списка: продолжить его может только пункт
+  const flush = () => { if (buf) out.push(`<${buf.tag}>${buf.lines.join('<br>')}</${buf.tag}>`); buf = null; };
+  const closeList = () => out.push(`</li></${lists.pop().tag}>`);
+  const end = () => { flush(); while (lists.length) closeList(); };
+  const add = (tag, html) => {
+    if (buf?.tag !== tag) { end(); buf = { tag, lines: [] }; }
+    buf.lines.push(html);
+  };
   const endCode = () => {
     const body = code.lines.join('\n');
     if (body) {
@@ -106,19 +140,90 @@ export function mdToHtml(text) {
     }
     code = null;
   };
-  for (const line of String(text).split('\n')) {
+
+  // Внутри <details> закрывающий тег вне кода режет строку: не заметить его -
+  // значит спрятать в свёрнутом блоке весь остаток сообщения.
+  const cut = (n) => {
+    if (!details || n >= lines.length) return;
+    const at = lines[n].replace(CODE, (m) => ' '.repeat(m.length)).indexOf('</details>');
+    if (at > 0) lines.splice(n, 1, lines[n].slice(0, at), lines[n].slice(at));
+  };
+
+  // lines растёт по ходу: остаток строки после тега details разбирается как своя строка.
+  for (let i = 0; i < lines.length; i++) {
+    if (!code) cut(i);
+    const line = lines[i];
+    const rest = (s) => { if (s) lines.splice(i + 1, 0, s); };
     if (code) {
-      if (fenceClose(code.ticks).test(line)) endCode(); else code.lines.push(line);
+      // Отступ ограды снимается и с тела блока.
+      if (fenceClose(code.ticks).test(line)) endCode();
+      else code.lines.push(line.slice(Math.min(code.indent, indentOf(line))));
       continue;
     }
+    const open = line.match(DETAILS);
+    if (open) { end(); out.push(`<details${open[1] ?? ''}>`); details++; rest(open[2]); continue; }
+    const summary = out.at(-1)?.startsWith('<details') && line.match(SUMMARY);
+    if (summary) { out.push(`<summary>${rich(summary[1])}</summary>`); rest(summary[2]); continue; }
+    const close = line.match(DETAILS_END);
+    if (close) {
+      if (details) { end(); out.push('</details>'); details--; }
+      rest(close[1]);
+      continue;
+    }
+    if (!line.trim()) { flush(); blank = true; continue; }
     const f = line.match(FENCE_OPEN);
-    if (f) { code = { ticks: f[1], lang: f[2], lines: [] }; continue; }
-    const h = line.match(/^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/);
-    if (h) { out.push(join(wrap('b', inline(h[1].replace(/\*\*|__/g, ''))))); continue; }
-    out.push(join(inline(line)));
+    if (f) { end(); code = { ticks: f[1], lang: f[2], indent: indentOf(line), lines: [] }; continue; }
+    if (RULE.test(line)) { end(); out.push('<hr/>'); continue; }
+    const h = line.match(HEADING);
+    if (h) {
+      end();
+      // Заголовок и так жирный; <b> здесь только наши - HTML агента экранирован.
+      out.push(`<h${h[1].length}>${rich(h[2]).replace(/<\/?b>/g, '')}</h${h[1].length}>`);
+      continue;
+    }
+    const item = line.match(ITEM);
+    if (item) {
+      const [, space, num, body] = item;
+      const indent = space.replace(/\t/g, '  ').length;
+      const tag = num ? 'ol' : 'ul';
+      flush();
+      while (lists.length > 1 && indent <= lists.at(-2).indent) closeList();
+      const top = lists.at(-1);
+      if (!top || indent >= top.indent + 2) {
+        out.push(`<${tag}>`);
+        lists.push({ indent, tag });
+      } else {
+        out.push(top.tag === tag ? '</li>' : `</li></${top.tag}><${tag}>`);
+        Object.assign(top, { indent, tag });
+      }
+      const box = body.match(CHECKBOX);
+      const value = num ? ` value="${Number(num)}"` : '';
+      out.push(`<li${value}>${box ? `<input type="checkbox"${box[1] === ' ' ? '' : ' checked'}>${rich(box[2])}` : rich(body)}`);
+      blank = false;
+      continue;
+    }
+    const q = line.match(QUOTE);
+    if (q) { add('blockquote', rich(q[1])); continue; }
+    if (line.includes('|') && TABLE_SEP.test(lines[i + 1] ?? '') && cellsOf(line).length <= MAX_COLUMNS) {
+      end();
+      const rows = [rowOf(cellsOf(line), 'th')];
+      for (i += 2; ; i++) {
+        cut(i);
+        const row = lines[i];
+        if (!row?.includes('|') || DETAILS_END.test(row) || ITEM.test(row) || HEADING.test(row)) break;
+        rows.push(rowOf(cellsOf(row), 'td'));
+      }
+      i--;
+      out.push(`<table bordered>${rows.join('')}</table>`);
+      continue;
+    }
+    if (lists.length && !blank) out.push(`<br>${rich(line.trim())}`);
+    else add('p', rich(line));
   }
   if (code) endCode();
-  return out.join('\n');
+  end();
+  while (details--) out.push('</details>');
+  return out.join('');
 }
 
 // Нарезка с учётом блоков кода: часть, кончившаяся внутри блока, его
@@ -154,19 +259,26 @@ export function splitFenced(text, max) {
   return out.filter((p) => p.trim());
 }
 
-// Текст уведомления → части для sendMessage: { html, plain }. html — для
-// parse_mode HTML (null — слать только простым текстом), plain — исходный
-// markdown той же части для повтора при «can't parse entities». header —
-// шапка `[имя]\n\n` (простой текст, экранируется), только у первой части.
-export function renderParts(text, { header = '', max = 4000 } = {}) {
+// Пределы Rich Message. Длина и число блоков считаются по HTML - с запасом.
+const MAX_HTML = 32768;
+const MAX_BLOCKS = 500;
+const BLOCK = /<(?:p|h[1-6]|pre|ul|ol|li|tr|table|blockquote|details|hr)\b/g;
+
+// Текст уведомления → части: { html, plain }. html — для sendRichMessage (null —
+// слать только простым текстом), plain — исходный markdown той же части для
+// sendMessage при отказе (длиннее 4096 режет отправитель). header — шапка
+// `[имя]\n\n`, только у первой части; в html это абзац с именем.
+export function renderParts(text, { header = '', max = 30000 } = {}) {
+  const title = header ? `<p><code>${escapeHtml(header.trim().slice(1, -1))}</code></p>` : '';
   const out = [];
   const go = (src, lim) => {
     for (const p of splitFenced(src, lim)) {
-      const hdr = out.length ? '' : header;
-      const body = mdToHtml(p);
-      const html = escapeHtml(hdr) + body;
-      if (body.trim() && html.length <= TG_MAX) out.push({ html, plain: hdr + p });
-      else if (body.trim() && lim > 400) go(p, Math.floor(lim / 2));
+      const [hdr, top] = out.length ? ['', ''] : [header, title];
+      const body = mdToRich(p);
+      const html = top + body;
+      if (!body) continue; // пустой блок кода на границе частей - не слать
+      if (html.length <= MAX_HTML && (html.match(BLOCK)?.length ?? 0) <= MAX_BLOCKS) out.push({ html, plain: hdr + p });
+      else if (lim > 400) go(p, Math.floor(lim / 2));
       else out.push({ html: null, plain: hdr + p });
     }
   };
@@ -174,5 +286,6 @@ export function renderParts(text, { header = '', max = 4000 } = {}) {
   return out.length ? out : [{ html: null, plain: header + text }];
 }
 
-// Отказ Telegram разобрать HTML: та же часть уходит простым текстом.
-export const isParseError = (e) => e?.delivered === false && Number(e?.code) === 400 && /can't parse entities/i.test(e?.message ?? '');
+// Telegram отказал (400): та же часть уходит простым текстом. Обрыв сети сюда
+// не входит - сообщение могло уйти, повтор дал бы дубль.
+export const isRefusal = (e) => e?.delivered === false && Number(e?.code) === 400;
