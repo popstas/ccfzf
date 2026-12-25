@@ -1270,6 +1270,8 @@ Targets are `<machine>:<repo>`, a table in `cli/lib/commands/deploy.mjs`:
 | `pc-virt:ccfzf` | `~/projects/shell/ccfzf`, local |
 | `nb:windows11-manager` | `nb.popstas.pro`, `C:\projects\js\windows11-manager` |
 | `nb:ccfzf-picker` | `nb.popstas.pro`, `C:\projects\js\ccfzf-picker` |
+| `minipc:windows11-manager` | `minipc.popstas.pro`, `C:\projects\js\windows11-manager` (test stand) |
+| `minipc:ccfzf-picker` | `minipc.popstas.pro`, `C:\projects\js\ccfzf-picker` (test stand) |
 | `mac:ccfzf-picker` | `mac.popstas.pro`, `~/projects/ccfzf-picker` |
 | `mac:macos-windows-manager` | `mac.popstas.pro`, `~/projects/js/macos-windows-manager` |
 | `nb:streamdock-http-button` | `nb.popstas.pro`, `%APPDATA%\opendeck\plugins\<uuid>.sdPlugin`, a build, no git ([a stamp, not a branch](#the-deploy-stamp-nbstreamdock-http-button)) |

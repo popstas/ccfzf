@@ -158,6 +158,6 @@ test('запись очереди без тождества процесса и�
     assert.match(dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A)).json.error, /queue of mac:ccfzf-picker is broken/);
     const s = dep(['status'], x.as(A));
     assert.match(s.json.targets.find((r) => r.target === T).error, /broken/);
-    assert.equal(s.json.targets.length, 6);
+    assert.equal(s.json.targets.length, 8);
   } finally { x.w.cleanup(); }
 });

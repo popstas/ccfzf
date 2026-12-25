@@ -54,6 +54,8 @@ export const TARGETS = {
   'pc-virt:ccfzf': { repo: 'popstas/ccfzf', host: null, os: 'local', path: '~/projects/shell/ccfzf' },
   'nb:windows11-manager': { repo: 'popstas/windows11-manager', host: 'nb.popstas.pro', os: 'win', path: 'C:\\projects\\js\\windows11-manager' },
   'nb:ccfzf-picker': { repo: 'popstas/ccfzf-picker', host: 'nb.popstas.pro', os: 'win', path: 'C:\\projects\\js\\ccfzf-picker' },
+  'minipc:windows11-manager': { repo: 'popstas/windows11-manager', host: 'minipc.popstas.pro', os: 'win', path: 'C:\\projects\\js\\windows11-manager' },
+  'minipc:ccfzf-picker': { repo: 'popstas/ccfzf-picker', host: 'minipc.popstas.pro', os: 'win', path: 'C:\\projects\\js\\ccfzf-picker' },
   'mac:ccfzf-picker': { repo: 'popstas/ccfzf-picker', host: 'mac.popstas.pro', os: 'posix', path: '~/projects/ccfzf-picker' },
   'mac:macos-windows-manager': { repo: 'popstas/macos-windows-manager', host: 'mac.popstas.pro', os: 'posix', path: '~/projects/js/macos-windows-manager' },
   'nb:streamdock-http-button': {
