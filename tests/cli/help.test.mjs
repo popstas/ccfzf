@@ -86,3 +86,34 @@ test('незнакомый флаг у команд сессий и head - от�
     assert.deepEqual(v.json, { found: false, name: '-x' });
   } finally { e.cleanup(); }
 });
+
+// 23.12 `session close … dry-run` (без дефисов) закрыл бы сессию: лишнее слово пропускалось молча.
+test('лишнее слово у команд сессий и head - отказ до действия', async () => {
+  const { legacyWorld, run } = await import('./legacy-world.mjs');
+  const e = legacyWorld();
+  const id = '11111111-2222-4333-8444-000000000000';
+  try {
+    for (const [cmd, args, why] of [
+      [['session', 'close'], ['--session-id', id, 'dry-run'], 'dry-run'],
+      [['session', 'close'], ['--session-id', id, '--force', 'now'], 'now'],
+      [['session', 'close'], ['--self', 'force'], 'force (flags take two dashes: --force)'],
+      [['session', 'close'], [id], id],
+      [['session', 'end'], ['--session-id', id, 'x'], 'x'],
+      [['session', 'clarify'], ['--session-id', id, 'x'], 'x'],
+      [['session', 'rename'], ['--session-id', id, '--to', 'my', 'name'], 'name'],
+      [['session', 'find'], ['--list', 'all'], 'all'],
+      [['session', 'spawn'], ['--task', 't', '--dry-run', 'x'], 'x'],
+      [['head', 'mark'], ['boss'], 'boss'],
+    ]) {
+      const r = run(cmd, args, e.env);
+      const label = `${cmd.join(' ')} ${args.join(' ')}`;
+      assert.equal(r.code, 1, `${label}: ${r.stdout}${r.stderr}`);
+      assert.equal(r.json.ok, false, label);
+      assert.equal(r.json.why, `unexpected argument: ${why}`, label);
+    }
+    assert.ok(!e.exists(`.ccfzf/heads/${e.me.sessionId}.json`), 'head mark не выполнился');
+    // Пустая строка (незаданная переменная в обёртке) не слово.
+    const v = run(['session', 'find'], ['--name', 'nobody', ''], e.env);
+    assert.deepEqual(v.json, { found: false, name: 'nobody' });
+  } finally { e.cleanup(); }
+});

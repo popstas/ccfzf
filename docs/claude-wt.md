@@ -1932,11 +1932,12 @@ printed always, without `--json`. The scripts become thin wrappers that call
 `claude-wt` with their arguments, so every caller that reads `next`, `hint`,
 `prevHead` or `sessionId` by name keeps working.
 
-The one difference: a flag the command does not know is refused (exit 1,
-`why: "unknown flag: --x"`, nothing done), where the scripts silently ignored
+The one difference: a flag the command does not know, or a word that is not the
+value of a flag, is refused (exit 1, `why: "unknown flag: --x"` or
+`"unexpected argument: x"`, nothing done), where the scripts silently ignored
 it — `session close --dry-run` closed the session for real. This covers every
 command of this group, `session end` and `session clarify` included (their
-`error` stays `usage`).
+`error` stays `usage`); only `head adopt` takes such words, its targets.
 
 | Command | What it does | Exit codes |
 |---|---|---|
