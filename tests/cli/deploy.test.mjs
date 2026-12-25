@@ -118,7 +118,7 @@ test('неизвестная цель — exit 2 со списком; без --t
       const r = dep([action[0], '--target', 'macbook:ccfzf-picker', ...action.slice(1)], x.as(A));
       assert.equal(r.status, 2, action[0]);
       assert.match(r.json.error, /unknown target macbook:ccfzf-picker/);
-      assert.deepEqual(r.json.targets, ['pc-virt:ccfzf', 'nb:windows11-manager', 'nb:ccfzf-picker', 'mac:ccfzf-picker', 'mac:macos-windows-manager', 'nb:streamdock-http-button']);
+      assert.deepEqual(r.json.targets, ['pc-virt:ccfzf', 'nb:windows11-manager', 'nb:ccfzf-picker', 'minipc:windows11-manager', 'minipc:ccfzf-picker', 'mac:ccfzf-picker', 'mac:macos-windows-manager', 'nb:streamdock-http-button']);
     }
     const m = dep(['claim', '--branch', 'b'], x.as(A));
     assert.equal(m.status, 1);
