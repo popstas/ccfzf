@@ -28,15 +28,19 @@ QUESTION = ("Отчёт: проверки прошли, ветка готова 
 
 
 class Jev:
-    def __init__(self, delay=0):
+    def __init__(self, delay=0, label=None):
         self.asked = []
+        self.label = label  # (choice, p) - ответ на вопрос attention, если его задали
         jev = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 jev.asked.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
                 time.sleep(delay)
-                body = json.dumps({"answers": {"status": {"choice": "run", "probabilities": {"run": 0.9}}}}).encode()
+                answers = {"status": {"choice": "run", "probabilities": {"run": 0.9}}}
+                if jev.label and "attention" in jev.asked[-1]["questions"]:
+                    answers["attention"] = {"choice": jev.label[0], "probabilities": {jev.label[0]: jev.label[1]}}
+                body = json.dumps({"answers": answers}).encode()
                 self.send_response(200)
                 self.send_header("content-type", "application/json")
                 self.end_headers()
@@ -55,9 +59,9 @@ class Jev:
 
 
 class World(Home):
-    def __init__(self, at_turn_end=True, delay=0, key=True, fake_node=False):
+    def __init__(self, at_turn_end=True, delay=0, key=True, fake_node=False, label=None):
         super().__init__()
-        self.jev = Jev(delay)
+        self.jev = Jev(delay, label)
         projects = self.home / ".claude" / "projects" / "-p"
         projects.mkdir(parents=True)
         self.transcript = projects / (SID + ".jsonl")
