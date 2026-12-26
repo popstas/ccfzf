@@ -87,12 +87,16 @@ the stale one in the agent's own environment. Linux only; an agent that writes
 nothing leaves no trace in the queue. The dump does not carry the flag.
 
 `taskStatus` is whose move it is, judged from the session's last answer:
-`{name, turn, confidence, manual, at}`. `claude-wt task status` writes the
+`{name, turn, confidence, manual, at, color?}`. `claude-wt task status` writes the
 result into `<id>.task-status.json` of the hook directory (see
 [claude-wt.md](claude-wt.md#task-status-the-task-status-of-a-session)); `name`
-and `turn` (`you`, `agent`, `nobody`, `unclear`, `done`) are looked up by its
-id in `~/.config/claude-wt-statuses.json`, so a renamed status is shown under
-the new name. `confidence` is `null` for the status given to a message with
+and `turn` (an `id` of the file's `turns`, by default `you`, `agent`, `other`,
+`nobody`, `unclear`; or `done`) are looked up by its id in
+`~/.config/claude-wt-statuses.json`, so a renamed status is shown under the new
+name. `color` is that responsible's colour (a palette key, see
+[claude-wt.md](claude-wt.md#task-statuses-task-jev-key-the-task-status-settings);
+`green` for `done`); it is absent when the file has no `turns` section or the
+section does not name a known colour for this `turn`. `confidence` is `null` for the status given to a message with
 questions without asking the model, `manual` is a human's choice, `at` (ISO)
 is when it was determined. The key is absent when: there is no statuses file
 (the built-in list alone does not give it); the agent is working

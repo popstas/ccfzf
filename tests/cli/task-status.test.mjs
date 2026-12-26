@@ -83,7 +83,7 @@ test('без флага - задача из файла, Jev не зовётся'
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual(r.json, {
     ok: true, session: 'kb-head',
-    task: { title: 'секретный заголовок задачи', vault: 'vault', vaultPath: join(e.home, 'vault'), status: { name: 'Осталась проверка', turn: 'nobody', detail: 'бот до 2026-12-30' } },
+    task: { title: 'секретный заголовок задачи', vault: 'vault', vaultPath: join(e.home, 'vault'), status: { name: 'Осталась проверка', turn: 'nobody', color: 'cyan', detail: 'бот до 2026-12-30' } },
     taskWhy: null, detected: null, written: false, canUndo: false, previous: null,
   });
   assert.equal(asked, 0);
@@ -93,8 +93,8 @@ test('--detect без --write: файл прежний, written:false; пото�
   const r = await status(['--detect']);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual(r.json.detected, {
-    name: 'Решить', turn: 'you', confidence: 0.93, manual: false,
-    top: [{ name: 'Решить', turn: 'you', p: 0.93 }, { name: 'Не разобрана', turn: 'unclear', p: 0.01 }],
+    name: 'Решить', turn: 'you', color: 'amber', confidence: 0.93, manual: false,
+    top: [{ name: 'Решить', turn: 'you', color: 'amber', p: 0.93 }, { name: 'Не разобрана', turn: 'unclear', color: 'grey', p: 0.01 }],
   });
   assert.equal(r.json.written, false);
   assert.equal(file(), TASKS);
@@ -299,7 +299,7 @@ test('--auto: onlyLinked без задачи - Jev не звали', async () =>
 test('--auto с вопросами: decide, Jev не звали; skipQuestions выключен - зовут; нет decide - пропуск', async () => {
   answered(100);
   const r = await auto({ questions: true });
-  assert.deepEqual(r.json.detected, { name: 'Решить', turn: 'you', confidence: null, manual: false, top: [] });
+  assert.deepEqual(r.json.detected, { name: 'Решить', turn: 'you', color: 'amber', confidence: null, manual: false, top: [] });
   assert.equal(asked, 0);
 
   settings({ skipQuestions: false });
@@ -500,7 +500,7 @@ test('не спросили или сбой - why в файле: limit, no-key, 
 test('висит прежний вопрос (skipQuestions): статус decide как раньше, метку спрашивают; сбой Jev статус не отнимает', async () => {
   reply = { choice: 'run', p: 0.9, attention: nobody(0.99) };
   const r = await gate({ questions: true });
-  assert.deepEqual(r.json.detected, { name: 'Решить', turn: 'you', confidence: null, manual: false, top: [] }, r.stdout);
+  assert.deepEqual(r.json.detected, { name: 'Решить', turn: 'you', color: 'amber', confidence: null, manual: false, top: [] }, r.stdout);
   assert.equal(asked, 1);
   assert.equal(label().quiet, true);
 
@@ -539,4 +539,21 @@ test('опоздавший и обогнанный вызов чужую мет�
   await gate({}, 300);
   assert.equal(existsSync(labelPath()), false);
   assert.equal(journal().length, 1);
+});
+
+test('color: из turns файла; неизвестный статус - null', async () => {
+  mkdirSync(join(e.home, '.config'), { recursive: true });
+  const st = (id, name, turn) => ({ id, name, turn, when: 'x', detail: '', date: null });
+  writeFileSync(join(e.home, '.config', 'claude-wt-statuses.json'), JSON.stringify({
+    statuses: [st('decide', 'Решить', 'turn-1'), st('done', 'Готово', 'done')],
+    turns: [{ id: 'turn-1', name: 'Lawyer', color: 'blue' }],
+  }));
+  reply = { choice: 'done', p: 0.99 };
+  const r = await status(['--detect']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.detected.color, 'green', r.stdout);
+  assert.deepEqual([r.json.task.status.turn, r.json.task.status.color], [null, null]);
+  reply = { choice: 'decide', p: 0.93 };
+  const mine = (await status(['--detect', '--force'])).json.detected;
+  assert.deepEqual([mine.turn, mine.color], ['turn-1', 'blue']);
 });

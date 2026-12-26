@@ -15,7 +15,7 @@ import { vaultList } from '../durations.mjs';
 import { withLock, writeJson } from '../bus/store.mjs';
 import { detect, JevError, mask } from '../task-status/jev.mjs';
 import { quietBy } from '../task-status/attention.mjs';
-import { loadStatuses } from '../task-status/statuses.mjs';
+import { colorOf, loadStatuses } from '../task-status/statuses.mjs';
 import { findTask, futureDate, parseStatus, sessionInfo, statusLine, writeStatus } from '../task-status/task-file.mjs';
 import { readCapped } from './msg-hook.mjs';
 
@@ -77,7 +77,7 @@ async function status(env, { sid, mode, auto, force, write, min }, { text, name,
   const home = env.HOME || homedir();
   const info = sessionInfo(env, sid);
   if (!info.known) no('unknown-session', 'no process, bus member or transcript for this session');
-  const { owner, statuses, settings } = loadStatuses(env);
+  const { owner, statuses, settings, turns } = loadStatuses(env);
   const vaults = vaultList(env, home);
   const byId = (id) => statuses.find((s) => s.id === id);
 
@@ -115,17 +115,18 @@ async function status(env, { sid, mode, auto, force, write, min }, { text, name,
   const view = () => {
     const file = found.task?.status;
     const canUndo = Boolean(memory?.line && file && file.body === memory.line);
-    const turn = (n) => statuses.find((s) => s.name.toLowerCase() === n.toLowerCase())?.turn ?? null;
+    const whose = (s) => ({ turn: s?.turn ?? null, color: colorOf(turns, s?.turn) });
+    const named = (n) => statuses.find((s) => s.name.toLowerCase() === n.toLowerCase());
     return {
       session: info.current,
       task: found.task && {
         title: found.task.title, vault: found.task.vault, vaultPath: found.task.vaultPath,
-        status: file ? { name: file.name, turn: turn(file.name), detail: file.detail } : null,
+        status: file ? { name: file.name, ...whose(named(file.name)), detail: file.detail } : null,
       },
       taskWhy: found.why,
       detected: memory && {
-        name: byId(memory.id).name, turn: byId(memory.id).turn, confidence: memory.confidence, manual: memory.manual,
-        top: memory.top.filter((t) => byId(t.id)).map((t) => ({ name: byId(t.id).name, turn: byId(t.id).turn, p: t.p })),
+        name: byId(memory.id).name, ...whose(byId(memory.id)), confidence: memory.confidence, manual: memory.manual,
+        top: memory.top.filter((t) => byId(t.id)).map((t) => ({ name: byId(t.id).name, ...whose(byId(t.id)), p: t.p })),
       },
       written: false,
       canUndo,

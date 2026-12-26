@@ -576,13 +576,13 @@ Success, exit 0:
 
 ```json
 {"ok":true,"session":"kb-head",
- "task":{"title":"...","vault":"home","vaultPath":"<vault root>","status":{"name":"В работе","turn":"agent","detail":"kb-head"}},
+ "task":{"title":"...","vault":"home","vaultPath":"<vault root>","status":{"name":"В работе","turn":"agent","color":"project","detail":"kb-head"}},
  "taskWhy":null,
- "detected":{"name":"Решить","turn":"you","confidence":0.93,"manual":false,"top":[{"name":"Решить","turn":"you","p":0.93}]},
+ "detected":{"name":"Решить","turn":"you","color":"amber","confidence":0.93,"manual":false,"top":[{"name":"Решить","turn":"you","color":"amber","p":0.93}]},
  "written":true,"canUndo":true,"previous":"Осталась проверка"}
 ```
 
-`task.vaultPath` is the root directory of the task's vault (where its rules and skills live, `vault` is its last component). `task`, `status`, `detected` and `previous` can be null; `detected.confidence` is null for the `decide` given to questions; `taskWhy` is `none`, `many` or null; `status.turn` is null for a name that is not in the list; a manual choice has `confidence: 1`; `previous` is the name of the status `--undo` would restore. Refusal, exit 1: `{ok:false, error, why}`, `error` is `usage`, `unknown-session`, `no-key`, `key-refused`, `limit`, `timeout`, `busy`, `changed` or `failed`. When the model or the write refuses, the same answer also has `session`, `task`, `taskWhy` and `detected`.
+`task.vaultPath` is the root directory of the task's vault (where its rules and skills live, `vault` is its last component). `task`, `status`, `detected` and `previous` can be null; `detected.confidence` is null for the `decide` given to questions; `taskWhy` is `none`, `many` or null; `status.turn` and `status.color` are null for a name that is not in the list; `color`, next to every `turn`, is the colour of that responsible (`task statuses`), `green` for `done`; a manual choice has `confidence: 1`; `previous` is the name of the status `--undo` would restore. Refusal, exit 1: `{ok:false, error, why}`, `error` is `usage`, `unknown-session`, `no-key`, `key-refused`, `limit`, `timeout`, `busy`, `changed` or `failed`. When the model or the write refuses, the same answer also has `session`, `task`, `taskWhy` and `detected`.
 
 **Which task.** The open top-level `- [ ]` item of a `tasks.md` of the vaults (`CCFZF_VAULTS_CONFIG`, see `durations`) that has a direct sub-item `- Сессия <name>`. Names are the session's current one and its earlier ones (`custom-title` records of the transcript), except names another live session holds now. No such task or two of them: the status is shown, nothing is written. **Claude Code** sessions are found by all their names; **codex** and **agy** sessions by their current bus name only: one on the bus with no such sub-item gets `taskWhy: none`, one that is not on the bus (for example `codex exec`) is refused with `unknown-session`.
 
@@ -598,13 +598,17 @@ Success, exit 0:
 
 ### `task statuses`, `task jev-key`: the task status settings
 
-`task statuses` prints the list of task statuses as JSON: `{ok, owner, statuses, settings, custom, keyTail, orphans}`. A status is `{id, name, turn, when, detail, date}`: `turn` is whose move it is (`you`, `agent`, `nobody`, `unclear`, `done`), `when` is the description sent to the model (`{owner}` is replaced by `owner`), `detail` is what agents write after the dash, `date` is where the date goes (`name`, `detail` or null). The order is the priority. The list lives in `~/.config/claude-wt-statuses.json`; with no file it is built in (`custom: false`); a broken file is an error, never silently the built-in list. `orphans` are the names found in `Статус:` lines of open tasks that are not in the list (`{name, count}`): renaming a status does not rewrite old lines.
+`task statuses` prints the list of task statuses as JSON: `{ok, owner, statuses, turns, settings, custom, keyTail, orphans}`. A status is `{id, name, turn, when, detail, date}`: `turn` is whose move it is (the `id` of one of `turns`, or `done`), `when` is the description sent to the model (`{owner}` is replaced by `owner`), `detail` is what agents write after the dash, `date` is where the date goes (`name`, `detail` or null). The order is the priority. The list lives in `~/.config/claude-wt-statuses.json`; with no file it is built in (`custom: false`); a broken file is an error, never silently the built-in list. `orphans` are the names found in `Статус:` lines of open tasks that are not in the list (`{name, count}`): renaming a status does not rewrite old lines.
 
-- `--table` - a markdown table `Чей ход | Название | Что писать после тире` without the `done` status, for agents;
+`turns` are the responsibles, kept in the same file: `[{id, name, color}]`, `color` being one of `project`, `grey`, `amber`, `orange`, `red`, `green`, `cyan`, `blue`, `purple` (keys of the picker's palette). The defaults, also for a file without them: `you` You `amber`, `agent` Agent `project`, `other` Other `purple`, `nobody` Nobody `cyan`, `unclear` Unclear `grey`. `done` is not in the list, its colour is always `green`.
+
+- `--table` - a markdown table `Чей ход | Название | Что писать после тире` without the `done` status, for agents; a responsible with its default name is written in Russian (`you` - the `owner`), a renamed one as named;
 `settings` are the settings of the automatic determination, kept in the same file: `{atTurnEnd: false, onlyLinked: false, skipQuestions: true, autoWrite: false, minConfidence: 0.6}` (the defaults, also for a file without them). `atTurnEnd` turns on the call of the stop hook; the other four apply to every `task status --detect --auto`.
 
-- `--save` - `{owner, statuses, settings?}` from stdin; `settings` whole (all five) or absent, then the saved ones stay; refused (`error: invalid`) for an empty or repeated name, a name with a line break or ` - `, an empty `when`, an unknown `turn`, not exactly one `turn: done`, fewer than two statuses. A status without `id` gets `custom-<n>`;
-- `--reset` - remove the file: the built-in list and the default settings.
+- `--save` - `{owner, statuses, turns?, settings?}` from stdin; `settings` whole (all five) or absent, `turns` whole or absent: what is absent stays as saved; refused (`error: invalid`) for an empty or repeated name, a name with a line break or ` - `, an empty `when`, an unknown `turn` (so a responsible that a status still has cannot be removed), not exactly one `turn: done`, fewer than two statuses; for `turns`: an empty list, an empty or repeated name, a name with a line break or `|`, a repeated `id` or one that is `done` or not `[a-z0-9-]{1,40}`, an unknown `color`. A status without `id` gets `custom-<n>`;
+- `--reset` - remove the file: the built-in list, responsibles and default settings.
+
+`--save` and `--reset` take one lock, so one does not write over what the other has just read; not taken in time: `error: busy`.
 
 `task jev-key --save` takes the TypeSafe API key from stdin and writes it to `~/.config/claude-wt-jev.env` (`TYPESAFE_API_KEY=...`, mode 0600). Only its last 4 characters are ever printed. `task jev-key --test` makes one request with the saved key and answers `{ok, ms}`. These two commands do not depend on a session or an agent.
 

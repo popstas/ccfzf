@@ -5740,12 +5740,17 @@ def waits_all(path=None):
     return out
 
 
+# Тот же список, что COLORS в cli/lib/task-status/statuses.mjs.
+TURN_COLORS = ("project", "grey", "amber", "orange", "red", "green", "cyan", "blue", "purple")
+
+
 def put_task_status(sessions):
     """Поле `taskStatus` из `<id>.task-status.json` (пишет `claude-wt task status`).
 
     Название и чей ход берутся по id из claude-wt-statuses.json, файла нет - поля нет. Поля нет и когда агент
     работает, последний ответ сессии уже другой (`at` из answer.json, у codex с вопросами - turnId из asked.json),
     id не из списка или уверенность ниже minConfidence не у ручного выбора. Битые файлы молча без поля.
+    `color` - только из раздела turns того же файла (done - green); нет раздела или он кривой - нет ключа.
     """
     try:
         with open(os.path.expanduser("~/.config/claude-wt-statuses.json"), encoding="utf-8") as fh:
@@ -5757,6 +5762,11 @@ def put_task_status(sessions):
         low = float((conf.get("settings") or {}).get("minConfidence", 0.6))
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
         return
+    colors = {}
+    if isinstance(conf.get("turns"), list):
+        colors = {t["id"]: t["color"] for t in conf["turns"]
+                  if isinstance(t, dict) and isinstance(t.get("id"), str) and t.get("color") in TURN_COLORS}
+        colors["done"] = "green"
     saved = _sid_json(STATUS_DIR, ".task-status.json")
 
     def latest(sid):
@@ -5783,6 +5793,8 @@ def put_task_status(sessions):
             continue
         name, turn = names[sid]
         r["taskStatus"] = {"name": name, "turn": turn, "confidence": conf_p, "manual": manual, "at": at}
+        if turn in colors:
+            r["taskStatus"]["color"] = colors[turn]
 
 
 def meta_all(path):

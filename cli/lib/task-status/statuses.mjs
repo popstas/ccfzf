@@ -5,7 +5,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { writeLines } from '../bus/store.mjs';
 
-const TURNS = ['you', 'agent', 'nobody', 'unclear', 'done'];
+// Цвета ответственных - ключи палитры пикера; тот же список в put_task_status (ccfzf).
+export const COLORS = ['project', 'grey', 'amber', 'orange', 'red', 'green', 'cyan', 'blue', 'purple'];
 // Настройки определения (`task status --detect --auto`); atTurnEnd читает ещё и hooks/wt-progress.sh.
 const SETTINGS = { atTurnEnd: false, onlyLinked: false, skipQuestions: true, autoWrite: false, minConfidence: 0.6 };
 
@@ -13,13 +14,18 @@ const SETTINGS = { atTurnEnd: false, onlyLinked: false, skipQuestions: true, aut
 export const DEFAULTS = {
   owner: 'the user',
   settings: SETTINGS,
+  // Чей ход; `done` в список не входит, его цвет всегда green.
+  turns: [
+    ['you', 'You', 'amber'], ['agent', 'Agent', 'project'], ['other', 'Other', 'purple'],
+    ['nobody', 'Nobody', 'cyan'], ['unclear', 'Unclear', 'grey'],
+  ].map(([id, name, color]) => ({ id, name, color })),
   statuses: [
     ['decide', 'Решить', 'you', null, '{owner} has to answer a question, approve something (ok) or review a finished result before work can continue. Any open numbered question with options a, b addressed to {owner}.', 'вопрос, ок или что посмотреть'],
     ['write', 'Написать человеку', 'you', null, '{owner} has to send a message to a person: a ready draft or a text for a colleague, client or vendor is waiting to be sent by {owner}.', 'кому и где текст'],
     ['hands', 'Сделать руками', 'you', null, '{owner} has to do a manual action that an agent cannot do: enter a token or password, log in, click something, show a document to someone.', 'токен, вход, действие, которое агент не может'],
     ['run', 'Можно запускать', 'agent', null, 'Everything is known and an agent could start, but nobody is working on it now.', 'что нужно от Стаса: ничего или ок в конце'],
     ['working', 'В работе', 'agent', null, 'An agent, executor or coordinator is working right now, or the session waits for its own child session, a pull request, tests, a deploy or an assignment from another session.', 'имя сессии'],
-    ['wait_reply', 'Ждём ответа', 'nobody', 'detail', 'The question or request has ALREADY been sent to a person other than {owner}, and nothing can be done until that person replies.', '<кто> до YYYY-MM-DD'],
+    ['wait_reply', 'Ждём ответа', 'other', 'detail', 'The question or request has ALREADY been sent to a person other than {owner}, and nothing can be done until that person replies.', '<кто> до YYYY-MM-DD'],
     ['check', 'Осталась проверка', 'nobody', 'detail', 'The work itself is done; the only thing left is a check on a set future date or after a future event.', 'бот до YYYY-MM-DD'],
     ['later', 'Отложена', 'nobody', 'name', 'Real work is still left, but it is postponed until a set date.', 'что делать в этот день'],
     ['unsorted', 'Не разобрана', 'unclear', null, 'It is unclear who should do it and what the first step is.', 'что неясно'],
@@ -41,10 +47,35 @@ function settingsOf(data) {
   }));
 }
 
-// Проверенная копия {owner, statuses, settings}; ошибка называет статус.
+function turnsOf(data) {
+  if (data === undefined) return DEFAULTS.turns.map((t) => ({ ...t }));
+  if (!Array.isArray(data) || !data.length) throw new Error('turns: at least one responsible');
+  const names = new Set();
+  const ids = new Set();
+  return data.map((t, i) => {
+    const name = str(t?.name);
+    if (!name) throw new Error(`turn #${i + 1}: empty name`);
+    const bad = (why) => { throw new Error(`turn "${name.replace(/\s/g, ' ')}": ${why}`); };
+    if (/[\r\n|]/.test(name)) bad('line break or "|" in the name');
+    if (names.has(name.toLowerCase())) bad('duplicate name');
+    names.add(name.toLowerCase());
+    const id = str(t.id);
+    if (!/^[a-z0-9-]{1,40}$/.test(id) || id === 'done') bad('id is a-z, 0-9 and "-", up to 40, not done');
+    if (ids.has(id)) bad(`duplicate id ${id}`);
+    ids.add(id);
+    if (!COLORS.includes(t.color)) bad(`unknown color, one of: ${COLORS.join(', ')}`);
+    return { id, name, color: t.color };
+  });
+}
+
+export const colorOf = (turns, turn) => (turn === 'done' ? 'green' : turns.find((t) => t.id === turn)?.color ?? null);
+
+// Проверенная копия {owner, statuses, settings, turns}; ошибка называет статус или ответственного.
 function validate(data) {
   const list = data?.statuses;
   if (!Array.isArray(list) || list.length < 2) throw new Error('need at least two statuses');
+  const turns = turnsOf(data.turns);
+  const turnIds = [...turns.map((t) => t.id), 'done'];
   const names = new Set();
   const ids = new Set();
   const statuses = list.map((s, i) => {
@@ -56,7 +87,7 @@ function validate(data) {
     if (names.has(name.toLowerCase())) bad('duplicate name');
     names.add(name.toLowerCase());
     if (!str(s.when)) bad('empty when');
-    if (!TURNS.includes(s.turn)) bad(`unknown turn, one of: ${TURNS.join(', ')}`);
+    if (!turnIds.includes(s.turn)) bad(`unknown turn, one of: ${turnIds.join(', ')}`);
     const date = s.date ?? null;
     if (![null, 'name', 'detail'].includes(date)) bad('date is name, detail or null');
     const id = str(s.id);
@@ -72,10 +103,10 @@ function validate(data) {
     s.id = `custom-${n}`;
     ids.add(s.id);
   }
-  return { owner: str(data.owner) || DEFAULTS.owner, statuses, settings: settingsOf(data.settings) };
+  return { owner: str(data.owner) || DEFAULTS.owner, statuses, settings: settingsOf(data.settings), turns };
 }
 
-// {owner, statuses, settings, custom}. Битый файл - ошибка с путём: умолчания молча не подставляются.
+// {owner, statuses, settings, turns, custom}. Битый файл - ошибка с путём: умолчания молча не подставляются.
 export function loadStatuses(env) {
   const path = file(env);
   let raw;
@@ -92,10 +123,13 @@ export function loadStatuses(env) {
   }
 }
 
-// Без settings в data прежние настройки остаются; битый прежний файл - умолчания.
+// Без settings или turns в data прежние остаются; битый прежний файл - умолчания.
 export function saveStatuses(env, data) {
-  if (data && data.settings === undefined) {
-    try { data = { ...data, settings: loadStatuses(env).settings }; } catch { /* умолчания */ }
+  if (data && (data.settings === undefined || data.turns === undefined)) {
+    try {
+      const { settings, turns } = loadStatuses(env);
+      data = { ...data, settings: data.settings === undefined ? settings : data.settings, turns: data.turns === undefined ? turns : data.turns };
+    } catch { /* умолчания */ }
   }
   writeLines(file(env), [JSON.stringify(validate(data), null, 2)]);
 }
