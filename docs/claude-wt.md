@@ -554,7 +554,7 @@ in more detail".
 
 ### `session false-call`: the picker's `Shift+Q`
 
-`session false-call --session-id <uuid>` records that a session called the human for nothing: `Shift+Q` or the button in the picker's Answer window, over ssh. Input on stdin: `{"kind": "review"|"choices"|"dialog"|"none", "text": "…"}`, the text of the frame up to 64 KB. It only writes a row; marking the session seen is the picker's job.
+`session false-call --session-id <uuid>` records that a session called the human for nothing: `Shift+Q` in the picker's Answer window, over ssh. Input on stdin: `{"kind": "review"|"choices"|"dialog"|"none", "text": "…"}`, the text of the frame up to 64 KB. It only writes a row; marking the session seen is the picker's job.
 
 One row of `~/.ccfzf/stats/false-calls.jsonl` (0600, never sent anywhere): `at` (ISO), `sid`, `name`, `project`, `cwd`, `role` (`head`, `child`, `plain`), `kind`, `text` in full and unmasked, `turnFrom` and `wait` (the kind of the declared wait) as they are now, and `attention`, the content of `<sid>.attention.json` ([the label of Jev](hooks.md#turn-origin-and-quiet)); what there is no file for is null. Claude Code, codex and agy sessions alike; codex and agy have no label. The same text of the same session is written once: `{ok: true, duplicate: true}`. Nothing uses the file to change the threshold or the prompts.
 
