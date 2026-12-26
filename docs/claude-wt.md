@@ -1665,7 +1665,10 @@ that owner (so `-p <other member>` does not show it, the group does). No such en
 group - `Notes/kb/<project>/` of the area's vault (the project of the same area with `.obsidian` in
 its `cwd`). `--replace <id|path>` rewrites that file (kind, tags, source kept unless given) and
 only a fact file of the project: `docs/kb/*.md` of one of its checkouts or a file of its report
-folder; a rule, a doc, a note or any other path is refused. A new file is created exclusively,
+folder; a rule, a doc, a note or any other path is refused. From a worktree, `--replace <id>`
+of a `docs/kb/` fact rewrites the file of the same path in that worktree (created when the
+branch does not have it yet), never the main copy; `search` shows the old text until the merge,
+since the main copy wins. A new file is created exclusively,
 so two `kb add` with the same slug get two files.
 `kb add` refuses a project of the other area than the session's.
 

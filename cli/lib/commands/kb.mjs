@@ -187,16 +187,19 @@ export async function add(rest, opts, env) {
       if (!cand || !existsSync(cand)) return { code: EXIT.NOT_FOUND, error: `kb add --replace: no fact ${opts.replace}` };
       at = factAt(cand);
       if (!at) throw new Error(`${opts.replace} is not a fact file of ${target.name} (docs/kb/*.md of its checkouts${reports ? ` or ${reports}` : ''}): kb add --replace rewrites only facts`);
-      file = cand;
-      old = parseFront(readFileSync(file, 'utf8')).front;
+      // По id индекс отдаёт основную копию (она главнее), а факт docs/kb правится в своей и уезжает с PR.
+      file = c && at.relPath.startsWith('docs/kb/') && root !== target.cwd ? join(root, at.relPath) : cand;
+      old = parseFront(readFileSync(existsSync(file) ? file : cand, 'utf8')).front;
     }
     const line = (v) => String(v).replace(/\s+/g, ' ').trim(); // перевод строки в значении сломал бы frontmatter
     const tags = typeof opts.tags === 'string' ? `[${opts.tags.split(',').map(line).filter(Boolean).join(', ')}]` : old.tags || '[]';
     const source = opts.source !== undefined ? line(opts.source) : old.source;
     const md = ['---', `kind: ${kind ?? (ADD_KINDS.includes(old.kind) ? old.kind : 'fact')}`, `tags: ${tags}`, `by: ${line(by)}`,
       `date: ${new Date().toLocaleDateString('sv')}`, ...(source ? [`source: ${source}`] : []), '---', body, ''].join('\n');
-    if (file) writeFileSync(file, md);
-    else {
+    if (file) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, md);
+    } else {
       const vault = existsSync(join(target.cwd, '.obsidian'));
       const dir = (kind ?? 'fact') === 'fact' && !vault ? join(root, 'docs', 'kb') : reports;
       if (!dir) throw new Error(`no notes vault for ${target.scope} projects (a ${target.scope} project with .obsidian, or a kbPaths entry outside ${target.name}): nowhere to put a ${kind}`);

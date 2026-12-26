@@ -242,6 +242,21 @@ test('ревью: --replace факта worktree из основной копии
   assert.equal(r2.out, `#${a[1]} ${a[2]}\n`);
 });
 
+test('--replace по id из worktree пишет в свою копию, основная не тронута', () => {
+  const { kb, wt, repo } = fixture();
+  const [, id, rel] = /^#(\w+) (\S+)\n$/.exec(kb(['add', '--tags', 'main', 'факт про rsync']).out);
+  const main = readFileSync(join(repo, rel), 'utf8');
+  // Файла в ветке нет (факт новее неё): появляется в worktree, шапка - из основной копии.
+  const r = kb(['add', '--replace', id, 'факт про scp'], { cwd: wt });
+  assert.equal(r.out, `#${id} ${rel}\n`, r.err);
+  assert.match(readFileSync(join(wt, rel), 'utf8'), /tags: \[main\][\s\S]*факт про scp\n$/);
+  // Файл в ветке есть: шапка - своя.
+  write(join(wt, rel), main.replace('[main]', '[branch]'));
+  assert.equal(kb(['add', '--replace', id, 'факт про ftp'], { cwd: wt }).code, 0);
+  assert.match(readFileSync(join(wt, rel), 'utf8'), /tags: \[branch\][\s\S]*факт про ftp\n$/);
+  assert.equal(readFileSync(join(repo, rel), 'utf8'), main);
+});
+
 test('ревью: CLAUDE_WT_KB_OFF - голый kb и неизвестная подкоманда тоже одной строкой', () => {
   const { kb } = fixture();
   for (const args of [[], ['nope']]) {
