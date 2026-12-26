@@ -6,11 +6,14 @@
 """
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
 import tempfile
 import time
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
@@ -593,3 +596,25 @@ def test_the_cache_stamp_reaches_the_row_and_survives_the_memo():
         second = run_state(tmp, dump)["sessions"][0]["agent"]
         assert first.get("cacheAt") == at, first
         assert second.get("cacheAt") == at, second
+
+
+@pytest.mark.parametrize("mode", ["--state", "--dump"])
+def test_a_short_limit_keeps_the_facts_of_other_sessions(tmp_path, mode):
+    """`--limit 1` выбрасывал из памятки все прочие сессии, и следующий полный ответ читал их заново: 8 с
+    вместо 0,4. Метка в памятке показывает, что полный ответ взял факты из неё."""
+    tmp = str(tmp_path)
+    ids = ["%08d-1111-2222-3333-444444444444" % i for i in range(3)]
+    build_home(tmp, ids)
+    env = {**os.environ, **_facts_env(tmp, str(tmp_path / "dump.json"))}
+    run_state(tmp, "")
+    path = pathlib.Path(env["CCFZF_FACTS_FILE"])
+    memo = json.loads(path.read_text())
+    for f in memo["files"].values():
+        if "title" in f:
+            f["title"] = "из памятки"
+    memo["files"]["subagents"] = {"/x/sub.jsonl": {"mtime": 1}}
+    path.write_text(json.dumps(memo))
+    subprocess.run(["bash", SRC, mode, "--limit", "1"], env=env, check=True, stdout=subprocess.DEVNULL)
+    assert "/x/sub.jsonl" in json.loads(path.read_text())["files"]["subagents"]
+    assert [s["title"] for s in run_state(tmp, "")["sessions"]] == ["из памятки"] * 3
+    assert "/x/sub.jsonl" not in path.read_text()  # полный ответ чистит

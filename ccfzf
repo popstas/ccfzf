@@ -7064,6 +7064,18 @@ def save_facts(path, facts):
     write_json(path, {"v": FACTS_VERSION, "files": facts}, indent=None)
 
 
+def keep_facts(facts, cache, limit):
+    """Памятка после короткого `--limit`: он видит не все сессии, и записи остальных остаются - без них
+    следующий полный ответ читал бы их транскрипты заново. Удалённое вычистит полный ответ."""
+    if limit >= DUMP_SESSIONS:
+        return facts
+    out = {**cache, **facts}
+    for k in ("subagents", "subagent-ends"):
+        if isinstance(cache.get(k), dict):
+            out[k] = {**cache[k], **facts.get(k, {})}
+    return out
+
+
 def facts_for(path, mtime, cache, tail=None, head=None,
               size_of=os.path.getsize, want_gist=True):
     """Заголовок, последняя реплика и первый промпт — считаются при промахе.
@@ -8214,6 +8226,7 @@ elif mode == "dump":
         sessions = [dump_record(r) for r in put_deploy(rows + extra_rows, deploys)
                     if not is_hidden(r["title"], patterns)]
         total += len(extra_rows)
+        facts = keep_facts(facts, cache, limit)
         if facts != cache:
             save_facts(FACTS_FILE, facts)
 
@@ -8517,6 +8530,7 @@ elif mode == "state":
     # Записи файлов, выпавших из среза, в памятку не попали — чистка выходит
     # сама. Пишем только при отличии: иначе каждый опрос пикера стоил бы
     # записи всей памятки на диск.
+    facts = keep_facts(facts, cache, limit)
     if facts != cache:
         save_facts(FACTS_FILE, facts)
 
