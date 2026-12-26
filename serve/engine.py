@@ -75,6 +75,15 @@ class _Entry:
         return self._files.isfile(self.path)
 
 
+class _DirStat:
+    def __init__(self, files, path):
+        self._files, self._path = files, path
+        self.st_mode = files.stat(path, False).st_mode
+
+    def __getattr__(self, name):
+        return getattr(self._files.stat(self._path), name)
+
+
 class _Scan(list):
     def __enter__(self):
         return self
@@ -195,7 +204,7 @@ class Files:
             self._check(path, False)
         for d in lists | set(polled):
             self._check_names(d)
-            if d in self.full:  # со сменой имён сменился и mtime каталога
+            if d in lists and d in self.full:  # со сменой имён сменился и mtime каталога
                 self._check(d, False)
 
     def absorb(self):
@@ -302,8 +311,12 @@ class Files:
             st = os.stat(path)
             self.live.setdefault(path, True)
             return st
-        if full:
+        if full and path not in self.full:
+            # До сих пор следили только за типом: mtime в памяти мог устареть.
+            self._check(path, False)
             self.full.add(path)
+            if path in self.stats and self.isdir(path):
+                del self.stats[path]
         self._seen(path)
         hit = self.stats.get(path)
         if hit is None:
@@ -311,6 +324,9 @@ class Files:
             seen = path == os.path.normpath(path) and self._watch(os.path.dirname(path))
             at = time.time_ns()  # до stat: вытеснение между ними скрыло бы вторую запись за тот же тик
             hit = self.stats[path] = (self._real(os.stat, path), at)
+            if path in self.full and self.isdir(path):  # mtime каталога меняют имена в нём самом
+                seen = self._watch(path) and seen
+                hit = self.stats[path] = (self._real(os.stat, path), at)
             if not seen or self._linked(path, hit[0]):
                 self.polled.add(path)
         if path.endswith(".db"):
@@ -320,6 +336,13 @@ class Files:
         if isinstance(hit[0], OSError):
             raise _again(hit[0], path)
         return hit[0]
+
+    def os_stat(self, path):
+        """os.stat блока. У каталога mtime становится входом, только если его спросят: блок обычно
+        узнаёт так, есть ли каталог, а у $HOME mtime меняется каждые секунды."""
+        if self.isdir(path) and self._ours(path):
+            return _DirStat(self, path)
+        return self.stat(path)
 
     def _names(self, d):
         if not self._ours(d):
@@ -378,8 +401,8 @@ class Files:
         return self.live[path]
 
     def replace(self, src, dst):
-        self.wrote.add(dst)
         os.replace(src, dst)
+        self.wrote.add(dst)
 
     def open(self, path, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
         ours = self._ours(path)
@@ -477,8 +500,9 @@ class Files:
         self.os = types.ModuleType("os")
         self.os.__dict__.update(os.__dict__)
         self.os.path = path
-        for name in ("stat", "listdir", "scandir", "readlink", "replace"):
+        for name in ("listdir", "scandir", "readlink", "replace"):
             setattr(self.os, name, getattr(self, name))
+        self.os.stat = self.os_stat
         spec = importlib.util.find_spec("glob")
         self.glob = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.glob)
@@ -511,7 +535,15 @@ class Engine:
         self.text = ""
         self.passes = 0
         self.passed = self.checked = 0.0
-        self.dull = set()         # cmdline процессов, у которых блок дальше cmdline не смотрит
+        self.shown = {}           # (cmdline, comm) -> заглянет ли блок в такой процесс (proc_shown)
+        # Одни определения: argv без режима, как в tests/harness.py::load.
+        defs, saved = {"__name__": "ccfzf_py"}, sys.argv
+        sys.argv = ["ccfzf"]
+        try:
+            exec(self.code, defs)
+        finally:
+            sys.argv = saved
+        self.proc_shown, self.child_shown = defs["proc_shown"], defs["child_shown"]
 
     def script_mtime(self):
         """mtime файла ccfzf, из которого загружен код."""
@@ -528,7 +560,7 @@ class Engine:
         if self.dirty() or self._aged(now):
             self.text = self._pass("state")
             self.passed = self.checked = now
-        fp = re.search(r'"fingerprint":"([0-9a-f]+)"\}$', self.text).group(1)
+        fp = self.text.rpartition('"fingerprint":"')[2][:-2]  # последний ключ ответа
         if if_changed == fp:
             return json.dumps({"unchanged": True, "fingerprint": fp, "generated": time.time()},
                               separators=(",", ":"))
@@ -564,9 +596,11 @@ class Engine:
             ns.clear()  # функции и их globals - цикл: без этого каждый проход ждал бы сборщика мусора
             if collect:
                 gc.enable()
+        # Отказ записи блок глотает; незаписанный дамп остаётся грязным, и следующий срок его повторит.
+        targets = {os.path.expanduser(p) for p in self.argv["dump"][2:4] if p} if mode == "dump" else set()
+        self.done[mode] = version if targets <= self.files.wrote else None
         self.files.absorb()
         self.passes += 1
-        self.done[mode] = version
         if mode == "state":
             self._learn()
         return out.getvalue()
@@ -582,43 +616,69 @@ class Engine:
         return self._procs_changed()
 
     def _learn(self):
-        """Разложить прочитанное в /proc: за кем следить, а чьи cmdline блоку не интересны."""
-        self.deep = {}
-        cmds, deep = {}, set()
-        for path in self.files.live:
+        """Разложить прочитанное в /proc: чьи файлы, чьи дети и какие argv видел проход."""
+        self.cmds, self.deep, self.kids = {}, {}, {}
+        for path, was in self.files.live.items():
             pid, _, what = path[len("/proc/"):].partition("/")
             if not pid.isdigit():
                 continue
             if what == "cmdline":
-                cmds[pid] = self.files.live[path]
-            elif what != "comm":
-                deep.add(pid)
-        for path, was in self.files.live.items():
-            pid = path[len("/proc/"):].partition("/")[0]
-            if pid in deep:
+                self.cmds[pid] = was
+            elif what == "task":
+                self.kids[pid] = None
+            elif what != "comm" and not what.startswith("task/"):
                 self.deep[path] = self._gist(path, was)
-        if len(self.dull) > 5000:
-            self.dull.clear()
-        self.dull |= {cmd for pid, cmd in cmds.items() if pid not in deep}
-        self.dull -= {cmd for pid, cmd in cmds.items() if pid in deep}
-        self.deep_pids = deep
+        # Процесс, который блок показывает, может умереть или стать другой программой под тем же номером.
+        seen = {path.split("/")[2] for path in self.deep}
+        for pid, cmd in self.cmds.items():
+            if pid in seen or self._shown(cmd, self.files.live.get("/proc/%s/comm" % pid)):
+                self.deep["/proc/%s/cmdline" % pid] = cmd
+        for pid in self.kids:
+            under = "/proc/%s/task/" % pid
+            got = b" ".join(was or b"" for path, was in self.files.live.items() if path.startswith(under)
+                            and path.endswith("/children"))
+            self.kids[pid] = self._shells(pid, got.decode().split(), self.cmds.get)
         # Сокеты ssh, через которые вошли к агентам: блок узнаёт их так же, из окружения процесса.
         self.ports = {b"%04X:%04X" % (int(m[2]), int(m[1])) for path in self.deep if path.endswith("/environ")
                       for m in re.finditer(rb"(?:^|\0)SSH_CONNECTION=\S+ (\d+) \S+ (\d+)", self.deep[path] or b"")}
 
     def _procs_changed(self):
-        """Изменилось ли в /proc то, на что блок смотрел: появился процесс с незнакомой cmdline,
-        умер или сменился тот, в чьи файлы блок заглядывал."""
+        """Изменилось ли в /proc то, что блок покажет: появился процесс, в который он заглянет
+        (proc_shown), умер или сменился тот, в чьи файлы заглядывал, сменились его дети."""
         for path, was in self.deep.items():
             if self._gist(path, self._read(path, was)) != was:
                 return True
-        for pid in os.listdir("/proc"):
-            if pid.isdigit() and pid not in self.deep_pids:
-                cmd = self._read("/proc/%s/cmdline" % pid, b"")
-                if cmd is not None and cmd not in self.dull:
-                    return True
+        cmds = {pid: self._read("/proc/%s/cmdline" % pid, b"") for pid in os.listdir("/proc") if pid.isdigit()}
+        if any(cmd is not None and cmd != self.cmds.get(pid) and self._shown(cmd, self._read("/proc/%s/comm" % pid, b""))
+               for pid, cmd in cmds.items()):
+            return True
+        for pid, was in self.kids.items():
+            if self._shells(pid, self._children(pid), lambda kid: self._read("/proc/%s/cmdline" % kid, b"")) != was:
+                return True
         return self.stuck((self._read("/proc/net/tcp", b"") or b"") + b"\n"
                           + (self._read("/proc/net/tcp6", b"") or b""))
+
+    def _shown(self, cmd, comm):
+        cmd, comm = cmd or b"", comm or b""
+        hit = self.shown.get((cmd, comm))
+        if hit is None:
+            if len(self.shown) > 5000:
+                self.shown.clear()
+            hit = self.shown[cmd, comm] = self.proc_shown(self._args(cmd), comm.decode("utf-8", "ignore").strip())
+        return hit
+
+    @staticmethod
+    def _args(cmd):
+        return (cmd or b"").decode("utf-8", "replace").rstrip("\0").split("\0")
+
+    def _shells(self, pid, kids, read):
+        """{ребёнок: cmdline} тех детей процесса, которые блок покажет."""
+        parent, cmds = self._args(self.cmds.get(pid)), {kid: read(kid) for kid in kids}
+        return {kid: cmd for kid, cmd in cmds.items() if self.child_shown(parent, self._args(cmd))}
+
+    def _children(self, pid):
+        return [kid for tid in self._read("/proc/%s/task" % pid, []) or ()
+                for kid in (self._read("/proc/%s/task/%s/children" % (pid, tid), b"") or b"").decode().split()]
 
     def stuck(self, tcp):
         """Есть ли у сессии ssh-соединение с непустой очередью и повторами передачи (tcp_queues блока):

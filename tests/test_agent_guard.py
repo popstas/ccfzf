@@ -19,7 +19,7 @@ OPS = (ast.Eq, ast.NotEq, ast.In, ast.NotIn)
 # (выражение, почему это не решение по агенту). Мёртвая запись роняет тест.
 ALLOWED = [
     ("os.path.basename(exe) == 'claude'", "имя бинаря claude у живого процесса"),
-    ("comm != 'agy'", "имя процесса agy в /proc"),
+    ("comm == 'agy'", "имя процесса agy в /proc"),
     ("os.path.basename(argv[0]) == 'agy'", "имя бинаря agy"),
     ("bin_name == 'codex'", "имя бинаря codex у дочерних shell-процессов"),
     ("mode == 'codex-target'", "имя режима, протокол bash↔python"),

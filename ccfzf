@@ -4000,6 +4000,11 @@ def agy_interactive(argv):
     return True
 
 
+def agy_window(argv, comm):
+    """Процесс - agy с разговором."""
+    return (comm == "agy" or bool(argv) and os.path.basename(argv[0]) == "agy") and agy_interactive(argv)
+
+
 def agy_proc_started(pdir):
     """Время запуска из `<proc>/<pid>/stat`, None - не прочиталось."""
     try:
@@ -4036,9 +4041,7 @@ def agy_live_pids(proc_dir=None):
                 argv = fh.read().decode("utf-8", errors="replace").rstrip("\0").split("\0")
         except OSError:
             argv = []
-        if comm != "agy" and not (argv and os.path.basename(argv[0]) == "agy"):
-            continue
-        if not agy_interactive(argv):
+        if not agy_window(argv, comm):
             continue
         # stat - только у кандидатов: опрос не читает лишнего у всех процессов.
         started = agy_proc_started(pdir)
@@ -5351,6 +5354,16 @@ def parent_pid(pid):
         return ""
 
 
+def proc_shown(args, comm):
+    """Смотрят ли обходы /proc (running_sessions, agy_live_pids, _reptyr_holders) в процесс дальше
+    argv и имени. Служба состояния считает ответ заново только ради таких новых процессов: обход,
+    которому нужен ещё какой-то процесс, обязан назвать его и здесь."""
+    if agy_window(args, comm):
+        return True
+    args = [a for a in args if a]  # как proc_args
+    return bool(is_claude(args) or zellij_server_name(args) or args and os.path.basename(args[0]) == "reptyr")
+
+
 def arg_value(args, flag):
     """Значение флага в argv — обе формы, `--flag value` и `--flag=value`.
 
@@ -6264,6 +6277,12 @@ def agent_shells(pid):
     return out
 
 
+def child_shown(parent, args):
+    """То же о ребёнке агента: у claude в ответ идут только его оболочки (agent_shells) - не
+    статуслайн и не хуки, у codex и agy решает ещё и терминал (vendor_shells)."""
+    return not is_claude(parent) or shell_command(args) is not None
+
+
 VENDOR_SHELL_BINS = frozenset({"sh", "bash", "zsh", "dash", "fish", "ash", "ksh"})
 VENDOR_SANDBOX_BINS = frozenset({"bwrap", "codex-linux-sandbox", "codex"})
 VENDOR_SHELL_FLAGS = frozenset("liefuxp")
@@ -7043,6 +7062,18 @@ def save_facts(path, facts):
         except OSError:
             return
     write_json(path, {"v": FACTS_VERSION, "files": facts}, indent=None)
+
+
+def keep_facts(facts, cache, limit):
+    """Памятка после короткого `--limit`: он видит не все сессии, и записи остальных остаются - без них
+    следующий полный ответ читал бы их транскрипты заново. Удалённое вычистит полный ответ."""
+    if limit >= DUMP_SESSIONS:
+        return facts
+    out = {**cache, **facts}
+    for k in ("subagents", "subagent-ends"):
+        if isinstance(cache.get(k), dict):
+            out[k] = {**cache[k], **facts.get(k, {})}
+    return out
 
 
 def facts_for(path, mtime, cache, tail=None, head=None,
@@ -8195,6 +8226,7 @@ elif mode == "dump":
         sessions = [dump_record(r) for r in put_deploy(rows + extra_rows, deploys)
                     if not is_hidden(r["title"], patterns)]
         total += len(extra_rows)
+        facts = keep_facts(facts, cache, limit)
         if facts != cache:
             save_facts(FACTS_FILE, facts)
 
@@ -8498,6 +8530,7 @@ elif mode == "state":
     # Записи файлов, выпавших из среза, в памятку не попали — чистка выходит
     # сама. Пишем только при отличии: иначе каждый опрос пикера стоил бы
     # записи всей памятки на диск.
+    facts = keep_facts(facts, cache, limit)
     if facts != cache:
         save_facts(FACTS_FILE, facts)
 
