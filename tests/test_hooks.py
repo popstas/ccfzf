@@ -141,6 +141,56 @@ def test_ask_user_question_sets_question():
         h.close()
 
 
+def test_subagent_does_not_hide_the_permission_request_of_the_main_thread():
+    """Главный поток стоит на запросе разрешения, фоновый субагент работает: question остаётся.
+
+    Без него менеджер не возвращал кнопку скрытой сессии. Разрешение, спрошенное самим субагентом,
+    снимает он же: у главного потока тогда нет незакрытого вызова.
+    """
+    h = Home()
+    try:
+        transcript(h.transcript, "q", "Ответ агента подлиннее")
+
+        def hook(event, name, **extra):
+            res = h.run("wt-progress.sh", event, stdin=h.stdin(hook_event_name=name, **extra))
+            assert res.returncode == 0, res.stderr
+            return h.state()["state"]
+
+        def pre(tool, **extra):
+            return hook("tool-start", "PreToolUse", tool_name=tool, **extra)
+
+        def post(tool, **extra):
+            return hook("tool-done", "PostToolUse", tool_name=tool, **extra)
+
+        def ask():
+            return hook("attention", "Notification", message="Claude needs your permission")
+
+        sub = {"agent_id": "a1"}
+        hook("start", "UserPromptSubmit", prompt="запусти")
+        pre("Agent"), post("Agent"), pre("Bash")
+        pre("Read", **sub)
+        assert ask() == "question"
+        assert post("Read", **sub) == "question"
+        assert pre("Read", **sub) == "question"
+        assert post("Bash") == "active", "разрешили - вызов главного потока снимает вопрос"
+        # Субагент спрашивает сам, у главного потока незакрытых вызовов нет.
+        pre("Bash", **sub)
+        assert ask() == "question"
+        assert post("Bash", **sub) == "active"
+        # Foreground-субагент: вызов Agent открыт, но ждут не его.
+        pre("Agent"), pre("Bash", **sub)
+        assert ask() == "question"
+        assert post("Bash", **sub) == "active"
+        # Отказ прерывает ход без PostToolUse: следующий промпт всё снимает.
+        post("Agent"), pre("Bash"), ask()
+        assert hook("start", "UserPromptSubmit", prompt="дальше") == "active"
+        pre("Read", **sub)
+        assert ask() == "question"
+        assert post("Read", **sub) == "active"
+    finally:
+        h.close()
+
+
 def test_statusline_keeps_cents_apart_from_the_whole_dollars():
     """$0.4049 — целый `costUsd` 0 (как прежде), `costUsdExact` с центами."""
     h = Home()
