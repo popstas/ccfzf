@@ -4,6 +4,7 @@
 """
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -156,18 +157,15 @@ def test_dump_with_children_turned_off_has_no_head_id():
 
 
 def test_every_dump_call_passes_the_children_directory():
-    """Вызовов `py dump` два, а сквозные тесты доходят только до `--dump`.
-    Второй, в dump_state(), работает за интерактивным fzf: без каталога
-    каждый запуск ccfzf руками стирал бы `headId` из дампа."""
+    """Аргументы `py dump` - один массив `dump_argv` на `--dump`, фоновый дамп в dump_state() и службу
+    состояния. Сквозные тесты фоновый вызов не проходят: без каталога каждый запуск ccfzf руками стирал
+    бы `headId` из дампа."""
     with open(SRC, encoding="utf-8") as fh:
         text = fh.read().replace("\\\n", " ")
-    calls = [line.strip() for line in text.splitlines()
-             if line.strip().startswith("py dump ")]
-    assert len(calls) == 2, calls
-    for call in calls:
-        args = call.split(">", 1)[0].split()
-        # Режим читает каталог как sys.argv[8], а конфиг вольтов (`task`) —
-        # как sys.argv[9]. `py` здесь на месте argv[0], поэтому номера
-        # совпадают; пропавший сосед сдвинул бы каталог молча.
-        assert args.index('"$CHILDREN_DIR"') == 8, call
-        assert args[-1] == '"$VAULTS_CONFIG"' and args.index('"$VAULTS_CONFIG"') == 9, call
+    assert not [line for line in text.splitlines() if line.strip().startswith("py dump ")]
+    assert text.count('py "${dump_argv[@]}"') == 2
+    args = re.search(r"^dump_argv=\(([^)]*)\)", text, re.M).group(1).split()
+    # Режим читает каталог как sys.argv[8], а конфиг вольтов (`task`) - как sys.argv[9]. `py` здесь на
+    # месте argv[0], поэтому номера в массиве на единицу меньше; пропавший сосед сдвинул бы каталог молча.
+    assert args.index('"$CHILDREN_DIR"') == 7, args
+    assert args[-1] == '"$VAULTS_CONFIG"' and args.index('"$VAULTS_CONFIG"') == 8, args

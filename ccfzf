@@ -8985,8 +8985,7 @@ build_srows() {
 # which the exit trap takes away the moment the user picks something.
 dump_state() {
   [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] || return 0
-  py dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR" \
-    "$CHILDREN_DIR" "$VAULTS_CONFIG" >/dev/null 2>&1 &
+  py "${dump_argv[@]}" >/dev/null 2>&1 &
 }
 
 row_index() { awk -F'\t' -v p="$1" '$1 == p { print NR; exit }' <<<"$all_rows"; }
