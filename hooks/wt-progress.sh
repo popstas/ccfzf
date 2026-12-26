@@ -441,7 +441,8 @@ pr_from_transcript() {
 
 # Текущая ветка проекта. PR принадлежит ветке, а не сессии: сессия
 # перезапускается под новым id, ветка остаётся, и вторая сессия на той же ветке
-# должна видеть тот же PR.
+# должна видеть тот же PR. Кроме main и master: они общие у всех сессий репозитория,
+# там карта не читается и не пишется, а PR принадлежит сессии (save_state).
 git_branch() {
   local dir="$1"
   [ -n "$dir" ] && [ -d "$dir" ] || return 0
@@ -808,11 +809,17 @@ save_state() {
       found_repo="$(pr_repo "$found_pr")"
       [ -n "$repo" ] && [ "$found_repo" = "$repo" ] || found_pr=""
     fi
-    if [ -n "$found_pr" ] && [ -n "$branch" ]; then
-      pr_map_put "$cwd#$branch" "$found_pr" "$now"
-    fi
     pr_url="$found_pr"
-    [ -n "$pr_url" ] || pr_url="$(pr_map_get "$cwd#$branch")"
+    case "$branch" in
+      main | master)
+        # Свою ссылку, ушедшую из хвоста, держит прошлая запись этой же сессии.
+        if [ -z "$pr_url" ] && [ "$snap" = 1 ]; then pr_url="$s_pr_url"; fi
+        ;;
+      *)
+        if [ -n "$found_pr" ] && [ -n "$branch" ]; then pr_map_put "$cwd#$branch" "$found_pr" "$now"; fi
+        [ -n "$pr_url" ] || pr_url="$(pr_map_get "$cwd#$branch")"
+        ;;
+    esac
   elif [ "$snap" = 1 ]; then
     branch="$s_branch"
     pr_url="$s_pr_url"

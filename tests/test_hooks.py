@@ -141,6 +141,51 @@ def test_ask_user_question_sets_question():
         h.close()
 
 
+def _pr_stop(h, sid, branch, answer):
+    """Stop сессии sid с ответом answer в репозитории o/r на ветке branch; вернуть её pr_url."""
+    git = ["git", "-C", str(h.cwd), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    env = {"HOME": str(h.home), "PATH": PATH}
+    if not (h.cwd / ".git").exists():
+        for cmd in (["init", "-q"], ["remote", "add", "origin", "git@github.com:o/r.git"],
+                    ["commit", "-qm", "init", "--allow-empty"]):
+            subprocess.run(git + cmd, check=True, env=env)
+    subprocess.run(git + ["checkout", "-q", "-B", branch], check=True, env=env)
+    path = h.root / (sid + ".jsonl")
+    transcript(path, "сделай", answer)
+    res = h.run("wt-progress.sh", "stop", stdin=h.stdin(
+        hook_event_name="Stop", session_id=sid, transcript_path=str(path)))
+    assert res.returncode == 0, res.stderr
+    return json.loads((h.state_dir / (sid + ".state.json")).read_text(encoding="utf-8"))["pr_url"]
+
+
+def test_pr_map_is_not_used_on_the_main_branch():
+    """main и master общие: PR из карты чужой, а свой держится из прошлой записи сессии."""
+    for branch in ("main", "master"):
+        h = Home()
+        try:
+            foreign, own = "https://github.com/o/r/pull/1", "https://github.com/o/r/pull/2"
+            h.state_dir.mkdir(parents=True)
+            pr_map = h.state_dir / "prs.json"
+            pr_map.write_text(json.dumps({"%s#%s" % (h.cwd, branch): {"url": foreign, "updated": 1}}))
+            before = pr_map.read_text()
+            assert _pr_stop(h, SID, branch, "Без ссылки") == ""
+            assert _pr_stop(h, SID, branch, "Открыл " + own) == own
+            assert _pr_stop(h, SID, branch, "Ссылка уже ушла из хвоста") == own
+            assert pr_map.read_text() == before, "карта на главной ветке не пишется"
+        finally:
+            h.close()
+
+
+def test_pr_map_still_shares_the_pr_of_a_feature_branch():
+    h = Home()
+    try:
+        url = "https://github.com/o/r/pull/3"
+        assert _pr_stop(h, SID, "feat/x", "Открыл " + url) == url
+        assert _pr_stop(h, "99999999-2222-4333-8444-555555555555", "feat/x", "Продолжаю") == url
+    finally:
+        h.close()
+
+
 def test_statusline_keeps_cents_apart_from_the_whole_dollars():
     """$0.4049 — целый `costUsd` 0 (как прежде), `costUsdExact` с центами."""
     h = Home()
