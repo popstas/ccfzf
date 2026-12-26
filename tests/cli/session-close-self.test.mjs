@@ -67,7 +67,14 @@ test('--self agy: голая сессия вне шины через CCFZF_PROC_
   assert.equal(r.json.name, 'bare-agy');
   assert.equal(r.json.pid, selfProc.pid);
   assert.equal(r.json.scheduled, true);
+  assert.equal(r.json.next, undefined);
   assert.ok(isAlive(r.json.watcherPid));
+});
+
+test('--self claude: next напоминает написать итог последним сообщением хода', async () => {
+  const r = await selfClose(selfWorld());
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.json.next, /full result .* last message of this turn.*may not have been saved.*window will close/);
 });
 
 test('--self codex: участник шины (даже с протёкшим CLAUDE_CODE_SESSION_ID) планирует наблюдатель с agent: codex', async () => {

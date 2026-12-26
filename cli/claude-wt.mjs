@@ -230,7 +230,7 @@ an unknown flag is refused with exit 1 before anything is done):
                                          close a child of this head (SIGTERM, wait)
   session close --self [--wait-idle s] [--wait s] [--force]
                                          close this Claude Code session itself after its turn ends: answers
-                                         {scheduled:true, watcherPid, log} at once, a detached watcher sends
+                                         {scheduled:true, watcherPid, log, next} at once, a detached watcher sends
                                          SIGINT once the turn is over (up to --wait-idle, 600 s); refused with
                                          live children unless --force; not for codex and agy yet
   session end --session-id <id>          end a Claude Code, agy or codex session that is not working, at the human's

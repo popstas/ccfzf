@@ -114,6 +114,10 @@ export default async function sessionClose(argv, env) {
 
 const SELF_USAGE = 'usage: claude-wt session close --self [--wait-idle 600] [--wait 15] [--force]';
 const SELF_WAIT_IDLE = 600;
+// Только Claude Code: текст между вызовами инструментов он часто не пишет в транскрипт, а последний ответ - всегда.
+const SELF_NEXT = 'now write the full result for the user as the last message of this turn: if the turn is marked with '
+  + '`claude-wt mark important`, it stays in the Answer window after the session closes. Text written before this call '
+  + 'may not have been saved. Do not write that the window will close by itself';
 
 function callerSelfAgent(env) {
   if (env.CLAUDE_WT_AGENT) return agentOf(env.CLAUDE_WT_AGENT);
@@ -261,6 +265,7 @@ async function selfClose(args, env, p) {
   out(true, {
     ...agentField, sessionId: self.sessionId, name: self.name, pid: self.pid,
     scheduled: true, waitIdle, watcherPid, log, ...(children.length && { children }),
+    ...(!isVendor && { next: SELF_NEXT }),
   });
 }
 
