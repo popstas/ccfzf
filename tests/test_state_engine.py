@@ -17,7 +17,7 @@ from test_state_mode import A, B, _facts_env, build_home, build_reply_session
 
 if not sys.platform.startswith("linux"):
     pytest.skip("inotify есть только на Linux", allow_module_level=True)
-from engine import FULL_EVERY, Engine, Files
+from engine import FULL_EVERY, SWEEP_EVERY, Engine, Files
 
 C = "cccccccc-1111-2222-3333-444444444444"
 D = "dddddddd-1111-2222-3333-444444444444"
@@ -320,11 +320,51 @@ def test_a_write_to_the_sqlite_journal_is_a_change(tmp_path):
     (tmp_path / "s.db").write_text("base")
     (tmp_path / "s.db-wal").write_text("")
     files = Files()
-    assert files.os.path.isfile(str(tmp_path / "s.db"))
-    version = files.version
-    (tmp_path / "s.db-wal").write_text("row")
+    for text in ("row", "row two"):
+        assert files.os.path.isfile(str(tmp_path / "s.db"))
+        version = files.version
+        (tmp_path / "s.db-wal").write_text(text)
+        files.refresh()
+        assert files.version > version
+
+
+def test_a_dangling_link_in_place_of_a_missing_file_is_followed(tmp_path):
+    """Файла нет и после появления ссылки, а событие о её цели придёт в другой каталог."""
+    (tmp_path / "far").mkdir()
+    path = str(tmp_path / "marks")
+    files = Files()
+    assert not files.exists(path)
+    os.symlink(tmp_path / "far" / "marks", path)
     files.refresh()
-    assert files.version > version
+    (tmp_path / "far" / "marks").write_text("x")
+    files.refresh()
+    assert files.exists(path)
+
+
+def test_a_change_through_a_hard_link_elsewhere_is_noticed(tmp_path):
+    (tmp_path / "far").mkdir()
+    near, far = tmp_path / "a", tmp_path / "far" / "a"
+    near.write_text("one")
+    os.link(near, far)
+    files = Files()
+    assert files.open(str(near)).read() == "one"
+    far.write_text("other")
+    files.refresh()
+    assert files.open(str(near)).read() == "other"
+
+
+def test_the_sweep_finds_what_inotify_kept_silent_about(tmp_path):
+    """Жёсткая ссылка на уже прочитанный файл: о ней ядро каталогу не говорит, ловит сверка."""
+    (tmp_path / "far").mkdir()
+    near, far = tmp_path / "a", tmp_path / "far" / "a"
+    near.write_text("one")
+    files = Files()
+    files.open(str(near))
+    os.link(near, far)
+    far.write_text("other")
+    files.swept -= SWEEP_EVERY + 1
+    files.refresh()
+    assert files.open(str(near)).read() == "other"
 
 
 def test_only_real_live_trees_bypass_the_memory():

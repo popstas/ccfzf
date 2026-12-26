@@ -90,7 +90,7 @@ class Files:
     """Память прочитанного. Файл в ней верен, пока прежние его mtime_ns, ctime_ns, размер и inode.
 
     Верность держит inotify на каталоге файла и на всех каталогах над ним: событие только называет
-    подозреваемый путь, решает stat. Чего inotify не видит (ссылка, сетевой диск, отказ в наблюдении),
+    подозреваемый путь, решает stat. Чего inotify не видит (ссылки, сетевой диск, отказ в наблюдении),
     то сверяется по stat на каждом `refresh` (`polled`).
 
     `version` растёт с каждой настоящей сменой того, о чём блок спрашивал.
@@ -230,6 +230,15 @@ class Files:
             self.version += 1
         else:
             self.stats[path] = (new, at)
+            if event and self._linked(path, new):
+                self.polled.add(path)
+
+    @staticmethod
+    def _linked(path, st):
+        """Меняют ли файл под именем из другого каталога: символьная или жёсткая ссылка."""
+        # shortcut: о жёсткой ссылке, созданной после чтения, ядро каталогу не сообщает - её ловит SWEEP_EVERY.
+        return os.path.islink(path) or (
+            not isinstance(st, OSError) and statmod.S_ISREG(st.st_mode) and st.st_nlink > 1)
 
     def _check_names(self, d):
         if d not in self.names:
@@ -298,13 +307,13 @@ class Files:
         if hit is None:
             # Наблюдение - до stat: смена между ними иначе потерялась бы.
             seen = path == os.path.normpath(path) and self._watch(os.path.dirname(path))
-            if not seen or os.path.islink(path):
-                self.polled.add(path)
             hit = self.stats[path] = (self._real(os.stat, path), time.time_ns())
-            if path.endswith(".db"):
-                # sqlite в режиме WAL пишет рядом, сам файл базы стоит.
-                with contextlib.suppress(OSError):
-                    self.stat(path + "-wal")
+            if not seen or self._linked(path, hit[0]):
+                self.polled.add(path)
+        if path.endswith(".db"):
+            # sqlite в режиме WAL пишет рядом, сам файл базы стоит.
+            with contextlib.suppress(OSError):
+                self.stat(path + "-wal")
         if isinstance(hit[0], OSError):
             raise _again(hit[0], path)
         return hit[0]
