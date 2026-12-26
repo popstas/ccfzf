@@ -1,0 +1,346 @@
+"""Движок службы состояния (serve/engine.py): ответ равен свежему `ccfzf --state`,
+а смена входов замечается без ручного списка путей."""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "serve"))
+import harness
+from test_state_mode import A, B, _facts_env, build_home, build_reply_session
+
+if not sys.platform.startswith("linux"):
+    pytest.skip("inotify есть только на Linux", allow_module_level=True)
+from engine import FULL_EVERY, Engine, Files
+
+C = "cccccccc-1111-2222-3333-444444444444"
+D = "dddddddd-1111-2222-3333-444444444444"
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    tmp = str(tmp_path)
+    build_home(tmp, [A, B])
+    status = tmp_path / ".claude" / "claude-wt"
+    status.mkdir(parents=True)
+    (tmp_path / "windows").mkdir()
+    for k in [k for k in os.environ if k.startswith("CCFZF_")]:
+        monkeypatch.delenv(k)
+    for k, v in _facts_env(tmp, "").items():
+        monkeypatch.setenv(k, v)
+    return tmp_path
+
+
+def argv(home, if_changed=""):
+    h = str(home)
+    return ["state", h + "/marks", h + "/w.json", "", "500", h + "/windows", h + "/comments.json",
+            h + "/children", if_changed, h + "/vaults.md", h + "/ac.json"]
+
+
+def engine(home):
+    env = {k: v for k, v in os.environ.items() if k.startswith("CCFZF_")}
+    h = str(home)
+    dump = ["dump", h + "/marks", h + "/dump.json", h + "/projects.json", h + "/w.json", "500",
+            h + "/windows", h + "/children", h + "/vaults.md"]
+    return Engine(harness.SRC, argv(home), dump, env)
+
+
+def fresh(home, if_changed=""):
+    return harness.run(argv(home, if_changed))[0]
+
+
+def plain(text):
+    o = json.loads(text)
+    o.pop("generated")
+    return o
+
+
+def same(eng, home):
+    got, want = eng.state(), fresh(home)
+    assert plain(got) == plain(want)
+    # Порядок ключей и форма записи тоже те же: клиент отдаёт текст как есть.
+    assert got.split(",", 1)[1] == want.split(",", 1)[1]
+    return plain(got)
+
+
+def set_state(home, sid, **fields):
+    p = home / ".claude" / "claude-wt" / (sid + ".state.json")
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"state": "active", "updated": int(time.time()), **fields}))
+    os.replace(tmp, p)
+
+
+def row(doc, sid):
+    return next(s for s in doc["sessions"] if s["id"] == sid)
+
+
+def test_the_answer_equals_a_fresh_one_after_1_2_and_5_calls(home):
+    set_state(home, A, summary="стрелка →", turnAt=5)
+    (home / "marks").write_text("p : %s\n" % (home / "proj"))
+    eng = engine(home)
+    for _ in range(5):
+        same(eng, home)
+
+
+def test_a_quiet_engine_does_not_recount(home):
+    eng = engine(home)
+    eng.state()
+    eng.state()  # первый проход пишет памятку фактов: она вход и выход сразу
+    n = eng.passes
+    assert not eng.dirty()
+    first = json.loads(eng.state())["generated"]
+    assert json.loads(eng.state())["generated"] > first
+    assert eng.passes == n
+
+
+def test_a_new_session_and_a_new_project_directory_are_noticed(home):
+    eng = engine(home)
+    eng.state()
+    assert not eng.dirty()
+    build_home(str(home), [A, B, C])
+    assert eng.dirty()
+    assert row(same(eng, home), C)
+    assert not eng.dirty()
+    other = home / "other"
+    other.mkdir()
+    d = home / ".claude" / "projects" / "-other"
+    d.mkdir()
+    (d / (D + ".jsonl")).write_text(json.dumps({"cwd": str(other), "type": "user"}) + "\n")
+    assert eng.dirty()
+    assert row(same(eng, home), D)["cwd"] == str(other)
+
+
+def test_files_that_did_not_exist_are_watched(home):
+    """Каталог и файл, которых не было: метки, комментарии, записи детей."""
+    eng = engine(home)
+    eng.state()
+    (home / "comments.json").write_text(json.dumps({"comments": {A: {"text": "привет", "at": 1}}}))
+    assert eng.dirty()
+    same(eng, home)
+    (home / "children").mkdir()
+    assert eng.dirty()
+    same(eng, home)
+    (home / "children" / (B + ".json")).write_text(
+        json.dumps({"sessionId": B, "headId": A, "createdAt": 5, "name": "b"}))
+    assert eng.dirty()
+    assert row(same(eng, home), B)["headId"] == A
+
+
+def test_a_removed_and_renamed_directory_is_noticed(home):
+    eng = engine(home)
+    eng.state()
+    d = next((home / ".claude" / "projects").iterdir())
+    moved = home / "away"
+    d.rename(moved)
+    assert eng.dirty()
+    assert same(eng, home)["sessions"] == []
+    moved.rename(d)
+    assert eng.dirty()
+    assert len(same(eng, home)["sessions"]) == 2
+
+
+@pytest.mark.parametrize("how", ["same size", "same mtime"])
+def test_a_rewritten_file_is_read_again(home, how):
+    path, _ = build_reply_session(str(home), C, "вопрос", "ответ один")
+    p = pathlib.Path(path)
+    text = p.read_text()
+    p.write_text(text + '{"type": "custom-title", "customTitle": "aaa"}\n')
+    os.utime(p, (3000, 3000))
+    eng = engine(home)
+    assert row(json.loads(eng.state()), C)["title"] == "aaa"
+    status = home / ".claude" / "claude-wt" / (C + ".state.json")
+    status.write_text('{"state":"review","updated":1,"summary":"aaa"}')
+    os.utime(status, (3000, 3000))
+    assert row(same(eng, home), C)["agent"]["summary"] == "aaa"
+    new = "bbb" if how == "same size" else "bbbbbb"
+    # Транскрипт: сменился только mtime при том же размере, статус - по параметру.
+    p.write_text(text + '{"type": "custom-title", "customTitle": "bbb"}\n')
+    os.utime(p, (4000, 4000))
+    status.write_text('{"state":"review","updated":1,"summary":"%s"}' % new)
+    at = 4000 if how == "same size" else 3000
+    os.utime(status, (at, at))
+    assert eng.dirty()
+    got = row(same(eng, home), C)
+    assert (got["title"], got["agent"]["summary"]) == ("bbb", new)
+
+
+def test_a_symlinked_input_is_followed(home):
+    """Меняется цель ссылки, а в каталоге ссылки inotify молчит."""
+    far = home / "dotfiles"
+    far.mkdir()
+    (far / "marks").write_text("one : %s\n" % (home / "proj"))
+    (home / "marks").symlink_to(far / "marks")
+    eng = engine(home)
+    assert json.loads(eng.state())["projects"][0]["name"] == "one"
+    (far / "marks").write_text("three : %s\n" % (home / "proj"))
+    assert eng.dirty()
+    assert same(eng, home)["projects"][0]["name"] == "three"
+
+
+def test_time_alone_puts_out_a_stale_active(home, monkeypatch):
+    set_state(home, A, updated=int(time.time()) - 5)
+    eng = engine(home)
+    assert row(same(eng, home), A)["agent"]["state"] == "active"
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 1801)
+    assert not eng.dirty()
+    assert row(same(eng, home), A)["agent"]["state"] != "active"
+
+
+def test_a_broken_link_gets_its_second_probe(home, monkeypatch):
+    """Признак разорванной сессии - две пробы очереди с промежутком от 8 с: файлы не меняются."""
+    eng = engine(home)
+    eng.state()
+    eng.state()
+    probes = []
+    real = time.time
+    shift = [0]
+    monkeypatch.setattr(time, "time", lambda: real() + shift[0])
+    # Без процессов самой машины: их смена добавила бы проходов.
+    monkeypatch.setattr(eng, "_procs_changed", lambda: False)
+    # Проба - любой проход: disconnected_ids зовётся в каждом.
+    done = eng._pass
+    monkeypatch.setattr(eng, "_pass", lambda *a: (probes.append(time.time()), done(*a))[1])
+    for shift[0] in range(1, 41):
+        eng.state()
+    assert len(probes) >= 2
+    gaps = [b - a for a, b in zip(probes, probes[1:])]
+    assert all(8 <= g <= 60 for g in gaps), gaps
+
+
+def test_a_stuck_socket_is_probed_again_at_once(home):
+    """Очередь уже стоит - ждать FULL_EVERY нельзя: проба идёт с каждой проверкой процессов."""
+    eng = engine(home)
+    eng.state()
+    head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+    line = "   0: 0100007F:0016 0200007F:C350 01 %s:00000000 01:00000014 %s  1000        0 1 1\n"
+    bad = (head + line % ("00000104", "00000003")).encode()
+    assert not eng.stuck(bad)  # чужое соединение машины
+    eng.files.live = {"/proc/7/environ": b"A=1\0SSH_CONNECTION=127.0.0.2 50000 127.0.0.1 22\0"}
+    eng._learn()
+    assert eng.stuck(bad)
+    assert not eng.stuck((head + line % ("00000000", "00000000")).encode())
+
+
+def test_a_new_agent_process_is_noticed_without_files(home, monkeypatch):
+    """Процесс, какого прошлый проход не видел, даёт новый проход; виденный - нет."""
+    eng = engine(home)
+    eng.state()
+    eng.state()
+    real = time.time
+    shift = [3]
+    monkeypatch.setattr(time, "time", lambda: real() + shift[0])
+    # В argv - claude с id сессии: так её узнаёт running_sessions.
+    q = subprocess.Popen(["bash", "-c", 'exec -a claude python3 -c "import time; time.sleep(60)" --session-id ' + A])
+    try:
+        deadline = time.monotonic() + 10
+        while b"--session-id" not in pathlib.Path("/proc/%d/cmdline" % q.pid).read_bytes():
+            assert time.monotonic() < deadline
+        time.sleep(0.05)
+        assert not eng.dirty()
+        assert row(json.loads(eng.state()), A)["live"] is True
+        q.kill()
+        q.wait()
+        shift[0] = 6
+        assert row(json.loads(eng.state()), A)["live"] is False
+    finally:
+        q.kill()
+        q.wait()
+
+
+def test_if_changed_gives_the_same_short_line(home):
+    eng = engine(home)
+    fp = json.loads(eng.state())["fingerprint"]
+    got, want = eng.state(fp), fresh(home, fp)
+    assert plain(got) == plain(want) == {"unchanged": True, "fingerprint": fp}
+    assert got.split('"generated"')[0] == want.split('"generated"')[0]
+    assert "sessions" in json.loads(eng.state("0123456789abcdef"))
+
+
+def test_dump_writes_both_files_and_has_its_own_dirt(home):
+    (home / "marks").write_text("p : %s\n" % (home / "proj"))
+    eng = engine(home)
+    eng.dump()
+    got = [(home / n).read_text() for n in ("dump.json", "projects.json")]
+    harness.run(eng.argv["dump"])
+    for text, name in zip(got, ("dump.json", "projects.json")):
+        assert plain(text) == plain((home / name).read_text())
+    assert {s["id"] for s in json.loads(got[0])["sessions"]} == {A, B}
+    assert json.loads(got[1])["projects"][0]["name"] == "p"
+    eng.dump()
+    assert not eng.dirty("dump")
+    build_home(str(home), [A, B, C])
+    eng.state()  # проход state не должен съесть смену у дампа
+    assert not eng.dirty()
+    assert eng.dirty("dump")
+
+
+def test_every_file_the_pass_opens_goes_through_the_memory(home):
+    """Чтение мимо памяти - вход, о смене которого служба не узнает никогда."""
+    (home / "marks").write_text("p : %s\n" % (home / "proj"))
+    set_state(home, A)
+    eng = engine(home)
+    seen, on = set(), [True]
+
+    def hook(event, args):
+        if on[0] and event in ("open", "os.listdir", "os.scandir") and isinstance(args[0], str):
+            seen.add(args[0])
+
+    sys.addaudithook(hook)
+    try:
+        eng.state()
+    finally:
+        on[0] = False
+    ours = {p for p in seen if p.startswith(str(home)) and not p.endswith(".tmp")}
+    assert ours
+    assert ours <= set(eng.files.stats) | set(eng.files.names)
+
+
+def test_a_glob_with_a_literal_name_sees_the_file_appear(tmp_path):
+    """glob спрашивает имя без маски через lexists, а не через список каталога."""
+    (tmp_path / "a").mkdir()
+    files = Files()
+    pattern = str(tmp_path / "*" / "x.jsonl")
+    assert files.glob.glob(pattern) == []
+    version = files.version
+    (tmp_path / "a" / "x.jsonl").write_text("")
+    files.refresh()
+    assert files.version > version
+    assert files.glob.glob(pattern) == [str(tmp_path / "a" / "x.jsonl")]
+
+
+def test_a_write_to_the_sqlite_journal_is_a_change(tmp_path):
+    """В режиме WAL запись уходит в соседний файл, а сама база стоит."""
+    (tmp_path / "s.db").write_text("base")
+    (tmp_path / "s.db-wal").write_text("")
+    files = Files()
+    assert files.os.path.isfile(str(tmp_path / "s.db"))
+    version = files.version
+    (tmp_path / "s.db-wal").write_text("row")
+    files.refresh()
+    assert files.version > version
+
+
+def test_only_real_live_trees_bypass_the_memory():
+    files = Files()
+    assert not files._ours("/proc") and not files._ours("/dev/pts/1")
+    assert files._ours("/development/a") and files._ours("/process")
+
+
+def test_script_mtime_is_the_loaded_one(home, tmp_path):
+    copy = tmp_path / "ccfzf"
+    copy.write_text(harness.SRC.read_text(encoding="utf-8"), encoding="utf-8")
+    eng = Engine(copy, argv(home), [], {})
+    was = eng.script_mtime()
+    assert was == copy.stat().st_mtime
+    os.utime(copy, (was + 5, was + 5))
+    assert eng.script_mtime() == was
+
+
+def test_the_full_recheck_keeps_the_two_probe_gap():
+    assert 8 <= FULL_EVERY <= 60
