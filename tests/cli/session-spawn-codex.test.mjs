@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import {
-  SPAWN, e, promptFile, dry, asSide, SID, mockManager, mcpFile, prompts, mode, wrapperWith, wtNew, statLines,
+  SPAWN, e, promptFile, dry, asSide, SID, NOWHERE, refused, mockManager, mcpFile, prompts, mode, wrapperWith, wtNew, statLines,
 } from './session-spawn-world.mjs';
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync,
@@ -510,10 +510,7 @@ test('agent codex: отказ менеджера и недоступный ме�
     assert.equal((await runAsync(SPAWN, codexArgs(m.url, '--prompt-file', promptFile), e.env)).code, 1);
     assert.deepEqual(prompts(), []);
   } finally { m.close(); }
-  const gone = await mockManager();
-  gone.close();
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal((await runAsync(SPAWN, codexArgs(gone.url), e.env)).code, 1);
+  assert.equal((await runAsync(SPAWN, codexArgs(NOWHERE), refused())).code, 1);
   assert.deepEqual(prompts(), []);
 });
 
@@ -930,11 +927,7 @@ test('stats: отказ менеджера и «не дошло» строку �
     const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', m.url], e.env);
     assert.equal(r.code, 1, r.stdout);
   } finally { m.close(); }
-  const dead = http.createServer();
-  await new Promise((res) => dead.listen(0, '127.0.0.1', res));
-  const url = `http://127.0.0.1:${dead.address().port}`;
-  await new Promise((res) => dead.close(res));
-  const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', url], e.env);
+  const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', NOWHERE], refused());
   assert.equal(r.code, 1, r.stdout);
   assert.equal(r.json.error, 'ECONNREFUSED');
   assert.deepEqual(statLines(), []);
