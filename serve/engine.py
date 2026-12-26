@@ -195,7 +195,7 @@ class Files:
             self._check(path, False)
         for d in lists | set(polled):
             self._check_names(d)
-            if d in self.full:  # со сменой имён сменился и mtime каталога
+            if d in lists and d in self.full:  # со сменой имён сменился и mtime каталога
                 self._check(d, False)
 
     def absorb(self):
@@ -320,6 +320,14 @@ class Files:
         if isinstance(hit[0], OSError):
             raise _again(hit[0], path)
         return hit[0]
+
+    def os_stat(self, path):
+        """os.stat блока. У каталога - без mtime: блок спрашивает так, есть ли он, а у $HOME mtime
+        меняется каждые секунды. Нужен mtime каталога - os.path.getmtime."""
+        if self.isdir(path) and self._ours(path):
+            st = self.stat(path, False)
+            return types.SimpleNamespace(st_mode=st.st_mode, st_ino=st.st_ino)
+        return self.stat(path)
 
     def _names(self, d):
         if not self._ours(d):
@@ -477,8 +485,9 @@ class Files:
         self.os = types.ModuleType("os")
         self.os.__dict__.update(os.__dict__)
         self.os.path = path
-        for name in ("stat", "listdir", "scandir", "readlink", "replace"):
+        for name in ("listdir", "scandir", "readlink", "replace"):
             setattr(self.os, name, getattr(self, name))
+        self.os.stat = self.os_stat
         spec = importlib.util.find_spec("glob")
         self.glob = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.glob)
@@ -511,7 +520,15 @@ class Engine:
         self.text = ""
         self.passes = 0
         self.passed = self.checked = 0.0
-        self.dull = set()         # cmdline процессов, у которых блок дальше cmdline не смотрит
+        self.shown = {}           # cmdline -> заглянет ли блок в такой процесс (proc_shown)
+        # Одни определения: argv без режима, как в tests/harness.py::load.
+        defs, saved = {"__name__": "ccfzf_py"}, sys.argv
+        sys.argv = ["ccfzf"]
+        try:
+            exec(self.code, defs)
+        finally:
+            sys.argv = saved
+        self.proc_shown, self.child_shown = defs["proc_shown"], defs["child_shown"]
 
     def script_mtime(self):
         """mtime файла ccfzf, из которого загружен код."""
@@ -528,7 +545,7 @@ class Engine:
         if self.dirty() or self._aged(now):
             self.text = self._pass("state")
             self.passed = self.checked = now
-        fp = re.search(r'"fingerprint":"([0-9a-f]+)"\}$', self.text).group(1)
+        fp = self.text.rpartition('"fingerprint":"')[2][:-2]  # последний ключ ответа
         if if_changed == fp:
             return json.dumps({"unchanged": True, "fingerprint": fp, "generated": time.time()},
                               separators=(",", ":"))
@@ -582,43 +599,63 @@ class Engine:
         return self._procs_changed()
 
     def _learn(self):
-        """Разложить прочитанное в /proc: за кем следить, а чьи cmdline блоку не интересны."""
-        self.deep = {}
-        cmds, deep = {}, set()
-        for path in self.files.live:
+        """Разложить прочитанное в /proc: чьи файлы, чьи дети и какие argv видел проход."""
+        self.cmds, self.deep, self.kids = {}, {}, {}
+        for path, was in self.files.live.items():
             pid, _, what = path[len("/proc/"):].partition("/")
             if not pid.isdigit():
                 continue
             if what == "cmdline":
-                cmds[pid] = self.files.live[path]
-            elif what != "comm":
-                deep.add(pid)
-        for path, was in self.files.live.items():
-            pid = path[len("/proc/"):].partition("/")[0]
-            if pid in deep:
+                self.cmds[pid] = was
+            elif what == "task":
+                self.kids[pid] = None
+            elif what != "comm" and not what.startswith("task/"):
                 self.deep[path] = self._gist(path, was)
-        if len(self.dull) > 5000:
-            self.dull.clear()
-        self.dull |= {cmd for pid, cmd in cmds.items() if pid not in deep}
-        self.dull -= {cmd for pid, cmd in cmds.items() if pid in deep}
-        self.deep_pids = deep
+        for pid in self.kids:
+            under = "/proc/%s/task/" % pid
+            got = b" ".join(was or b"" for path, was in self.files.live.items() if path.startswith(under)
+                            and path.endswith("/children"))
+            self.kids[pid] = self._shells(pid, got.decode().split(), self.cmds.get)
         # Сокеты ssh, через которые вошли к агентам: блок узнаёт их так же, из окружения процесса.
         self.ports = {b"%04X:%04X" % (int(m[2]), int(m[1])) for path in self.deep if path.endswith("/environ")
                       for m in re.finditer(rb"(?:^|\0)SSH_CONNECTION=\S+ (\d+) \S+ (\d+)", self.deep[path] or b"")}
 
     def _procs_changed(self):
-        """Изменилось ли в /proc то, на что блок смотрел: появился процесс с незнакомой cmdline,
-        умер или сменился тот, в чьи файлы блок заглядывал."""
+        """Изменилось ли в /proc то, что блок покажет: появился процесс, в который он заглянет
+        (proc_shown), умер или сменился тот, в чьи файлы заглядывал, сменились его дети."""
         for path, was in self.deep.items():
             if self._gist(path, self._read(path, was)) != was:
                 return True
-        for pid in os.listdir("/proc"):
-            if pid.isdigit() and pid not in self.deep_pids:
-                cmd = self._read("/proc/%s/cmdline" % pid, b"")
-                if cmd is not None and cmd not in self.dull:
-                    return True
+        cmds = {pid: self._read("/proc/%s/cmdline" % pid, b"") for pid in os.listdir("/proc") if pid.isdigit()}
+        if any(cmd is not None and cmd != self.cmds.get(pid) and self._shown(pid, cmd) for pid, cmd in cmds.items()):
+            return True
+        for pid, was in self.kids.items():
+            if self._shells(pid, self._children(pid), lambda kid: self._read("/proc/%s/cmdline" % kid, b"")) != was:
+                return True
         return self.stuck((self._read("/proc/net/tcp", b"") or b"") + b"\n"
                           + (self._read("/proc/net/tcp6", b"") or b""))
+
+    def _shown(self, pid, cmd):
+        hit = self.shown.get(cmd)
+        if hit is None:
+            if len(self.shown) > 5000:
+                self.shown.clear()
+            comm = (self._read("/proc/%s/comm" % pid, b"") or b"").decode("utf-8", "ignore").strip()
+            hit = self.shown[cmd] = self.proc_shown(self._args(cmd), comm)
+        return hit
+
+    @staticmethod
+    def _args(cmd):
+        return [a for a in (cmd or b"").decode("utf-8", "ignore").split("\0") if a]
+
+    def _shells(self, pid, kids, read):
+        """{ребёнок: cmdline} тех детей процесса, которые блок покажет."""
+        parent, cmds = self._args(self.cmds.get(pid)), {kid: read(kid) for kid in kids}
+        return {kid: cmd for kid, cmd in cmds.items() if self.child_shown(parent, self._args(cmd))}
+
+    def _children(self, pid):
+        return [kid for tid in self._read("/proc/%s/task" % pid, []) or ()
+                for kid in (self._read("/proc/%s/task/%s/children" % (pid, tid), b"") or b"").decode().split()]
 
     def stuck(self, tcp):
         """Есть ли у сессии ssh-соединение с непустой очередью и повторами передачи (tcp_queues блока):

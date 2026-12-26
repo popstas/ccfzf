@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -289,6 +290,104 @@ def test_a_closed_zellij_server_is_noticed(home, monkeypatch, pids):
     finally:
         q.kill()
         q.wait()
+
+
+@pytest.fixture
+def named(pids):
+    """Процесс с заданным argv, видимый тесту в /proc; возвращает Popen."""
+    started = []
+
+    def start(*words, code="import time; time.sleep(60)"):
+        # argv[0] подменяет exec -a; лишние слова python оставляет скрипту.
+        p = subprocess.Popen(["bash", "-c", 'n=$1; shift; exec -a "$n" python3 -c "$@"', "-",
+                              words[0], code, *words[1:]], stdout=subprocess.PIPE)
+        started.append(p)
+        deadline = time.monotonic() + 10
+        while not pathlib.Path("/proc/%d/cmdline" % p.pid).read_bytes().startswith(words[0].encode() + b"\0"):
+            assert time.monotonic() < deadline
+        pids.add(str(p.pid))
+        return p
+
+    yield start
+    for p in started:
+        p.kill()
+        p.communicate()
+
+
+def test_a_process_the_block_never_shows_does_not_wake_the_pass(home, named):
+    eng = engine(home)
+    eng.state()
+    named("postgres: app app 172.30.0.2(49410) idle")
+    named("bash", "--state", "claude")
+    named("agy", "-p", "x")  # без окна, как и `agy usage` из cron раз в минуту
+    assert not eng._procs_changed()
+
+
+@pytest.mark.parametrize("argv", [("claude",), ("/x/.local/share/claude/versions/2.1", "--resume", A), ("agy",),
+                                  ("zellij", "--server", "/x/s"), ("reptyr", "-T", "7")])
+def test_a_process_the_block_looks_into_wakes_the_pass_once(home, named, argv):
+    eng = engine(home)
+    eng.state()
+    named(*argv)
+    assert eng._procs_changed()
+    eng._pass("state")
+    assert not eng._procs_changed()
+
+
+def test_threads_of_an_agent_do_not_wake_the_pass_but_its_commands_do(home, named, tmp_path):
+    """Дети процесса читаются по потокам: новый поток - не новость, начало и конец команды - новость."""
+    eng = engine(home)
+    eng.state()
+    p = named("claude", code="import threading, time, subprocess, os\n"
+              "wait = lambda n: [time.sleep(0.01) for _ in iter(lambda: os.path.exists(%r + n), True)]\n"
+              "wait('1'); threading.Thread(target=time.sleep, args=(60,), daemon=True).start(); print(1, flush=True)\n"
+              "run = lambda c: subprocess.Popen(['bash', '-c', c], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)\n"
+              "wait('2'); s = run('read # claude-wt-statusline.sh'); print(2, flush=True)\n"
+              "wait('3'); k = run(\"read # /.claude/shell-snapshots/snapshot-1.sh && eval 'make'\"); print(3, flush=True)\n"
+              "wait('4'); k.communicate(b'\\n')" % str(tmp_path / "go"))
+    kids = [str(p.pid)]
+    # Так смотрит блок, когда спрашивает фоновую команду агента (child_pids, shell_command).
+    look = ("def look():\n    for pid in %r:\n        for kid in child_pids(pid): proc_args(kid)\nlook()" % kids)
+    eng.code = compile(harness.block() + "\n" + look, "ccfzf", "exec")
+    eng._pass("state")
+    assert not eng._procs_changed()
+    (tmp_path / "go1").touch()
+    assert p.stdout.readline() == b"1\n"
+    assert not eng._procs_changed()
+    (tmp_path / "go2").touch()
+    assert p.stdout.readline() == b"2\n"
+    assert not eng._procs_changed()  # статуслайн и хуки в ответ не идут
+    (tmp_path / "go3").touch()
+    assert p.stdout.readline() == b"3\n"
+    assert eng._procs_changed()
+    eng._pass("state")
+    assert not eng._procs_changed()
+    (tmp_path / "go4").touch()
+    deadline = time.monotonic() + 10
+    while not eng._procs_changed():
+        assert time.monotonic() < deadline
+
+
+def test_a_new_file_in_a_working_directory_is_not_an_input(home):
+    """Блок спрашивает у cwd сессии только, есть ли он: $HOME меняется каждые несколько секунд."""
+    (home / "marks").write_text("p : %s\n" % (home / "proj"))
+    eng = engine(home)
+    eng.state()
+    (home / "proj" / "x").write_text("")
+    assert not eng.dirty()
+    (home / "proj" / "x").unlink()
+    (home / "proj").rmdir()
+    assert eng.dirty()
+    same(eng, home)
+
+
+def test_a_directory_stat_has_no_mtime(tmp_path):
+    """Его смену движок не отслеживает: спросят через os.stat - пусть падает, а не врёт."""
+    st = Files().os.stat(str(tmp_path))
+    assert stat.S_ISDIR(st.st_mode)
+    with pytest.raises(AttributeError):
+        st.st_mtime
+    assert Files().os.path.getmtime(str(tmp_path)) == os.stat(tmp_path).st_mtime
 
 
 def test_if_changed_gives_the_same_short_line(home):

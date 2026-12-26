@@ -5351,6 +5351,15 @@ def parent_pid(pid):
         return ""
 
 
+def proc_shown(args, comm=""):
+    """Смотрят ли обходы /proc (running_sessions, agy_live_pids, _reptyr_holders) в процесс дальше
+    argv и имени. Служба состояния считает ответ заново только ради таких новых процессов: обход,
+    которому нужен ещё какой-то процесс, обязан назвать его и здесь."""
+    name = os.path.basename(args[0]) if args else ""
+    return bool(is_claude(args) or zellij_server_name(args) or name == "reptyr"
+                or "agy" in (comm, name) and agy_interactive(args))
+
+
 def arg_value(args, flag):
     """Значение флага в argv — обе формы, `--flag value` и `--flag=value`.
 
@@ -6262,6 +6271,12 @@ def agent_shells(pid):
         if cmd is not None:
             out.append(cmd)
     return out
+
+
+def child_shown(parent, args):
+    """То же о ребёнке агента: у claude в ответ идут только его оболочки (agent_shells) - не
+    статуслайн и не хуки, у codex и agy решает ещё и терминал (vendor_shells)."""
+    return not is_claude(parent) or shell_command(args) is not None
 
 
 VENDOR_SHELL_BINS = frozenset({"sh", "bash", "zsh", "dash", "fish", "ash", "ksh"})
