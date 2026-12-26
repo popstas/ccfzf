@@ -170,6 +170,7 @@ class Service:
             return b""
         if req["fresh"]:
             self._dump()
+            self.eng.passed = 0  # давность прохода движка: следующий state() считает заново
         if req["fresh"] or not shared:
             self.text = self.eng.state()
         return _for_reader(self.text, req["ifChanged"]).encode()

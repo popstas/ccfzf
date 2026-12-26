@@ -22,8 +22,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 if not sys.platform.startswith("linux"):
     pytest.skip("служба только на Linux", allow_module_level=True)
 import client
+import engine
 import service
-from test_state_mode import build_home
+from test_state_mode import _facts_env, build_home
 
 # Свои id: служба видит /proc всей машины, а A и B поднимают процессами соседние тесты.
 E = "eeeeeeee-5555-2222-3333-444444444444"
@@ -103,7 +104,8 @@ class Served:
 
     def close(self):
         self.stop = True
-        self.eng.gate.set()
+        if isinstance(self.eng, Fake):
+            self.eng.gate.set()
         self.thread.join(5)
         self.svc.listener.close()
 
@@ -206,6 +208,27 @@ def test_a_fresh_request_is_not_served_from_a_pass_begun_before_it(served):
     s.eng.gate.set()
     assert answer(first) == full(1)
     assert answer(second) == full(2)
+
+
+def test_fresh_is_a_new_pass_of_the_real_engine(served, tmp_path, monkeypatch):
+    """Всплеск пикера после своего действия: дамп свежий, и ответ не из памяти."""
+    home = str(tmp_path / "home")
+    build_home(home, [E])
+    for k in [k for k in os.environ if k.startswith("CCFZF_")]:
+        monkeypatch.delenv(k)
+    for k, v in _facts_env(home, "").items():
+        monkeypatch.setenv(k, v)
+    env = {k: v for k, v in os.environ.items() if k.startswith("CCFZF_")}
+    argv = ["state", home + "/marks", "", "", "500", "", "", "", "", "", ""]
+    eng = engine.Engine(ROOT / "ccfzf", argv, ["dump", "", "", "", "", "500", "", "", ""], env)
+    s = served(eng)
+    s.ask()
+    s.ask()
+    n = eng.passes
+    s.ask()
+    assert eng.passes == n
+    s.ask(fresh=True)
+    assert eng.passes == n + 1
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError("marks"), SystemExit(2)])

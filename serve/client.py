@@ -65,6 +65,11 @@ def ask(argv):
     if_changed = ""
     if op == "state":
         if_changed, argv[8] = argv[8], ""
+    # Относительный путь у службы и клиента из разных каталогов - разные файлы: считаем сами.
+    paths = argv[1:] + [v for k, v in os.environ.items()
+                        if k.startswith("CCFZF_") and k.endswith(("_FILE", "_DIR", "_CONFIG"))]
+    if any(p and not p.isdigit() and not os.path.isabs(p) for p in paths):
+        return None
     script = script_path()
     req = {"op": op, "script": script, "argv": argv, "env": request_env(), "home": os.path.expanduser("~"),
            "scriptMtime": stamp(script), "ifChanged": if_changed, "fresh": _fresh()}

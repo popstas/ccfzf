@@ -153,6 +153,20 @@ def test_the_dump_age(sock, capfdbinary, monkeypatch, value, fresh, sent):
     assert ("CCFZF_STATE_DUMP_MAX_AGE" in seen[0]["env"]) is sent
 
 
+@pytest.mark.parametrize("argv,env", [
+    (ARGV[:1] + ["marks"] + ARGV[2:], {}),
+    (ARGV[:6] + ["../c"] + ARGV[7:], {}),
+    (ARGV, {"CCFZF_HIDE_CONFIG": "hide.json"}),
+])
+def test_a_relative_path_is_not_asked_about(sock, capfdbinary, monkeypatch, argv, env):
+    """Относительный путь у службы и клиента из разных каталогов - разные файлы."""
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    seen = serve(sock, ok(b"{}"))
+    assert client.main(argv) == 3
+    assert seen == [] and capfdbinary.readouterr().out == b""
+
+
 def test_the_stamp_is_the_newest_of_the_script_and_serve(tmp_path):
     """RF-1: после git pull мог смениться один serve/*.py, а не ccfzf."""
     (tmp_path / "serve").mkdir()
