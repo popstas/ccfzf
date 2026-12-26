@@ -50,6 +50,7 @@ import { isFullProc, processState } from '../bus/proc.mjs';
 // stamp (расширение ADR 0002) — у цели, куда едет готовая сборка без git-репо: check сверяет не
 // git rev-parse, а deploy-stamp.json в папке каждого плагина (plugins; dir — шаблон с {plugin}, его
 // раскрывает cmd на цели; path тогда только для текста). Формат штампа — docs/claude-wt.md.
+// queue - цель без рабочей копии и мержа: только очередь к ресурсу машины (claim --wait, release).
 export const TARGETS = {
   'pc-virt:ccfzf': { repo: 'popstas/ccfzf', host: null, os: 'local', path: '~/projects/shell/ccfzf' },
   'nb:windows11-manager': { repo: 'popstas/windows11-manager', host: 'nb.popstas.pro', os: 'win', path: 'C:\\projects\\js\\windows11-manager' },
@@ -66,6 +67,7 @@ export const TARGETS = {
     path: '%APPDATA%\\opendeck\\plugins',
     stamp: { plugins: ['pro.popstas.httpbutton', 'pro.popstas.claude-wt'], dir: '%APPDATA%\\opendeck\\plugins\\{plugin}.sdPlugin', file: 'deploy-stamp.json' },
   },
+  'pc-virt:rust': { queue: true },
 };
 export const MANUAL = 'manual';
 const CODEX = 'codex';
@@ -359,6 +361,9 @@ const holderOf = (rec, live = {}) => ({
   ...(live.aliveUnknown ? { aliveUnknown: true } : {}),
 });
 
+// В очереди к ресурсу предок ждёт потомка наравне со всеми: иначе их сборки шли бы вместе.
+const claimKids = (target, me, ctx) => (TARGETS[target].queue ? new Set() : descendantsOf(me, ctx));
+
 // Потомки вызывающего по записям children; у manual потомков нет. У codex-ребёнка в записи
 // id треда на момент вступления, после /clear тот же процесс держит другой id — его тоже.
 function descendantsOf(me, ctx) {
@@ -473,7 +478,7 @@ async function claimAs(args, opts, env, stop) {
   if (w.fail) return w.fail;
   const { me } = w;
   const fields = { target, branch, pr };
-  if (!wait) return locked(env, target, () => step(env, target, me, ctx, descendantsOf(me, ctx), fields, null));
+  if (!wait) return locked(env, target, () => step(env, target, me, ctx, claimKids(target, me, ctx), fields, null));
 
   const self = selfProc(ctx);
   if (!self) return { code: EXIT.REFUSED, error: 'claim --wait cannot read its own process in /proc: other waiters would take its queue entry for dead; nothing changed', target };
@@ -624,7 +629,7 @@ async function waitLoop(env, target, me, ctx0, fields, self, timeoutS, started, 
         ctx = { env, at: Date.now() };
         snapOf(ctx); // до блокировки: claude agents — до 15 с
       }
-      const kids = descendantsOf(me, ctx);
+      const kids = claimKids(target, me, ctx);
       let r;
       try {
         // Блокировку ждём не дольше остатка срока; срок и сигнал — ещё раз под ней: пока ждали flock,
@@ -871,6 +876,7 @@ export async function check(args, opts, env) {
   const p = prepare('check', args, opts, env);
   if (p.fail) return p.fail;
   const { target, ctx } = p;
+  if (TARGETS[target].queue) return { code: EXIT.REFUSED, error: `${target} is a queue: nothing to check or merge, only claim and release`, target };
   const branch = branchOf(opts);
   if (!branch) return { code: EXIT.REFUSED, error: '--branch <branch> is required', target };
   const w = await whoCalls(opts, ctx, target);
