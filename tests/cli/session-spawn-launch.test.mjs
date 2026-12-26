@@ -5,7 +5,7 @@ import http from 'node:http';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  SPAWN, e, promptFile, dry, SID, mockManager, prompts, mode, wtNew, spawnArgs, statLines,
+  SPAWN, e, promptFile, dry, SID, NOWHERE, refused, fetchThrows, mockManager, prompts, mode, wtNew, spawnArgs, statLines,
 } from './session-spawn-world.mjs';
 import { run, runAsync } from './legacy-world.mjs';
 
@@ -76,10 +76,7 @@ test('effort file removed on refusal and when the manager is unreachable', async
     assert.equal((await runAsync(SPAWN, spawnArgs(m.url, '--effort', 'medium'), e.env)).code, 1);
     assert.deepEqual(prompts(), []);
   } finally { m.close(); }
-  const gone = await mockManager();
-  gone.close();
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal((await runAsync(SPAWN, spawnArgs(gone.url, '--effort', 'medium'), e.env)).code, 1);
+  assert.equal((await runAsync(SPAWN, spawnArgs(NOWHERE, '--effort', 'medium'), refused())).code, 1);
   assert.deepEqual(prompts(), []);
 });
 
@@ -252,10 +249,7 @@ test('no-advisor file removed on refusal and when the manager is unreachable', a
     assert.equal((await runAsync(SPAWN, spawnArgs(m.url, '--no-advisor'), e.env)).code, 1);
     assert.deepEqual(prompts(), []);
   } finally { m.close(); }
-  const gone = await mockManager();
-  gone.close();
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal((await runAsync(SPAWN, spawnArgs(gone.url, '--no-advisor'), e.env)).code, 1);
+  assert.equal((await runAsync(SPAWN, spawnArgs(NOWHERE, '--no-advisor'), refused())).code, 1);
   assert.deepEqual(prompts(), []);
 });
 
@@ -434,14 +428,6 @@ test('вступление ребёнку зовёт CLI: claude-wt session find
     assert.ok(!r.json.intro.includes('.mjs'), 'ни find.mjs, ни spawn.mjs');
   }
   assert.match(dry('--session-id', SID, '--fork').json.intro, /и вызов claude-wt session spawn, которым head открыл тебя/);
-});
-
-// Ошибку соединения без недоступной сети не получить: fetch подменяется в процессе spawn.
-const fetchThrows = (cause) => ({
-  ...e.env,
-  NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(
-    `globalThis.fetch=async()=>{throw new TypeError('fetch failed',{cause:Object.assign(new Error('x'),${JSON.stringify(cause)})})}`,
-  )}`,
 });
 
 for (const code of ['UND_ERR_CONNECT_TIMEOUT', 'ENETUNREACH', 'ERR_INVALID_URL', undefined]) {
