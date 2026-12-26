@@ -10,6 +10,7 @@ const USAGE = `usage: claude-wt <group> <action> [args] [--json] [--url URL] [--
 
 Commands:
   tree [--json]                          sessions, windows, heads and children, snapshots; marks your own
+  why <file>:<line> [--json]             the commit, merged PR, session and prompt that brought the line
   waiting [--tree] [--json]              live sessions waiting for something (declared, permission, question, reply, PR) and how to clear it
   wait set --kind decision|review|external --ask "..." [--clear-by "..."] [<session>]
                                          declare what your session waits for
@@ -444,6 +445,7 @@ function firstWord(argv) {
 const cmd = (file, name = 'default') => async () => (await import(`./lib/commands/${file}.mjs`))[name];
 const COMMANDS = {
   tree: cmd('tree'),
+  why: cmd('why'),
   waiting: cmd('waiting'),
   'wait set': cmd('wait', 'set'),
   'wait clear': cmd('wait', 'clear'),
