@@ -28,9 +28,14 @@ session's files at once.
 
 ## Permission requests and subagents
 
-A permission request reaches `wt-progress.sh` only as a `Notification`, which does not say who asked. Tool events of a background subagent keep coming while the main thread waits, and each would write `active` over `question` — the session then looks busy, and a hidden taskbar button does not come back. So while a tool call of the main thread is open there is an empty `<id>.toolpending` next to the state (`Agent` and `Task` do not count: under a foreground subagent the subagent is the one asking), and a `tool-start` or `tool-done` with an `agent_id` does not overwrite `question` while it is there. The main thread's own `tool-done`, `stop`, `fail` or the next prompt removes it. A permission asked by the subagent itself has no open main call, and its `tool-done` clears `question` as before.
+A permission request reaches `wt-progress.sh` only as a `Notification`, which does not say who asked. Tool events of a background subagent keep coming while the main thread waits, and each would write `active` over `question` — the session then looks busy, and a hidden taskbar button does not come back. So while a tool call of the main thread is open `<id>.toolpending` next to the state holds the `tool_use_id` of that call (`Agent` and `Task` do not count: under a foreground subagent the subagent is the one asking), and a `tool-start` or `tool-done` with an `agent_id` does not overwrite `question` while it is there. The main thread's own `tool-done`, `stop`, `fail` or the next prompt removes it. A failed or denied call sends no `PostToolUse` (only `PostToolUseFailure`, which is not registered), so a mark whose call already has a `tool_result` in the transcript is ignored. A permission asked by the subagent itself has no open main call, and its `tool-done` clears `question` as before. Marks older than 7 days are pruned with the rest.
 
-Known limit: if the main thread runs a long tool while a subagent asks, `question` stays until that tool ends.
+Known limits, both because `Notification` carries no `agent_id`:
+
+- a background subagent asks while the main thread keeps working: the main thread's own `tool-start` and `tool-done` write `active` over `question`;
+- the main thread runs a long tool while a subagent asks: `question` stays until that tool ends, even after the answer.
+
+The exact fix is a `PermissionRequest` hook in `~/.claude/settings.json`, which says who asks.
 
 ## Clarification forks
 

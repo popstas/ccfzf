@@ -582,16 +582,20 @@ tool_pending_mark() {
   local file="$state_dir/$in_session_id.toolpending"
   case "$event:$in_tool_name" in
     tool-start:Agent | tool-start:Task | tool-done:Agent | tool-done:Task) ;;
-    tool-start:*) : 2>/dev/null >"$file" || true ;;
+    tool-start:*) printf '%s' "$in_tool_use_id" 2>/dev/null >"$file" || true ;;
     start:* | stop:* | fail:* | tool-done:*)
       [ ! -e "$file" ] || rm -f -- "$file" 2>/dev/null || true ;;
   esac
 }
 
-# Главный поток стоит на запросе разрешения.
+# Главный поток стоит на запросе разрешения. Упавший или отклонённый вызов PostToolUse не присылает,
+# но его tool_result уже в транскрипте - такая метка устарела. Ключ `tool_use_id` есть только у результатов.
 permission_waits() {
+  local id=""
   [ -e "$state_dir/$in_session_id.toolpending" ] &&
-    [ "$(jq -r '.state' "$state_dir/$in_session_id.state.json" 2>/dev/null)" = question ]
+    [ "$(jq -r '.state' "$state_dir/$in_session_id.state.json" 2>/dev/null)" = question ] || return 1
+  { read -r id <"$state_dir/$in_session_id.toolpending"; } 2>/dev/null || true
+  [ -z "$id" ] || ! grep -qF "\"tool_use_id\":\"$id\"" "$in_transcript" 2>/dev/null
 }
 
 save_state() {
@@ -1270,6 +1274,8 @@ prune_state() {
     sid="${sid%.*.json}"
     printf '%s\n' "$alive" | grep -qxF -- "$sid" || rm -f -- "$f" 2>/dev/null || true
   done
+  # Метки убитых сессий: снять их было уже некому.
+  find "$state_dir" -maxdepth 1 -name '*.toolpending' -mtime +7 -delete 2>/dev/null || true
   return 0
 }
 
@@ -1912,7 +1918,7 @@ scratchpad_block() {
 # килобайт идёт десятки секунд, а прежний вызов на тексте больше предела
 # аргумента (128 КБ) падал сразу, и запрос брался из транскрипта. Так и
 # остаётся.
-in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id=""
+in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id="" in_tool_use_id=""
 in_hook="" in_trigger="" in_message="" in_answer="" in_question="" in_command=""
 in_prompt_norm="" in_question_norm="" in_source="" in_pr_create="" in_send_ok="" in_subscribe="" in_stop_again=""
 JF_SLOW=""
@@ -1924,6 +1930,7 @@ jq_fields "" \
   in_prompt r '.prompt // empty' '' \
   in_tool_name r '.tool_name // empty' '' \
   in_agent_id r '.agent_id // empty' '' \
+  in_tool_use_id r '.tool_use_id // empty' '' \
   in_hook r '.hook_event_name // empty' '' \
   in_trigger r '.trigger // empty' '' \
   in_message r '.message // empty' '' \

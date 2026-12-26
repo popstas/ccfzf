@@ -187,6 +187,34 @@ def test_subagent_does_not_hide_the_permission_request_of_the_main_thread():
         pre("Read", **sub)
         assert ask() == "question"
         assert post("Read", **sub) == "active"
+        # Упавший вызов PostToolUse не присылает - только tool_result в транскрипте.
+        pre("Bash", tool_use_id="toolu_fail"), pre("Agent"), post("Agent")
+        with open(str(h.transcript), "a") as f:
+            f.write('{"type":"tool_result","tool_use_id":"toolu_fail","is_error":true}\n')
+        pre("Bash", **sub)
+        assert ask() == "question"
+        assert post("Bash", **sub) == "active"
+        # Предел (docs/hooks.md): спрашивает фоновый субагент, а главный поток работает - его
+        # события без agent_id пишут поверх.
+        pre("Bash", **sub)
+        assert ask() == "question"
+        assert pre("Read") == "active"
+    finally:
+        h.close()
+
+
+def test_start_prunes_old_toolpending_marks():
+    h = Home()
+    try:
+        d = h.state_dir
+        d.mkdir(parents=True, exist_ok=True)
+        old, fresh = d / "dead.toolpending", d / "live.toolpending"
+        old.touch(), fresh.touch()
+        week = time.time() - 9 * 86400
+        os.utime(str(old), (week, week))
+        res = h.run("wt-progress.sh", "start", stdin=h.stdin(hook_event_name="UserPromptSubmit", prompt="x"))
+        assert res.returncode == 0, res.stderr
+        assert not old.exists() and fresh.exists()
     finally:
         h.close()
 
