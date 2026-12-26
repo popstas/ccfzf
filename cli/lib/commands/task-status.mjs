@@ -86,9 +86,11 @@ async function status(env, { sid, mode, auto, force, write, min }, { text, name,
   const latest = lastAnswer(env, sid);
   // Хук называет `at` своего ответа: пока процесс ждал, вышел другой - чужую память не трогаем.
   const stale = auto && hookAt !== undefined && hookAt !== latest.id;
-  // Память - о том же тексте или о том же последнем ответе; read бывает и по прошлым ответам - там сверяется текст.
-  const same = !stale && saved && (saved.hash === hash
-    || (latest.id !== null && saved.answer === latest.id && (mode !== 'read' || latest.has(text))));
+  // Память - о том же последнем ответе; read бывает и по прошлым ответам - там сверяется ещё и текст.
+  // Один текст годится, только если ответ опознать нечем или это чтение прошлого ответа: «Готово.» двух ходов - разные.
+  const known = latest.id !== null && saved?.answer != null;
+  const same = !stale && saved && ((known && saved.answer === latest.id && (mode !== 'read' || latest.has(text)))
+    || (saved.hash === hash && (!known || saved.answer === latest.id || (mode === 'read' && !latest.has(text)))));
   // Статус, удалённый из списка, спрашивается заново.
   let memory = same && byId(saved.id) ? saved : null;
 
@@ -174,7 +176,9 @@ async function status(env, { sid, mode, auto, force, write, min }, { text, name,
     // --auto пишет только свой свежий статус: повторное открытие не затирает ручную правку строки.
     const wanted = auto ? settings.autoWrite && asked : write;
     const sure = memory.confidence === null || memory.confidence >= (auto ? settings.minConfidence : min);
-    if (wanted && !memory.manual && sure && s.turn !== 'done' && found.task && differs(s)) {
+    // Пока спрашивали Jev, мог начаться новый ход - статус прошлого ответа в файл задачи не идёт.
+    const moved = asked && lastAnswer(env, sid).id !== latest.id;
+    if (wanted && !moved && !memory.manual && sure && s.turn !== 'done' && found.task && differs(s)) {
       // Пока спрашивали Jev, строку могли править руками или агентом - тогда не пишем.
       await record(s, { expect: found.task.status?.body ?? null });
       written = true;

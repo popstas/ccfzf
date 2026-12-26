@@ -175,3 +175,28 @@ def test_a_failure_goes_to_the_log_only():
         assert not w.saved.exists()
     finally:
         w.close()
+
+
+def test_an_answer_replaced_before_the_detached_read_is_not_judged():
+    """Вопросы и текст берутся у одного ответа: подмена answer.json до чтения - пропуск."""
+    w = World()
+    try:
+        setsid = w.root / "bin" / "setsid"
+        answer = w.state_dir / (SID + ".answer.json")
+        setsid.write_text("#!/bin/sh\nprintf '{\"text\":\"другой\",\"at\":1}' >'%s'\nexec /usr/bin/setsid \"$@\"\n" % answer)
+        setsid.chmod(0o755)
+        w.stop()
+        assert not wait_for(lambda: w.saved.exists() or w.jev.asked, timeout=2)
+    finally:
+        w.close()
+
+
+def test_the_setting_may_be_written_with_spaces_around_the_colon():
+    w = World(fake_node=True)
+    try:
+        conf = w.home / ".config" / "claude-wt-statuses.json"
+        conf.write_text(conf.read_text(encoding="utf-8").replace('"atTurnEnd": true', '"atTurnEnd" : true'))
+        w.stop()
+        assert wait_for(w.node_ran.exists, timeout=3)
+    finally:
+        w.close()

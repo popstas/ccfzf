@@ -393,3 +393,24 @@ test('--auto только с --detect и без --force, --write, --min-confiden
     assert.equal(r.json.error, 'usage', `${args} ${r.stdout}`);
   }
 });
+
+test('тот же текст в новом ответе - спрашивается заново, ручной выбор не держит', async () => {
+  answered(100);
+  await status(['--set'], { text: TEXT, name: 'В работе' });
+  assert.equal((await status()).json.detected.name, 'В работе');
+  answered(200);
+  assert.equal((await status()).json.detected, null);
+  const r = await auto({ at: 200 });
+  assert.equal(r.json.detected.name, 'Решить', r.stdout);
+  assert.equal(r.json.detected.manual, false);
+  assert.equal(asked, 1);
+});
+
+test('новый ход, пока отвечал Jev - tasks.md не трогаем', async () => {
+  settings({ autoWrite: true });
+  answered(100);
+  reply.during = () => answered(200, 'следующий');
+  const r = await auto({ at: 100 });
+  assert.equal(r.json.written, false, r.stdout);
+  assert.equal(file(), TASKS);
+});

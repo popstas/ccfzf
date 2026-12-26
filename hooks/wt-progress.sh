@@ -1328,6 +1328,7 @@ dialog_clear() {
 # стирает - иначе остался бы чужой. Сбой молчит: ход важнее файла.
 answer_write() {
   local sid="$in_session_id" file at
+  answer_at=""
   [ -n "$sid" ] || return 0
   file="$state_dir/$sid.answer.json"
   case "$in_answer" in
@@ -1336,6 +1337,7 @@ answer_write() {
   esac
   [ -d "$state_dir" ] || mkdir -p "$state_dir" 2>/dev/null || return 0  # как save_state
   printf -v at '%(%s)T' -1
+  answer_at="$at"  # им task_status_auto называет свой ответ
   # Текст - во временный файл и `--rawfile`: jq 1.7 портит многобайтные символы
   # на границах чтения из пайпа (-Rs, --rawfile /dev/stdin: U+FFFD каждые 4 КБ),
   # а аргументом он не пролезает дальше 128 КБ.
@@ -1803,15 +1805,15 @@ task_status_auto() {
   [ -n "$sid" ] && [ -z "$in_agent_id" ] && [ -f "$conf" ] || return 0
   case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) return 0 ;; esac
   read -r -d '' text <"$conf" 2>/dev/null || true
-  [[ $text =~ \"atTurnEnd\":[[:space:]]*true ]] || return 0
-  [ -f "$state_dir/$sid.answer.json" ] || return 0
+  [[ $text =~ \"atTurnEnd\"[[:space:]]*:[[:space:]]*true ]] || return 0
+  [ -n "$answer_at" ] && [ -f "$state_dir/$sid.answer.json" ] || return 0
   [ -e "$state_dir/$sid.asked.json" ] && asked=true
   cli="$(hook_dir)/../cli/claude-wt.mjs"
   (setsid bash -c '
-    body="$(jq -c --argjson q "$2" '\''select(.text | test("^\\s*\\.?\\s*$") | not) | {text, at, questions: $q}'\'' "$1")" && [ -n "$body" ] || exit 0
+    body="$(jq -c --argjson q "$2" --argjson at "$6" '\''select(.at == $at and (.text | test("^\\s*\\.?\\s*$") | not)) | {text, at, questions: $q}'\'' "$1")" && [ -n "$body" ] || exit 0
     out="$(printf %s "$body" | node "$3" task status --session-id "$4" --detect --auto 2>&1)" && exit 0
     mkdir -p "${5%/*}" && printf "%s %s %s\n" "$(date -Is)" "$4" "${out:0:300}" >>"$5"
-  ' _ "$state_dir/$sid.answer.json" "$asked" "$cli" "$sid" "$HOME/.ccfzf/task-status.log" \
+  ' _ "$state_dir/$sid.answer.json" "$asked" "$cli" "$sid" "$HOME/.ccfzf/task-status.log" "$answer_at" \
     </dev/null >/dev/null 2>&1 &) 2>/dev/null || true
   return 0
 }
@@ -1842,6 +1844,7 @@ in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agen
 in_hook="" in_trigger="" in_message="" in_answer="" in_question="" in_command=""
 in_prompt_norm="" in_question_norm="" in_source="" in_pr_create="" in_send_ok="" in_subscribe="" in_stop_again=""
 JF_SLOW=""
+answer_at=""
 jq_fields "" \
   in_session_id r '.session_id // empty' '' \
   in_transcript r '.transcript_path // empty' '' \
