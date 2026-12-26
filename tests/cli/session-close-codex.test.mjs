@@ -37,7 +37,7 @@ test('--self: сразу ответ scheduled, Bash-вызов не ждёт н�
   assert.equal(r.timedOut, false);
   assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0} ms`);
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  const { watcherPid, ...rest } = r.json;
+  const { watcherPid, next, ...rest } = r.json; // текст next проверяет session-close-self.test.mjs
   assert.ok(isAlive(watcherPid), 'наблюдатель жив после конца вызова');
   assert.deepEqual(rest, {
     ok: true, sessionId: e.me.sessionId, name: 'boss', pid: selfProc.pid, scheduled: true, waitIdle: 600,
