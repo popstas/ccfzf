@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  A, B, KID, T, env, dep, OLD, qenv, waiter, SLOW, untilQueue, selfEntry,
+  A, B, HEAD, KID, T, env, dep, OLD, qenv, waiter, SLOW, untilQueue, selfEntry,
 } from './deploy-world.mjs';
 import { until } from './bus-fake.mjs';
 
@@ -457,5 +457,22 @@ test('agy с id в верхнем регистре: захват строчны�
     const rel = dep(['release', '--target', T, '--session', A.toUpperCase()], agyEnv);
     assert.equal(rel.status, 0, rel.stderr);
     assert.equal(existsSync(join(x.dir, `${T}.json`)), false);
+  } finally { x.w.cleanup(); }
+});
+
+test('pc-virt:rust - только очередь: предок не отнимает захват потомка, check и merge отказывают', () => {
+  const x = env();
+  const Q = 'pc-virt:rust';
+  try {
+    assert.equal(dep(['claim', '--target', Q, '--branch', 'feat/k'], x.as(KID)).status, 0);
+    const r = dep(['claim', '--target', Q, '--branch', 'main'], x.as(HEAD));
+    assert.equal(r.status, 1);
+    assert.equal(r.json.holder.sessionId, KID);
+    assert.match(dep(['check', '--target', Q, '--branch', 'feat/k'], x.as(KID)).json.error, /is a queue/);
+    const m = dep(['merge', '--target', Q, '--branch', 'feat/k', '--pr', '1'], x.as(KID));
+    assert.equal(m.status, 1);
+    assert.equal(m.json.merged, false);
+    assert.equal(dep(['release', '--target', Q], x.as(KID)).status, 0);
+    assert.equal(dep(['claim', '--target', Q, '--branch', 'main'], x.as(HEAD)).status, 0);
   } finally { x.w.cleanup(); }
 });
