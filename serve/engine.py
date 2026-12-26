@@ -99,7 +99,7 @@ class Files:
     def __init__(self):
         self.version = 0
         self.fd = None
-        self.live = {}     # что проход прочёл в /proc: путь -> байты, цель ссылки, имена или None (отказ)
+        self.live = {}     # что проход прочёл в /proc: путь -> байты, цель ссылки, имена, True (stat) или None (отказ)
         self.wrote = set()
         self._reset()
         self._shadow()
@@ -223,7 +223,7 @@ class Files:
             return
         old, at = self.stats[path]
         new = self._real(os.stat, path)
-        racy = (event and path in self.full and not isinstance(old, OSError)
+        racy = ((event or path in self.polled) and path in self.full and not isinstance(old, OSError)
                 and not statmod.S_ISDIR(old.st_mode) and old.st_ctime_ns > at - RACY_NS)
         if racy or not self._same(path, old, new):
             self._drop(path)
@@ -299,7 +299,9 @@ class Files:
 
     def stat(self, path, full=True):
         if not self._ours(path):
-            return os.stat(path)
+            st = os.stat(path)
+            self.live.setdefault(path, True)
+            return st
         if full:
             self.full.add(path)
         self._seen(path)
@@ -632,6 +634,8 @@ class Engine:
     def _read(path, like):
         """Прочесть путь /proc так же, как его читал блок; None - не вышло."""
         try:
+            if like is True:  # блок спрашивал stat: важно, что процесс есть
+                return os.path.exists(path)
             if isinstance(like, str):
                 return os.readlink(path)
             if isinstance(like, list):
@@ -643,7 +647,7 @@ class Engine:
     @staticmethod
     def _gist(path, value):
         """Значение без того, что у живого процесса меняется само: время процессора в stat."""
-        if value and path.endswith("/stat"):
+        if isinstance(value, bytes) and value and path.endswith("/stat"):
             f = value.rpartition(b") ")[2].split()
             return (f[0] == b"Z", f[1], f[2], f[4], f[19])
         return value

@@ -254,6 +254,27 @@ def test_a_new_agent_process_is_noticed_without_files(home, monkeypatch):
         q.wait()
 
 
+def test_a_closed_zellij_server_is_noticed(home, monkeypatch):
+    """У сервера zellij блок читает только cmdline и время каталога процесса."""
+    q = subprocess.Popen(["bash", "-c", "exec -a zellij python3 -c "
+                          "'import time; time.sleep(60)' --server /x/test-engine"])
+    try:
+        deadline = time.monotonic() + 10
+        while b"--server" not in pathlib.Path("/proc/%d/cmdline" % q.pid).read_bytes():
+            assert time.monotonic() < deadline
+        eng = engine(home)
+        eng.state()
+        assert "test-engine" in {z["name"] for z in json.loads(eng.state())["zellij"]}
+        q.kill()
+        q.wait()
+        real = time.time
+        monkeypatch.setattr(time, "time", lambda: real() + 3)
+        assert "test-engine" not in {z["name"] for z in json.loads(eng.state())["zellij"]}
+    finally:
+        q.kill()
+        q.wait()
+
+
 def test_if_changed_gives_the_same_short_line(home):
     eng = engine(home)
     fp = json.loads(eng.state())["fingerprint"]
@@ -351,6 +372,20 @@ def test_a_change_through_a_hard_link_elsewhere_is_noticed(tmp_path):
     far.write_text("other")
     files.refresh()
     assert files.open(str(near)).read() == "other"
+
+
+def test_a_second_write_in_the_same_tick_is_noticed_through_a_link(tmp_path, monkeypatch):
+    """Две записи одного размера за один тик часов файловой системы: stat у них одинаковый."""
+    (tmp_path / "far").write_text("one")
+    (tmp_path / "near").symlink_to(tmp_path / "far")
+    near = str(tmp_path / "near")
+    files = Files()
+    assert files.open(near).read() == "one"
+    same = os.stat(near)
+    (tmp_path / "far").write_text("two")
+    monkeypatch.setattr(os, "stat", lambda p, *a, **k: same)
+    files.refresh()
+    assert files.open(near).read() == "two"
 
 
 def test_the_sweep_finds_what_inotify_kept_silent_about(tmp_path):
