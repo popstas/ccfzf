@@ -226,6 +226,7 @@ claude-wt window layout <head>          # lay out the head's group
 claude-wt window place <session> --zone 3:1  # move an existing window into a FancyZones zone (Windows)
 claude-wt snapshot restore last         # restore the newest snapshot of your own sessions
 claude-wt session open <session>        # open a window for your session that has none
+claude-wt session false-call --session-id <id>  # the human marked a needless call (picker Shift+Q); stdin {kind, text}
 claude-wt notify-desktop "Testing once you are idle"  # a toast on the desktop of nb, stays until OK
 claude-wt telegram connect @chat        # replies from a Telegram chat come into this session (ADR 0009)
 claude-wt task status --session-id <id> --detect --write  # the session's task in tasks.md: whose move it is, by its last answer (stdin {text}; TypeSafe Jev)
