@@ -140,12 +140,18 @@ def test_last_turn_is_marked(run):
     assert marked_last(run.items()) == [("первый", False)]
 
 
-@pytest.mark.parametrize("tail", [
-    [user(T0 + 200, "p2"), bash(T0 + 201, "claude-wt wait set --kind external"), said(T0 + 203, "жду")],
-    [user(T0 + 200, "p2", "."), said(T0 + 201, ".")],
-])
-def test_skipped_last_turn_leaves_no_last(run, tail):
-    assert marked_last(run.items(*turn(1, "первый"), *tail)) == [("первый", False)]
+def test_quiet_last_turn_leaves_no_last(run):
+    assert marked_last(run.items(
+        *turn(1, "первый"), user(T0 + 200, "p2"), bash(T0 + 201, "claude-wt wait set --kind external"),
+        said(T0 + 203, "жду"))) == [("первый", False)]
+
+
+def test_cache_ping_is_not_a_turn(run):
+    """Пинг «.» записи сессии не трогает: живой кадр показывает ответ до него."""
+    run.stored(item("s", T0 + 205, text="другое"))
+    items = run.items(*turn(1, "первый"), user(T0 + 200, "p2", "."), said(T0 + 210, "."),
+                      user(T0 + 300, "p3", "."), said(T0 + 310, "."))
+    assert [(i.get("text", i["id"]), i.get("last", False)) for i in items] == [("первый", True), ("s", False)]
 
 
 @pytest.mark.parametrize("kind,text", [("questions", ASK), ("marked", REPORT.strip())])

@@ -234,11 +234,14 @@ def log_items(path, stored, keep=LOG_KEEP):
     `stored` из прочитанных ходов."""
     items, count, after, latest = [], 0, float("inf"), True
     for start, rows in log_turns(path):
+        found = None if quiet_turn(rows) else last_text(rows)
+        # «.» — ответ на пинг продления кеша. Запись сессии он не трогает, и это не ход:
+        # `last` и пункты его времени достаются ходу перед ним.
+        if found and found[1].strip() == ".":
+            continue
         own = [i for i in stored if start <= i["at"] < after]
         turn = [{"id": i["id"], "at": i["at"], "stored": True} for i in own]
-        found = None if quiet_turn(rows) else last_text(rows)
-        # «.» — ответ на пинг продления кеша, листать там нечего.
-        if found and found[1].strip() != ".":
+        if found:
             uid, text, at = found
             text = choices.limited(text)
             asked = any(i.get("kind") == "questions" for i in own) and choices.analyze(text, "")[1]
