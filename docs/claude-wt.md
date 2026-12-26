@@ -1343,6 +1343,7 @@ Targets are `<machine>:<repo>`, a table in `cli/lib/commands/deploy.mjs`:
 | `mac:ccfzf-picker` | `mac.popstas.pro`, `~/projects/ccfzf-picker` |
 | `mac:macos-windows-manager` | `mac.popstas.pro`, `~/projects/js/macos-windows-manager` |
 | `nb:streamdock-http-button` | `nb.popstas.pro`, `%APPDATA%\opendeck\plugins\<uuid>.sdPlugin`, a build, no git ([a stamp, not a branch](#the-deploy-stamp-nbstreamdock-http-button)) |
+| `pc-virt:rust` | none: a queue for `cargo` on pc-virt, one session at a time. `claim --wait` before cargo, `release` after it; `check` and `merge` refuse, and an ancestor waits for its descendant like anyone else |
 
 An unknown target is exit 2 with the list in `targets`.
 
