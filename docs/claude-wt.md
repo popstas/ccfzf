@@ -15,7 +15,7 @@ claude-wt waiting [--tree] [--json]      live sessions waiting for something, an
 claude-wt wait set --kind decision|review|external --ask "..." [--clear-by "..."] [<session>]
 claude-wt wait clear [<session>]         drop the declared wait
 claude-wt wait show [<session>]          the declared wait, if any
-claude-wt mark important                 keep this turn's longest text in the picker's Answer window
+claude-wt mark important                 keep this turn's longest text in the Answer window, end the turn loud
 claude-wt window focus <session>         raise the existing window of your session (never opens one)
 claude-wt window layout <head>           lay out the windows of your head's group
 claude-wt window place <session> --zone M:P   move your session's existing window into a FancyZones zone
@@ -168,7 +168,9 @@ agent sessions.
 - **`mark important`** — "keep this turn's report": the hook saves the longest
   text of the current turn to the session's [answers
   history](hooks.md#answers-history), so the picker's Answer window still shows
-  it (`Ctrl+Up/Down`) after a short closing line or another turn. Questions with
+  it (`Ctrl+Up/Down`) after a short closing line or another turn. The marked turn
+  also ends loud, even with a declared `external` wait or a working child
+  ([hooks.md](hooks.md#turn-origin-and-quiet)). Questions with
   variants get there on their own — do not mark them. It writes
   `<id>.mark.json` `{at}` for the calling session only and prints
   `{"ok":true,"sessionId":…}`; a mark left by an interrupted turn is dropped.

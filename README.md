@@ -249,7 +249,7 @@ claude-wt notify-desktop "Testing once you are idle"  # a toast on the desktop o
 claude-wt telegram connect @chat        # replies from a Telegram chat come into this session (ADR 0009)
 claude-wt task status --session-id <id> --detect --write  # the session's task in tasks.md: whose move it is, by its last answer (stdin {text}; TypeSafe Jev)
 claude-wt task statuses --table        # the list of task statuses (task jev-key --save: the TypeSafe key)
-claude-wt mark important                # keep this turn's report in the picker's Answer window (Claude Code only)
+claude-wt mark important                # keep this turn's report in the Answer window, end the turn loud (Claude Code only)
 claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge
 claude-wt deploy claim --target nb:windows11-manager --branch <b> --wait  # queue for a held one (run in background)
 claude-wt deploy merge --target nb:windows11-manager --branch <b> --pr 12  # gh pr merge, only if deploy check passes

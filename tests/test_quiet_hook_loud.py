@@ -172,6 +172,76 @@ def test_an_answered_ask_user_question_keeps_the_turn_quiet_across_compact():
         w.close()
 
 
+def mark(w, at=None):
+    (w.state_dir / (SID + ".mark.json")).write_text(json.dumps({"at": int(time.time() if at is None else at)}))
+
+
+def idle_notice(w):
+    return w.hook("attention", hook_event_name="Notification", message="Claude is waiting for your input")
+
+
+def test_a_marked_turn_is_loud_despite_an_external_wait_declared_after_the_mark():
+    w = World()
+    try:
+        w.start("сделай X")
+        w.stop()
+        w.start(IDLE_NOTICE)
+        mark(w)
+        w.wait("external")
+        was = age(w)["loudAt"]
+        s = w.stop()
+        assert s["quiet"] is False and s["loudAt"] == s["updated"] > was, s
+        assert not (w.state_dir / (SID + ".mark.json")).exists(), "answers.py забрал"
+        idle = idle_notice(w)
+        assert idle["quiet"] is False and idle["loudAt"] >= s["loudAt"], idle
+        # следующий ход без пометки - по прежним правилам
+        was = age(w)["loudAt"]
+        q = w.turn(IDLE_NOTICE)
+        assert q["quiet"] is True and q["loudAt"] == was, q
+        assert idle_notice(w)["quiet"] is True
+    finally:
+        w.close()
+
+
+def test_a_marked_turn_from_a_child_is_loud_while_a_descendant_works():
+    w = World()
+    try:
+        w.set_state(CHILD, "active")
+        w.start(peer(CHILD_PID))
+        mark(w)
+        s = w.stop()
+        assert s["quiet"] is False and s["loudAt"] == s["updated"], s
+        assert idle_notice(w)["quiet"] is False
+    finally:
+        w.close()
+
+
+def test_a_second_stop_of_a_marked_turn_stays_loud():
+    w = World()
+    try:
+        w.wait("external")
+        w.start(IDLE_NOTICE)
+        mark(w)
+        assert w.stop()["quiet"] is False
+        s = w.hook("stop", hook_event_name="Stop", stop_hook_active=True)
+        assert s["quiet"] is False, s
+    finally:
+        w.close()
+
+
+def test_a_mark_older_than_the_turn_changes_nothing():
+    w = World()
+    try:
+        w.wait("external")
+        w.start(IDLE_NOTICE)
+        mark(w, at=time.time() - 3600)
+        s = w.stop()
+        assert s["quiet"] is True and s.get("loudAt", 0) == 0, s
+        assert idle_notice(w)["quiet"] is True
+    finally:
+        w.close()
+
+
 def test_state_dir_override():
     w = World()
     try:
