@@ -167,6 +167,28 @@ def test_junk_http_reads_as_no_endpoint():
         assert hosts[0]["http"] is None, (junk, hosts)
 
 
+def test_http_host_named_by_the_tracker_reaches_the_host_record():
+    # Имя, по которому трекер достижим с других машин: короткое `host` они
+    # могут и не знать.
+    http = {"port": 9722, "host": "nb.example.com"}
+    _, _, _, _, _, hosts = _merge(legacy=_file("nb", {}, http=http))
+    assert hosts[0]["http"] == http, hosts
+
+
+def test_junk_http_host_leaves_the_port():
+    # Кривое имя стоит только себя: по порту читатель всё ещё дойдёт.
+    for junk in ["", "  ", 17, None, ["nb.example.com"], {}]:
+        _, _, _, _, _, hosts = _merge(
+            legacy=_file("nb", {}, http={"port": 9722, "host": junk}),
+        )
+        assert hosts[0]["http"] == {"port": 9722}, (junk, hosts)
+    # А имя без порта адресом не является.
+    _, _, _, _, _, hosts = _merge(
+        legacy=_file("nb", {}, http={"host": "nb.example.com"}),
+    )
+    assert hosts[0]["http"] is None, hosts
+
+
 def test_top_level_fields_follow_the_tracker_that_has_hotkeys():
     # Верхние windowHost/windowPid/projects кормят проектные хоткеи, и пикер
     # сверяет с ними своё имя. Взять их у первого попавшегося источника значило
