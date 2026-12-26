@@ -3,16 +3,16 @@
 // Единственное место извлечения писем — take() в хуке под flock box-<id> (ноль дублей).
 // deliver() в core.mjs возвращает ok: true только после исчезновения msgId из ящика (ноль потерь).
 import {
-  existsSync, openSync, closeSync, writeFileSync, renameSync, unlinkSync, readFileSync,
+  readFileSync,
 } from 'node:fs';
-import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import {
-  checkId, ensureDir, isObject, journal, readJson, withLock, writeJson,
+  checkId, isObject, journal, readJson, writeText,
 } from '../store.mjs';
-import { paths } from '../../sources.mjs';
+import { paths, UUID } from '../../sources.mjs';
+import { AGENT_ENV, linkSpawn, liveExe, NAME_ENV, SPAWN_ENV } from './codex.mjs';
 import { getMember, register, sameServed } from '../members.mjs';
 import { letterIds, take } from '../mailbox.mjs';
 import { aboutLetter } from '../core.mjs';
@@ -22,14 +22,9 @@ import { cleanName, errorCode, renderLetter } from '../render.mjs';
 import { realSleep, reasonOf, text } from './common.mjs';
 
 export const WAKE_TRIGGER = 'Проверь входящие письма шины.';
-export const AGENT_ENV = 'CLAUDE_WT_AGENT';
-export const NAME_ENV = 'CLAUDE_WT_AGENT_NAME';
-export const SPAWN_ENV = 'CLAUDE_WT_SPAWN_ID';
 
 const TOOL = 'agy';
-const DELETED = ' (deleted)';
 const QUIET = { code: 0, stdout: '{}' };
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DEFAULT_ACK_TIMEOUT_MS = 15000;
 const ACK_POLL_MS = 50;
 const SOCKET_TIMEOUT_MS = 2000;
@@ -67,13 +62,7 @@ export function cleanAgyEnv(env = process.env) {
 }
 
 export function agyBinary(proc, env = process.env) {
-  const exe = typeof proc?.exe === 'string' ? proc.exe : '';
-  if (exe !== '' && !exe.endsWith(DELETED)) return exe;
-  if (exe !== '') {
-    const p = exe.slice(0, -DELETED.length);
-    if (p !== '' && existsSync(p)) return p;
-  }
-  return text(env?.AGY_BIN) ?? 'agy';
+  return liveExe(proc) ?? text(env?.AGY_BIN) ?? 'agy';
 }
 
 export function agyDirOf(env = process.env) {
@@ -131,24 +120,6 @@ export function readAnnotationTitle(agyDir, id) {
   }
 }
 
-function writeFileAtomic(file, content) {
-  ensureDir(dirname(file));
-  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  let fd = null;
-  try {
-    fd = openSync(tmp, 'wx', 0o600);
-    writeFileSync(fd, content, 'utf8');
-    const done = fd;
-    fd = null;
-    closeSync(done);
-    renameSync(tmp, file);
-  } catch (e) {
-    if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
-    try { unlinkSync(tmp); } catch { /* ignore */ }
-    throw e;
-  }
-}
-
 export function writeAnnotationTitle(agyDir, id, title, { onlyIfMissing = false } = {}) {
   if (typeof id !== 'string' || !UUID.test(id)) return false;
   const clean = escapePbtxt(title ?? '');
@@ -160,14 +131,12 @@ export function writeAnnotationTitle(agyDir, id, title, { onlyIfMissing = false 
 
   const line = `title: "${clean}"`;
   let next;
-  if (/(?:^|\n)\s*title\s*:\s*"(?:\\.|[^"\\])*"/.test(existing)) {
+  if (PBTXT_TITLE_RE.test(existing)) {
     next = existing.replace(/(^|\n)(\s*)title\s*:\s*"(?:\\.|[^"\\])*"/, `$1$2${line}`);
-  } else if (existing === '') {
-    next = `${line}\n`;
   } else {
-    next = `${existing.endsWith('\n') ? existing : `${existing}\n`}${line}\n`;
+    next = `${existing && !existing.endsWith('\n') ? `${existing}\n` : existing}${line}\n`;
   }
-  writeFileAtomic(file, next);
+  writeText(file, next);
   return true;
 }
 
@@ -196,40 +165,10 @@ function windowKind(argv) {
   return 'interactive';
 }
 
-// --- связь spawnId <-> conversationId ---
-
-async function linkSpawn(bus, spawnId, id, opts = {}) {
-  if (spawnId === null || !UUID.test(spawnId)) return;
-  try {
-    const file = join(paths(bus.env ?? {}).childrenDir, `${spawnId.toLowerCase()}.json`);
-    await withLock(bus, 'children', () => {
-      const rec = readJson(file);
-      if (!isObject(rec)) return;
-      if (String(rec.sessionId).toLowerCase() !== spawnId.toLowerCase() || rec.agent !== TOOL) return;
-      if (rec.agentId === id) return;
-      if (rec.agentId !== undefined) {
-        journal(bus, {
-          ev: 'spawn-link-skipped', id, spawnId, agentId: rec.agentId,
-        });
-        return;
-      }
-      writeJson(file, { ...rec, agentId: id });
-    }, { waitMs: opts.waitMs });
-  } catch (e) {
-    journal(bus, {
-      ev: 'spawn-link-failed', id, spawnId, error: errorCode(e),
-    });
-  }
-}
-
 // --- запросы к локальному Unix-сокету agy-pty.py ---
 
 export function sendSocketRequest(sockPath, payload) {
   return new Promise((resolve) => {
-    let settled = false;
-    const finish = (val) => {
-      if (!settled) { settled = true; resolve(val); }
-    };
     const sock = net.createConnection(sockPath);
     sock.setTimeout(SOCKET_TIMEOUT_MS);
     let buf = '';
@@ -243,21 +182,21 @@ export function sendSocketRequest(sockPath, payload) {
       try {
         const parsed = JSON.parse(buf.slice(0, idx));
         sock.end();
-        finish(parsed);
+        resolve(parsed);
       } catch {
         sock.end();
-        finish({ ok: false, reason: 'bad pty response' });
+        resolve({ ok: false, reason: 'bad pty response' });
       }
     });
     sock.on('timeout', () => {
       sock.destroy();
-      finish({ ok: false, reason: 'pty socket timeout' });
+      resolve({ ok: false, reason: 'pty socket timeout' });
     });
     sock.on('error', (e) => {
-      finish({ ok: false, reason: e?.code === 'ENOENT' ? 'no pty proxy' : `pty socket ${e?.code ?? 'error'}` });
+      resolve({ ok: false, reason: e?.code === 'ENOENT' ? 'no pty proxy' : `pty socket ${e?.code ?? 'error'}` });
     });
     sock.on('end', () => {
-      finish({ ok: false, reason: 'pty socket closed' });
+      resolve({ ok: false, reason: 'pty socket closed' });
     });
   });
 }
@@ -329,7 +268,7 @@ async function ensureRegistered(bus, {
       at: Number.isFinite(at) ? at : bus.now(),
     }, { waitMs: opts.waitMs });
   }
-  await linkSpawn(bus, spawnId, id, opts);
+  await linkSpawn(bus, TOOL, spawnId, id, opts);
   if (name) {
     try {
       writeAnnotationTitle(agyDirOf(env), id, name, { onlyIfMissing: true });

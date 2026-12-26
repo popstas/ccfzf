@@ -6,10 +6,10 @@
 //   offset.json           — offset getUpdates и время последнего опроса;
 //   held/<OP_ID>.json     — вопрос, придержанный `notify --when-away` до ухода Стаса от компа.
 // notify и bot — разные процессы: каждый файл пишется атомарно (tmp + rename).
-import { mkdirSync, renameSync, writeFileSync, openSync, closeSync, rmSync, readdirSync } from 'node:fs';
+import { mkdirSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { readJson as read, UUID } from '../sources.mjs';
+import { jsonFiles, readJson as read, UUID } from '../sources.mjs';
 
 export const botDir = (env) => env.CLAUDE_WT_BOT_DIR || join(env.HOME || homedir(), '.ccfzf', 'bot');
 
@@ -53,11 +53,7 @@ export function createStore(dir) {
     dropOp: (op) => rmSync(opPath(op), { force: true }),
     putHeld: (rec) => write(heldPath(rec.op), rec),
     // Битые файлы пропускаются: очередь не должна вставать из-за одного.
-    listHeld: () => {
-      let names;
-      try { names = readdirSync(join(dir, 'held')); } catch { return []; }
-      return names.filter((n) => n.endsWith('.json')).map((n) => read(join(dir, 'held', n))).filter((r) => r && OP_ID.test(r.op ?? ''));
-    },
+    listHeld: () => jsonFiles(join(dir, 'held')).map((n) => read(join(dir, 'held', n))).filter((r) => r && OP_ID.test(r.op ?? '')),
     dropHeld: (op) => rmSync(heldPath(op), { force: true }),
     getSessionLast: (id) => (SESSION_ID.test(id) ? read(join(sub('sessions'), `${id.toLowerCase()}.json`)) : null),
     putSessionLast: (id, o) => { if (!SESSION_ID.test(id)) throw new Error(`bad session id ${id}`); write(join(sub('sessions'), `${id.toLowerCase()}.json`), o); },
