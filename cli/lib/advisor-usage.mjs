@@ -216,7 +216,8 @@ export async function advisorReport(args, opts, env, deps = {}) {
   const projectsDir = join(home, '.claude', 'projects');
   const warnings = [];
   let unreadableDirs = 0;
-  const files = listTranscripts(projectsDir, () => { unreadableDirs++; }).filter((f) => f.mtime >= dayStartMs(since));
+  const sinceMs = dayStartMs(since);
+  const files = listTranscripts(projectsDir, () => { unreadableDirs++; }).filter((f) => f.mtime >= sinceMs);
   const read = readTranscripts(files, period);
   if (read.bad) warnings.push(`${read.bad} unreadable line${read.bad === 1 ? '' : 's'} skipped in the transcripts`);
   const unreadable = read.unreadable + unreadableDirs;
