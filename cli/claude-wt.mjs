@@ -242,6 +242,10 @@ an unknown flag is refused with exit 1 before anything is done):
                                          effort, tools denied by a hook, nothing saved, 120 s; JSON {ok, text, costUsd,
                                          cacheRead, cacheWrite, ms} or {ok:false, error: usage|unknown-session|
                                          unsupported-agent|failed|empty|timeout, why}; codex and agy: unsupported-agent
+  session false-call --session-id <id>   the human marked that this session called for nothing (picker Shift+Q); stdin
+                                         {kind: review|choices|dialog|none, text}, one row of
+                                         ~/.ccfzf/stats/false-calls.jsonl, the same text once; Claude Code, codex and
+                                         agy; JSON {ok, duplicate?} or {ok:false, error: usage|failed, why}
   session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
                                          Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
@@ -505,6 +509,7 @@ const LEGACY = {
   'session close': cmd('session-close'),
   'session end': cmd('session-end'),
   'session clarify': cmd('session-clarify'),
+  'session false-call': cmd('session-false-call'),
   'head adopt': cmd('head-adopt'),
   'session spawn': cmd('session-spawn'),
   'task status': cmd('task-status'),
@@ -525,6 +530,7 @@ const LEGACY_FLAGS = {
   'session close': 'session-id force kill wait self wait-idle',
   'session end': 'session-id',
   'session clarify': 'session-id',
+  'session false-call': 'session-id',
   'task status': 'session-id detect auto force write min-confidence set undo',
   'task statuses': 'table save reset',
   'task jev-key': 'save test',
@@ -568,8 +574,8 @@ async function legacy(argv) {
     const twin = LEGACY_FLAGS[key].split(' ').includes(name) && !bad.startsWith('--')
       ? ` (flags take two dashes: --${name})` : '';
     const why = `${flag === undefined ? 'unexpected argument' : 'unknown flag'}: ${bad}${twin}`;
-    // У end, clarify и task `error` - перечисление, его читает пикер.
-    const error = key === 'session end' || key === 'session clarify' || argv[0] === 'task' ? 'usage' : why;
+    // У end, clarify, false-call и task `error` - перечисление, его читает пикер.
+    const error = ['session end', 'session clarify', 'session false-call'].includes(key) || argv[0] === 'task' ? 'usage' : why;
     return emitLegacy({ code: EXIT.REFUSED, out: { ok: false, error, why, ...(key === 'session close' && { closed: false }) } });
   }
   const run = await LEGACY[key]();

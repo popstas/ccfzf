@@ -49,6 +49,7 @@ claude-wt session close --session-id <id> [--force] [--kill] [--wait s]
 claude-wt session close --self [--wait-idle s] [--wait s] [--force]
 claude-wt session end --session-id <id>
 claude-wt session clarify --session-id <id>   (stdin: the question as JSON)
+claude-wt session false-call --session-id <id>   (stdin: {"kind","text"})
 claude-wt session spawn --task <slug> --prompt-file <f> [...]
 claude-wt session spawn --agent codex|agy --task <slug> --cwd <repo> [--name <n>] [--prompt-file <f>]
 claude-wt head mark
@@ -545,6 +546,14 @@ in more detail".
   | `failed` | 1 | `claude` did not start or answered with an error, the session's directory is gone, or the call was interrupted |
   | `empty` | 1 | an answer without text |
   | `timeout` | 3 | no answer in 120 s |
+
+### `session false-call`: the picker's `Shift+Q`
+
+`session false-call --session-id <uuid>` records that a session called the human for nothing: `Shift+Q` or the button in the picker's Answer window, over ssh. Input on stdin: `{"kind": "review"|"choices"|"dialog"|"none", "text": "…"}`, the text of the frame up to 64 KB. It only writes a row; marking the session seen is the picker's job.
+
+One row of `~/.ccfzf/stats/false-calls.jsonl` (0600, never sent anywhere): `at` (ISO), `sid`, `name`, `project`, `cwd`, `role` (`head`, `child`, `plain`), `kind`, `text` in full and unmasked, `turnFrom` and `wait` (the kind of the declared wait) as they are now, and `attention`, the content of `<sid>.attention.json` ([the label of Jev](hooks.md#turn-origin-and-quiet)); what there is no file for is null. Claude Code, codex and agy sessions alike; codex and agy have no label. The same text of the same session is written once: `{ok: true, duplicate: true}`. Nothing uses the file to change the threshold or the prompts.
+
+The answer is one JSON line: `{ok: true}` with code 0, or `{ok: false, error, why}` with code 1, `error` being `usage` (not a UUID, an unknown `kind`, an empty or too long `text`) or `failed` (the file could not be read or written).
 
 ### `task status`: the task status of a session
 
@@ -1988,8 +1997,8 @@ The one difference: a flag the command does not know, or a word that is not the
 value of a flag, is refused (exit 1, `why: "unknown flag: --x"` or
 `"unexpected argument: x"`, nothing done), where the scripts silently ignored
 it — `session close --dry-run` closed the session for real. This covers every
-command of this group, `session end` and `session clarify` included (their
-`error` stays `usage`); only `head adopt` takes such words, its targets.
+command of this group, `session end`, `session clarify` and `session false-call`
+included (their `error` stays `usage`); only `head adopt` takes such words, its targets.
 
 | Command | What it does | Exit codes |
 |---|---|---|
