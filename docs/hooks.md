@@ -346,8 +346,10 @@ limit, plus `<id>.answers.json`. Claude Code sessions only. Old to new:
   A turn is bounded by a change of `promptId`; in a log with no `promptId` at
   all, by a `user` record with a person's text;
 - at most 50 `log-` items; reading stops when they are collected;
-- the last turn of the log gets no `log-` item: the live frame of the picker
-  shows it, and it may still be running;
+- the `log-` item of the last turn of the log carries `"last": true`, no other
+  item does. The live frame of the picker may show the same answer, and the turn
+  may still be running, so the picker decides whether to page it. A last turn
+  that gets no item (the rules below) leaves no item with `last`;
 - a quiet turn gets none either — the last `claude-wt wait set|clear` command of
   the turn is `set --kind external`;
 - nor a turn whose last text is a single `.` — the reply to the picker's
