@@ -4000,6 +4000,11 @@ def agy_interactive(argv):
     return True
 
 
+def agy_window(argv, comm):
+    """Процесс - agy с разговором."""
+    return (comm == "agy" or bool(argv) and os.path.basename(argv[0]) == "agy") and agy_interactive(argv)
+
+
 def agy_proc_started(pdir):
     """Время запуска из `<proc>/<pid>/stat`, None - не прочиталось."""
     try:
@@ -4036,9 +4041,7 @@ def agy_live_pids(proc_dir=None):
                 argv = fh.read().decode("utf-8", errors="replace").rstrip("\0").split("\0")
         except OSError:
             argv = []
-        if comm != "agy" and not (argv and os.path.basename(argv[0]) == "agy"):
-            continue
-        if not agy_interactive(argv):
+        if not agy_window(argv, comm):
             continue
         # stat - только у кандидатов: опрос не читает лишнего у всех процессов.
         started = agy_proc_started(pdir)
@@ -5351,13 +5354,14 @@ def parent_pid(pid):
         return ""
 
 
-def proc_shown(args, comm=""):
+def proc_shown(args, comm):
     """Смотрят ли обходы /proc (running_sessions, agy_live_pids, _reptyr_holders) в процесс дальше
     argv и имени. Служба состояния считает ответ заново только ради таких новых процессов: обход,
     которому нужен ещё какой-то процесс, обязан назвать его и здесь."""
-    name = os.path.basename(args[0]) if args else ""
-    return bool(is_claude(args) or zellij_server_name(args) or name == "reptyr"
-                or "agy" in (comm, name) and agy_interactive(args))
+    if agy_window(args, comm):
+        return True
+    args = [a for a in args if a]  # как proc_args
+    return bool(is_claude(args) or zellij_server_name(args) or args and os.path.basename(args[0]) == "reptyr")
 
 
 def arg_value(args, flag):

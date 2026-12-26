@@ -75,6 +75,15 @@ class _Entry:
         return self._files.isfile(self.path)
 
 
+class _DirStat:
+    def __init__(self, files, path):
+        self._files, self._path = files, path
+        self.st_mode = files.stat(path, False).st_mode
+
+    def __getattr__(self, name):
+        return getattr(self._files.stat(self._path), name)
+
+
 class _Scan(list):
     def __enter__(self):
         return self
@@ -302,8 +311,12 @@ class Files:
             st = os.stat(path)
             self.live.setdefault(path, True)
             return st
-        if full:
+        if full and path not in self.full:
+            # До сих пор следили только за типом: mtime в памяти мог устареть.
+            self._check(path, False)
             self.full.add(path)
+            if path in self.stats and self.isdir(path):
+                del self.stats[path]
         self._seen(path)
         hit = self.stats.get(path)
         if hit is None:
@@ -311,6 +324,9 @@ class Files:
             seen = path == os.path.normpath(path) and self._watch(os.path.dirname(path))
             at = time.time_ns()  # до stat: вытеснение между ними скрыло бы вторую запись за тот же тик
             hit = self.stats[path] = (self._real(os.stat, path), at)
+            if path in self.full and self.isdir(path):  # mtime каталога меняют имена в нём самом
+                seen = self._watch(path) and seen
+                hit = self.stats[path] = (self._real(os.stat, path), at)
             if not seen or self._linked(path, hit[0]):
                 self.polled.add(path)
         if path.endswith(".db"):
@@ -322,11 +338,10 @@ class Files:
         return hit[0]
 
     def os_stat(self, path):
-        """os.stat блока. У каталога - без mtime: блок спрашивает так, есть ли он, а у $HOME mtime
-        меняется каждые секунды. Нужен mtime каталога - os.path.getmtime."""
+        """os.stat блока. У каталога mtime становится входом, только если его спросят: блок обычно
+        узнаёт так, есть ли каталог, а у $HOME mtime меняется каждые секунды."""
         if self.isdir(path) and self._ours(path):
-            st = self.stat(path, False)
-            return types.SimpleNamespace(st_mode=st.st_mode, st_ino=st.st_ino)
+            return _DirStat(self, path)
         return self.stat(path)
 
     def _names(self, d):
@@ -520,7 +535,7 @@ class Engine:
         self.text = ""
         self.passes = 0
         self.passed = self.checked = 0.0
-        self.shown = {}           # cmdline -> заглянет ли блок в такой процесс (proc_shown)
+        self.shown = {}           # (cmdline, comm) -> заглянет ли блок в такой процесс (proc_shown)
         # Одни определения: argv без режима, как в tests/harness.py::load.
         defs, saved = {"__name__": "ccfzf_py"}, sys.argv
         sys.argv = ["ccfzf"]
@@ -611,6 +626,9 @@ class Engine:
                 self.kids[pid] = None
             elif what != "comm" and not what.startswith("task/"):
                 self.deep[path] = self._gist(path, was)
+        # Процесс, в который блок смотрел, мог стать другой программой под тем же номером.
+        for pid in {path.split("/")[2] for path in self.deep} & self.cmds.keys():
+            self.deep["/proc/%s/cmdline" % pid] = self.cmds[pid]
         for pid in self.kids:
             under = "/proc/%s/task/" % pid
             got = b" ".join(was or b"" for path, was in self.files.live.items() if path.startswith(under)
@@ -636,17 +654,17 @@ class Engine:
                           + (self._read("/proc/net/tcp6", b"") or b""))
 
     def _shown(self, pid, cmd):
-        hit = self.shown.get(cmd)
+        comm = self._read("/proc/%s/comm" % pid, b"") or b""
+        hit = self.shown.get((cmd, comm))
         if hit is None:
             if len(self.shown) > 5000:
                 self.shown.clear()
-            comm = (self._read("/proc/%s/comm" % pid, b"") or b"").decode("utf-8", "ignore").strip()
-            hit = self.shown[cmd] = self.proc_shown(self._args(cmd), comm)
+            hit = self.shown[cmd, comm] = self.proc_shown(self._args(cmd), comm.decode("utf-8", "ignore").strip())
         return hit
 
     @staticmethod
     def _args(cmd):
-        return [a for a in (cmd or b"").decode("utf-8", "ignore").split("\0") if a]
+        return (cmd or b"").decode("utf-8", "ignore").rstrip("\0").split("\0")
 
     def _shells(self, pid, kids, read):
         """{ребёнок: cmdline} тех детей процесса, которые блок покажет."""

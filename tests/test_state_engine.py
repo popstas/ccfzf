@@ -1,8 +1,10 @@
 """Движок службы состояния (serve/engine.py): ответ равен свежему `ccfzf --state`,
 а смена входов замечается без ручного списка путей."""
 import ast
+import builtins
 import gc
 import glob  # noqa: F401 - нужен eval в сторожевом тесте
+import io
 import json
 import os
 import pathlib
@@ -34,6 +36,18 @@ def pids(monkeypatch):
     ответом движка и свежим."""
     shown, real = set(), os.listdir
     monkeypatch.setattr(os, "listdir", lambda d=".": sorted(shown) if d == "/proc" else real(d))
+    # Обратное верно тоже: argv подделки начинается с fake-, без него его видит только этот тест.
+    # Иначе настоящий ccfzf соседнего теста берёт её за живую сессию.
+    real_open = builtins.open
+
+    def unmasked(path, mode="r", *a, **k):
+        fh = real_open(path, mode, *a, **k)
+        if mode != "rb" or not re.fullmatch(r"/proc/\d+/cmdline", str(path)):
+            return fh
+        with fh:
+            return io.BytesIO(fh.read().removeprefix(b"fake-"))
+
+    monkeypatch.setattr(builtins, "open", unmasked)
     return shown
 
 
@@ -251,10 +265,10 @@ def test_a_new_agent_process_is_noticed_without_files(home, monkeypatch, pids):
     shift = [3]
     monkeypatch.setattr(time, "time", lambda: real() + shift[0])
     # В argv - claude с id сессии: так её узнаёт running_sessions.
-    q = subprocess.Popen(["bash", "-c", 'exec -a claude python3 -c "import time; time.sleep(60)" --session-id ' + A])
+    q = subprocess.Popen(["bash", "-c", 'exec -a fake-claude python3 -c "import time; time.sleep(60)" --session-id ' + A])
     try:
         deadline = time.monotonic() + 10
-        while not pathlib.Path("/proc/%d/cmdline" % q.pid).read_bytes().startswith(b"claude\0"):
+        while not pathlib.Path("/proc/%d/cmdline" % q.pid).read_bytes().startswith(b"fake-claude\0"):
             assert time.monotonic() < deadline
         pids.add(str(q.pid))
         assert not eng.dirty()
@@ -271,11 +285,11 @@ def test_a_new_agent_process_is_noticed_without_files(home, monkeypatch, pids):
 
 def test_a_closed_zellij_server_is_noticed(home, monkeypatch, pids):
     """У сервера zellij блок читает только cmdline и время каталога процесса."""
-    q = subprocess.Popen(["bash", "-c", "exec -a zellij python3 -c "
+    q = subprocess.Popen(["bash", "-c", "exec -a fake-zellij python3 -c "
                           "'import time; time.sleep(60)' --server /x/test-engine"])
     try:
         deadline = time.monotonic() + 10
-        while not pathlib.Path("/proc/%d/cmdline" % q.pid).read_bytes().startswith(b"zellij\0"):
+        while not pathlib.Path("/proc/%d/cmdline" % q.pid).read_bytes().startswith(b"fake-zellij\0"):
             assert time.monotonic() < deadline
         pids.add(str(q.pid))
         eng = engine(home)
@@ -299,11 +313,11 @@ def named(pids):
 
     def start(*words, code="import time; time.sleep(60)"):
         # argv[0] подменяет exec -a; лишние слова python оставляет скрипту.
-        p = subprocess.Popen(["bash", "-c", 'n=$1; shift; exec -a "$n" python3 -c "$@"', "-",
+        p = subprocess.Popen(["bash", "-c", 'n=$1; shift; exec -a "fake-$n" python3 -c "$@"', "-",
                               words[0], code, *words[1:]], stdout=subprocess.PIPE)
         started.append(p)
         deadline = time.monotonic() + 10
-        while not pathlib.Path("/proc/%d/cmdline" % p.pid).read_bytes().startswith(words[0].encode() + b"\0"):
+        while not pathlib.Path("/proc/%d/cmdline" % p.pid).read_bytes().startswith(b"fake-" + words[0].encode() + b"\0"):
             assert time.monotonic() < deadline
         pids.add(str(p.pid))
         return p
@@ -314,16 +328,23 @@ def named(pids):
         p.communicate()
 
 
+def wakes(eng):
+    deadline = time.monotonic() + 10
+    while not eng._procs_changed():
+        assert time.monotonic() < deadline
+
+
 def test_a_process_the_block_never_shows_does_not_wake_the_pass(home, named):
     eng = engine(home)
     eng.state()
     named("postgres: app app 172.30.0.2(49410) idle")
     named("bash", "--state", "claude")
+    named("agy", "--model", "", "-p", "x")
     named("agy", "-p", "x")  # без окна, как и `agy usage` из cron раз в минуту
     assert not eng._procs_changed()
 
 
-@pytest.mark.parametrize("argv", [("claude",), ("/x/.local/share/claude/versions/2.1", "--resume", A), ("agy",),
+@pytest.mark.parametrize("argv", [("claude",), ("/x/.local/share/claude/versions/2.1", "--resume", D), ("agy",),
                                   ("zellij", "--server", "/x/s"), ("reptyr", "-T", "7")])
 def test_a_process_the_block_looks_into_wakes_the_pass_once(home, named, argv):
     eng = engine(home)
@@ -343,7 +364,7 @@ def test_threads_of_an_agent_do_not_wake_the_pass_but_its_commands_do(home, name
               "wait('1'); threading.Thread(target=time.sleep, args=(60,), daemon=True).start(); print(1, flush=True)\n"
               "run = lambda c: subprocess.Popen(['bash', '-c', c], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)\n"
               "wait('2'); s = run('read # claude-wt-statusline.sh'); print(2, flush=True)\n"
-              "wait('3'); k = run(\"read # /.claude/shell-snapshots/snapshot-1.sh && eval 'make'\"); print(3, flush=True)\n"
+              "wait('3'); k = run(\"read # /.claude/shell-\" + \"snapshots/snapshot-1.sh && eval 'make'\"); print(3, flush=True)\n"
               "wait('4'); k.communicate(b'\\n')" % str(tmp_path / "go"))
     kids = [str(p.pid)]
     # Так смотрит блок, когда спрашивает фоновую команду агента (child_pids, shell_command).
@@ -359,13 +380,35 @@ def test_threads_of_an_agent_do_not_wake_the_pass_but_its_commands_do(home, name
     assert not eng._procs_changed()  # статуслайн и хуки в ответ не идут
     (tmp_path / "go3").touch()
     assert p.stdout.readline() == b"3\n"
-    assert eng._procs_changed()
+    wakes(eng)
     eng._pass("state")
     assert not eng._procs_changed()
     (tmp_path / "go4").touch()
-    deadline = time.monotonic() + 10
-    while not eng._procs_changed():
-        assert time.monotonic() < deadline
+    wakes(eng)
+
+
+def test_a_session_process_that_became_another_program_wakes_the_pass(home, named, tmp_path):
+    eng = engine(home)
+    eng.state()
+    named("claude", "--session-id", A, code="import os, time\nwhile not os.path.exists(%r): time.sleep(0.01)\n"
+          "os.execvp('sleep', ['sleep', '60'])" % str(tmp_path / "go"))
+    eng._pass("state")
+    assert not eng._procs_changed()
+    (tmp_path / "go").touch()
+    wakes(eng)
+
+
+def test_the_name_of_a_process_counts_not_only_its_argv(home, named, tmp_path):
+    """У agy под чужим argv[0] блок смотрит на comm: такой же argv без него - не ответ за него."""
+    code = ("import os, time\nif os.path.exists(%r): open('/proc/self/comm', 'w').write('agy')\n"
+            "print(1, flush=True); time.sleep(60)" % str(tmp_path / "agy"))
+    eng = engine(home)
+    eng.state()
+    named("worker", code=code).stdout.readline()
+    assert not eng._procs_changed()
+    (tmp_path / "agy").touch()
+    named("worker", code=code).stdout.readline()
+    assert eng._procs_changed()
 
 
 def test_a_new_file_in_a_working_directory_is_not_an_input(home):
@@ -381,13 +424,20 @@ def test_a_new_file_in_a_working_directory_is_not_an_input(home):
     same(eng, home)
 
 
-def test_a_directory_stat_has_no_mtime(tmp_path):
-    """Его смену движок не отслеживает: спросят через os.stat - пусть падает, а не врёт."""
-    st = Files().os.stat(str(tmp_path))
+def test_a_directory_becomes_an_input_when_its_mtime_is_asked(tmp_path):
+    files = Files()
+    st = files.os.stat(str(tmp_path))
     assert stat.S_ISDIR(st.st_mode)
-    with pytest.raises(AttributeError):
-        st.st_mtime
-    assert Files().os.path.getmtime(str(tmp_path)) == os.stat(tmp_path).st_mtime
+    files.refresh()
+    before = files.version
+    (tmp_path / "a").write_text("")
+    files.refresh()
+    assert files.version == before
+    assert files.os.stat(str(tmp_path)).st_mtime == os.stat(tmp_path).st_mtime
+    time.sleep(0.02)  # в тот же тик файловой системы mtime остался бы прежним
+    (tmp_path / "b").write_text("")
+    files.refresh()
+    assert files.version > before
 
 
 def test_if_changed_gives_the_same_short_line(home):
