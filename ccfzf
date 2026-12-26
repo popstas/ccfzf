@@ -406,6 +406,13 @@ first prompt is looked up from the start of the file under a size cap.
 """
 import contextlib, datetime, fnmatch, glob, hashlib, itertools, json, os, re, stat, subprocess, sys, time, unicodedata
 
+# Служба состояния (serve/engine.py) исполняет этот блок много раз в одном процессе и передаёт память
+# прочитанных файлов: чтения идут через неё, и так служба узнаёт входы прохода. `memo` помнит результат
+# функции, пока целы файлы, которые та читала; без службы ничего не делает.
+memo = lambda fn: fn
+if "FILES" in globals():
+    open, os, glob, json, memo = FILES.open, FILES.os, FILES.glob, FILES.json, FILES.memo
+
 # Ответ — UTF-8, какой бы ни была кодовая страница у того, кто нас позвал.
 # На Windows у python при перенаправленном stdout кодировка берётся от системы
 # (cp1251 на этой машине), и первый же знак вне неё роняет вывод целиком:
@@ -3481,7 +3488,7 @@ def codex_tail_facts(path):
     try:
         with open(path, "rb") as fh:
             meta = fh.readline(CODEX_META_LIMIT)
-            size = os.fstat(fh.fileno()).st_size
+            size = fh.seek(0, os.SEEK_END)
             start = max(len(meta), size - CODEX_TAIL)
             fh.seek(start)
             data = fh.read()
@@ -4607,6 +4614,7 @@ def count_prompts(path, start, prev):
     return count, at
 
 
+@memo
 def last_message_at(path):
     """Когда в транскрипте последний раз появилась запись с временем.
 
@@ -5598,6 +5606,7 @@ def proc_zellij(pid):
     return zellij_env_name(proc_env(pid)) or None
 
 
+@memo
 def _sid_mtimes(path, tail):
     """{id сессии: mtime `<uuid><tail>`} — один scandir; чужие имена и
     пропавший каталог пропускаются молча."""
@@ -5670,6 +5679,7 @@ def darwin_sysctl(name):
 _METAS = {}
 
 
+@memo
 def _sid_json(path, tail):
     """{id сессии: dict из `<uuid><tail>`} — один scandir по каталогу.
 
@@ -6386,24 +6396,29 @@ def background_shell(proc, agent_state, shells=agent_shells):
     return True, next((c for c in cmds if c), "")
 
 
+@memo
+def _scan_dir(d):
+    """(cwd, ((путь, mtime), …)) каталога проекта, или None: транскриптов нет, cwd не нашёлся."""
+    if not os.path.isdir(d):
+        return None
+    files = []
+    for f in glob.glob(os.path.join(d, "*.jsonl")):
+        try:
+            files.append((f, os.path.getmtime(f)))
+        except OSError:
+            pass
+    files.sort(key=lambda x: -x[1])
+    cwd = dir_cwd([f for f, _ in files])
+    return (cwd, tuple(files)) if cwd else None
+
+
 def scan_dirs():
     """[{dir, cwd, files: [(path, mtime)]}] over ~/.claude/projects."""
     out = []
     for d in glob.glob(os.path.join(PROJECTS_DIR, "*")):
-        if not os.path.isdir(d):
-            continue
-        files = []
-        for f in glob.glob(os.path.join(d, "*.jsonl")):
-            try:
-                files.append((f, os.path.getmtime(f)))
-            except OSError:
-                pass
-        if not files:
-            continue
-        files.sort(key=lambda x: -x[1])
-        cwd = dir_cwd([f for f, _ in files])
-        if cwd:
-            out.append({"dir": d, "cwd": cwd, "files": files})
+        found = _scan_dir(d)
+        if found:
+            out.append({"dir": d, "cwd": found[0], "files": found[1]})
     return out
 
 
@@ -8212,6 +8227,9 @@ elif mode == "state":
     # Одна память на весь ответ: счёт спрашивают и строки проектов, и строки
     # сессий, а каталоги у них те же самые.
     todo_at = todo_memo()
+    # Владельцы — тоже: сессий сотни, а каталогов десятки.
+    owner_at = todo_memo(lambda cwd: project_owner(cwd, window_projects, marks))
+    owners_at = todo_memo(lambda cwd: sorted(owners_of(cwd, marks, window_projects)))
     # Бумаги проекта — та же память по каталогу: у полусотни сессий одного
     # каталога листинг его docs/ нужен один.
     docs_at = todo_memo(project_docs)
@@ -8317,10 +8335,10 @@ elif mode == "state":
         shell, shell_cmd = background_shell(procs.get(sid) if sid in live else None,
                                             (hook or {}).get("state", ""))
         task = pick_task(vault_tasks.get(f.get("title") or ""))
-        owner = project_owner(cwd, window_projects, marks)
+        owner = owner_at(cwd)
         sessions.append({
             "id": sid, "cwd": cwd, "file": path,
-            "projects": sorted(owners_of(cwd, marks, window_projects)),
+            "projects": owners_at(cwd),
             # Проект-владелец и его тип — для группировки по типу и пункта
             # `Type` в ^K пикера: у пикера есть только точное совпадение cwd,
             # а сессия из worktree лежит в подкаталоге проекта (project_owner).
