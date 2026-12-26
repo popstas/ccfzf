@@ -82,6 +82,14 @@ test('пункты 3-4: файл формата yesterday-cron -> processed/, л
   assert.match(log[0], /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[yesterday\] open: files\/incoming-yesterday\/processed\/2026-12-05\.md as yesterday-2026-12-05 \(yesterday-analyze\)$/);
 });
 
+test('sessionId из spec уходит в claude --session-id', () => {
+  const id = '1403f37a-f764-46d0-af7a-9690750d25d2';
+  put(FILE);
+  const r = run({ ...SPEC, sessionId: id });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(called(), [t.vault, '-n', 'yesterday-2026-12-05', '--session-id', id, `/yesterday-analyze @${DIR}/processed/2026-12-05.md`]);
+});
+
 test('код выхода claude пробрасывается', () => {
   put(FILE);
   assert.equal(run(SPEC, { STUB_EXIT: '7' }).status, 7);
@@ -217,6 +225,7 @@ test('кривой spec: отказ с кодом 1 и причиной, на д
     'не .md': { ...SPEC, file: `${DIR}/a.txt` },
     'processedDir с ..': { ...SPEC, processedDir: '..' },
     'неизвестная версия': { ...SPEC, v: 2 },
+    'sessionId не UUID': { ...SPEC, sessionId: 'abc' },
     'log относительный': { ...SPEC, log: 'inbox.log' },
   };
   const extra = { 'битый base64': '%%%not-base64%%%', 'битый JSON': Buffer.from('{oops').toString('base64') };

@@ -1847,6 +1847,7 @@ that is missing. Unknown fields are ignored; `v` other than `1` is refused.
 | `retry` | boolean | `false` | the manager repeats a launch whose window was lost: a file that is no longer in the folder but is in `processed/` is skipped (exit 0, no session) even with `once: false`, instead of being opened again |
 | `processedDir`, `duplicatesDir` | string | `processed`, `duplicates` | one directory name inside the directory of `file` (no `/`, `.` or `..`); the two must differ |
 | `canonicalName` | string | none | the name by the template without the `-2`, `-3` the manager adds for a taken one; with `once` a live session with it counts, too |
+| `sessionId` | string | none | a UUID the manager made up to know the session before it starts, passed to `claude --session-id`; missing, `null` or `""` means claude picks the id; anything else is refused |
 | `log` | string | `~/log/inbox.log` | an absolute path or one starting with `~/` (expanded under `HOME`); `CCFZF_INBOX_LOG` beats it |
 
 `inbox`, `name`, `skill` and `canonicalName` pass the manager's `UNSAFE_NAME`
@@ -1882,7 +1883,8 @@ line (its path comes from the spec).
    A file or a destination that is a symlink or a directory, or one that can't
    be looked at (permissions, I/O), is exit 1: only a missing file is exit 2.
 5. The log line `<YYYY-MM-DD HH:MM:SS> [<inbox>] open: <dest> as <name> (<skill>)`,
-   then `claude -n <name> "/<skill> @<dest>"` with the cwd and the terminal of the
+   then `claude -n <name> "/<skill> @<dest>"` (with `--session-id <sessionId>` before
+   the prompt when the spec has one) with the cwd and the terminal of the
    command; `dest` is relative to the cwd. `claude` is `CLAUDE_BIN`, else `~/.local/bin/claude` when it exists
    (where the installer puts it; the old scripts' default, and ssh may not have it in
    `PATH`), else `claude` from `PATH`; the same binary answers the live-session lookup. It is a child process, not `exec`

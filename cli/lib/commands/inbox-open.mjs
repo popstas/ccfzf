@@ -1,7 +1,7 @@
 // claude-wt inbox open --spec <base64(JSON)>: открыть сессию на файл входящих (ADR 0004).
 // Менеджер на nb следит за папкой и по ssh запускает эту команду в окне терминала с одним слотом `{specB64}`;
 // поведение нынешних скриптов `*-incoming` собрано здесь: проверка spec (cli/lib/inbox-spec.mjs), `once`
-// (дубль -> duplicates/), перенос в processed/, строка в лог, затем `claude -n <name> "/<skill> @<dest>"`.
+// (дубль -> duplicates/), перенос в processed/, строка в лог, затем `claude -n <name> [--session-id <id>] "/<skill> @<dest>"`.
 // cwd - каталог вольта (cd делает шаблон менеджера), file - путь от него.
 //
 // Свои коды выхода, вывод - текст для окна, не JSON (дальше идёт интерактивный claude):
@@ -283,7 +283,8 @@ export default async function inboxOpen(argv, env, { usage = '', deps = {} } = {
 
   note(`open: ${dest} as ${spec.name} (${spec.skill})`);
   const bin = claudeBin(env);
-  const r = spawn(bin, ['-n', spec.name, `/${spec.skill} @${dest}`], env);
+  const id = spec.sessionId ? ['--session-id', spec.sessionId] : [];
+  const r = spawn(bin, ['-n', spec.name, ...id, `/${spec.skill} @${dest}`], env);
   if (r.error) return fail(r.code, `cannot start ${bin}: ${r.error}`);
   return CLOSED_CODES.has(r.code) ? CODE.OK : r.code;
 }
