@@ -1,11 +1,12 @@
 import './bus-guard.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { legacyWorld } from './legacy-world.mjs';
 import { CLI } from './helpers.mjs';
+import { withLock } from '../../cli/lib/bus/store.mjs';
 
 // claude-wt task statuses / jev-key: список статусов и ключ TypeSafe в ~/.config.
 
@@ -273,4 +274,22 @@ test('--table: ответственные по именам из списка', 
   assert.ok(rows().some((r) => r.startsWith('| Robot | `Можно запускать` |')), rows().join('\n'));
   assert.ok(rows().some((r) => r.startsWith('| Lawyer | `Ждём ответа` |')), rows().join('\n'));
   assert.ok(rows().some((r) => r.startsWith('| the user | `Решить` |')), rows().join('\n'));
+});
+
+test('--save и --reset ждут замок: чужая запись между чтением и записью не теряется', async () => {
+  save(lawyered());
+  const before = readFileSync(statusesFile(), 'utf8');
+  for (const args of [['--save'], ['--reset']]) {
+    let done;
+    await withLock({ dir: join(e.home, '.ccfzf'), env: e.env }, 'task-statuses', async () => {
+      const c = spawn(process.execPath, [CLI, 'task', 'statuses', ...args], { env: e.env });
+      done = new Promise((r) => c.on('close', r));
+      c.stdin.end(JSON.stringify(custom()));
+      await new Promise((r) => setTimeout(r, 1000));
+      assert.equal(readFileSync(statusesFile(), 'utf8'), before, args[0]);
+    });
+    assert.equal(await done, 0, args[0]);
+    if (args[0] === '--save') writeFileSync(statusesFile(), before);
+  }
+  assert.equal(existsSync(statusesFile()), false);
 });

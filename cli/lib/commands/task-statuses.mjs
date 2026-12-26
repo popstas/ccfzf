@@ -1,12 +1,14 @@
 // claude-wt task statuses [--table | --save | --reset]: список статусов задач. Зовут пикер (настройки) и агенты
 // (--table вместо таблиц в правилах вольтов). --save берёт {owner, statuses, turns?, settings?} из stdin.
 import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit } from '../legacy.mjs';
 import { vaultList } from '../durations.mjs';
 import { DEFAULTS, loadStatuses, saveStatuses, resetStatuses } from '../task-status/statuses.mjs';
 import { readKey, keyTail } from '../task-status/jev-key.mjs';
 import { readTasks, statusSub, parseStatus } from '../task-status/task-file.mjs';
+import { withLock } from '../bus/store.mjs';
 import { readCapped } from './msg-hook.mjs';
 
 // Перевод имени по умолчанию для --table; у `you` - owner. Переименованный ответственный - как назван.
@@ -28,9 +30,13 @@ function orphans(env, statuses) {
 export default async function taskStatuses(argv, env) {
   const { flags } = parseLegacyArgs(argv, { bool: ['table', 'save', 'reset'] });
   if (Object.keys(flags).length > 1) no('usage', 'usage: claude-wt task statuses [--table | --save | --reset]');
-  if (flags.reset) resetStatuses(env);
-  if (flags.save) {
-    try { saveStatuses(env, JSON.parse(readCapped(0, 1024 * 1024).toString('utf8'))); } catch (e) { no('invalid', e.message); }
+  if (flags.save || flags.reset) {
+    // stdin - до замка. Без замка запись по устаревшему чтению затирает чужие turns и settings.
+    try {
+      const data = flags.save ? JSON.parse(readCapped(0, 1024 * 1024).toString('utf8')) : null;
+      await withLock({ dir: join(env.HOME || homedir(), '.ccfzf'), env }, 'task-statuses',
+        () => (flags.save ? saveStatuses(env, data) : resetStatuses(env)));
+    } catch (e) { no(e.message === 'lock timeout' ? 'busy' : 'invalid', e.message); }
   }
   const { owner, statuses, settings, turns, custom } = loadStatuses(env);
   if (flags.table) {

@@ -603,6 +603,8 @@ Success, exit 0:
 - `--save` - `{owner, statuses, turns?, settings?}` from stdin; `settings` whole (all five) or absent, `turns` whole or absent: what is absent stays as saved; refused (`error: invalid`) for an empty or repeated name, a name with a line break or ` - `, an empty `when`, an unknown `turn` (so a responsible that a status still has cannot be removed), not exactly one `turn: done`, fewer than two statuses; for `turns`: an empty list, an empty or repeated name, a name with a line break or `|`, a repeated `id` or one that is `done` or not `[a-z0-9-]{1,40}`, an unknown `color`. A status without `id` gets `custom-<n>`;
 - `--reset` - remove the file: the built-in list, responsibles and default settings.
 
+`--save` and `--reset` take one lock, so one does not write over what the other has just read; not taken in time: `error: busy`.
+
 `task jev-key --save` takes the TypeSafe API key from stdin and writes it to `~/.config/claude-wt-jev.env` (`TYPESAFE_API_KEY=...`, mode 0600). Only its last 4 characters are ever printed. `task jev-key --test` makes one request with the saved key and answers `{ok, ms}`. These two commands do not depend on a session or an agent.
 
 ### The period of the reports
