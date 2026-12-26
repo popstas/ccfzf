@@ -1,15 +1,16 @@
 // claude-wt task statuses [--table | --save | --reset]: список статусов задач. Зовут пикер (настройки) и агенты
-// (--table вместо таблиц в правилах вольтов). --save берёт {owner, statuses, settings?} из stdin.
+// (--table вместо таблиц в правилах вольтов). --save берёт {owner, statuses, turns?, settings?} из stdin.
 import { homedir } from 'node:os';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit } from '../legacy.mjs';
 import { vaultList } from '../durations.mjs';
-import { loadStatuses, saveStatuses, resetStatuses } from '../task-status/statuses.mjs';
+import { DEFAULTS, loadStatuses, saveStatuses, resetStatuses } from '../task-status/statuses.mjs';
 import { readKey, keyTail } from '../task-status/jev-key.mjs';
 import { readTasks, statusSub, parseStatus } from '../task-status/task-file.mjs';
 import { readCapped } from './msg-hook.mjs';
 
-const TURN_LABEL = { agent: 'Агент', nobody: 'Никто', unclear: 'Неясно' };
+// Перевод имени по умолчанию для --table; у `you` - owner. Переименованный ответственный - как назван.
+const TURN_LABEL = { agent: 'Агент', other: 'Другой', nobody: 'Никто', unclear: 'Неясно' };
 const no = (error, why) => exit(1, { ok: false, error, why });
 
 // Названия из строк Статус открытых задач, которых нет в списке (переименованные, удалённые).
@@ -31,13 +32,17 @@ export default async function taskStatuses(argv, env) {
   if (flags.save) {
     try { saveStatuses(env, JSON.parse(readCapped(0, 1024 * 1024).toString('utf8'))); } catch (e) { no('invalid', e.message); }
   }
-  const { owner, statuses, settings, custom } = loadStatuses(env);
+  const { owner, statuses, settings, turns, custom } = loadStatuses(env);
   if (flags.table) {
+    const label = (id) => {
+      const { name } = turns.find((t) => t.id === id);
+      return name === DEFAULTS.turns.find((t) => t.id === id)?.name ? TURN_LABEL[id] ?? owner : name;
+    };
     const rows = statuses.filter((s) => s.turn !== 'done')
-      .map((s) => `| ${TURN_LABEL[s.turn] ?? owner} | \`${s.name}\` | ${s.detail} |`);
+      .map((s) => `| ${label(s.turn)} | \`${s.name}\` | ${s.detail} |`);
     process.stdout.write(`| Чей ход | Название | Что писать после тире |\n|---|---|---|\n${rows.join('\n')}\n`);
     return { code: 0 };
   }
   const key = readKey(env);
-  return { code: 0, out: { ok: true, owner, statuses, settings, custom, keyTail: key && keyTail(key), orphans: orphans(env, statuses) } };
+  return { code: 0, out: { ok: true, owner, statuses, turns, settings, custom, keyTail: key && keyTail(key), orphans: orphans(env, statuses) } };
 }

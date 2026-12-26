@@ -263,9 +263,10 @@ an unknown flag is refused with exit 1 before anything is done):
                                          <sid>.attention.json. JSON {ok, session, task, taskWhy,
                                          detected, written, canUndo, previous, skipped?} or {ok:false, error, why}
   task statuses [--table | --save | --reset]
-                                         task statuses: list, owner, key tail and orphan names as JSON; --table: a
-                                         markdown table for agents; --save: {owner, statuses, settings?} from stdin;
-                                         --reset: back to the built-in list and settings
+                                         task statuses: list, responsibles (turns, with colours), owner, key tail and
+                                         orphan names as JSON; --table: a markdown table for agents; --save:
+                                         {owner, statuses, turns?, settings?} from stdin; --reset: back to the built-in
+                                         list, responsibles and settings
   task jev-key --save | --test           --save: TypeSafe key from stdin into ~/.config/claude-wt-jev.env (0600),
                                          prints the last 4 characters only; --test: one request with that key
   head mark                              mark this session as a head

@@ -113,6 +113,32 @@ def test_broken_files_do_not_break_state(tmp_path):
     assert field(tmp) is None
 
 
+def turns(tmp, value, items=LIST):
+    put(tmp, ".config/claude-wt-statuses.json", {"statuses": items, "turns": value})
+
+
+def test_color_comes_from_turns_of_the_file(tmp_path):
+    tmp = str(tmp_path)
+    world(tmp)
+    assert field(tmp) == FIELD  # файл без turns - ключа color нет
+    mine = [{"id": "agent", "name": "Agent", "color": "red"}]
+    turns(tmp, mine)
+    assert field(tmp) == dict(FIELD, color="red")
+    turns(tmp, mine, [dict(LIST[0], turn="done"), LIST[1]])
+    assert field(tmp) == dict(FIELD, turn="done", color="green")
+
+
+def test_broken_turns_drop_only_the_color(tmp_path):
+    tmp = str(tmp_path)
+    world(tmp)
+    for bad in ("agent", 5, None, {"agent": "red"}, ["agent"], [{"name": "Agent", "color": "red"}],
+                [{"id": ["agent"], "color": "red"}], [{"id": "agent"}], [{"id": "agent", "color": "pink"}],
+                [{"id": "agent", "color": ["red"]}], [{"id": "agent", "color": {"a": 1}}],
+                [{"id": "agent", "color": "\ud800"}]):
+        turns(tmp, bad)
+        assert field(tmp) == FIELD, bad
+
+
 def test_the_dump_is_the_same(tmp_path):
     tmp = str(tmp_path)
     world(tmp)

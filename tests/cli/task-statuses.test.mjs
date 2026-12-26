@@ -201,3 +201,76 @@ test('--save с неполными или кривыми settings - отказ, 
   }
   assert.deepEqual(readFileSync(statusesFile()), before);
 });
+
+const TURNS = [
+  { id: 'you', name: 'You', color: 'amber' }, { id: 'agent', name: 'Agent', color: 'project' },
+  { id: 'other', name: 'Other', color: 'purple' }, { id: 'nobody', name: 'Nobody', color: 'cyan' },
+  { id: 'unclear', name: 'Unclear', color: 'grey' },
+];
+const LAWYER = { id: 'turn-1', name: 'Lawyer', color: 'blue' };
+const save = (body) => task(['statuses', '--save'], JSON.stringify(body));
+const lawyered = () => {
+  const body = custom();
+  body.statuses[1].turn = 'turn-1';
+  return { ...body, turns: [...TURNS, LAWYER] };
+};
+
+test('turns: умолчания без файла и в файле без turns', () => {
+  const r = task(['statuses']);
+  assert.deepEqual(r.json.turns, TURNS);
+  assert.equal(r.json.statuses.find((s) => s.id === 'wait_reply').turn, 'other');
+  mkdirSync(dirname(statusesFile()), { recursive: true });
+  writeFileSync(statusesFile(), JSON.stringify({ ...custom(), settings: ON }));
+  const old = task(['statuses']).json;
+  assert.deepEqual(old.turns, TURNS);
+  assert.deepEqual(old.settings, ON);
+});
+
+test('save без turns оставляет сохранённые', () => {
+  assert.equal(save(lawyered()).code, 0);
+  const body = lawyered();
+  delete body.turns;
+  const r = save(body);
+  assert.equal(r.code, 0, r.stdout);
+  assert.deepEqual(r.json.turns, [...TURNS, LAWYER]);
+  assert.equal(r.json.statuses[1].turn, 'turn-1');
+  assert.deepEqual(task(['statuses', '--reset']).json.turns, TURNS);
+});
+
+test('статус удалённого ответственного', () => {
+  save(lawyered());
+  const before = readFileSync(statusesFile());
+  const r = save({ ...lawyered(), turns: TURNS });
+  assert.equal(r.code, 1, r.stdout);
+  assert.equal(r.json.error, 'invalid');
+  assert.match(r.json.why, /Спросить.*unknown turn/);
+  assert.deepEqual(readFileSync(statusesFile()), before);
+});
+
+test('кривые turns', () => {
+  save(custom());
+  const before = readFileSync(statusesFile());
+  const you = TURNS[0];
+  for (const bad of [[], 'x', [you, { ...LAWYER, name: ' ' }], [you, { ...LAWYER, name: 'you' }],
+    [you, { ...LAWYER, name: 'a\nb' }], [you, { ...LAWYER, name: 'a|b' }], [you, { ...LAWYER, id: 'done' }],
+    [you, { ...LAWYER, id: 'you' }], [you, { ...LAWYER, id: 'Turn 1' }], [you, { ...LAWYER, id: 'a'.repeat(41) }],
+    [you, { ...LAWYER, color: 'pink' }]]) {
+    const r = save({ ...custom(), turns: bad });
+    assert.equal(r.code, 1, `${JSON.stringify(bad)}: ${r.stdout}`);
+    assert.equal(r.json.error, 'invalid');
+    assert.match(r.json.why, /turn/);
+  }
+  assert.deepEqual(readFileSync(statusesFile()), before);
+});
+
+test('--table: ответственные по именам из списка', () => {
+  const rows = () => task(['statuses', '--table']).stdout.trim().split('\n').slice(2);
+  assert.ok(rows().some((r) => r.startsWith('| Другой | `Ждём ответа` |')), rows().join('\n'));
+  const body = task(['statuses']).json;
+  body.turns = [...TURNS.map((t) => (t.id === 'agent' ? { ...t, name: 'Robot' } : t)), LAWYER];
+  body.statuses.find((s) => s.id === 'wait_reply').turn = 'turn-1';
+  assert.equal(save(body).code, 0);
+  assert.ok(rows().some((r) => r.startsWith('| Robot | `Можно запускать` |')), rows().join('\n'));
+  assert.ok(rows().some((r) => r.startsWith('| Lawyer | `Ждём ответа` |')), rows().join('\n'));
+  assert.ok(rows().some((r) => r.startsWith('| the user | `Решить` |')), rows().join('\n'));
+});
