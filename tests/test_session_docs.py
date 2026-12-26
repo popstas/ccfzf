@@ -60,6 +60,19 @@ def test_a_transcript_without_documents_says_so():
         assert CC["tail_facts"](p)[3] == {}
 
 
+def test_a_listing_of_files_is_not_a_mention():
+    # Снимок git status (вложение session_context), блоб запроса и вывод инструмента перечисляют
+    # файлы, к которым сессия непричастна: так две сессии ccfzf получали чужие неотслеживаемые бумаги.
+    listing = "?? docs/superpowers/plans/2026-12-21-x.md\n?? docs/superpowers/specs/2026-12-21-x-design.md"
+    with tempfile.TemporaryDirectory() as d:
+        p = write(d, "a.jsonl", [
+            {"type": "attachment", "attachment": {"type": "session_context", "text": listing}},
+            {"type": "api-request-blob", "text": listing},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": listing}]}},
+        ])
+        assert CC["tail_facts"](p)[3] == {}
+
+
 def test_a_spec_outside_superpowers_counts_too():
     # Каталог спек в проектах бывает и без `superpowers/`: у windows11-manager
     # рядом лежат оба, и новейшая спека — как раз в коротком. Поймано на живой

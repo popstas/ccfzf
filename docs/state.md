@@ -30,6 +30,12 @@ sends no key, and the reader must tell that from an answer.
 Inside `agent` the same rule applies, and `lastSummary` is left out whenever
 `summary` is set, since the reader only falls back to it on an empty `summary`.
 
+`spec`/`plan` come from what the session itself said or passed to a tool (`user`
+and `assistant` records of the transcript), not from tool output or attachments
+such as the git status snapshot, which list files of other sessions. A found
+value stays in the facts cache after it leaves the transcript tail. A session
+that named no paper of its own gets the project's fresh one.
+
 An `agent.state` of `active` whose `updated` is more than 30 minutes old is sent
 as `idle`, with `updated` and `event` left as they were. The hook marks every
 tool call, so a working agent is never silent that long; a record frozen on
