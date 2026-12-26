@@ -1521,7 +1521,7 @@ def read_windows(path, now):
     себя, порченое поле — только поля. То же правило действует и с хоткеями
     проектов.
     """
-    empty = ({}, "", 0, [], [], True, True, "", None, "")
+    empty = ({}, "", 0, [], [], True, True, None, "")
     if not path:
         return empty
     try:
@@ -1676,16 +1676,8 @@ def read_windows(path, now):
     if not isinstance(open_session, bool):
         open_session = True
 
-    # Топик, на котором менеджер этой машины слушает просьбы. Пустая строка
-    # значит «спроси свой конфиг» — так себя вёл читатель до появления поля, и
-    # так он обязан вести себя с трекером прежней версии.
-    mqtt_base = o.get("mqttBase")
-    if not isinstance(mqtt_base, str):
-        mqtt_base = ""
-
-    # Адрес, по которому менеджер этой машины принимает просьбы напрямую, без
-    # брокера. Отсутствие поля — «адреса не знаю»: трекер прежней версии его не
-    # пишет, и читатель тогда идёт прежней дорогой, через MQTT. Мусор читается
+    # Адрес, по которому менеджер этой машины принимает просьбы. Отсутствие поля
+    # — «адреса не знаю», и просить читателю некого. Мусор читается
     # так же, как отсутствие, — то же правило, что у `focus` и `openSession`:
     # недоверие к файлу не заводит третьей ветки поведения.
     # `host` — имя, по которому трекер достижим с других машин. Необязательный:
@@ -1701,12 +1693,12 @@ def read_windows(path, now):
 
     # Корона head — путь на диске трекера, которую он поставил бы окну head.
     # Нужна читателю для закрытой head-сессии в истории: окна у неё нет.
-    # Мусор и отсутствие — пустая строка, как у `mqttBase`.
+    # Мусор и отсутствие — пустая строка.
     head_icon = o.get("headIcon")
     if not isinstance(head_icon, str):
         head_icon = ""
 
-    return out, host, pid, snaps, projects, focus, open_session, mqtt_base, http, head_icon
+    return out, host, pid, snaps, projects, focus, open_session, http, head_icon
 
 
 def window_sources(file_path, dir_path):
@@ -1771,42 +1763,38 @@ def read_window_sources(file_path, dir_path, now):
     что их читает не список окон, а проектные хоткеи. Берутся они у источника,
     который несёт хоткеи; если таких нет — у первого живого.
 
-    Адрес просьбы (`mqttBase`) приписывается и записи окна, и записи машины:
-    по первому выбирается, куда просить о подъёме, по второму — куда просить
-    об открытии сессии. `openSession` живёт только в записи машины: у строки
+    `openSession` живёт только в записи машины: у строки
     проекта окна нет вовсе, а спросить «кто откроет терминал» надо и про неё.
 
     Снимку приписывается машина, которая его сняла. Восстанавливают раскладку
     там же, где снимали, а список у читателя один на все источники: без
-    владельца он не отличил бы свой снимок от чужого, и промах был бы молчащим —
-    у публикации нет ответа.
+    владельца он не отличил бы свой снимок от чужого.
 
-    Адрес прямой просьбы (`http`) живёт только в записи машины, как и
-    `openSession`: по нему выбирается транспорт, а транспорт — свойство машины.
-    `None` значит «адреса не знаю», и читатель тогда идёт через MQTT.
+    Адрес просьбы (`http`) живёт только в записи машины, как и `openSession`:
+    он свойство машины. `None` значит «адреса не знаю».
     """
     windows = {}
     hosts = []
     snaps = []
     lead = None
     for path in window_sources(file_path, dir_path):
-        w, host, pid, sn, pr, focus, open_session, mqtt_base, http, head_icon = \
+        w, host, pid, sn, pr, focus, open_session, http, head_icon = \
             read_windows(path, now)
         if not host:
             continue
         # `headIcon` — только когда он есть: путь живёт на диске этой машины,
         # и запись машины без короны остаётся прежней формы.
         hosts.append({"host": host, "pid": pid, "canFocus": focus,
-                      "openSession": open_session, "mqttBase": mqtt_base,
+                      "openSession": open_session,
                       "http": http, **({"headIcon": head_icon} if head_icon else {})})
         # Машина-владелец приписывается снимку здесь и только здесь: сам трекер
         # её не пишет — он не знает, что снимков бывает несколько источников.
-        snaps += [dict(s, host=host, mqttBase=mqtt_base) for s in sn]
+        snaps += [dict(s, host=host) for s in sn]
         if lead is None or (pr and not lead[2]):
             lead = (host, pid, pr)
         for sid, rec in w.items():
             windows.setdefault(sid, []).append(
-                dict(rec, host=host, pid=pid, canFocus=focus, mqttBase=mqtt_base))
+                dict(rec, host=host, pid=pid, canFocus=focus))
     windows = {sid: sort_windows(recs) for sid, recs in windows.items()}
     host, pid, projects = lead if lead else ("", 0, [])
     return windows, host, pid, snaps, projects, hosts
