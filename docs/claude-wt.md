@@ -1720,7 +1720,7 @@ written.
 
 1. `git blame` of the line - the commit.
 2. `gh api repos/<repo>/commits/<sha>/pulls` - the earliest merged PR of the commit; `<repo>` is taken from
-   `origin`.
+   `origin`; a failed call or an answer that is not a list is retried once.
 3. `~/.ccfzf/stats/prs.jsonl` - the session with this repo and PR number. The journal starts around 2026-12-01
    (live rows by `hooks/outcomes.py`, older ones by the backfill); PRs from before it, or opened outside a
    session, end at `no-session`.

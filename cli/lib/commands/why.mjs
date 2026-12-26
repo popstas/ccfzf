@@ -173,10 +173,14 @@ export default async function why(args, opts, env = process.env) {
   const repo = /(^|[@/.])github\.com[:/]/.test(origin ?? '') ? repoFromUrl(origin) : null;
   if (!repo) return done('no-pr', `origin is not a GitHub repository: ${origin ?? 'no origin'}`);
 
-  const res = await ghRunner(env)(['api', `repos/${repo}/commits/${commit.sha}/pulls`]);
-  if (!res.ok) return done('gh', res.error);
+  // Один повтор: api.github.com отвечает не всегда.
+  let res;
   let pulls;
-  try { pulls = JSON.parse(res.stdout); } catch { /* ниже */ }
+  for (let i = 0; i < 2 && !Array.isArray(pulls); i++) {
+    res = await ghRunner(env)(['api', `repos/${repo}/commits/${commit.sha}/pulls`]);
+    try { pulls = res.ok ? JSON.parse(res.stdout) : null; } catch { pulls = null; }
+  }
+  if (!res.ok) return done('gh', res.error);
   if (!Array.isArray(pulls)) return done('gh', 'gh api gave no list of PRs');
   const pr = pulls.filter((p) => p.merged_at).sort((a, b) => a.merged_at.localeCompare(b.merged_at))[0];
   if (!pr) return done('no-pr', `no merged PR for commit ${short(commit.sha)} in ${repo}`);

@@ -2,7 +2,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CLI } from './helpers.mjs';
 import { TEST_TMP } from './tmp.mjs';
@@ -35,7 +35,7 @@ const CHAIN = [
 ];
 
 // Репо с origin на GitHub и одним коммитом 20.12 12:00, HOME с журналом PR и транскриптом, подставной gh.
-function world({ transcript = CHAIN, sub, pulls = [PR], ghFail, journal = true } = {}) {
+function world({ transcript = CHAIN, sub, pulls = [PR], ghFail, ghFirst = ':', journal = true } = {}) {
   const dir = mkdtempSync(join(TEST_TMP, 'claude-wt-why-'));
   dirs.push(dir);
   const repo = join(dir, 'repo');
@@ -49,7 +49,8 @@ function world({ transcript = CHAIN, sub, pulls = [PR], ghFail, journal = true }
   git('remote', 'add', 'origin', 'git@github.com:o/r.git');
   git('add', '.');
   git('commit', '-q', '-m', 'add greeting');
-  put(join(dir, 'bin', 'gh'), ghFail ? `#!/bin/sh\necho '${ghFail}' >&2\nexit 1\n` : `#!/bin/sh\ncat <<'EOF'\n${JSON.stringify(pulls)}\nEOF\n`);
+  const answer = ghFail ? `echo '${ghFail}' >&2\nexit 1` : `cat <<'EOF'\n${JSON.stringify(pulls)}\nEOF`;
+  put(join(dir, 'bin', 'gh'), `#!/bin/sh\necho >> "$0.calls"\nif [ "$(wc -l < "$0.calls")" -eq 1 ]; then ${ghFirst}; fi\n${answer}\n`);
   chmodSync(join(dir, 'bin', 'gh'), 0o755);
   if (journal) put(join(home, '.ccfzf', 'stats', 'prs.jsonl'), jsonl([{ at: at('12:30'), sessionId: SID, headId: HEAD, repo: 'O/R', number: 7, url: PR.html_url }]));
   if (transcript) put(join(home, '.claude', 'projects', 'p', `${SID}.jsonl`), jsonl(transcript));
@@ -59,7 +60,8 @@ function world({ transcript = CHAIN, sub, pulls = [PR], ghFail, journal = true }
     const r = run([target, '--json'], cwd);
     return { status: r.status, ...JSON.parse(r.stdout) };
   };
-  return { dir, repo, git, run, why };
+  const ghCalls = () => readFileSync(join(dir, 'bin', 'gh.calls'), 'utf8').length;
+  return { dir, repo, git, run, why, ghCalls };
 }
 
 test('полная цепочка', () => {
@@ -180,6 +182,17 @@ test('обрывы цепочки', () => {
     assert.equal(r.commit.subject, 'add greeting', brk);
     assert.ok(w.run(['src/a.js:1']).stdout.trimEnd().endsWith(r.reason), brk);
   }
+});
+
+test('сбой gh: один повтор, второй подряд - обрыв', () => {
+  for (const ghFirst of ["echo 'i/o timeout' >&2; exit 1", "echo '{}'; exit 0", 'exit 0']) {
+    const w = world({ ghFirst });
+    assert.equal(w.why('src/a.js:1').break, null, ghFirst);
+    assert.equal(w.ghCalls(), 2, ghFirst);
+  }
+  const w = world({ ghFail: 'i/o timeout' });
+  assert.equal(w.why('src/a.js:1').break, 'gh');
+  assert.equal(w.ghCalls(), 2);
 });
 
 test('uncommitted: изменённая, вставленная выше и неотслеживаемая строка', () => {
