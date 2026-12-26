@@ -321,6 +321,23 @@ transcript, for the last text of the turn — the time of the `stop`. Texts are
 cut at 16 KB, as `message` in `asked.json`. An item is open while
 `at >= humanAt` of `state.json`; the file itself has no such flag.
 
+### Self-closed sessions
+
+`self-closed.json` in the same directory lists the sessions whose result is
+still worth showing after they closed themselves; windows11-manager keeps them
+in the Answer queue until they are read. No hook writes it: the watcher of
+[`session close --self`](claude-wt.md) does, after the process exited.
+
+```text
+{"items": [{"id": "<sessionId>", "name": "demo", "at": 1798250000, "closedAt": 1798250008}]}
+```
+
+A session is added only when the last item of its `<id>.answers.json` is
+`marked`; `at` is the `at` of that item, `name` comes from the session registry
+(empty when it had none). Children of a head are not added. Items go from old
+to new, one per session (a repeated self-close replaces it); items closed more
+than 7 days ago are dropped on the next write. Claude Code only.
+
 The turn is the records after the last record of another `promptId`. `turnAt`
 of `state.json` is not used for it (only a fallback when no `promptId` is
 read): a `<task-notification>` turn does not move it, and a message inserted

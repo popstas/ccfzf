@@ -474,6 +474,11 @@ mark and no "own child" check; `session close` keeps those for agents.
   following `movedTo` chains) go, `~/.claude/claude-wt/<id>.closed.json` is
   written (`by: "human"`) so `ccfzf --state` drops the session at once, and it
   leaves the bus. The `children` record stays.
+- **The result stays readable (Claude Code only).** A session that is not a
+  child of a head and whose last answer was `mark important` is added to
+  `~/.claude/claude-wt/self-closed.json`, so the Answer window keeps it until it
+  is read ([hooks.md](hooks.md#self-closed-sessions)). `agy` and `codex` sessions
+  and every other way of closing do not write it.
 - **Closed sessions (`not-running`).** When no live process is found, the
   command checks closed history before returning `unknown-session`: Claude
   transcripts (`~/.claude/projects/*/<id>.jsonl`), `agy` history
