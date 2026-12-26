@@ -118,7 +118,6 @@ export async function watch({
   });
   let since = null;
   let seen = '';
-  let lastActiveId = targetId;
   let activeId = targetId;
   let state;
   let status;
@@ -126,19 +125,17 @@ export async function watch({
     if (!alive(pid)) return log({ result: 'gone', why: 'the session exited before the signal' });
     const mismatch = handler.verify(ctx);
     if (mismatch) return log({ result: 'pid-mismatch', why: mismatch });
-    const res = handler.probe(ctx);
-    activeId = res.activeId;
-    state = res.state;
-    status = res.status;
+    const prev = activeId;
+    let ready;
+    ({ activeId, state, status, ready } = handler.probe(ctx));
     const key = `${activeId}/${state}/${status}`;
     if (key !== seen) {
       seen = key;
       log({ ev: 'state', ...(activeId !== sessionId && { activeId }), state, status });
     }
-    if (!res.ready) since = null;
-    else if (since === null || activeId !== lastActiveId) since = Date.now();
+    if (!ready) since = null;
+    else if (since === null || activeId !== prev) since = Date.now();
     else if (Date.now() - since >= settleMs) break;
-    lastActiveId = activeId;
     if (Date.now() >= deadline) return log({ result: 'timeout', state, status, why: `the turn did not end in ${waitIdle} s: not signalling` });
     await sleep(pollMs);
   }

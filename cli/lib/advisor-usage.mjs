@@ -5,10 +5,11 @@
 //           Один раз на все файлы: форк копирует историю, ответ принадлежит файлу, созданному раньше;
 //   раунд - isRound(): промпт или письмо в сессию (в том числе из очереди посреди хода), без служебных записей и без
 //           заданий субагентам.
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { dayStartMs } from './loki.mjs';
+import { gone, listTranscripts } from './durations-parse.mjs';
+import { dayStartMs, shiftDay } from './loki.mjs';
 import { EXIT } from './out.mjs';
 import { alignTable, groupBy, human } from './report-table.mjs';
 import { paths, readChildren, readHeads, readHidden, readJson } from './sources.mjs';
@@ -53,34 +54,6 @@ export function isRound(d) {
 const ROLE_ORDER = ['head', 'coord', 'executor', 'codex', 'subagent', 'other'];
 const TOP_SESSIONS = 20;
 const BY = ['day', 'model', 'role', 'session', 'project'];
-
-const gone = (e) => e.code === 'ENOENT' || e.code === 'ENOTDIR';
-
-// Транскрипты с mtime не раньше sinceMs, в порядке создания файлов (нужен дедупу копий истории).
-function transcriptFiles(root, sinceMs, fail) {
-  const out = [];
-  const entries = (dir) => {
-    try { return readdirSync(dir); } catch (e) { if (!gone(e)) fail(); return []; }
-  };
-  const add = (file, sid, sub) => {
-    let s;
-    try { s = statSync(file); } catch (e) { if (!gone(e)) fail(); return; }
-    if (s.mtimeMs >= sinceMs) out.push({ file, sid, sub, born: s.birthtimeMs || s.mtimeMs, mtime: s.mtimeMs });
-  };
-  const walk = (dir, sid) => {
-    for (const name of entries(dir)) {
-      if (name.endsWith('.jsonl')) add(join(dir, name), sid, true);
-      else walk(join(dir, name), sid); // файл вместо каталога - ENOTDIR, пусто
-    }
-  };
-  for (const proj of entries(root)) {
-    for (const name of entries(join(root, proj))) {
-      if (name.endsWith('.jsonl')) add(join(root, proj, name), name.slice(0, -'.jsonl'.length), false);
-      else walk(join(root, proj, name, 'subagents'), name);
-    }
-  }
-  return out.sort((a, b) => a.born - b.born || a.mtime - b.mtime || a.file.localeCompare(b.file));
-}
 
 // Ответы и сообщения в сессии (раунды и строковые user-записи) периода из всех файлов; sessions - имя и cwd сессии.
 function readTranscripts(files, period) {
@@ -226,11 +199,6 @@ function renderSessions(groups, total) {
   return groups.length > shown.length ? `${table}\ntop ${shown.length} of ${groups.length} sessions with advisor calls (all of them: --json)` : table;
 }
 
-const shiftDay = (day, days) => {
-  const [y, m, d] = day.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
-};
-
 export async function advisorReport(args, opts, env, deps = {}) {
   if (args.length) return { code: EXIT.REFUSED, error: `stats advisor takes no arguments, got: ${args.join(' ')}` };
   if (opts.file !== undefined || opts['spawns-extra'] !== undefined) {
@@ -248,7 +216,7 @@ export async function advisorReport(args, opts, env, deps = {}) {
   const projectsDir = join(home, '.claude', 'projects');
   const warnings = [];
   let unreadableDirs = 0;
-  const files = transcriptFiles(projectsDir, dayStartMs(since), () => { unreadableDirs++; });
+  const files = listTranscripts(projectsDir, () => { unreadableDirs++; }).filter((f) => f.mtime >= dayStartMs(since));
   const read = readTranscripts(files, period);
   if (read.bad) warnings.push(`${read.bad} unreadable line${read.bad === 1 ? '' : 's'} skipped in the transcripts`);
   const unreadable = read.unreadable + unreadableDirs;

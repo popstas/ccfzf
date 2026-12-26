@@ -6,8 +6,6 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isReadOnly, kbDir } from './paths.mjs';
 
-export { kbDir };
-
 const BUSY_MS = 5000;
 
 const SCHEMA = `
@@ -56,7 +54,7 @@ export function openReadOnly(file) {
   let db;
   try {
     db = new DatabaseSync(file, { readOnly: true });
-    db.exec('pragma busy_timeout = 5000');
+    db.exec(`pragma busy_timeout = ${BUSY_MS}`);
     db.prepare('select 1 from files limit 1').get();
   } catch {
     db?.close();

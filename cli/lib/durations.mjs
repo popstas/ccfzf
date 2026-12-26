@@ -12,17 +12,18 @@
 //   до main  - lead: первый ход → последний мерж PR дерева (merged; mergedAt) или, если PR нет, последний вызов
 //              close-task (closed; closedAt); ни того ни другого - вне метрики. Медиана и p90 по законченным задачам.
 // По дням интервалы режутся по полуночи Europe/Belgrade; срок и число задач - в день окончания задачи.
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { AGENTS, agentOf } from './agents.mjs';
 import { listRollouts, rolloutsDir } from './codex-rollouts.mjs';
 import { readJsonl } from './decisions.mjs';
+import { writeJson } from './bus/store.mjs';
 import { ghPr, ghRunner } from './gh-pr.mjs';
 import { prsFile } from './outcomes-log.mjs';
-import { dayStartMs, nextDayKey } from './loki.mjs';
+import { dayStartMs, nextDayKey, pool, shiftDay } from './loki.mjs';
 import { EXIT } from './out.mjs';
-import { alignTable } from './report-table.mjs';
+import { alignTable, groupBy } from './report-table.mjs';
 import { paths, readAgents, readChildren, readHeads, readHidden, readState } from './sources.mjs';
 import { buildTree } from './spend.mjs';
 import { localDate, parsePeriod, periodLabel, projectOf, readStats, statsFile } from './stats.mjs';
@@ -429,10 +430,7 @@ function loadLabels(file, warnings) {
 
 function saveLabels(file, data, warnings) {
   try {
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
-    renameSync(tmp, file);
+    writeJson(file, data);
   } catch (e) {
     warnings.push(`task labels not saved (${file}): ${e.code ?? e.message}`);
   }
@@ -440,27 +438,14 @@ function saveLabels(file, data, warnings) {
 
 // --- отчёт ---
 
-const shiftDay = (day, days) => {
-  const [y, m, d] = day.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
-};
 const strs = (...xs) => [...new Set(xs.flat().filter((x) => typeof x === 'string' && x))];
-
-async function mapLimit(items, n, fn) {
-  const out = new Array(items.length);
-  let i = 0;
-  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
-    while (i < items.length) { const k = i++; out[k] = await fn(items[k]); }
-  }));
-  return out;
-}
 
 // Время мержа PR дерева (prs.jsonl → gh pr view, ответ смерженного PR кешируется). Сбой gh - без мержа.
 async function mergesOf(prs, ids, { gh, cacheDir, warnings }) {
   const mine = prs.filter((p) => ids.has(p.sessionId) && typeof p.repo === 'string' && Number.isInteger(p.number));
   const uniq = [...new Map(mine.map((p) => [`${p.repo.toLowerCase()}#${p.number}`, p])).values()];
   let failed = 0;
-  const res = await mapLimit(uniq, 6, (p) => ghPr(p.repo, p.number, { cacheDir, gh }));
+  const res = await pool(uniq, 6, (p) => ghPr(p.repo, p.number, { cacheDir, gh }));
   const out = [];
   for (const r of res) {
     if (!r.ok) { failed++; continue; }
@@ -514,8 +499,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
   const stats = { hits: 0, misses: 0, unreadable: 0, dirty: false };
   let unreadableDirs = 0;
   const all = listTranscripts(join(home, '.claude', 'projects'), () => { unreadableDirs++; });
-  const bySid = new Map();
-  for (const f of all) { if (!bySid.has(f.sid)) bySid.set(f.sid, []); bySid.get(f.sid).push(f); }
+  const bySid = new Map(groupBy(all, (f) => f.sid));
 
   // Дерево: записи детей важнее журнала запусков (как buildTree у stats cost).
   const children = readChildren(p.childrenDir);

@@ -9,11 +9,10 @@ import { listRollouts, readRollout, rolloutsDir } from './codex-rollouts.mjs';
 import { EXIT } from './out.mjs';
 import { alignTable, groupBy, minutes, pct } from './report-table.mjs';
 import { isCompleted, readReviews, reviewsFile, runKey, runNumbers } from './review-log.mjs';
-import { inPeriod, localDate, parsePeriod, periodLabel } from './stats.mjs';
+import { inPeriod, localDate, parsePeriod, periodLabel, share } from './stats.mjs';
 
 const BY = { day: (r) => localDate(r.at), project: (r) => r.project ?? '?' };
-const share = (n, of) => (of ? Math.round((n / of) * 1000) / 1000 : null);
-const median = (xs) => {
+export const median = (xs) => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
   const m = s.length >> 1;
@@ -22,7 +21,6 @@ const median = (xs) => {
 
 // Прогон «завершён», если ревью дало вердикт: code 0 или 1. Лимит, таймаут, пустой diff, сбой, 127 и
 // неподтверждённая строка истории вердикта не дали.
-const completed = isCompleted;
 
 const worstOf = (r) => (r.critical > 0 ? 'CRITICAL' : r.major > 0 ? 'MAJOR' : r.minor > 0 ? 'MINOR' : 'NONE');
 
@@ -37,7 +35,7 @@ export function reviewsByBranch(rows, runs = runNumbers(rows)) {
   const first = new Map();
   for (const r of [...rows].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
     const k = runKey(r);
-    if (k !== null && completed(r) && !first.has(k)) first.set(k, worstOf(r));
+    if (k !== null && isCompleted(r) && !first.has(k)) first.set(k, worstOf(r));
   }
   return [...rows]
     .sort((a, b) => String(a.at).localeCompare(String(b.at)))
@@ -53,7 +51,7 @@ export function reviewsByBranch(rows, runs = runNumbers(rows)) {
 function branchStats(rows, mode, runs) {
   const groups = new Map();
   for (const r of [...rows].sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
-    if ((r.mode ?? 'branch') !== mode || !completed(r)) continue;
+    if ((r.mode ?? 'branch') !== mode || !isCompleted(r)) continue;
     const k = runKey(r);
     if (k === null) continue;
     if (!groups.has(k)) groups.set(k, []);
@@ -92,7 +90,7 @@ export function summarizeReviews(rows, { quotaOf, runs = runNumbers(rows) } = {}
       // Неподтверждённая строка истории: лимит по stderr в ней уже code 2, остальное - вердикт неизвестен.
       unconfirmed++;
     }
-    if (completed(r) && runKey(r) !== null && (runs.get(r) ?? 1) >= 2) {
+    if (isCompleted(r) && runKey(r) !== null && (runs.get(r) ?? 1) >= 2) {
       later.runs++;
       if (r.code === 1) later.issues++;
       if (r.rejectedGiven > 0) later.withRejected++;

@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { costBySession, dayStartMs, lokiUrl } from './loki.mjs';
 import { EXIT } from './out.mjs';
 import { paths, readChildren, readHeads, readHidden, UUID } from './sources.mjs';
+import { alignTable, pct } from './report-table.mjs';
 import { agentOfRole, parsePeriod, readStats, statsFile } from './stats.mjs';
 import { AGENTS, agentOf } from './agents.mjs';
 import { modelShort, parseSince, usd } from './tree-cost.mjs';
@@ -17,32 +18,23 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 // parsePeriod (cli/lib/stats.mjs, как у остальных отчётов): дни Europe/Belgrade, until исключительно. rich (stats cost)
 // принимает ещё YYYY-MM-DDTHH:MM[:SS] в местном времени, ISO с зоной и unix-секунды. Ошибка - { error } с текстом.
 export function periodOf(opts, { rich = false, now = Date.now() } = {}) {
-  const plain = (v) => v === undefined || DAY.test(v);
-  let since;
-  let until;
-  if (!rich || (plain(opts.since) && plain(opts.until))) {
-    const p = parsePeriod(opts);
-    if (p.error) return { error: p.error };
-    since = p.since == null ? null : dayStartMs(p.since);
-    until = p.until == null ? null : dayStartMs(p.until);
-  } else {
-    const one = (name) => {
-      const v = opts[name];
-      if (v === undefined) return { ms: null };
-      const t = DAY.test(v) ? parsePeriod({ [name]: v }) : {};
-      if (t.error) return { error: t.error };
-      if (DAY.test(v)) return { ms: dayStartMs(v) };
-      const sec = parseSince(v);
-      return sec == null ? { error: `--${name} must be YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone or unix seconds, got: ${v}` } : { ms: sec * 1000 };
-    };
-    const s = one('since');
-    if (s.error) return s;
-    const u = one('until');
-    if (u.error) return u;
-    if (s.ms != null && u.ms != null && u.ms <= s.ms) return { error: `--until must be after --since (the period is [since, until)), got: ${opts.since} .. ${opts.until}` };
-    since = s.ms;
-    until = u.ms;
-  }
+  const one = (name) => {
+    const v = opts[name];
+    if (v === undefined) return { ms: null };
+    if (!rich || DAY.test(v)) {
+      const { error } = parsePeriod({ [name]: v });
+      return error ? { error } : { ms: dayStartMs(v) };
+    }
+    const sec = parseSince(v);
+    return sec == null ? { error: `--${name} must be YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone or unix seconds, got: ${v}` } : { ms: sec * 1000 };
+  };
+  const s = one('since');
+  if (s.error) return s;
+  const u = one('until');
+  if (u.error) return u;
+  if (s.ms != null && u.ms != null && u.ms <= s.ms) return { error: `--until must be after --since (the period is [since, until)), got: ${opts.since} .. ${opts.until}` };
+  const since = s.ms;
+  const until = u.ms;
   return { fromMs: since ?? LOKI_FLOOR_MS, toMs: until ?? now, since, until };
 }
 
@@ -189,7 +181,6 @@ export function summarizeSpend(loki, { roleOf, projectOf }, by) {
 // Claude из Loki за период [since, until) по разрезам; без --by - по ролям. Loki недоступен: код 0, total null,
 // предупреждение (своего журнала денег нет, считать нечем). deps.fetchImpl и deps.now - подмена сети и часов в тестах.
 const SPEND_BY = ['day', 'project', 'model', 'role'];
-const pct = (x) => (x == null ? '' : `${Math.round(x * 100)}%`);
 
 export async function spendReport(args, opts, env, deps = {}) {
   if (args.length) return { code: EXIT.REFUSED, error: `stats spend takes no arguments, got: ${args.join(' ')}` };
@@ -223,8 +214,7 @@ export async function spendReport(args, opts, env, deps = {}) {
   const sum = summarizeSpend(kept, ctx, by);
   const table = [[by, 'cost', 'sessions', '%'], ...sum.groups.map((g) => [g.key, usd(g.usd), String(g.sessions), pct(g.share)]),
     ['total', usd(sum.total), String(sum.sessions), sum.total ? '100%' : '']];
-  const width = table[0].map((_, i) => Math.max(...table.map((r) => r[i].length)));
-  const lines = table.map((r) => r.map((c, i) => (i === 0 ? c.padEnd(width[i]) : c.padStart(width[i]))).join('  ').trimEnd());
+  const lines = [alignTable(table)];
   if (hidden.sessions) lines.push(`hidden by name, not counted: ${hidden.sessions} session${hidden.sessions === 1 ? '' : 's'}, ${usd(hidden.usd)}`);
   return { code: EXIT.OK, warnings, text: `spend${span}: ${usd(sum.total)}\n${lines.join('\n')}`, ...head, total: sum.total, sessions: sum.sessions, groups: sum.groups, hidden };
 }

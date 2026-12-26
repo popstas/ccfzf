@@ -17,15 +17,14 @@ export const messageKey = (r) => (typeof r.toolUseId === 'string' && r.toolUseId
   : `${r.fromId}\0${r.toId}\0${r.at}`);
 
 export function dedupe(rows, keyOf) {
-  const best = new Map();
-  const order = [];
+  const best = new Map(); // перезапись ключа места в Map не меняет: порядок - по первому появлению
   for (const r of rows) {
     const k = keyOf(r);
     if (k == null) continue;
     const prev = best.get(k);
-    if (!prev) { best.set(k, r); order.push(k); } else if (prev.backfill && !r.backfill) best.set(k, r);
+    if (!prev || (prev.backfill && !r.backfill)) best.set(k, r);
   }
-  return order.map((k) => best.get(k));
+  return [...best.values()];
 }
 
 const valid = {

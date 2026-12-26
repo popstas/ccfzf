@@ -2,6 +2,7 @@
 // читает claude-wt stats models. Спека: docs/superpowers/specs/2026-12-04-model-stats-design.md.
 import { agentOf, spawnableKinds } from './agents.mjs';
 import { appendFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { readJsonl } from './decisions.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
 
 export const statsFile = (home) => join(home, '.ccfzf', 'stats', 'spawn-models.jsonl');
@@ -102,24 +103,7 @@ export function appendStat(home, line) {
 // --- чтение и сводка (claude-wt stats models) ---
 
 // Строки журнала; битая строка (обрыв записи, правка руками) пропускается и считается.
-export function readStats(file) {
-  let text;
-  try { text = readFileSync(file, 'utf8'); } catch (e) {
-    if (e.code === 'ENOENT') return { rows: [], bad: 0, missing: true };
-    throw e;
-  }
-  const rows = [];
-  let bad = 0;
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const r = JSON.parse(line);
-      if (r && typeof r === 'object' && typeof r.at === 'string') rows.push(r);
-      else bad++;
-    } catch { bad++; }
-  }
-  return { rows, bad, missing: false };
-}
+export const readStats = (file) => readJsonl(file);
 
 // Дни отчётов - по часам Europe/Belgrade, а не по зоне процесса: отчёт за «вчера» не должен зависеть от того,
 // где запущен claude-wt (ноутбук, мак, контейнер в UTC). Форматтер на зону - один, их создание дорогое.
@@ -171,7 +155,7 @@ export const periodLabel = (p) => (p.since && p.until ? ` in [${p.since}, ${p.un
 
 // Значение с ? в конце (opus?, high?) - бэкфилл: выбрал ли его head, не узнать.
 const chosen = (v) => typeof v === 'string' && v !== '' && !v.endsWith('?');
-const share = (n, of) => (of ? Math.round((n / of) * 1000) / 1000 : null);
+export const share = (n, of) => (of ? Math.round((n / of) * 1000) / 1000 : null);
 const bump = (o, k) => { o[k] = (o[k] ?? 0) + 1; };
 
 export function summarize(rows) {

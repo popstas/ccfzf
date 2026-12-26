@@ -9,7 +9,7 @@ import { EXIT } from '../out.mjs';
 import { inPeriod, localDate, parsePeriod, periodLabel, readStats, statsFile, summarize } from '../stats.mjs';
 import { paths, readAgents, readChildren, readState, UUID } from '../sources.mjs';
 import { resolveSession, resolveError } from '../resolve.mjs';
-import { buildReport, parseSince, readTreeCost, renderReport } from '../tree-cost.mjs';
+import { buildReport, readTreeCost, renderReport } from '../tree-cost.mjs';
 import { costBySession, lokiUrl } from '../loki.mjs';
 import { buildTree, periodOf, spendReport } from '../spend.mjs';
 import { decisionsFile, divergenceFile, fromDivergence, readJsonl, readTree, ROLES, summarizeDecisions } from '../decisions.mjs';
@@ -143,7 +143,7 @@ const DECISIONS_BY = {
   tree: (r) => str(r.rootHead) ?? '?',
 };
 function treeLabels(keys, tree) {
-  const label = new Map(keys.map((k) => [k, k === '?' ? '?' : (tree.labelOf(k) ?? k.slice(0, 8))]));
+  const label = new Map(keys.map((k) => [k, k === '?' ? '?' : (tree.nameOf(k) ?? k.slice(0, 8))]));
   const seen = new Map();
   for (const l of label.values()) seen.set(l, (seen.get(l) ?? 0) + 1);
   for (const [k, l] of label) if (seen.get(l) > 1 && k !== '?') label.set(k, `${l} (${k.slice(0, 8)})`);

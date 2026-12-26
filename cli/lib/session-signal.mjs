@@ -1,10 +1,11 @@
 // Остановка процесса сессии - общее у session close (закрыть ребёнка head) и session end (закрыть сессию
 // по просьбе человека из пикера): сверка pid с реестром, SIGTERM и ожидание выхода, уборка после выхода.
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { jsonFiles, paths, readJson } from './sources.mjs';
 import { AGENTS } from './agents.mjs';
 import { isCodexRolloutBusy } from './codex-busy.mjs';
+import { procOf } from './bus/proc.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const SIDE = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'no-advisor', 'env', 'agent', 'sandbox'];
@@ -12,10 +13,9 @@ export const SIDE = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', '
 export const registry = (p) => readdirSync(p.sessionsDir).filter((f) => f.endsWith('.json')).map((f) => readJson(join(p.sessionsDir, f))).filter(Boolean);
 
 // pid должен быть всё тем же claude: иначе сигнал получил бы чужой процесс с тем же pid.
-const startOf = (x) => { try { return readFileSync(`/proc/${x}/stat`, 'utf8').split(') ')[1].split(' ')[19]; } catch { return null; } };
 export function pidMatches(p, sessionId, pid) {
   const reg = registry(p).find((r) => r.sessionId === sessionId && Number(r.pid) === pid);
-  return Boolean(reg) && !(reg.procStart && startOf(pid) !== String(reg.procStart));
+  return Boolean(reg) && !(reg.procStart && String(procOf(pid)?.started) !== String(reg.procStart));
 }
 
 export const alive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
