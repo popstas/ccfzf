@@ -30,7 +30,7 @@ FULL_EVERY = 10       # с: полный проход без смены файл
 SWEEP_EVERY = 60      # с: сверка всей памяти по stat - страховка от того, чего inotify не видит
 RESET_EVERY = 3600    # с: память с нуля, иначе в ней копятся файлы, о которых давно не спрашивают
 KEEP_MAX = 128 * 1024  # байт: файл больше (транскрипт) читается с диска, в памяти только его stat
-RACY_NS = 20_000_000  # mtime не старше этого в момент stat: следующая запись могла его не сдвинуть
+RACY_NS = 20_000_000  # ctime не старше этого в момент stat: следующая запись могла его не сдвинуть
 
 IN_MODIFY, IN_ATTRIB, IN_MOVED_FROM, IN_MOVED_TO = 0x2, 0x4, 0x40, 0x80
 IN_CREATE, IN_DELETE, IN_DELETE_SELF, IN_MOVE_SELF = 0x100, 0x200, 0x400, 0x800
@@ -39,7 +39,7 @@ IN_NAMES = IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO
 IN_GONE = IN_DELETE_SELF | IN_MOVE_SELF
 IN_MASK = IN_MODIFY | IN_ATTRIB | IN_NAMES | IN_GONE | IN_ONLYDIR | IN_DONT_FOLLOW
 
-LIVE_ROOTS = ("/proc/", "/sys/", "/dev/")
+LIVE_ROOTS = ("/proc/", "/sys/")
 # Правку с другой машины на сетевом диске inotify не показывает.
 REMOTE_FS = re.compile(r"^(nfs|cifs|smb|9p|fuse|afs|ceph)")
 _libc = ctypes.CDLL(None, use_errno=True)
@@ -87,7 +87,7 @@ class _Scan(list):
 
 
 class Files:
-    """Память прочитанного. Файл в ней верен, пока его (mtime_ns, размер, inode) прежние.
+    """Память прочитанного. Файл в ней верен, пока прежние его mtime_ns, ctime_ns, размер и inode.
 
     Верность держит inotify на каталоге файла и на всех каталогах над ним: событие только называет
     подозреваемый путь, решает stat. Чего inotify не видит (ссылка, сетевой диск, отказ в наблюдении),
@@ -107,10 +107,10 @@ class Files:
     # --- наблюдение ---
 
     def _reset(self):
-        if self.fd is not None:
-            os.close(self.fd)
+        self.__del__()
         self.fd = _libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         if self.fd < 0:
+            self.fd = None
             raise OSError(ctypes.get_errno(), "inotify_init1")
         self.wds, self.dirs = {}, {}            # wd -> каталог; каталог -> видны ли его смены
         self.stats, self.names = {}, {}         # путь -> (stat или OSError, когда); каталог -> имена или OSError
@@ -124,6 +124,10 @@ class Files:
             rows = [line.split(" - ") for line in fh]
         self.remote = {a.split()[4] for a, b in rows if REMOTE_FS.match(b)}
         self.version += 1
+
+    def __del__(self):
+        if self.fd is not None:
+            os.close(self.fd)
 
     def _watch(self, d):
         """Видны ли смены в каталоге `d`. Каталоги над ним наблюдаются тоже: так замечаются
@@ -165,7 +169,8 @@ class Files:
                     continue
                 path = os.path.join(d, os.fsdecode(name)) if name else d
                 touched.add(path)
-                if mask & IN_GONE or (mask & IN_NAMES and path in self.dirs):
+                # IN_ATTRIB каталога - права: без них под ним не прочтётся ничего.
+                if mask & IN_GONE or (mask & (IN_NAMES | IN_ATTRIB) and path in self.dirs):
                     trees.add(path)
                 if mask & IN_NAMES:
                     lists.add(d)
@@ -209,8 +214,9 @@ class Files:
             return isinstance(a, OSError) and isinstance(b, OSError) and a.errno == b.errno
         if path not in self.full:
             return statmod.S_IFMT(a.st_mode) == statmod.S_IFMT(b.st_mode)
-        return ((a.st_mtime_ns, a.st_size, a.st_ino, a.st_mode)
-                == (b.st_mtime_ns, b.st_size, b.st_ino, b.st_mode))
+        # ctime - ради правки, после которой вернули прежний mtime: подделать его нельзя.
+        return ((a.st_mtime_ns, a.st_ctime_ns, a.st_size, a.st_ino, a.st_mode)
+                == (b.st_mtime_ns, b.st_ctime_ns, b.st_size, b.st_ino, b.st_mode))
 
     def _check(self, path, event):
         if path not in self.stats:
@@ -218,7 +224,7 @@ class Files:
         old, at = self.stats[path]
         new = self._real(os.stat, path)
         racy = (event and path in self.full and not isinstance(old, OSError)
-                and not statmod.S_ISDIR(old.st_mode) and old.st_mtime_ns > at - RACY_NS)
+                and not statmod.S_ISDIR(old.st_mode) and old.st_ctime_ns > at - RACY_NS)
         if racy or not self._same(path, old, new):
             self._drop(path)
             self.version += 1

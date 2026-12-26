@@ -1,5 +1,6 @@
 """Движок службы состояния (serve/engine.py): ответ равен свежему `ccfzf --state`,
 а смена входов замечается без ручного списка путей."""
+import gc
 import json
 import os
 import pathlib
@@ -328,8 +329,46 @@ def test_a_write_to_the_sqlite_journal_is_a_change(tmp_path):
 
 def test_only_real_live_trees_bypass_the_memory():
     files = Files()
-    assert not files._ours("/proc") and not files._ours("/dev/pts/1")
-    assert files._ours("/development/a") and files._ours("/process")
+    assert not files._ours("/proc") and not files._ours("/proc/1/stat")
+    # /dev/shm - обычная tmpfs: там живут временные каталоги тестов на popstas-pc.
+    assert files._ours("/dev/shm/a") and files._ours("/process")
+
+
+def test_a_rewrite_that_keeps_size_and_mtime_is_noticed(tmp_path):
+    p = tmp_path / "a.json"
+    p.write_text("[1]")
+    os.utime(p, (3000, 3000))
+    files = Files()
+    assert files.load(files.open(str(p))) == [1]
+    time.sleep(0.03)
+    p.write_text("[2]")
+    os.utime(p, (3000, 3000))
+    files.refresh()
+    assert files.load(files.open(str(p))) == [2]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root читает и закрытый каталог")
+def test_a_directory_that_lost_its_permissions_is_noticed(home):
+    eng = engine(home)
+    eng.state()
+    projects = home / ".claude" / "projects"
+    projects.chmod(0)
+    try:
+        assert eng.dirty()
+        assert same(eng, home)["sessions"] == []
+    finally:
+        projects.chmod(0o755)
+    assert eng.dirty()
+    assert len(same(eng, home)["sessions"]) == 2
+
+
+def test_a_dropped_memory_closes_its_descriptor():
+    files = Files()
+    fd = files.fd
+    del files
+    gc.collect()
+    with pytest.raises(OSError):
+        os.fstat(fd)
 
 
 def test_script_mtime_is_the_loaded_one(home, tmp_path):
