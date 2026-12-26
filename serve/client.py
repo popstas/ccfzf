@@ -3,16 +3,21 @@
 Код 0 - ответ службы напечатан целиком. Код 4 - stdout не принял ответ. Любой другой - службы нет,
 она отказала или ответ не дошёл, stdout пуст: обёртка считает сама.
 
+`client.py follow <секунды> state <argv>` - `ccfzf --follow`: по строке ответа на интервал, пока есть читатель
+(код 0); службы нет или отказ - код 3, самим не считать.
+
 Здесь же всё, что служба обязана видеть так же, как клиент: путь сокета, окружение запроса и mtime кода.
 """
 import json
 import os
+import select
 import socket
 import sys
 import time
 
 CONNECT_TIMEOUT = 0.3
 ANSWER_TIMEOUT = 3
+SILENCE = 30  # с: --follow без единого байта в stdin - читателя нет (сон машины соединения не закрывает)
 # Не CCFZF_*, от которых зависит ответ блока: расхождение у службы и клиента - отказ.
 OUTSIDE = ("XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_WT_TYPED_LOG", "TZ", "TMUX_TMPDIR")
 # Не окружение прохода: первая для службы - только «переписать сейчас» (признак `fresh`), вторая и так
@@ -98,7 +103,40 @@ def ask(argv):
     return None
 
 
+def _watch_reader():
+    """Отдельный поток: запись строки в канал, который никто не читает, стоит сколько угодно."""
+    try:
+        while select.select([0], [], [], SILENCE)[0] and os.read(0, 4096):
+            pass
+    finally:
+        os._exit(0)
+
+
+def follow(interval, argv):
+    """Отказ и сбой - сразу код 3: после git pull читатель поднимет поток уже новой обёрткой."""
+    import threading  # разовому --state не нужен
+    threading.Thread(target=_watch_reader, daemon=True).start()
+    while True:
+        at = time.monotonic()
+        try:
+            body = ask(argv)
+        except Exception:
+            return 3
+        if body is None:
+            return 3
+        argv[8] = body.rpartition(b'"fingerprint":"')[2].partition(b'"')[0].decode()
+        line = memoryview(body + b"\n")
+        try:
+            while line:
+                line = line[os.write(1, line):]
+        except OSError:
+            return 0
+        time.sleep(max(0.0, at + interval - time.monotonic()))
+
+
 def main(argv):
+    if argv[0] == "follow":
+        return follow(float(argv[1]), argv[2:])
     try:
         body = ask(argv)
     except Exception:  # любой сбой - повод посчитать самим, а не оставить читателя без ответа

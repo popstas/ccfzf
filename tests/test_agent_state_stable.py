@@ -61,11 +61,11 @@ def build(w):
 
 def steady(value, tmp, pids):
     """Убрать то, что меняется от прогона к прогону: пути, pid, возраст,
-    отпечаток (в нём pid) и zellij (серверы настоящей машины)."""
+    отпечаток (в нём pid), zellij (серверы настоящей машины) и follow (только на Linux)."""
     if isinstance(value, dict):
         out = {}
         for k, v in value.items():
-            if k == "zellij":
+            if k in ("zellij", "follow"):
                 continue
             if k in ("generated", "age", "fingerprint"):
                 v = "*"
