@@ -2223,7 +2223,7 @@ def tail_facts(path, doc_root=None):
         boundary_at = 0.0
         lines = data.split(b"\n")
         title = title_of(lines)
-        # Бумаги ищутся по сырой строке, до разбора JSON: путь встречается и в
+        # Бумаги ищутся по сырой строке записи, а не по тексту: путь встречается и в
         # тексте реплики, и в аргументах вызова инструмента, и во втором случае
         # никакого `text` у записи нет вовсе.
         #
@@ -2238,7 +2238,15 @@ def tail_facts(path, doc_root=None):
         for i in range(len(lines) - 1, -1, -1):
             raw = lines[i]
             missed = []
-            for m in DOC_RE.finditer(raw):
+            try:
+                o = json.loads(raw)
+            except Exception:
+                continue
+            # Бумагу называют реплика и вызов инструмента. Снимок git status, прочие вложения и
+            # выводы инструментов перечисляют чужие файлы - не в счёт.
+            said = o.get("type") in ("user", "assistant") and not any(
+                isinstance(c, dict) and c.get("type") == "tool_result" for c in content_of(o) or [])
+            for m in DOC_RE.finditer(raw if said else b""):
                 # Групп две, потому что дороги у спеки две: длинная с
                 # `superpowers/` и короткая без него. Совпала всегда ровно одна.
                 kind = DOC_KINDS[m.group(1) or m.group(2)]
@@ -2249,10 +2257,6 @@ def tail_facts(path, doc_root=None):
                     docs[kind] = rel
                 else:
                     missed.append((kind, rel))
-            try:
-                o = json.loads(raw)
-            except Exception:
-                continue
             for kind, rel in missed:
                 path = written_doc(o, rel)
                 if path and kind not in docs:
