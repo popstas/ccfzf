@@ -572,6 +572,32 @@ code_blocks_from_answer() {
 #
 # Сохранение никогда не должно ронять хук: терминальная последовательность
 # важнее файла, поэтому каждый шаг заглушён, а функция всегда возвращает 0.
+# Метка `<id>.toolpending` — вызов инструмента главного потока ещё не закрыт: запрос разрешения,
+# пришедший в это время, его. Agent и Task не в счёт: под foreground-субагентом спрашивает он.
+# Отдельным файлом, а не полем: набор ключей state.json держат контрактные тесты.
+# shortcut: Notification не говорит, кто спрашивает; точно это знает только PermissionRequest
+# (agent_id), его пора регистрировать, если `question` станет залипать или пропадать.
+tool_pending_mark() {
+  [ -z "$in_agent_id" ] && [ -n "$in_session_id" ] && [ -d "$state_dir" ] || return 0
+  local file="$state_dir/$in_session_id.toolpending"
+  case "$event:$in_tool_name" in
+    tool-start:Agent | tool-start:Task | tool-done:Agent | tool-done:Task) ;;
+    tool-start:*) printf '%s' "$in_tool_use_id" 2>/dev/null >"$file" || true ;;
+    start:* | stop:* | fail:* | tool-done:*)
+      [ ! -e "$file" ] || rm -f -- "$file" 2>/dev/null || true ;;
+  esac
+}
+
+# Главный поток стоит на запросе разрешения. Упавший или отклонённый вызов PostToolUse не присылает,
+# но его tool_result уже в транскрипте - такая метка устарела. Ключ `tool_use_id` есть только у результатов.
+permission_waits() {
+  local id=""
+  [ -e "$state_dir/$in_session_id.toolpending" ] &&
+    [ "$(jq -r '.state' "$state_dir/$in_session_id.state.json" 2>/dev/null)" = question ] || return 1
+  { read -r id <"$state_dir/$in_session_id.toolpending"; } 2>/dev/null || true
+  [ -z "$id" ] || ! grep -qF "\"tool_use_id\":\"$id\"" "$in_transcript" 2>/dev/null
+}
+
 save_state() {
   local state="$1" message="${2:-}"
   local session_id transcript cwd target tmp now stamp
@@ -1200,7 +1226,13 @@ save_state() {
          | ((first($model | capture("^claude-(?<f>[A-Za-z]+)-") | .f) // "") | ascii_downcase) as $fam
          | if $fam == "" then . else .modelFamily = $fam end end' \
       >"$tmp" 2>/dev/null; then
-    mv -f "$tmp" "$target" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+    # Проверка перед самым mv: Notification пишет параллельно событиям субагента.
+    if [ -n "$in_agent_id" ] && { [ "$event" = tool-start ] || [ "$event" = tool-done ]; } && permission_waits; then
+      HELD=1
+      rm -f "$tmp" 2>/dev/null || true
+    else
+      mv -f "$tmp" "$target" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+    fi
   else
     rm -f "$tmp" 2>/dev/null || true
   fi
@@ -1242,6 +1274,8 @@ prune_state() {
     sid="${sid%.*.json}"
     printf '%s\n' "$alive" | grep -qxF -- "$sid" || rm -f -- "$f" 2>/dev/null || true
   done
+  # Метки убитых сессий: снять их было уже некому.
+  find "$state_dir" -maxdepth 1 -name '*.toolpending' -mtime +7 -delete 2>/dev/null || true
   return 0
 }
 
@@ -1884,7 +1918,7 @@ scratchpad_block() {
 # килобайт идёт десятки секунд, а прежний вызов на тексте больше предела
 # аргумента (128 КБ) падал сразу, и запрос брался из транскрипта. Так и
 # остаётся.
-in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id=""
+in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id="" in_tool_use_id=""
 in_hook="" in_trigger="" in_message="" in_answer="" in_question="" in_command=""
 in_prompt_norm="" in_question_norm="" in_source="" in_pr_create="" in_send_ok="" in_subscribe="" in_stop_again=""
 JF_SLOW=""
@@ -1896,6 +1930,7 @@ jq_fields "" \
   in_prompt r '.prompt // empty' '' \
   in_tool_name r '.tool_name // empty' '' \
   in_agent_id r '.agent_id // empty' '' \
+  in_tool_use_id r '.tool_use_id // empty' '' \
   in_hook r '.hook_event_name // empty' '' \
   in_trigger r '.trigger // empty' '' \
   in_message r '.message // empty' '' \
@@ -1949,6 +1984,7 @@ case "$event" in
     fi ;;
 esac
 
+tool_pending_mark || true
 case "$event" in
   compact)
     # Автосжатие приходит и после конца хода: PreCompact/PostCompact без
@@ -2053,7 +2089,8 @@ case "$event" in
       divergence_log || true
     fi
     [ "$event" = "tool-done" ] && { decisions_up || true; outcomes_pr || true; outcomes_msg || true; subscribe_log || true; }
-    emit "$BAR_BUSY"
+    # Запись `question` придержана — и жёлтая полоса вкладки остаётся.
+    [ -n "${HELD:-}" ] || emit "$BAR_BUSY"
     ;;
 
   session)
