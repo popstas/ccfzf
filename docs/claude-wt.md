@@ -1707,6 +1707,56 @@ chunks and bytes given out, to see whether agents read less.
 
 `node:sqlite` is loaded only by `kb`; other commands and the hooks never load it.
 
+### `why`: where a line came from
+
+```
+claude-wt why <file>:<line> [--json]
+```
+
+For a line of a file in a GitHub repository (the line number is the one in the working copy; a subdirectory, a
+git worktree and an absolute path give the same answer): the commit that brought it, the merged PR, the Claude
+Code session that opened the PR, its task and the prompt the line was written after. Read only: no cache, nothing
+written.
+
+1. `git blame` of the line - the commit.
+2. `gh api repos/<repo>/commits/<sha>/pulls` - the earliest merged PR of the commit; `<repo>` is taken from
+   `origin`.
+3. `~/.ccfzf/stats/prs.jsonl` - the session with this repo and PR number. The journal starts around 2026-12-01
+   (live rows by `hooks/outcomes.py`, older ones by the backfill); PRs from before it, or opened outside a
+   session, end at `no-session`.
+4. The session's transcript and its subagents': the **edit** is the last tool call, no later than the commit,
+   whose input holds the line (`old_string` does not count) and names the file - `file_path` for Edit and Write,
+   the name in `command` otherwise; the name is the one the file had in that commit. The **prompt** is the last
+   message of a human or of another session before that edit; the **task** is the first one. A letter that
+   arrived in the middle of a turn counts. A slash command counts when it has arguments. `.`, skill texts,
+   compact summaries, subagent reports, task notifications and the child's intro of `session spawn` do not.
+
+The answer is a lead, not a proof: an identical line elsewhere in the same file, a Bash command that only reads
+the line, or a later edit that carries it as context can move the prompt later than the real one. A line written
+by a script that escapes it (`\"` for `"`) is not found. Letters of any session count, not only the head's.
+
+| `--json` field | Meaning |
+|---|---|
+| `file`, `line`, `content` | the file (from the repo root) and the line |
+| `commit` | `{sha, date, subject}`; `null` when not committed |
+| `pr` | `{number, title, url}` or `null` |
+| `session` | `{id, name, headId, agent}` or `null` |
+| `task`, `prompt` | whole texts or `null`; the plain output cuts each to 600 characters |
+| `break`, `reason` | where the chain stopped and why, `null` when it did not |
+
+| `break` | The chain stopped |
+|---|---|
+| `uncommitted` | the line is not committed, or the file is not tracked |
+| `gh` | `gh` failed or timed out (`reason` has its error) - not the same as "no PR" |
+| `no-pr` | no merged PR for the commit, or `origin` is not on GitHub |
+| `no-session` | the PR is not in the journal |
+| `no-transcript` | no Claude Code transcript of that session; codex and `agy` transcripts are not searched, so for their sessions the answer ends here |
+| `edit` | no edit with the line, or the line is shorter than 8 characters (it would match by chance) |
+
+The plain output ends with `claude --resume <id>`, or with `reason` when the chain stopped. Exit code 0 whenever
+the file and line exist in a git repository (a broken chain is an answer), 1 - a bad argument or no git, 2 - no
+such file or line.
+
 ### `review`: a code review of the branch by codex
 
 ```

@@ -170,7 +170,7 @@ export function mergeSpawns(live, extra = []) {
 }
 
 // Транскрипт сессии: ~/.claude/projects/*/<id>.jsonl. Каталог проектов читается один раз.
-function transcriptIndex(projectsDir) {
+export function transcriptIndex(projectsDir) {
   const idx = new Map();
   let dirs = [];
   try { dirs = readdirSync(projectsDir); } catch { return idx; }
