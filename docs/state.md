@@ -514,6 +514,12 @@ python block, only when its input files changed (inotify), and one result serves
 every request that waited for it. Fields that no file change announces are
 rechecked on request: processes after 2 s, time-dependent fields after 10 s.
 
+**Under a stream of changes** a pass that changed the fingerprint is not repeated
+for 2 s: requests in between get its result, with a fresh `generated`. The first
+change after a pass that found none is shown at once. `CCFZF_STATE_DUMP_MAX_AGE`
+0 or less and `ccfzf --dump` are not held, and a change of the comments or the
+auto-compact file ends the hold: the reader's own action is not rolled back.
+
 **Enable** (on the machine that aggregates):
 
 ```bash

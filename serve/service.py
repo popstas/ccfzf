@@ -23,6 +23,7 @@ import engine  # noqa: E402
 DUMP_EVERY = 30  # с: дамп без запросов - не чаще и только если входы менялись
 IO_TIMEOUT = 1   # с на чтение запроса: молчащий клиент не должен держать очередь
 SEND_TIMEOUT = 3  # с: после этого клиент всё равно считает сам
+HOLD = 2          # с: проход, нашедший изменения, - не чаще; первое после тишины видно сразу
 
 
 def log(text):
@@ -87,6 +88,8 @@ class Service:
         state_argv[8] = ""  # отпечаток клиента едет отдельно
         self.argv = {"state": state_argv, "dump": list(dump_argv)}
         self.next_dump = 0.0
+        self.held = 0.0  # до этого момента state отвечается прошлым проходом
+        self.own = None  # файлы своих действий читателя на этом проходе, см. _own_files
         self.said = None
         self.text = ""   # полный ответ state последнего запроса - для ждавших тот же проход
 
@@ -172,8 +175,25 @@ class Service:
             self._dump()
             self.eng.passed = 0  # давность прохода движка: следующий state() считает заново
         if req["fresh"] or not shared:
-            self.text = self.eng.state()
+            now, own = time.monotonic(), self._own_files()  # stat до прохода: запись во время него не потеряется
+            if req["fresh"] or own != self.own or now >= self.held:
+                text = self.eng.state()
+                self.held = now + HOLD if _fingerprint(text) != _fingerprint(self.text) else 0.0
+                self.text, self.own = text, own
+            else:
+                self.text = engine.restamp(self.text)
         return _for_reader(self.text, req["ifChanged"]).encode()
+
+    def _own_files(self):
+        """Комментарии и автокомпакт: пикер ставит их на экране сразу, прошлый проход откатил бы."""
+        out = []
+        for i in (6, 10):  # номера в state_argv обёртки
+            try:
+                st = os.stat(self.argv["state"][i])
+                out.append((st.st_mtime_ns, st.st_ino, st.st_size))
+            except OSError:
+                out.append(None)
+        return out
 
     def _dump(self):
         self.next_dump = time.monotonic() + DUMP_EVERY
@@ -191,10 +211,15 @@ class Service:
             log("dump failed: %r" % e)
 
 
+def _fingerprint(text):
+    found = re.search(r'"fingerprint":"([0-9a-f]+)"\}$', text)
+    return found and found.group(1)
+
+
 def _for_reader(text, if_changed):
     """Полный ответ или короткий `--if-changed` - как Engine.state(), но из уже посчитанного: второй
     вызов движка сверил бы входы заново и сделал бы второй проход."""
-    fp = re.search(r'"fingerprint":"([0-9a-f]+)"\}$', text).group(1)
+    fp = _fingerprint(text)
     if if_changed != fp:
         return text
     return json.dumps({"unchanged": True, "fingerprint": fp, "generated": time.time()}, separators=(",", ":"))
