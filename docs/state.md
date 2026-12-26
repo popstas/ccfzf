@@ -2,7 +2,7 @@
 
 `ccfzf --state` prints the whole answer as JSON on stdout, for a reader on
 another machine: `generated`, `sessions`, `projects`, `projectOwners`,
-`windowHost`, `windowPid` and `snapshots`. Searching the text of the
+`windowHost`, `windowPid`, `snapshots` and, on Linux, [`follow`](#--follow-the-answer-as-a-stream). Searching the text of the
 conversations is a separate call, [`--search`](search.md).
 
 `defaultModel` is the `model` string of this machine's user
@@ -546,6 +546,35 @@ of what differed, once per change. Note that `claude-wt` asks with
 `ccfzf --dump`, on a request with `CCFZF_STATE_DUMP_MAX_AGE=0`, and on its own,
 at most every 30 s and only if the inputs changed. So the dumps no longer depend
 on an open picker.
+
+### `--follow`: the answer as a stream
+
+`ccfzf --follow [--interval <seconds>]` (a positive integer, default 1) is a
+long-lived client of the service, meant for one `ssh` that stays open while a
+picker is visible. Once per interval it prints one line — what
+`ccfzf --state --if-changed <fingerprint of the previous line>` would print at
+that moment: the first line is the full answer, then the short `unchanged` one,
+and a full one again when something changed. Every line is flushed whole; a line
+without its newline is the death of the process or of the connection — drop it.
+`--limit` works as with `--state`.
+
+The reader must write to its stdin, a newline every 5 s: that is the only way to
+notice a reader that vanished without closing the connection (a sleeping laptop).
+
+| exit code | when |
+|---|---|
+| 0 | stdin is closed, stdin was silent for 30 s, or stdout does not accept the line |
+| 3 | no service, no complete answer in 3 s, or a refusal (the table above) — nothing more on stdout |
+| 2 | used together with another mode |
+
+`--follow` never counts by itself and does not wait for the service to come back:
+after a `git pull` the first request is refused as `stale`, the stream ends with
+3, and the reader starts it again, with the new wrapper. Until then it polls.
+
+A reader learns that the stream exists from `"follow": true` in a full `--state`
+answer, with or without the service, and sends the flag only then: an older
+`ccfzf` takes `--follow` for a project name. Only Linux says so — the service is
+Linux only. The field is outside the fingerprint.
 
 **Protocol.** One connection, one request: a JSON line
 `{"op": "state"|"dump", "script", "argv", "env", "home", "scriptMtime", "ifChanged", "fresh"}`,
