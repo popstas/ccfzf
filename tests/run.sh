@@ -11,6 +11,8 @@ esac
 trap 'exit 130' INT
 trap 'exit 143' TERM
 root=$(cd "$(dirname "$0")/.." && pwd -P)
+# Настоящая обёртка из тестов не ходит в живую службу состояния (python - ещё и tests/conftest.py).
+export CCFZF_STATE_SOCKET=
 
 run_local() { # <почему не на той машине> [что она успела сказать]
   local s py code=0
@@ -43,6 +45,7 @@ remote_run() { # <DIR> <каталог прогона> <ждать, с> <наб�
   exec 9> "$dir/run.lock"
   flock -w "$wait" 9 || { echo ccfzf-tests-busy; return; }
   [ -f "$dir/env.sh" ] && . "$dir/env.sh"
+  export CCFZF_STATE_SOCKET=
   find "$dir/runs" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} +
   # Из src в work под замком rsync: следующий прогон этой копии не меняет файлы под идущим.
   flock -w "$wait" "$run/src.lock" rsync -a --delete "$run/src/" "$run/work/" || return

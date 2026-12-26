@@ -1,0 +1,107 @@
+"""Тонкий клиент службы состояния: `client.py state|dump <argv, что ушёл бы в py>`.
+
+Код 0 - ответ службы напечатан целиком. Код 4 - stdout не принял ответ. Любой другой - службы нет,
+она отказала или ответ не дошёл, stdout пуст: обёртка считает сама.
+
+Здесь же всё, что служба обязана видеть так же, как клиент: путь сокета, окружение запроса и mtime кода.
+"""
+import json
+import os
+import socket
+import sys
+import time
+
+CONNECT_TIMEOUT = 0.3
+ANSWER_TIMEOUT = 3
+# Не CCFZF_*, от которых зависит ответ блока: расхождение у службы и клиента - отказ.
+OUTSIDE = ("XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_WT_TYPED_LOG", "TZ", "TMUX_TMPDIR")
+# Эти на ответ службы не влияют: первая уходит признаком `fresh`, вторая и так привела к службе.
+SKIP = ("CCFZF_STATE_DUMP_MAX_AGE", "CCFZF_STATE_SOCKET")
+
+
+def socket_path():
+    """То же правило, что в обёртке `ccfzf`."""
+    path = os.environ.get("CCFZF_STATE_SOCKET")
+    if path is None:
+        path = "%s/ccfzf-state.sock" % (os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid())
+    return path
+
+
+def stamp(script):
+    """Самый новый mtime кода: ccfzf и serve/*.py - git pull может сменить и один движок."""
+    with os.scandir(os.path.join(os.path.dirname(script), "serve")) as it:
+        times = [e.stat().st_mtime for e in it if e.name.endswith(".py")]
+    return max(times + [os.stat(script).st_mtime])
+
+
+def request_env():
+    env = {k: v for k, v in os.environ.items() if k.startswith("CCFZF_") and k not in SKIP}
+    env.update((k, os.environ[k]) for k in OUTSIDE if k in os.environ)
+    # Блок зовёт `tmux` по PATH; сам PATH у ssh и systemd разный всегда.
+    found = (os.path.join(d, "tmux") for d in os.environ.get("PATH", "").split(os.pathsep))
+    env["tmux"] = next((p for p in found if os.access(p, os.X_OK)), "")
+    return env
+
+
+def script_path():
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "ccfzf")
+
+
+def _fresh():
+    try:
+        return int(os.environ.get("CCFZF_STATE_DUMP_MAX_AGE", "")) <= 0
+    except ValueError:
+        return False
+
+
+def ask(argv):
+    """Тело ответа службы; None - отказ или неполный ответ."""
+    op, argv = argv[0], list(argv)
+    if_changed = ""
+    if op == "state":
+        if_changed, argv[8] = argv[8], ""
+    script = script_path()
+    req = {"op": op, "script": script, "argv": argv, "env": request_env(), "home": os.path.expanduser("~"),
+           "scriptMtime": stamp(script), "ifChanged": if_changed, "fresh": _fresh()}
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(CONNECT_TIMEOUT)
+        s.connect(socket_path())
+        deadline = time.monotonic() + ANSWER_TIMEOUT
+        s.settimeout(ANSWER_TIMEOUT)
+        s.sendall(json.dumps(req).encode() + b"\n")
+        data = bytearray()
+        while True:
+            # Срок на весь ответ, а не на каждый кусок.
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            s.settimeout(left)
+            part = s.recv(1 << 20)
+            if not part:
+                break
+            data += part
+    head, newline, body = bytes(data).partition(b"\n")
+    if newline and head.startswith(b"ok ") and head[3:].isdigit() and int(head[3:]) == len(body):
+        return body
+    return None
+
+
+def main(argv):
+    try:
+        body = ask(argv)
+    except Exception:  # любой сбой - повод посчитать самим, а не оставить читателя без ответа
+        return 3
+    if body is None:
+        return 3
+    try:
+        sys.stdout.buffer.write(body)
+        sys.stdout.buffer.flush()
+    except OSError:
+        # Иначе python при выходе допишет буфер ещё раз и сменит код на 120.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 4
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

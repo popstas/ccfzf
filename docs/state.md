@@ -387,7 +387,8 @@ anything it does not know.
 
 The one file `--state` writes is the sessions dump, and only when that has gone
 stale (30 s) — the picker that used to keep it fresh is the one that now calls
-`--state`.
+`--state`. With the [state service](#state-service) running, the service writes
+the dumps.
 
 ## `CCFZF_WINDOWS_FILE`
 
@@ -502,3 +503,55 @@ A malformed `windows`, `snapshots`, or `projects` entry costs only that entry,
 not the list it sits in. A stale file is treated as no file: the tracker rewrites
 it at least every half minute, so silence means the machine went away, not that
 the layout stopped moving.
+
+## State service
+
+`ccfzf --serve` is the same answer kept in one long-running process (Linux only,
+[ADR 0011](adr/0011-state-service.md)). It listens on a unix socket, mode 0600,
+and opens no network port. While it runs, `ccfzf --state` and `ccfzf --dump`
+are thin clients: they print what the service answers. The service runs the same
+python block, only when its input files changed (inotify), and one result serves
+every request that waited for it. Fields that no file change announces are
+rechecked on request: processes after 2 s, time-dependent fields after 10 s.
+
+**Enable** (on the machine that aggregates):
+
+```bash
+cp deploy/ccfzf-state.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now ccfzf-state
+journalctl --user -u ccfzf-state -f
+```
+
+**Roll back**: `systemctl --user disable --now ccfzf-state` (and `-minipc`).
+Nothing else changes: without the service both modes count themselves, as before.
+
+**When a client counts itself.** There is no socket or nothing listens on it, no
+connection in 300 ms, no complete answer in 3 s, or the service refuses:
+
+| reply | why |
+|---|---|
+| `refused script` | the client is another checkout of `ccfzf` |
+| `refused stale` | the code on disk (`ccfzf` or `serve/*.py`) is newer than what the service loaded; it restarts itself |
+| `refused env` | different arguments (`--limit`, any path), `HOME`, or environment: every `CCFZF_*`, `XDG_CACHE_HOME`, `CODEX_HOME`, `CLAUDE_WT_TYPED_LOG`, `TZ`, `TMUX_TMPDIR` and the `tmux` found on `PATH` |
+| `refused error` | the pass failed; the client runs it itself and shows the error |
+
+A refusal is silent on the client. The service logs `refused env` with the names
+of what differed, once per change. Note that `claude-wt` asks with
+`CCFZF_SHOW_HIDDEN=1`, so its calls are always counted by the client.
+
+**Dumps.** The service writes both the sessions and the projects dump: on
+`ccfzf --dump`, on a request with `CCFZF_STATE_DUMP_MAX_AGE=0`, and on its own,
+at most every 30 s and only if the inputs changed. So the dumps no longer depend
+on an open picker.
+
+**Protocol.** One connection, one request: a JSON line
+`{"op": "state"|"dump", "script", "argv", "env", "home", "scriptMtime", "ifChanged", "fresh"}`,
+where `argv` is what the wrapper would hand the python block (the fingerprint
+blanked). The reply is `ok <bytes>` or `refused <reason>` on the first line, then
+the body: exactly the stdout of the mode (empty for `dump`). The socket is
+`$CCFZF_STATE_SOCKET`, else `${XDG_RUNTIME_DIR:-/run/user/$UID}/ccfzf-state.sock`.
+
+**A second environment** (the minipc test bench, whose ssh login replaces some
+`CCFZF_*`) is a second service. Its variables live in one file,
+`~/.ccfzf/minipc.env` ([example](../deploy/ccfzf-state-minipc.env.example)),
+read by both `~/.zshenv` and `deploy/ccfzf-state-minipc.service`.
