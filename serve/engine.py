@@ -514,6 +514,11 @@ class Files:
         self.json.load = self.load
 
 
+def restamp(text):
+    """Ответ из памяти с `generated` = сейчас. `age` в нём нет (STATE_DROP блока), других полей от «сейчас» тоже."""
+    return re.sub(r'^\{"generated":[^,]+', lambda m: '{"generated":%r' % time.time(), text, count=1)
+
+
 class Engine:
     """Ответы `ccfzf --state` и `ccfzf --dump` из одного долгого процесса.
 
@@ -564,8 +569,7 @@ class Engine:
         if if_changed == fp:
             return json.dumps({"unchanged": True, "fingerprint": fp, "generated": time.time()},
                               separators=(",", ":"))
-        # `age` в ответе --state нет (STATE_DROP блока), от «сейчас» в нём одно поле.
-        return re.sub(r'^\{"generated":[^,]+', lambda m: '{"generated":%r' % time.time(), self.text, count=1)
+        return restamp(self.text)
 
     def dump(self):
         """То же, что `ccfzf --dump`."""

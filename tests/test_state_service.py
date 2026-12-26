@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 
 import pytest
 
@@ -133,8 +134,80 @@ def served(short, monkeypatch):
         s.close()
 
 
-def test_a_request_during_a_pass_gets_its_result_and_the_pass_is_one(served):
+@pytest.fixture
+def clock(monkeypatch):
+    """Часы службы и `generated` движка: [секунды]."""
+    now = [100.0]
+    fake = types.SimpleNamespace(monotonic=lambda: now[0], time=lambda: now[0])
+    monkeypatch.setattr(service, "time", fake)
+    monkeypatch.setattr(engine, "time", fake)
+    return now
+
+
+class Steady(Fake):
+    """Отпечаток меняется, только когда тест сменил `version`."""
+    version = 1
+
+    def state(self, if_changed=""):
+        self.passes += 1
+        return '{"generated":%r,"fingerprint":"ab%d"}' % (service.time.time(), self.version)
+
+
+def throttled(served):
+    """(служба, запрос state мимо сокета): по сокету быстрые запросы подряд сошли бы за ждавших проход."""
+    s = served(Steady())
+    return s, lambda fresh=False: json.loads(s.svc._body({"op": "state", "fresh": fresh, "ifChanged": ""}, False))
+
+
+def test_a_stream_of_changes_is_passed_once_in_two_seconds(served, clock):
+    s, ask = throttled(served)
+    got = []
+    for i in range(10):
+        clock[0], s.eng.version = 100.0 + i, i
+        got.append(ask())
+    assert s.eng.passes == 5
+    assert [o["fingerprint"] for o in got] == ["ab%d" % (i - i % 2) for i in range(10)]
+    assert [o["generated"] for o in got] == [100.0 + i for i in range(10)]  # как у ответа из памяти
+
+
+def test_the_first_change_after_quiet_is_passed_at_once(served, clock):
+    s, ask = throttled(served)
+    for at in (100.0, 105.0):
+        clock[0] = at
+        ask()
+    s.eng.version, clock[0] = 2, 105.1  # прошлый проход изменений не нашёл
+    assert ask()["fingerprint"] == "ab2" and s.eng.passes == 3
+    s.eng.version, clock[0] = 3, 106.0
+    assert ask()["fingerprint"] == "ab2" and s.eng.passes == 3
+
+
+def test_fresh_is_passed_even_within_two_seconds(served, clock):
+    s, ask = throttled(served)
+    ask()
+    s.eng.version = 2
+    assert ask()["fingerprint"] == "ab1"
+    assert ask(fresh=True)["fingerprint"] == "ab2" and s.eng.passes == 2
+    assert s.eng.dumps == 1
+
+
+@pytest.mark.parametrize("arg", [6, 10], ids=["comments", "autocompact"])
+def test_the_readers_own_action_is_not_held(served, clock, tmp_path, arg):
+    """Пикер показывает комментарий и автокомпакт сразу: прошлый проход откатил бы их на экране."""
+    s, ask = throttled(served)
+    path = tmp_path / "own.json"
+    s.svc.argv["state"][arg] = str(path)
+    ask()
+    for version, text in ((2, "{}"), (3, '{"a": 1}')):  # файл появился, потом переписан
+        s.eng.version = version
+        path.write_text(text)
+        assert ask()["fingerprint"] == "ab%d" % version
+    s.eng.version = 4
+    assert ask()["fingerprint"] == "ab3"  # файлы те же - держим дальше
+
+
+def test_a_request_during_a_pass_gets_its_result_and_the_pass_is_one(served, monkeypatch):
     """RF-4."""
+    monkeypatch.setattr(service, "HOLD", 0, raising=False)
     s = served()
     s.eng.gate.clear()
     first = s.open()
