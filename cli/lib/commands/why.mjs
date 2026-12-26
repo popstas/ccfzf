@@ -5,7 +5,6 @@ import { execFileSync } from 'node:child_process';
 import { createReadStream, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { EXIT } from '../out.mjs';
 import { readTree } from '../decisions.mjs';
 import { ghRunner } from '../gh-pr.mjs';
@@ -66,9 +65,26 @@ function editsLine(r, needle, name) {
   });
 }
 
+// Строки только по \n: readline режет ещё и по U+2028/U+2029, а JSON.stringify их не экранирует.
+// Куски длинной строки копятся массивом и склеиваются один раз.
+async function* linesOf(file) {
+  let parts = [];
+  for await (const chunk of createReadStream(file, 'utf8')) {
+    let from = 0;
+    for (let i = chunk.indexOf('\n'); i >= 0; i = chunk.indexOf('\n', from)) {
+      parts.push(chunk.slice(from, i));
+      yield parts.join('');
+      parts = [];
+      from = i + 1;
+    }
+    parts.push(chunk.slice(from));
+  }
+  yield parts.join('');
+}
+
 // Транскрипты бывают в сотни мегабайт: построчно, разбираются только нужные записи.
 async function eachRecord(file, visit) {
-  for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) {
+  for await (const line of linesOf(file)) {
     if (!/"type":"(user|queued_command|custom-title)"|"tool_use"/.test(line)) continue;
     let r;
     try { r = JSON.parse(line); } catch { continue; }

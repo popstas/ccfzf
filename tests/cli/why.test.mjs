@@ -116,6 +116,13 @@ test('после переименования правка ищется под �
   assert.equal(r.break, null);
 });
 
+test('U+2028 и U+2029 в письме и в правке не режут запись', () => {
+  const w = world({ transcript: [...CHAIN.slice(0, 2), letter(at('09:30'), 'Say\u2028hello\u2029twice'), edit(at('10:00'), `// a\u2028b\n${LINE}`)] });
+  const r = w.why('src/a.js:1');
+  assert.equal(r.break, null);
+  assert.equal(r.prompt, 'Say\u2028hello\u2029twice');
+});
+
 test('ближайший промпт, а правка после коммита не в счёт', () => {
   const w = world({ transcript: [...CHAIN.slice(0, 2), letter(at('09:30'), `Say hello ${'x'.repeat(700)}`), CHAIN[2], letter(at('12:01'), 'Unrelated'), edit(at('12:02'), LINE)] });
   const r = w.why('src/a.js:1');
