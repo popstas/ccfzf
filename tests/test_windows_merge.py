@@ -19,7 +19,7 @@ def _write(path, obj):
 
 
 def _file(host, windows, pid=42, focus=None, projects=None, snapshots=None,
-          open_session=None, mqtt_base=None, http=None, head_icon=None):
+          open_session=None, http=None, head_icon=None):
     out = {"generated": NOW - 1, "host": host, "pid": pid, "windows": windows}
     if focus is not None:
         out["focus"] = focus
@@ -29,8 +29,6 @@ def _file(host, windows, pid=42, focus=None, projects=None, snapshots=None,
         out["snapshots"] = snapshots
     if open_session is not None:
         out["openSession"] = open_session
-    if mqtt_base is not None:
-        out["mqttBase"] = mqtt_base
     if http is not None:
         out["http"] = http
     if head_icon is not None:
@@ -141,9 +139,9 @@ def test_hosts_list_names_every_live_tracker():
     )
     assert hosts == [
         {"host": "windows-box", "pid": 42, "canFocus": True,
-         "openSession": True, "mqttBase": "", "http": None},
+         "openSession": True, "http": None},
         {"host": "mac-host", "pid": 7, "canFocus": False,
-         "openSession": True, "mqttBase": "", "http": None},
+         "openSession": True, "http": None},
     ], hosts
 
 
@@ -226,56 +224,52 @@ def test_sources_are_ordered_file_then_directory_by_name():
     assert [os.path.basename(p) for p in got] == ["legacy.json", "a.json", "b.json"], got
 
 
-def test_window_carries_the_address_of_its_own_tracker():
-    # Подъём просят у той машины, где стоит окно, а адрес у каждой свой.
-    # Верхнего поля тут не хватило бы: оно называет одну машину, а окна
-    # приезжают от нескольких.
-    windows, _, _, _, _, _ = _merge(
-        legacy=_file("windows-box", {UUID_A: _win("ccfzf")},
-                     mqtt_base="home/room/pc/windows"),
-        dir_files={"mac-host.json": _file("mac-host", {UUID_B: _win("other")},
-                                          mqtt_base="home/room/mac/windows")},
-    )
-    assert windows[UUID_A][0]["mqttBase"] == "home/room/pc/windows", windows[UUID_A]
-    assert windows[UUID_B][0]["mqttBase"] == "home/room/mac/windows", windows[UUID_B]
+def test_old_tracker_with_mqtt_base_reads_as_before():
+    # Трекер прежней версии ещё пишет `mqttBase`: поле чтению не мешает и
+    # дальше не едет — ни в окно, ни в машину, ни в снимок.
+    snap = [{"id": "2026-08-14T02-00-00", "created": 200,
+             "sessions": [{"id": UUID_A, "title": "ccfzf", "cwd": "/x"}]}]
+    old = _file("mac-host", {UUID_A: _win("ccfzf")}, pid=7, snapshots=snap,
+                http={"port": 9722})
+    old["mqttBase"] = "home/room/mac/windows"
+    windows, host, _, snaps, _, hosts = _merge(legacy=old)
+    assert host == "mac-host" and [s["id"] for s in snaps] == ["2026-08-14T02-00-00"], snaps
+    assert windows[UUID_A][0]["title"] == "ccfzf", windows
+    assert hosts[0]["http"] == {"port": 9722}, hosts
+    assert "mqttBase" not in json.dumps([windows, snaps, hosts])
 
 
-def test_tracker_list_carries_address_and_open_ability():
+def test_tracker_list_carries_open_ability():
     # Кто откроет терминал — вопрос про машину, и задаётся он этому списку.
     # У записи окна `openSession` не значил бы ничего: у строки проекта окна
     # нет вовсе, а спросить надо и про неё.
     _, _, _, _, _, hosts = _merge(
         legacy=_file("windows-box", {}, pid=42),
         dir_files={"mac-host.json": _file("mac-host", {}, pid=7,
-                                          open_session=False,
-                                          mqtt_base="home/room/mac/windows")},
+                                          open_session=False)},
     )
     assert hosts == [
         {"host": "windows-box", "pid": 42, "canFocus": True,
-         "openSession": True, "mqttBase": "", "http": None},
+         "openSession": True, "http": None},
         {"host": "mac-host", "pid": 7, "canFocus": True,
-         "openSession": False, "mqttBase": "home/room/mac/windows", "http": None},
+         "openSession": False, "http": None},
     ], hosts
 
 
 def test_snapshot_carries_the_machine_that_took_it():
     # Восстанавливают снимок на той машине, где его сняли. Плоский список без
-    # владельца заставил бы пикер угадывать — а промах здесь молчащий: у
-    # публикации нет ответа.
+    # владельца заставил бы пикер угадывать, какой машине слать просьбу.
     snap_pc = [{"id": "2026-08-14T01-00-00", "created": 100,
                 "sessions": [{"id": UUID_A, "title": "ccfzf", "cwd": "/x"}]}]
     snap_mac = [{"id": "2026-08-14T02-00-00", "created": 200,
                  "sessions": [{"id": UUID_B, "title": "other", "cwd": "/y"}]}]
     _, _, _, snaps, _, _ = _merge(
         legacy=_file("windows-box", {}, snapshots=snap_pc),
-        dir_files={"mac-host.json": _file("mac-host", {}, snapshots=snap_mac,
-                                          mqtt_base="home/room/mac/windows")},
+        dir_files={"mac-host.json": _file("mac-host", {}, snapshots=snap_mac)},
     )
     by_id = {s["id"]: s for s in snaps}
     assert by_id["2026-08-14T01-00-00"]["host"] == "windows-box", snaps
-    assert by_id["2026-08-14T01-00-00"]["mqttBase"] == "", snaps
     assert by_id["2026-08-14T02-00-00"]["host"] == "mac-host", snaps
-    assert by_id["2026-08-14T02-00-00"]["mqttBase"] == "home/room/mac/windows", snaps
 
 
 def test_head_icon_lives_in_the_host_record():
