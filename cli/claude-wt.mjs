@@ -16,7 +16,7 @@ Commands:
                                          Claude Code clears on a human prompt or your head's message. In Codex, use wait clear.
   wait clear [<session>]                 drop the declared wait
   wait show [<session>]                  the declared wait, if any
-  mark important                         keep this turn's longest text in the picker's Answer window (Ctrl+Up/Down)
+  mark important                         keep this turn's longest text in the Answer window, end the turn loud
   window focus <session>                 raise the existing window of your session (never opens one)
   window layout <head>                   lay out the windows of your head's group
   window place <session> --zone M:P      move your session's existing window into FancyZones zone P of monitor M

@@ -1051,6 +1051,7 @@ save_state() {
     local why=""
     if [ "$quiet" = true ]; then why=quiet
     elif [ -z "$parsed" ] || [ "$new_free" = true ] || { [ "$from_parse" = true ] && [ "$choices" != null ]; }; then why=question
+    elif [ -e "$state_dir/$session_id.marked" ]; then why=mark
     elif [ -f "$state_dir/$session_id.wait.json" ]; then why=wait
     elif [[ $in_answer == *'```'* ]]; then why=code
     fi
@@ -1706,8 +1707,21 @@ active_descendant() {
   return 2
 }
 
+# Помечен ли этот ход (`claude-wt mark important`). Начало хода считает answers.py по транскрипту,
+# как для истории ответов: `turnAt` сдвигает и вставка посреди хода.
+turn_marked() {
+  local sid="$in_session_id" turn_at=""
+  [ -f "$state_dir/$sid.mark.json" ] && [ -n "$in_transcript" ] || return 1
+  turn_at="$(jq -r '.turnAt // 0' "$state_dir/$sid.state.json" 2>/dev/null || true)"
+  timeout 2 python3 -I "${ANSWERS_PY:-$(hook_dir)/answers.py}" marked --dir "$state_dir" --session "$sid" \
+    --transcript "$in_transcript" --turn-at "${turn_at:-0}" >/dev/null 2>&1
+}
+
 # Тихий конец хода (поле `quiet`): позвать человека нечем, работа идёт без него.
-# Решается по положительным признакам, без них — звать, как раньше:
+# Помеченный `claude-wt mark important` ход громкий всегда, в том числе при ожидании `external`,
+# объявленном после пометки (решения Стаса 26.12). Пометку забирает answers_history на том же stop,
+# поэтому метке модели и уведомлению о простое ход оставляет `<id>.marked`. Дальше всё
+# решается по положительным признакам, без них — звать, как раньше:
 #   - ход начал не человек и не свой head (`turnFrom`);
 #   - состояние, которым ход кончается ($1), не question и не fail;
 #   - сама сессия не объявила ожидание `decision` / `review`;
@@ -1724,6 +1738,16 @@ quiet_verdict() {
   sid="$in_session_id"
   [ -n "$sid" ] || { echo false; return 0; }
   case "$end_state" in question | fail) echo false; return 0 ;; esac
+  local marked="$state_dir/$sid.marked"
+  if [ "$end_state" = review ]; then
+    # Второй stop того же хода (Stop-хук вернул его в работу) пометки уже не находит.
+    if turn_marked || { [ -n "$in_stop_again" ] && [ -e "$marked" ]; }; then
+      : >"$marked" 2>/dev/null || true
+      echo false; return 0
+    fi
+    [ -e "$marked" ] && { rm -f -- "$marked" 2>/dev/null || true; }
+  fi
+  [ "$end_state" = idle ] && [ -e "$marked" ] && { echo false; return 0; }
   # Без файла прежний вызов jq падал впустую - результат тот же, пустой.
   kind=""
   [ -f "$state_dir/$sid.wait.json" ] \
@@ -1862,7 +1886,7 @@ command_program='(.prompt | strings) as $p
 # Субагент, `claude -p` (entrypoint sdk-*), пустой ответ и ответ «.» на пинг кеша не определяются.
 #
 # Тем же запросом к Jev - метка «что делать человеку» (<id>.attention.json). $1 - почему ход громкий или
-# тихий и без неё (quiet|question|wait|code), тогда она не спрашивается, а причина идёт в тот же файл.
+# тихий и без неё (quiet|question|mark|wait|code), тогда она не спрашивается, а причина идёт в тот же файл.
 # Пустой $1 - спросить и ждать файл этого ответа до 1 с; процесс после этого доделывает статус сам.
 # Выключатель метки - `off` первой строкой ~/.ccfzf/attention-gate. Код 0 - метка велит кончить ход тихо.
 # shortcut: лог не ротируется - растёт, только пока функция включена и сломана.
@@ -2077,7 +2101,7 @@ case "$event" in
     if [ "$event" = "start" ]; then
       TURN_ORIGIN="$(turn_origin || true)"
       sid="$in_session_id"
-      [ -n "$sid" ] && rm -f -- "$state_dir/$sid.autocompact" "$state_dir/$sid.notice" 2>/dev/null || true
+      [ -n "$sid" ] && rm -f -- "$state_dir/$sid.autocompact" "$state_dir/$sid.notice" "$state_dir/$sid.marked" 2>/dev/null || true
     fi
     # Файл диалога снимается до записи состояния: догон, увидевший, что файла
     # нет, не воскресит его.

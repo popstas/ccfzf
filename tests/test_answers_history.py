@@ -146,6 +146,18 @@ def test_mark_of_text_with_questions_adds_no_duplicate(t):
 
 
 @with_turn
+def test_mark_before_a_mid_turn_insert_still_makes_the_end_loud(t):
+    """Вставка посреди хода сдвигает `turnAt`, но не начало хода в транскрипте."""
+    t.start()
+    t.add(user(t.now - 100))
+    t.mark(t.now - 50)
+    t.start("вставка")
+    (t.state_dir / (SID + ".wait.json")).write_text(json.dumps({"kind": "external", "ask": "x", "setAt": 1}))
+    t.stop(REPORT)
+    assert t.state()["quiet"] is False
+
+
+@with_turn
 def test_stale_mark_is_ignored(t):
     t.start()
     t.mark(t.now - 100)

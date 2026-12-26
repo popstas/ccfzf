@@ -126,13 +126,28 @@ def read_json(path):
 
 
 def take_mark(path):
-    """`at` пометки или None; файл забирается в любом случае."""
+    """`at` пометки; файл забирается в любом случае."""
     at = read_json(path).get("at")
     try:
         os.unlink(path)
     except OSError:
         pass
-    return at if isinstance(at, (int, float)) else None
+    return at
+
+
+def in_turn(mark, start, turn_at):
+    """Пометка с `at` = `mark` поставлена в этом ходе."""
+    return isinstance(mark, (int, float)) and mark >= int(start or turn_at)
+
+
+def marked(args):
+    """Код 0 — ход помечен. Спрашивает хук, решая `quiet`; файл пометки не трогает."""
+    try:
+        start = read_turn(args.transcript, args.turn_at)[1]
+    except OSError:
+        start = None
+    mark = read_json(os.path.join(args.dir, args.session + ".mark.json")).get("at")
+    return 0 if in_turn(mark, start, args.turn_at) else 1
 
 
 def turn_items(texts, final, marked, asked):
@@ -277,8 +292,7 @@ def stop(args, last):
             texts.pop()
         texts.append((last, now))
     mark = take_mark(base + ".mark.json")
-    marked = mark is not None and mark >= int(start or args.turn_at)
-    new = turn_items(texts, bool(last), marked, base + ".asked.json")
+    new = turn_items(texts, bool(last), in_turn(mark, start, args.turn_at), base + ".asked.json")
     if not new:
         return
     kinds = {item["kind"] for item in new}
@@ -291,7 +305,7 @@ def stop(args, last):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("event", choices=["stop", "log"])
+    parser.add_argument("event", choices=["stop", "log", "marked"])
     parser.add_argument("--dir", required=True)
     parser.add_argument("--session", required=True)
     parser.add_argument("--transcript", required=True)
@@ -299,5 +313,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.event == "log":
         log(args)
+    elif args.event == "marked":
+        sys.exit(marked(args))
     else:
         stop(args, sys.stdin.buffer.read().decode("utf-8", "replace").strip())
