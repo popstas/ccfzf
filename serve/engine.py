@@ -401,8 +401,8 @@ class Files:
         return self.live[path]
 
     def replace(self, src, dst):
-        self.wrote.add(dst)
         os.replace(src, dst)
+        self.wrote.add(dst)
 
     def open(self, path, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
         ours = self._ours(path)
@@ -596,9 +596,11 @@ class Engine:
             ns.clear()  # функции и их globals - цикл: без этого каждый проход ждал бы сборщика мусора
             if collect:
                 gc.enable()
+        # Отказ записи блок глотает; незаписанный дамп остаётся грязным, и следующий срок его повторит.
+        targets = {os.path.expanduser(p) for p in self.argv["dump"][2:4] if p} if mode == "dump" else set()
+        self.done[mode] = version if targets <= self.files.wrote else None
         self.files.absorb()
         self.passes += 1
-        self.done[mode] = version
         if mode == "state":
             self._learn()
         return out.getvalue()
@@ -664,7 +666,7 @@ class Engine:
 
     @staticmethod
     def _args(cmd):
-        return (cmd or b"").decode("utf-8", "ignore").rstrip("\0").split("\0")
+        return (cmd or b"").decode("utf-8", "replace").rstrip("\0").split("\0")
 
     def _shells(self, pid, kids, read):
         """{ребёнок: cmdline} тех детей процесса, которые блок покажет."""

@@ -467,6 +467,18 @@ def test_dump_writes_both_files_and_has_its_own_dirt(home):
     assert eng.dirty("dump")
 
 
+def test_a_dump_that_was_not_written_stays_dirty(home):
+    """Отказ записи блок глотает: дамп - побочное дело. Повторить его должен следующий срок."""
+    eng = engine(home)
+    (home / "dump.json").mkdir()
+    eng.dump()
+    assert eng.dirty("dump")
+    (home / "dump.json").rmdir()
+    eng.dump()
+    assert not eng.dirty("dump")
+    assert json.loads((home / "dump.json").read_text())["sessions"]
+
+
 def test_every_file_the_pass_opens_goes_through_the_memory(home):
     """Чтение мимо памяти - вход, о смене которого служба не узнает никогда."""
     (home / "marks").write_text("p : %s\n" % (home / "proj"))
