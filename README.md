@@ -74,6 +74,24 @@ fpath=(/path/to/ccfzf $fpath)
 autoload -Uz _ccfzf && compdef _ccfzf ccfzf
 ```
 
+### Dependencies in a new git worktree
+
+A new worktree starts without the gitignored dependencies. [`hooks/worktree-deps.sh`](hooks/worktree-deps.sh) is a git `post-checkout` hook that takes them from the main checkout when `git worktree add` creates it. Install it in any repository, pointing at your main ccfzf clone:
+
+```sh
+ln -s /path/to/ccfzf/hooks/worktree-deps.sh /path/to/repo/.git/hooks/post-checkout
+```
+
+| Path | How it arrives |
+|---|---|
+| `node_modules` | hard links (`cp -al`), without `.vite`, `.vitest-cache`, `.cache` and `.package-lock.json` |
+| `vendor/node-window-manager/{node_modules,dist,build}` | a real copy (`cp -a`) |
+| `.venv`, `data/private-patterns.txt` | a symlink to the main checkout |
+
+A path is taken only when the main checkout has it, the worktree doesn't and git ignores it. A plain checkout and `git clone` do nothing, and the hook always exits 0. If a `.venv/` rule doesn't match the symlink, the hook adds `/.venv` to `.git/info/exclude`.
+
+What is still shared with the main checkout: a file inside `node_modules` edited in place changes there too, and `pip install` in a worktree installs into the main `.venv`.
+
 ## Usage
 
 ```
