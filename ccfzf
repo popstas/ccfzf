@@ -263,24 +263,26 @@ done
 [[ $limit =~ ^[1-9][0-9]*$ ]] || { echo "ccfzf: --limit requires a positive integer" >&2; exit 2; }
 
 ((kiosk && print_mode)) && { echo "ccfzf: --kiosk and --print are mutually exclusive" >&2; exit 2; }
-((dump_only && (kiosk || print_mode || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
+# Режимы запуска: новый флаг запуска добавляется сюда, а не в каждую проверку.
+other=$((kiosk + print_mode + ${#session_id} + ${#project} + ${#codex_new} + ${#agy_new}))
+((dump_only && other)) && {
   echo "ccfzf: --dump takes no other mode flags" >&2; exit 2;
 }
-((state_only && (kiosk || print_mode || dump_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
+((state_only && (other || dump_only))) && {
   echo "ccfzf: --state takes no other mode flags" >&2; exit 2;
 }
-((skills_only && (kiosk || print_mode || dump_only || state_only || search_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
+((skills_only && (other || dump_only || state_only || search_only))) && {
   echo "ccfzf: --skills takes no other mode flags" >&2; exit 2;
 }
-((name_only && (kiosk || print_mode || dump_only || state_only || search_only || skills_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
+((name_only && (other || dump_only || state_only || search_only || skills_only))) && {
   echo "ccfzf: --session-name takes no other mode flags" >&2; exit 2;
 }
-((answers_only && (kiosk || print_mode || dump_only || state_only || search_only || skills_only || name_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
+((answers_only && (other || dump_only || state_only || search_only || skills_only || name_only))) && {
   echo "ccfzf: --answers takes no other mode flags" >&2; exit 2;
 }
 ((${#if_changed} && !state_only)) && { echo "ccfzf: --if-changed goes only with --state" >&2; exit 2; }
 ((${#tree_since} && !${#tree_cost_id})) && { echo "ccfzf: --since goes only with --tree-cost" >&2; exit 2; }
-((${#tree_cost_id} && (kiosk || print_mode || dump_only || state_only || ${#session_id} || ${#project} || ${#codex_new} || ${#agy_new}))) && {
+((${#tree_cost_id} && (other || dump_only || state_only))) && {
   echo "ccfzf: --tree-cost takes no other mode flags" >&2; exit 2;
 }
 ((${#codex_new} && (${#session_id} || ${#project} || ${#agy_new}))) && { echo "ccfzf: --codex-new takes no session or project" >&2; exit 2; }
@@ -294,6 +296,17 @@ done
 # file is read fires chpwd hooks for the picked directory, and an rc that cd's
 # on its own (SSH_STARTDIR and the like) can no longer steal the directory back.
 in_dir() { printf 'cd -- %q && %s' "$1" "$2"; }
+
+# The picker labels the terminal itself. Whatever ran before it — claude above
+# all — leaves its own title behind, so in kiosk mode a window sitting in the
+# session list looked exactly like the session it had just left. Everything
+# started from here sets its own title afterwards, and the prompt gets its title
+# back from the shell, so this only ever holds while a picker is on screen.
+# Written to the tty: with --print stdout is the command itself.
+set_title() {
+  [[ -w /dev/tty ]] || return 0
+  printf '\033]0;%s\007' "$1" >/dev/tty 2>/dev/null || true
+}
 
 # Выход kiosk-окна одной сессии. Сигнал (HUP, INT, TERM: session close, закрытое окно) - код 0, как у
 # claude-wt-new: WezTerm с CloseOnCleanExit иначе оставит окно с «didn't exit cleanly». Прочий код - как есть.
@@ -345,9 +358,7 @@ if [[ -n $agy_new ]]; then
     agy_title=$(basename -- "$agy_dir" | tr -d '\000-\037\177')
     [[ -n $agy_title ]] || agy_title="agy"
     export CCFZF_AGY_NAME="$agy_title"
-    if [[ -w /dev/tty ]]; then
-      printf '\033]0;%s\007' "$CCFZF_AGY_NAME" >/dev/tty 2>/dev/null || true
-    fi
+    set_title "$CCFZF_AGY_NAME"
   fi
   launch_in_dir "$agy_dir" "$agy_cmd"
 fi
@@ -1406,6 +1417,16 @@ def agent_of(sid, transcript="", turn_at=0, tail=None, mtime=0, now=None):
     return settle_stale(out, now)
 
 
+def agent_from_facts(sid, path, f, mtime):
+    """`agent_of` с хвостом транскрипта из памятки фактов `f`."""
+    return agent_of(sid, path, f.get("turnAt", 0),
+                    {"state": f.get("agentState", ""),
+                     "question": f.get("agentQuestion", ""),
+                     "cacheAt": f.get("agentCacheAt", 0),
+                     "compactAt": f.get("agentCompactAt", 0)},
+                    mtime)
+
+
 def project_type_value(v):
     """Тип проекта из файла трекера: строка, обрезанная, в нижнем регистре;
     мусор и пустота — `""`, то есть типа нет."""
@@ -2170,7 +2191,7 @@ def tail_facts(path, doc_root=None):
     начала хода не уточняет намеренно: он бывает редко и не тогда, когда о нём
     просят, — и ответ выходил бы то глубоким, то нет, без видимой причины.
     """
-    tail_sid = os.path.basename(path)[:-len(".jsonl")]
+    tail_sid = sid_of(path)
 
     def pick(data):
         doing = entry = ""
@@ -3055,16 +3076,13 @@ def subagents_of(transcript, anchor, parent_model, cache, facts):
             rec = {"metaMtime": meta_mtime, "meta": meta, "startedAt": started}
             if not sure:
                 rec.pop("startedAt")  # запасное время не запоминается
-            if "micros" in old:
-                rec.update({k: old[k] for k in SUBAGENT_COST_KEYS if k in old})
+            prev = {k: old[k] for k in SUBAGENT_COST_KEYS if k in old} if "micros" in old else {}
             memo_all[jpath] = rec
             finished = meta.get("finished") is True
             if (started < anchor and meta_mtime < anchor) if anchor else finished:
-                rec.pop("micros", None)
-                for k in SUBAGENT_COST_KEYS:
-                    rec.pop(k, None)
                 continue
-            seen.append((aid, jpath, jstat, rec, old, started))
+            rec.update(prev)
+            seen.append((aid, jpath, jstat, rec, prev, started))
         except (OSError, ValueError, TypeError, AttributeError):
             continue
     if not seen:
@@ -3079,7 +3097,7 @@ def subagents_of(transcript, anchor, parent_model, cache, facts):
     except OSError:
         pass
     out = []
-    for aid, jpath, jstat, rec, old, started in seen:
+    for aid, jpath, jstat, rec, prev, started in seen:
         started = max(started, num(resumes.get(aid)))
         if started < anchor:
             continue  # meta менялась в этом ходе, но не продолжением
@@ -3088,11 +3106,10 @@ def subagents_of(transcript, anchor, parent_model, cache, facts):
         if done and not anchor:
             continue  # без начала хода — только работающие
         try:
-            if done and "micros" in old and old.get("size") == jstat.st_size:
-                cost = {k: old[k] for k in SUBAGENT_COST_KEYS if k in old}
+            if done and prev and prev.get("size") == jstat.st_size:
+                cost = prev
             else:
-                cost = subagent_cost(jpath, {k: old[k] for k in SUBAGENT_COST_KEYS if k in old}
-                                     if "micros" in old else {}, jstat.st_size)
+                cost = subagent_cost(jpath, prev, jstat.st_size)
         except (OSError, ValueError, TypeError, KeyError):
             cost = {}
         rec.update(cost)
@@ -4073,11 +4090,7 @@ def agy_transcript_facts(path, mtime, cache):
             continue
         if rec.get("type") == "PLANNER_RESPONSE":
             if not out["summary"]:
-                for ln in str(rec.get("content") or "").splitlines():
-                    t = clean(ln)
-                    if t:
-                        out["summary"] = t[:200]
-                        break
+                out["summary"] = first_line(rec.get("content"))
             if not out["model"] and isinstance(rec.get("model"), str):
                 out["model"] = rec["model"]
             if not out["contextPct"]:
@@ -4098,21 +4111,14 @@ def agy_read_db_rows(adir):
     db = os.path.join(adir, "conversation_summaries.db")
     if not os.path.isfile(db):
         return []
-    conn = None
-    try:
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
-        cur = conn.execute(
+    with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)) as conn:
+        rows = conn.execute(
             "SELECT conversation_id, title, preview, step_count, last_modified_time, "
             "workspace_uris, status, parent_conversation_id "
             "FROM conversation_summaries ORDER BY last_modified_time DESC"
-        )
-        return cur.fetchall()
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        ).fetchall()
+    # Строки с чужим id отсеиваются здесь, id - в нижнем регистре.
+    return [(r[0].lower(),) + r[1:] for r in rows if isinstance(r[0], str) and UUID_RE.match(r[0])]
 
 
 def agy_resolve_title(sid, db_title, cwd, adir):
@@ -4138,15 +4144,12 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
     proc_root = proc_dir or os.environ.get("CCFZF_PROC_DIR") or None
     shell_fn = (lambda p: vendor_shells(p, proc_dir=proc_root)) if shells is None else shells
     rows = []
-    for sid_raw, db_title, preview, steps, mod_time, uris, status, parent in db_rows:
-        if not isinstance(sid_raw, str) or not UUID_RE.match(sid_raw):
-            continue
+    for sid, db_title, preview, steps, mod_time, uris, status, parent in db_rows:
         if parent:
             continue
         cwd = agy_cwd_from_uris(uris)
         if agy_skip_cwd(cwd):
             continue
-        sid = sid_raw.lower()
         title = agy_resolve_title(sid, db_title, cwd, root)
         mtime = agy_parse_time(mod_time)
         tr_path = os.path.join(root, "brain", sid, ".system_generated", "logs", "transcript.jsonl")
@@ -4215,36 +4218,18 @@ def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None,
     """
     taken = set()
     # 1. Живые участники шины codex и agy.
-    try:
-        members_dir = os.path.join(bus or bus_dir(), "members")
-        names = os.listdir(members_dir)
-    except OSError:
-        names = []
-    if names:
+    cur_boot = boot_id() if boot is None else boot
+    for rec in read_bus_members(bus or bus_dir(), NAMED_BUS_TOOLS).values():
+        if rec.get("movedTo"):
+            continue
         try:
-            cur_boot = boot_id() if boot is None else boot
+            alive = member_alive(rec, started_of=started_of, boot=cur_boot)
         except Exception:
-            cur_boot = ""
-        for fname in names:
-            if not fname.endswith(".json") or not BUS_ID_RE.match(fname[:-5]):
-                continue
-            try:
-                with open(os.path.join(members_dir, fname), encoding="utf-8") as fh:
-                    rec = json.load(fh)
-            except (OSError, ValueError):
-                continue
-            if not isinstance(rec, dict) or rec.get("id") != fname[:-5]:
-                continue
-            if rec.get("tool") not in NAMED_BUS_TOOLS or bus_id(rec.get("movedTo")):
-                continue
-            try:
-                alive = member_alive(rec, started_of=started_of, boot=cur_boot)
-            except Exception:
-                alive = False
-            if alive:
-                title = clean(rec.get("name") or "").strip()
-                if title:
-                    taken.add(title)
+            alive = False
+        if alive:
+            title = clean(rec.get("name") or "").strip()
+            if title:
+                taken.add(title)
 
     # 2. Живые процессы agy (даже если сессия запущена напрямую, без шины).
     try:
@@ -4256,10 +4241,7 @@ def live_other_vendor_names(bus=None, adir=None, proc_dir=None, started_of=None,
         by_sid = {}
         sub_sids = set()
         try:
-            for sid_raw, db_title, _preview, _steps, _mod_time, uris, _status, parent in agy_read_db_rows(root):
-                if not isinstance(sid_raw, str) or not UUID_RE.match(sid_raw):
-                    continue
-                sid = sid_raw.lower()
+            for sid, db_title, _preview, _steps, _mod_time, uris, _status, parent in agy_read_db_rows(root):
                 if parent:
                     sub_sids.add(sid)
                     continue
@@ -4295,23 +4277,19 @@ def agy_target(arg, children_dir="", wait=None, sleep=time.sleep, adir=None, pro
     spawn_aid = spawn_agent("agy", arg, children_dir)
     want_uuid = spawn_aid or (arg.lower() if UUID_RE.match(arg) else None)
     matches = []
-    for sid_raw, db_title, _preview, _steps, mod_time, uris, _status, parent in db_rows:
-        if not isinstance(sid_raw, str) or not UUID_RE.match(sid_raw) or parent:
+    for sid, db_title, _preview, _steps, mod_time, uris, _status, parent in db_rows:
+        if parent or (want_uuid and sid != want_uuid):
             continue
-        sid = sid_raw.lower()
         cwd = agy_cwd_from_uris(uris)
         title = agy_resolve_title(sid, db_title, cwd, root)
-        if want_uuid:
-            if sid != want_uuid:
-                continue
-        elif title != arg:
+        if not want_uuid and title != arg:
             continue
         matches.append((1 if sid in live_pids else 0, agy_parse_time(mod_time), sid, cwd, title))
     if not matches:
         return None
     matches.sort(key=lambda x: (-x[0], -x[1]))
     _, _, sid, cwd, title = matches[0]
-    if not cwd or "\n" in cwd or "\r" in cwd or CONTROL_RE.search(cwd) or not os.path.isdir(cwd):
+    if not cwd or CONTROL_RE.search(cwd) or not os.path.isdir(cwd):
         return {"how": "refuse", "message": "agy %s has no usable cwd" % title}
     wait_s = AGY_LIVE_WAIT if wait is None else wait
     deadline = time.monotonic() + max(0.0, float(wait_s))
@@ -4607,7 +4585,7 @@ def count_prompts(path, start, prev):
     """
     count, at = prev, start
     # Точка продления кеша (session extend) — не реплика человека.
-    sid = os.path.basename(path)[:-len(".jsonl")]
+    sid = sid_of(path)
     try:
         with open(path, "rb") as fh:
             fh.seek(start)
@@ -6318,8 +6296,6 @@ def vendor_shell_command(args, darwin=None):
     MCP-серверы, `codex-code-mode-host`, скрипты без `-c` и хуки из `VENDOR_SHELL_IGNORE`
     отбрасываются.
     """
-    if not args:
-        return None
     while args:
         bin_name = os.path.basename(args[0])
         if bin_name not in VENDOR_SANDBOX_BINS or "--" not in args:
@@ -7225,7 +7201,7 @@ def write_json(path, obj, indent=1):
     if not path:
         return
     atomic_write(os.path.expanduser(path),
-                 lambda fh: json.dump(obj, fh, ensure_ascii=False, indent=indent))
+                 lambda fh: fh.write(json.dumps(obj, ensure_ascii=False, indent=indent)))
 
 
 def env_int(name, default):
@@ -7537,10 +7513,6 @@ def _skill_files(root):
     return files
 
 
-def _skill_names(root):
-    return set(_skill_files(root))
-
-
 def skill_meta(path):
     """(описание, можно ли набирать) из frontmatter скилла или команды.
 
@@ -7618,7 +7590,7 @@ def dock_plugin_skills(plugins_file):
         for inst in installs if isinstance(installs, list) else []:
             path = inst.get("installPath") if isinstance(inst, dict) else None
             if isinstance(path, str):
-                out |= {"%s:%s" % (name, s) for s in _skill_names(path)}
+                out |= {"%s:%s" % (name, s) for s in _skill_files(path)}
     return out
 
 
@@ -7632,7 +7604,7 @@ class DockCandidates:
     """
 
     def __init__(self, home, plugins_file):
-        self.glob = _skill_names(os.path.join(home, ".claude"))
+        self.glob = _skill_files(os.path.join(home, ".claude"))
         self.plugins = dock_plugin_skills(plugins_file)
         self.short = {}
         for full in self.plugins:
@@ -7641,7 +7613,7 @@ class DockCandidates:
 
     def own(self, project):
         if project not in self.by_project:
-            self.by_project[project] = _skill_names(os.path.join(project, ".claude"))
+            self.by_project[project] = _skill_files(os.path.join(project, ".claude"))
         return self.by_project[project]
 
     def canon(self, name, *dirs):
@@ -7761,11 +7733,6 @@ def _typed_marks(typed_log, command):
     return out
 
 
-def _autocompact_marks(typed_log):
-    """{sid: [atSec]} намерений автокомпакта пикера (журнал session compact)."""
-    return _typed_marks(typed_log, "compact")
-
-
 DOCK_NOT_HUMAN = ("<task-notification", "<teammate-message", "<local-command",
                   "[Cross-session", "[SYSTEM NOTIFICATION", "Caveat:",
                   "This session is being continued", "[Request interrupted")
@@ -7785,7 +7752,7 @@ def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c, extend=
     `via` — откуда команда: `command` (набрана в начале промпта, запись
     `<command-name>`) или `text` (посреди текста) — для разбора засева.
     """
-    sid = os.path.basename(path)[:-len(".jsonl")]
+    sid = sid_of(path)
     fresh, out = True, []
     try:
         fh = open(path, encoding="utf-8", errors="replace")
@@ -7856,7 +7823,7 @@ def dock_seed_file(path, cands, autocompact, seen, owner_of=lambda c: c, extend=
 def dock_seed(projects_dir, cands, typed_log, now, days=DOCK_SKILLS_DAYS, owner_of=lambda c: c):
     """Журнал из истории `~/.claude/projects` за `days` дней."""
     oldest = now - days * 86400
-    autocompact = _autocompact_marks(typed_log)
+    autocompact = _typed_marks(typed_log, "compact")
     extend = _typed_marks(typed_log, "extend")
     files = []
     try:
@@ -8177,12 +8144,7 @@ elif mode == "dump":
             # Запись агента — у живой, тем же вызовом, что в `state`: из неё
             # контекст и метка сжатия (DUMP_CLAUDE_AGENT) и состояние для
             # запасного хода фоновой команды. Хвост уже в памятке фактов.
-            hook = agent_of(sid, path, f.get("turnAt", 0),
-                            {"state": f.get("agentState", ""),
-                             "question": f.get("agentQuestion", ""),
-                             "cacheAt": f.get("agentCacheAt", 0),
-                             "compactAt": f.get("agentCompactAt", 0)},
-                            mtime) if sid in live else None
+            hook = agent_from_facts(sid, path, f, mtime) if sid in live else None
             shell, _ = background_shell(procs.get(sid) if sid in live else None,
                                         (hook or {}).get("state", ""))
             # Владелец и worktree — так же, как в `state`: файл пишут оба
@@ -8341,12 +8303,7 @@ elif mode == "state":
         # Хвост транскрипта передаётся готовым и здесь: на машине без
         # хуков он единственный источник состояния, а читать файл второй
         # раз незачем — памятка фактов его уже прочла.
-        hook = agent_of(sid, path, f.get("turnAt", 0),
-                        {"state": f.get("agentState", ""),
-                         "question": f.get("agentQuestion", ""),
-                         "cacheAt": f.get("agentCacheAt", 0),
-                         "compactAt": f.get("agentCompactAt", 0)},
-                        mtime)
+        hook = agent_from_facts(sid, path, f, mtime)
         # Субагенты текущего хода — вложенным полем, а не записями верхнего
         # уровня: дамп, windows11-manager, HA, доска и snapshot-ы их видеть не
         # должны (иначе кнопки, счётчики, окна). Только у живой сессии: у
@@ -8927,9 +8884,7 @@ if [[ -n $session_id ]]; then
     resume)
       agy_rcmd="$CLAUDE_WT_CMD agent agy --resume $(printf '%q' "$agy_sid")"
       [[ -n $agy_res_title ]] && agy_rcmd+=" --name $(printf '%q' "$agy_res_title")"
-      if ((!print_mode)) && [[ -w /dev/tty && -n $agy_res_title ]]; then
-        printf '\033]0;%s\007' "$agy_res_title" >/dev/tty 2>/dev/null || true
-      fi
+      ((print_mode)) || [[ -z $agy_res_title ]] || set_title "$agy_res_title"
       launch_in_dir "$agy_cwd" "$agy_rcmd"
       ;;
   esac
@@ -8974,17 +8929,6 @@ dump_state() {
 
 row_index() { awk -F'\t' -v p="$1" '$1 == p { print NR; exit }' <<<"$all_rows"; }
 
-# The picker labels the terminal itself. Whatever ran before it — claude above
-# all — leaves its own title behind, so in kiosk mode a window sitting in the
-# session list looked exactly like the session it had just left. Everything
-# started from here sets its own title afterwards, and the prompt gets its title
-# back from the shell, so this only ever holds while a picker is on screen.
-# Written to the tty: with --print stdout is the command itself.
-set_title() {
-  [[ -w /dev/tty ]] || return 0
-  printf '\033]0;%s\007' "$1" >/dev/tty 2>/dev/null || true
-}
-
 dump_state
 
 all_rows=$rows
@@ -8998,18 +8942,15 @@ posbind=""
 # codex --resume` с флагами запуска из журнала codex-сессий; живой и codex без
 # сохранённых флагов получают отказ (py codex-target). Перехвата процесса
 # (reptyr, tmux) у codex нет. Не codex — дальше путь Claude, как был.
-codex_dir="" codex_cmd=""
 if [[ -n $session_id ]]; then
   codex_how="" codex_cwd="" codex_line=""
   { IFS= read -r codex_how; IFS= read -r codex_cwd; IFS= read -r codex_line; } \
     < <(py codex-target "$session_id" "$CHILDREN_DIR") || true
   case $codex_how in
     refuse) echo "ccfzf: $codex_line" >&2; exit 1 ;;
-    resume) codex_dir=$codex_cwd; codex_cmd="$CLAUDE_WT_CMD $codex_line" ;;
+    resume) launch_in_dir "$codex_cwd" "$CLAUDE_WT_CMD $codex_line" ;;
   esac
 fi
-
-[[ -z $codex_cmd ]] || launch_in_dir "$codex_dir" "$codex_cmd"
 
 # --- direct entry into a session by id --------------------------------------
 # Called by external automation (claude-wt restore), so a missing session is an
@@ -9169,12 +9110,7 @@ sys.exit(os.waitstatus_to_exitcode(status))'
   # закрытая снаружи сессия (session end/close) оставляла окно с fzf (решение Стаса 10.12).
   open_live && exit 0
   [[ -n $sess_file ]] || { echo "ccfzf: session $session_id has no transcript yet, nothing to resume" >&2; exit 1; }
-  if ((kiosk)); then
-    (cd "$dir" && exec "$SHELL" -ic "$(in_dir "$dir" "$cmd")") && kiosk_rc=0 || kiosk_rc=$?
-    kiosk_exit "$kiosk_rc"
-  fi
-  cd "$dir"
-  exec "$SHELL" -ic "$(in_dir "$dir" "$cmd")"
+  launch_in_dir "$dir" "$cmd"
 fi
 
 # --- resolve the project argument ------------------------------------------
