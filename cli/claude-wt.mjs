@@ -253,8 +253,10 @@ an unknown flag is refused with exit 1 before anything is done):
                                          its "Статус:" line; stdin {text} (the last answer), --set: {text, name}.
                                          --detect asks TypeSafe Jev (once per answer, --force again), --write records it
                                          from confidence 0.6; --set records the human's choice; --undo takes the last
-                                         write back. --auto (stdin {text, questions}): the saved settings decide
-                                         (the Claude Code stop hook with atTurnEnd). JSON {ok, session, task, taskWhy,
+                                         write back. --auto (stdin {text, questions, at, attention}): the saved settings
+                                         decide (the Claude Code stop hook with atTurnEnd); attention: true also asks
+                                         whether the human has anything to do with the answer and writes
+                                         <sid>.attention.json. JSON {ok, session, task, taskWhy,
                                          detected, written, canUndo, previous, skipped?} or {ok:false, error, why}
   task statuses [--table | --save | --reset]
                                          task statuses: list, owner, key tail and orphan names as JSON; --table: a

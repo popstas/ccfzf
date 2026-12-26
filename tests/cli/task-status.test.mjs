@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codexHead, legacyWorld } from './legacy-world.mjs';
 import { CLI } from './helpers.mjs';
 import { saveKey } from '../../cli/lib/task-status/jev-key.mjs';
 import { DEFAULTS } from '../../cli/lib/task-status/statuses.mjs';
+import { withLock } from '../../cli/lib/bus/store.mjs';
 
 // claude-wt task status: временный вольт, поддельные claude и Jev.
 
@@ -17,17 +18,19 @@ let server;
 let url;
 let asked;
 let reply;
+let requests;
 before(async () => {
   server = createServer((req, res) => {
     let body = '';
     req.on('data', (d) => (body += d));
     req.on('end', () => {
       asked++;
+      requests.push(JSON.parse(body));
       reply.during?.();
-      const { status = 200, choice, p, delay = 0 } = reply;
+      const { status = 200, choice, p, delay = 0, attention } = reply;
       setTimeout(() => {
         res.writeHead(status, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ answers: { status: { choice, probabilities: { [choice]: p, unsorted: 0.01 } } }, usage: { input_tokens: 10 } }));
+        res.end(JSON.stringify({ answers: { status: { choice, probabilities: { [choice]: p, unsorted: 0.01 } }, attention }, usage: { input_tokens: 10 } }));
       }, delay);
     });
   });
@@ -51,6 +54,7 @@ beforeEach(() => {
   Object.assign(e.env, { CCFZF_VAULT_DIR: join(e.home, 'vault'), CLAUDE_WT_JEV_URL: url });
   saveKey(e.env, 'test-key-0123456789abcdef');
   asked = 0;
+  requests = [];
   reply = { choice: 'decide', p: 0.93 };
 });
 afterEach(() => e.cleanup());
@@ -413,4 +417,126 @@ test('новый ход, пока отвечал Jev - tasks.md не трога�
   const r = await auto({ at: 100 });
   assert.equal(r.json.written, false, r.stdout);
   assert.equal(file(), TASKS);
+});
+
+// Метка «что делать человеку»: второй вопрос того же запроса, только с attention: true (stop-хук).
+const labelPath = () => join(e.home, '.claude', 'claude-wt', `${sid}.attention.json`);
+const label = () => JSON.parse(readFileSync(labelPath(), 'utf8'));
+const journal = () => readFileSync(join(e.home, '.ccfzf', 'stats', 'attention.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+const nobody = (p) => ({ choice: 'nobody', probabilities: { decide: 0.02, read: 0.01, nobody: p } });
+const gate = (body = {}, at = 100, text = TEXT) => {
+  answered(at, text);
+  return auto({ text, at, attention: true, ...body });
+};
+
+test('attention: true - один запрос с обоими вопросами; без флага - только status и без файла', async () => {
+  reply.attention = nobody(0.99);
+  const r = await gate();
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(asked, 1);
+  assert.deepEqual(Object.keys(requests[0].questions), ['status', 'attention']);
+  const q = requests[0].questions.attention;
+  assert.equal(q.type, 'choice');
+  assert.deepEqual(Object.keys(q.criteria), ['decide', 'read', 'nobody']);
+  assert.ok(!JSON.stringify(q).includes('{owner}'), JSON.stringify(q));
+  assert.deepEqual(label(), { at: 100, choice: 'nobody', p: { decide: 0.02, read: 0.01, nobody: 0.99 }, quiet: true });
+
+  rmSync(labelPath());
+  answered(200, 'второй');
+  await auto({ text: 'второй', at: 200 });
+  assert.deepEqual(Object.keys(requests[1].questions), ['status']);
+  assert.equal(existsSync(labelPath()), false);
+  assert.equal(journal().length, 1);
+});
+
+test('quiet - только nobody от 0.95; в журнале метка, сессия, время и начало ответа без токенов', async () => {
+  const long = `token=abcdef ${'я'.repeat(300)}`;
+  const cases = [[nobody(0.95), true], [nobody(0.949), false], [{ choice: 'read', probabilities: { read: 0.99 } }, false]];
+  for (const [i, [attention, quiet]] of cases.entries()) {
+    reply.attention = attention;
+    await gate({}, 100 + i, `${i} ${long}`);
+    assert.equal(label().quiet, quiet, `${i}`);
+    assert.equal(label().at, 100 + i);
+  }
+  assert.deepEqual(label().p, { decide: 0, read: 0.99, nobody: 0 });
+  const rows = journal();
+  assert.deepEqual(rows.map((r) => [r.at, r.choice, r.quiet, r.sid]), [[100, 'nobody', true, sid], [101, 'nobody', false, sid], [102, 'read', false, sid]]);
+  assert.equal(typeof rows[0].ms, 'number');
+  assert.equal(rows[0].head.length, 200);
+  assert.ok(rows[0].head.startsWith('0 token=*** я'), rows[0].head);
+});
+
+test('ответ без attention: статус записан, в файле why failed', async () => {
+  const r = await gate();
+  assert.equal(r.json.detected.name, 'Решить', r.stdout);
+  assert.deepEqual(label(), { at: 100, why: 'failed' });
+});
+
+test('не спросили или сбой - why в файле: limit, no-key, not-linked, known', async () => {
+  reply = { status: 429, choice: 'decide', p: 1 };
+  assert.equal((await gate()).json.error, 'limit');
+  assert.deepEqual(label(), { at: 100, why: 'limit' });
+
+  writeFileSync(join(e.home, '.config', 'claude-wt-jev.env'), '');
+  assert.equal((await gate({}, 200)).json.error, 'no-key');
+  assert.deepEqual(label(), { at: 200, why: 'no-key' });
+
+  saveKey(e.env, 'test-key-0123456789abcdef');
+  writeFileSync(join(e.home, 'vault', 'tasks.md'), '- [ ] чужая\n');
+  settings({ onlyLinked: true });
+  assert.equal((await gate({}, 300)).json.skipped, 'not-linked');
+  assert.deepEqual(label(), { at: 300, why: 'not-linked' });
+  assert.equal(asked, 1);
+
+  settings({});
+  reply = { choice: 'decide', p: 0.9 };
+  answered(400);
+  await status(['--detect']);
+  await gate({}, 400);
+  assert.deepEqual(label(), { at: 400, why: 'known' });
+  assert.equal(asked, 2);
+});
+
+test('висит прежний вопрос (skipQuestions): статус decide как раньше, метку спрашивают; сбой Jev статус не отнимает', async () => {
+  reply = { choice: 'run', p: 0.9, attention: nobody(0.99) };
+  const r = await gate({ questions: true });
+  assert.deepEqual(r.json.detected, { name: 'Решить', turn: 'you', confidence: null, manual: false, top: [] }, r.stdout);
+  assert.equal(asked, 1);
+  assert.equal(label().quiet, true);
+
+  reply = { status: 429, choice: 'run', p: 0.9 };
+  const fail = await gate({ questions: true }, 200);
+  assert.equal(fail.code, 0, fail.stdout);
+  assert.equal(fail.json.detected.name, 'Решить');
+  assert.deepEqual(label(), { at: 200, why: 'limit' });
+});
+
+test('метка на диске раньше записи tasks.md: замок файла занят, а метка уже есть', async () => {
+  settings({ autoWrite: true });
+  reply.attention = nobody(0.99);
+  let done = false;
+  let running;
+  await withLock({ dir: join(e.home, '.ccfzf'), env: e.env }, 'task-status', async () => {
+    running = gate().then((r) => { done = true; return r; });
+    for (let i = 0; i < 200 && !existsSync(labelPath()); i++) await new Promise((r) => setTimeout(r, 25));
+    assert.equal(label().quiet, true);
+    assert.equal(done, false);
+    assert.equal(file(), TASKS);
+  });
+  assert.equal((await running).json.written, true);
+});
+
+test('опоздавший и обогнанный вызов чужую метку не трогают', async () => {
+  answered(200, 'новый');
+  e.write(`.claude/claude-wt/${sid}.attention.json`, { at: 200, why: 'code' });
+  assert.equal((await auto({ at: 100, attention: true })).json.skipped, 'stale');
+  assert.deepEqual(label(), { at: 200, why: 'code' });
+  assert.equal(asked, 0);
+
+  rmSync(labelPath());
+  reply.attention = nobody(0.99);
+  reply.during = () => answered(400, 'следующий');
+  await gate({}, 300);
+  assert.equal(existsSync(labelPath()), false);
+  assert.equal(journal().length, 1);
 });
