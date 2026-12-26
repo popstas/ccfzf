@@ -371,3 +371,9 @@ test('index --rebuild ужимает базу, index без него - нет', 
   assert.equal(r.err, '');
   assert.equal(free(), 0);
 });
+
+test('search: фрагмент строки - вокруг слова, найденного по основе', () => {
+  const { kb, repo } = fixture();
+  write(join(repo, 'docs', 'ship.md'), `## Порядок\n${'посторонний текст '.repeat(20)}выкатка скриптом\n`);
+  assert.match(kb(['search', 'выкатку']).out, /ship\.md#Порядок - ….*выкатка/);
+});

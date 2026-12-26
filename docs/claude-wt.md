@@ -1632,15 +1632,29 @@ does not stop the others. Writes are short `BEGIN IMMEDIATE` transactions on WAL
 busy timeout: sessions indexing one database at once wait for each other, no
 `database is locked`. Databases are 600 in a 700 folder.
 
-**Search.** FTS5 with the trigram tokenizer (Cyrillic, any case), bm25 with the heading
-weighted 5, tags 3, body 1. The score of `rule`, `adr`, `fact` and `decision` chunks is
-multiplied by 1.3, so a rule or a decision goes above a note or a doc of comparable
-relevance: it may be up to 1.3 times weaker by bm25. All words first, any word when none
-has all. Words shorter
-than 3 characters (`nb`, `ha`, `ui`) are too short for trigrams: they are matched against
-the chunks as whole words, any case. With longer words, the chunks of all words and of any
-word are both candidates and those holding more of the short words come first, the rest
-stay below. A query of short words only goes through every chunk of the projects searched.
+**Search.** FTS5 with the trigram tokenizer (Cyrillic, any case). Without `--kind` the first
+places (3, or half of `--limit` when that is less; none at `--limit 1`) go to the best chunks
+of kind `fact`, `decision` and `adr` for the same query and projects, so they don't drown
+under docs and notes; the usual results follow, without repeats. With `--kind` there are no
+such places.
+
+Candidates are the chunks holding any query word, the best 600 by bm25 (heading weighted 5,
+tags 3, body 1). They are ordered by the words found, from the start of a word: a word rare
+among the candidates weighs more, one in the heading or tags more than one in the body,
+repeats add nothing; ties keep the bm25 order. Endings are dropped from Russian words of 5
+or more letters and `s` from English ones, so «выкатку» finds «выкатка». Function words (как,
+что, для, the, how...) don't count when the query has other words. If some chunks hold all
+the words, only those are returned. The score of `rule`, `adr`, `fact` and `decision` chunks
+is multiplied by 1.3, so a rule or a decision goes above a note or a doc of comparable
+relevance. `score` is higher for a better match and is not ordered across the fact places and
+the rest. The word weighting follows the idea of the search in
+[lorebook](https://github.com/bobuk/lorebook) (MIT); no code is copied.
+
+Words shorter than 3 characters (`nb`, `ha`, `ui`) are too short for trigrams: they are
+matched against the chunks as whole words, any case. With longer words, the chunks of all
+words and of any word are both candidates and those holding more of the short words come
+first, the rest stay below. A query of short words only goes through every chunk of the
+projects searched.
 `--kind` and the `history` filter apply in every case. Docs are often in English: give the
 words in both languages. One line per chunk,
 `#<id> <project> <path>#<heading> - <~100 characters around the first match>`; `--json`:

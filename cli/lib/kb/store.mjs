@@ -127,7 +127,14 @@ export function fileState(db, project) {
   return new Map(rows.map((r) => [r.path, { mtime: r.mtime, hash: r.hash, absPath: r.abs }]));
 }
 
-const words = (q) => String(q).split(/\s+/).map((w) => w.replace(/["*^():]/g, '')).filter(Boolean);
+// Служебные слова не считаются, пока в запросе есть другие.
+const STOP = new Set(('как что где это или для при без почему когда если сколько не на по из за от до и в с к о у а '
+  + 'the and how why for with what when where is are to of in on a an or').split(' '));
+const words = (q) => {
+  const all = String(q).split(/\s+/).map((w) => w.replace(/["*^():]/g, '')).filter(Boolean);
+  const rest = all.filter((w) => !STOP.has(w.toLowerCase()));
+  return rest.length ? rest : all;
+};
 export const queryTerms = (q) => words(q).filter((w) => [...w].length >= 3);
 // Короче 3 символов (nb, ha, ui) trigram не ищет: они проверяются по кускам, по границе слова.
 export const shortTerms = (q) => words(q).filter((w) => [...w].length < 3 && /[\p{L}\p{N}]/u.test(w));
@@ -135,11 +142,64 @@ export const wordRe = (w) => new RegExp(`(?<![\\p{L}\\p{N}])${w.replace(/[.*+?^$
 
 const marks = (a) => a.map(() => '?').join(',');
 
-// Множитель bm25 (он отрицательный: меньше - лучше): правило или решение идёт выше заметки,
-// пока проигрывает ей по bm25 меньше чем в 1.3 раза.
+// Множитель счёта: правило или решение идёт выше заметки, пока проигрывает ей меньше чем в 1.3 раза.
+// Так же и при отборе кандидатов: bm25 отрицательный, множитель делает его лучше.
 const KIND_BOOST = 1.3;
+const BOOSTED = ['rule', 'adr', 'fact', 'decision'];
 
-export function search(db, { query, projects, kinds, allKinds = false, limit = 8 }) {
+const POOL = 600; // кандидатов по bm25 на переранжирование
+const HEAD = 3; // слово в заголовке или тегах
+const BODY = 1.6; // слово в тексте
+const STEM = 0.95; // нашлась основа, а не сама форма
+
+// Основа: у русских слов от 5 букв без окончания, у английских без s. Она - начало слова, FTS ищет по ней одной.
+export const stem = (w) => {
+  if (/^[а-яё]{5,}$/.test(w)) return w.slice(0, Math.max(4, w.length - (w.length >= 7 ? 3 : 2)));
+  return /^[a-z]{3,}s$/.test(w) ? w.slice(0, -1) : w;
+};
+const ALNUM = /[\p{L}\p{N}]/u;
+const startsWord = (text, w) => {
+  for (let i = text.indexOf(w); i >= 0; i = text.indexOf(w, i + 1)) {
+    if (!ALNUM.test(w[0]) || !ALNUM.test(text[i - 1] ?? '')) return true;
+  }
+  return false;
+};
+
+// Порядок кандидатов - по сумме найденных слов: редкое (idf по кандидатам) весит больше, заголовок больше
+// текста, повторы не считаются; при равенстве - порядок bm25. onlyAll: есть куски со всеми словами - только они.
+// Идея - ранжирование lorebook (MIT), код свой.
+function byCoverage(rows, terms, onlyAll) {
+  const forms = terms.map((t) => t.toLowerCase()).map((w) => [w, stem(w)]);
+  const found = rows.map((r) => {
+    const head = `${r.heading} ${r.tags}`.toLowerCase();
+    const body = r.body.toLowerCase();
+    const at = (w) => (startsWord(head, w) ? HEAD : startsWord(body, w) ? BODY : 0);
+    return forms.map(([w, s]) => Math.max(at(w), STEM * at(s)));
+  });
+  const idf = forms.map((_, i) => Math.log(1 + rows.length / (1 + found.filter((v) => v[i]).length)));
+  const out = rows.map((r, k) => {
+    const sum = found[k].reduce((a, v, i) => a + idf[i] * v / (v + 2), 0);
+    return { r: { ...r, score: sum * (BOOSTED.includes(r.kind) ? KIND_BOOST : 1) }, all: found[k].every(Boolean) };
+  }).sort((a, b) => b.all - a.all || b.r.score - a.r.score);
+  return (onlyAll && out[0]?.all ? out.filter((x) => x.all) : out).map((x) => x.r);
+}
+
+// Без --kind первые места (до FACT_SLOTS) - факты и решения по тому же запросу: иначе они тонут под
+// доками и нотами, а --kind агенты не указывают.
+const FACT_KINDS = ['fact', 'decision', 'adr'];
+const FACT_SLOTS = 3;
+
+export function search(db, opts) {
+  const { kinds, limit = 8 } = opts;
+  const rows = ranked(db, opts);
+  const slots = kinds?.length ? 0 : Math.min(FACT_SLOTS, Math.floor(limit / 2));
+  if (!slots) return rows;
+  const top = ranked(db, { ...opts, kinds: FACT_KINDS, limit: slots });
+  const ids = new Set(top.map((r) => r.id));
+  return [...top, ...rows.filter((r) => !ids.has(r.id))].slice(0, limit);
+}
+
+function ranked(db, { query, projects, kinds, allKinds = false, limit = 8 }) {
   const terms = queryTerms(query);
   const short = shortTerms(query).map(wordRe);
   if (!terms.length && !short.length) return [];
@@ -158,19 +218,15 @@ export function search(db, { query, projects, kinds, allKinds = false, limit = 8
     return byShort(all).filter((x) => x.n).slice(0, limit).map((x) => ({ ...x.r }));
   }
   const q = db.prepare(`select ${cols},
-      bm25(chunks_fts, 5, 3, 1) * iif(c.kind in ('rule', 'adr', 'fact', 'decision'), ${KIND_BOOST}, 1) as score
+      bm25(chunks_fts, 5, 3, 1) * iif(c.kind in ('${BOOSTED.join("', '")}'), ${KIND_BOOST}, 1) as score
     from chunks_fts join chunks c on c.rowid_ = chunks_fts.rowid
     where chunks_fts match ?${where.map((w) => ` and ${w}`).join('')} order by score limit ?`);
-  const phrase = (op) => terms.map((t) => `"${t}"`).join(` ${op} `);
-  const pool = short.length ? -1 : limit; // -1 - все совпадения: короткое слово может быть у далёкого по bm25
-  let rows = q.all(phrase('AND'), ...args, pool);
-  // Все слова, нигде нет всех - любое. С коротким словом кандидаты - и те и другие.
-  if (terms.length > 1 && (short.length || !rows.length)) {
-    const seen = new Set(rows.map((r) => r.id));
-    rows = [...rows, ...q.all(phrase('OR'), ...args, pool).filter((r) => !seen.has(r.id))];
-  }
-  if (short.length) rows = byShort(rows).slice(0, limit).map((x) => x.r);
-  return rows.map((r) => ({ ...r }));
+  const any = [...new Set(terms.map((t) => `"${stem(t.toLowerCase())}"`))].join(' OR ');
+  const pool = short.length ? -1 : Math.max(POOL, limit); // -1 - все совпадения: короткое слово может быть у далёкого по bm25
+  // С коротким словом кандидаты - и со всеми словами, и без.
+  let rows = byCoverage(q.all(any, ...args, pool), terms, !short.length);
+  if (short.length) rows = byShort(rows).map((x) => x.r);
+  return rows.slice(0, limit);
 }
 
 export function getChunks(db, ids, { context = false } = {}) {
