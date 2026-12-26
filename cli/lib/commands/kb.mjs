@@ -89,10 +89,10 @@ const posInt = (v, d) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(
 
 export async function search(rest, opts, env) {
   const query = rest.join(' ');
-  const { queryTerms, shortTerms, wordRe } = await import('../kb/store.mjs');
+  const { queryTerms, shortTerms, wordRe, stem } = await import('../kb/store.mjs');
   if (!queryTerms(query).length && !shortTerms(query).length) return { code: EXIT.REFUSED, error: `kb search needs a query word, got: "${query}"` };
   return run('search', opts, env, ({ k, db, set }) => {
-    const terms = queryTerms(query);
+    const terms = queryTerms(query).map((t) => stem(t.toLowerCase())); // найтись мог и по основе
     const short = shortTerms(query).map(wordRe);
     const rows = k.search(db, {
       query, projects: set.map((p) => p.name), limit: posInt(opts.limit, 8),

@@ -147,3 +147,57 @@ test('compact: свободные страницы и WAL уходят; заня
   other.close();
   db.close();
 });
+
+// Восемь доков с словом в заголовке обходят по bm25 факт, где оно один раз в длинном теле.
+const drowned = () => {
+  const db = openKb('home', tmp());
+  for (let i = 0; i < 8; i++) put(db, 'p', `doc${i}.md`, `## Деплой ${i}\nдеплой деплой деплой\n`);
+  put(db, 'p', 'docs/kb/f.md', `## Заметка\n${'посторонний текст '.repeat(40)}деплой\n`);
+  return db;
+};
+
+test('без kinds первые места - факты, решения и ADR; кусок не повторяется', () => {
+  const db = drowned();
+  const rows = search(db, { query: 'деплой' });
+  assert.equal(rows[0].path, 'docs/kb/f.md');
+  assert.equal(rows.length, 8);
+  assert.equal(new Set(rows.map((r) => r.id)).size, 8);
+  put(db, 'p', 'docs/adr/0001-x.md', '## Решение\nдеплой\n');
+  assert.deepEqual(search(db, { query: 'деплой', limit: 2 }).map((r) => r.kind).filter((k) => k === 'doc').length, 1, 'при limit 2 место фактам одно');
+  assert.deepEqual(search(db, { query: 'деплой' }).slice(0, 2).map((r) => r.kind).sort(), ['adr', 'fact']);
+  db.close();
+});
+
+test('с kinds и при limit 1 отдельных мест для фактов нет', () => {
+  const db = drowned();
+  assert.deepEqual([...new Set(search(db, { query: 'деплой', kinds: ['doc'] }).map((r) => r.kind))], ['doc']);
+  assert.deepEqual(search(db, { query: 'деплой', limit: 1 }).map((r) => r.kind), ['doc']);
+  db.close();
+});
+
+test('фактов нет совсем - выдача без пустых мест', () => {
+  const db = openKb('home', tmp());
+  for (let i = 0; i < 9; i++) put(db, 'p', `doc${i}.md`, '## Деплой\nскриптом\n');
+  assert.deepEqual(search(db, { query: 'деплой' }).map((r) => r.path), Array.from({ length: 8 }, (_, i) => `doc${i}.md`));
+  db.close();
+});
+
+test('окончания: «выкатку» находит «выкатка», plugins - plugin; совпадение с начала слова', () => {
+  const db = openKb('home', tmp());
+  put(db, 'p', 'a.md', '## A\nвыкатка скриптом, plugin\n');
+  put(db, 'p', 'b.md', '## Перевыкатка myplugin\nмимо\n'); // середина слова: заголовок не даёт веса
+  assert.equal(search(db, { query: 'выкатку' })[0].path, 'a.md');
+  assert.equal(search(db, { query: 'plugins' })[0].path, 'a.md');
+  db.close();
+});
+
+test('два редких слова выше многих повторов одного частого; служебные слова не в счёт', () => {
+  const db = openKb('home', tmp());
+  put(db, 'p', 'many.md', '## Деплой\nдеплой деплой деплой деплой, как и что для нас\n');
+  for (let i = 0; i < 6; i++) put(db, 'p', `o${i}.md`, '## Прочее\nдеплой\n');
+  put(db, 'p', 'rare.md', `## Заметка\n${'посторонний текст '.repeat(30)}калибровка трея\n`);
+  // «ноутбука» нет нигде, значит ни один кусок не содержит всех слов и порядок решают веса.
+  assert.equal(search(db, { query: 'как деплой калибровка трея ноутбука' })[0].path, 'rare.md');
+  assert.equal(search(db, { query: 'как что для' })[0].path, 'many.md', 'только служебные - ищутся они');
+  db.close();
+});
