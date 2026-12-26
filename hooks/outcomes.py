@@ -172,10 +172,7 @@ def main(argv):
     args = dict(zip(argv[1::2], argv[2::2]))
     if not args.get("--log") or not decisions.UUID.match(args.get("--session") or ""):
         return
-    home = os.path.expanduser("~")
-    tree = decisions.Tree(args.get("--children") or os.path.join(home, ".ccfzf", "children"),
-                          args.get("--heads") or os.path.join(home, ".ccfzf", "heads"),
-                          args.get("--sessions") or os.path.join(home, ".claude", "sessions"))
+    tree = decisions.tree_of(args)
     event = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     if isinstance(event, dict):
         COMMANDS[argv[0]](args, event, tree)

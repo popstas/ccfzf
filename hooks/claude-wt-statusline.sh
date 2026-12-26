@@ -110,21 +110,15 @@ context_estimate() {
 
 # Доля до автокомпакта (compactPct) при токенах $t по прошлой записи: прошлые
 # токены $pt и доля $pc дают коэффициент. Прошлого нет - 0, «граница неизвестна».
-JQ_RESCALE='def rescale($t; $pt; $pc):
-  if $pt > 0 and $pc > 0 then ([($t * $pc / $pt | round), 100] | min) else 0 end;'
-
-# Прошлые contextTokens и compactPct из status.json: "токены доля". Мусор и
-# отсутствие файла - нули.
-prev_context() {
-  jq -r '[((.contextTokens | numbers | select(. > 0) | floor) // 0),
-          ((.compactPct | numbers | select(. > 0) | floor) // 0)] | join(" ")' \
-    "$1" 2>/dev/null || echo "0 0"
-}
+JQ_RESCALE='def rescale($t; $p):
+  (($p.contextTokens | numbers | select(. > 0) | floor) // 0) as $pt
+  | (($p.compactPct | numbers | select(. > 0) | floor) // 0) as $pc
+  | if $pt > 0 and $pc > 0 then ([($t * $pc / $pt | round), 100] | min) else 0 end;'
 
 save_status() {
   command -v jq >/dev/null 2>&1 || return 0
 
-  local id target prev now tokens transcript model est="" line="" prev_t=0 prev_c=0
+  local id target prev now tokens transcript model est="" line="" last=""
   # Разделитель \x1f, а не таб: таб для read — пробельный, и пустое поле
   # посередине схлопнулось бы, сдвинув транскрипт на место токенов.
   #
@@ -172,7 +166,7 @@ save_status() {
   # Ноль токенов при известном окне — не пустой контекст, а счётчики, которые
   # Claude Code обнулил до следующего запроса (см. context_estimate).
   [ "$tokens" = 0 ] && est="$(context_estimate "$transcript")"
-  [ -f "$target" ] && read -r prev_t prev_c <<<"$(prev_context "$target")"
+  [ -f "$target" ] && last="$(<"$target")"
   # Атомарно, как и всё остальное в этом каталоге: читатель на стороне
   # Windows никогда не увидит половину записи.
   #
@@ -180,7 +174,7 @@ save_status() {
   # автокомпакта, `used_percentage` самого Claude Code. Он null или 0 после
   # /compact и --resume - тогда доля пересчитывается по прошлой записи.
   jq_replace "$target" -c --argjson now "$now" --arg est "$est" --arg model "$model" \
-    --argjson prev_t "${prev_t:-0}" --argjson prev_c "${prev_c:-0}" "$JQ_RESCALE"'
+    --arg last "$last" "$JQ_RESCALE"'
       (.context_window // {}) as $c
       | (($c.context_window_size // 0)) as $size
       | (($c.total_input_tokens // 0) + ($c.total_output_tokens // 0)) as $used
@@ -193,7 +187,7 @@ save_status() {
           contextPct: (if $size > 0 then ($used / $size * 100 | round) else 0 end),
           contextSize: $size,
           contextTokens: $used,
-          compactPct: (if $up > 0 then $up else rescale($used; $prev_t; $prev_c) end),
+          compactPct: (if $up > 0 then $up else rescale($used; ($last | fromjson? | objects) // {}) end),
           updated: $now
         }
       | if $model != "" then .model = $model else . end' <<<"$input"
@@ -228,10 +222,8 @@ compact_status() {
   [ -n "$est" ] || return 0
   jq_replace "$target" -c --argjson est "$est" "$JQ_RESCALE"'
       if (.contextSize | type) == "number" and .contextSize > 0
-      then (((.contextTokens | numbers | select(. > 0)) // 0) as $pt
-            | ((.compactPct | numbers | select(. > 0)) // 0) as $pc
-            | .contextPct = ($est / .contextSize * 100 | round)
-            | .compactPct = rescale($est; $pt; $pc)
+      then (.contextPct = ($est / .contextSize * 100 | round)
+            | .compactPct = rescale($est; .)
             | .contextTokens = $est)
       else error("no size") end' "$target"
   return 0

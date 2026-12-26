@@ -195,22 +195,24 @@ def model_window(model: str) -> int:
     return 1048576
 
 
+def _tail_lines(path: Path, limit: int) -> list:
+    """Строки последних `limit` байт файла без обрезанной первой; не читается - []."""
+    try:
+        with path.open("rb") as fh:
+            if path.stat().st_size > limit:
+                fh.seek(-limit, os.SEEK_END)
+                fh.readline()
+            return fh.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
 def _read_full_step_content(transcript_path: Path, step_index) -> str:
     """Дочитывает необрезанный content из соседнего transcript_full.jsonl по step_index."""
     full_path = transcript_path.with_name("transcript_full.jsonl")
     if not full_path.is_file():
         return ""
-    try:
-        size = full_path.stat().st_size
-        tail_bytes = 2 * 1024 * 1024
-        with full_path.open("rb") as fh:
-            if size > tail_bytes:
-                fh.seek(size - tail_bytes)
-                fh.readline()
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()
-    except OSError:
-        return ""
-    for line in reversed(lines):
+    for line in reversed(_tail_lines(full_path, 2 * 1024 * 1024)):
         if not line.strip():
             continue
         try:
@@ -236,20 +238,9 @@ def transcript_facts(transcript_path: str | Path) -> dict:
     p = Path(transcript_path)
     if not p.is_file():
         return out
-    try:
-        size = p.stat().st_size
-        # Читаем последние 512 КБ — достаточно для нескольких последних шагов.
-        tail_bytes = 512 * 1024
-        with p.open("rb") as fh:
-            if size > tail_bytes:
-                fh.seek(size - tail_bytes)
-                fh.readline()
-            lines = fh.read().decode("utf-8", errors="replace").splitlines()
-    except OSError:
-        return out
-
     hit_user_input = False
-    for line in reversed(lines):
+    # Последние 512 КБ - достаточно для нескольких последних шагов.
+    for line in reversed(_tail_lines(p, 512 * 1024)):
         if not line.strip():
             continue
         try:
@@ -274,8 +265,7 @@ def transcript_facts(transcript_path: str | Path) -> dict:
                         content = full_content
                 if isinstance(content, str) and content.strip():
                     out["answer"] = content
-                    if not out["summary"]:
-                        out["summary"] = first_line(content, 200)
+                    out["summary"] = first_line(content, 200)
             if not out["model"] and isinstance(rec.get("model"), str):
                 out["model"] = rec["model"]
             if not out["contextPct"]:
