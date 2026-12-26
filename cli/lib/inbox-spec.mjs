@@ -1,6 +1,7 @@
 // Контракт spec v1 для `claude-wt inbox open` (ADR 0004, docs/claude-wt.md, раздел `inbox open`).
 // Менеджер (windows11-manager) шлёт base64(JSON utf8); здесь он разбирается и проверяется целиком, до любого
 // касания диска. Путь приходит по ssh, поэтому команда не полагается на фильтр менеджера и проверяет сама.
+import { UUID } from './sources.mjs';
 
 export const SPEC_VERSION = 1;
 export const DEFAULT_PROCESSED = 'processed';
@@ -67,7 +68,8 @@ function logProblem(v) {
 }
 
 /**
- * base64 → spec. {spec} или {error}. Умолчания подставляются здесь (`once` false, каталоги, `canonicalName` null);
+ * base64 → spec. {spec} или {error}. Умолчания подставляются здесь (`once` false, каталоги, `canonicalName` и
+ * `sessionId` null);
  * `log` без умолчания: его даёт менеджер (или env), а нет - команда берёт `~/log/inbox.log` сама.
  * Неизвестные поля игнорируются, `v` не равный 1 - отказ.
  */
@@ -117,6 +119,11 @@ export function parseSpec(b64) {
     if (p) return bad('canonicalName', p);
     canonicalName = o.canonicalName;
   }
+  let sessionId = null;
+  if (o.sessionId !== undefined && o.sessionId !== null && o.sessionId !== '') {
+    if (typeof o.sessionId !== 'string' || !UUID.test(o.sessionId)) return bad('sessionId', 'must be a UUID');
+    sessionId = o.sessionId;
+  }
   return {
     spec: {
       v: SPEC_VERSION,
@@ -129,6 +136,7 @@ export function parseSpec(b64) {
       processedDir: o.processedDir ?? DEFAULT_PROCESSED,
       duplicatesDir: o.duplicatesDir ?? DEFAULT_DUPLICATES,
       canonicalName,
+      sessionId,
       log: o.log ?? null,
     },
   };

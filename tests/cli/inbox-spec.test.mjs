@@ -12,11 +12,11 @@ const withField = (k, v) => ({ ...GOOD, [k]: v });
 
 test('полный spec менеджера разбирается, умолчания и canonicalName', () => {
   const r = parseSpec(b64(GOOD));
-  assert.deepEqual(r.spec, { ...GOOD, canonicalName: null, retry: false });
+  assert.deepEqual(r.spec, { ...GOOD, canonicalName: null, retry: false, sessionId: null });
   const min = parseSpec(b64({ v: 1, inbox: 'email', file: 'files/in/a.md', name: 'n', skill: 's' }));
   assert.deepEqual(min.spec, {
     v: 1, inbox: 'email', file: 'files/in/a.md', name: 'n', skill: 's', once: false, retry: false,
-    processedDir: 'processed', duplicatesDir: 'duplicates', canonicalName: null, log: null,
+    processedDir: 'processed', duplicatesDir: 'duplicates', canonicalName: null, sessionId: null, log: null,
   });
   assert.equal(parseSpec(b64(withField('canonicalName', 'yesterday-2026-12-05'))).spec.canonicalName, 'yesterday-2026-12-05');
   assert.equal(parseSpec(b64(withField('canonicalName', ''))).spec.canonicalName, null);
@@ -109,6 +109,15 @@ test('once: только boolean; каталоги: одно имя, не сов
   }
   assert.match(parseSpec(b64({ ...GOOD, processedDir: 'x', duplicatesDir: 'x' })).error, /must differ/);
   assert.match(parseSpec(b64({ ...GOOD, processedDir: 'duplicates' })).error, /must differ/);
+});
+
+test('sessionId: UUID как есть; нет, null и пустая строка - null; прочее - отказ', () => {
+  const id = '1403F37A-f764-46d0-af7a-9690750d25d2';
+  assert.equal(parseSpec(b64(withField('sessionId', id))).spec.sessionId, id);
+  for (const v of [undefined, null, '']) assert.equal(parseSpec(b64(withField('sessionId', v))).spec.sessionId, null, String(v));
+  for (const v of [5, false, [id], 'x', '-x', ` ${id}`, `${id}\n`, id.slice(1), `${id}; rm`]) {
+    assert.equal(parseSpec(b64(withField('sessionId', v))).error, 'spec.sessionId must be a UUID', JSON.stringify(v));
+  }
 });
 
 test('log: абсолютный или ~/', () => {
