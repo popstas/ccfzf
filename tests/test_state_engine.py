@@ -346,13 +346,16 @@ def test_a_process_the_block_never_shows_does_not_wake_the_pass(home, named):
 
 @pytest.mark.parametrize("argv", [("claude",), ("/x/.local/share/claude/versions/2.1", "--resume", D), ("agy",),
                                   ("zellij", "--server", "/x/s"), ("reptyr", "-T", "7")])
-def test_a_process_the_block_looks_into_wakes_the_pass_once(home, named, argv):
+def test_a_process_the_block_looks_into_wakes_the_pass_when_it_comes_and_goes(home, named, argv):
     eng = engine(home)
     eng.state()
-    named(*argv)
+    p = named(*argv)
     assert eng._procs_changed()
     eng._pass("state")
     assert not eng._procs_changed()
+    p.kill()
+    p.wait()
+    assert eng._procs_changed()
 
 
 def test_threads_of_an_agent_do_not_wake_the_pass_but_its_commands_do(home, named, tmp_path):

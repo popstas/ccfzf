@@ -628,9 +628,11 @@ class Engine:
                 self.kids[pid] = None
             elif what != "comm" and not what.startswith("task/"):
                 self.deep[path] = self._gist(path, was)
-        # Процесс, в который блок смотрел, мог стать другой программой под тем же номером.
-        for pid in {path.split("/")[2] for path in self.deep} & self.cmds.keys():
-            self.deep["/proc/%s/cmdline" % pid] = self.cmds[pid]
+        # Процесс, который блок показывает, может умереть или стать другой программой под тем же номером.
+        seen = {path.split("/")[2] for path in self.deep}
+        for pid, cmd in self.cmds.items():
+            if pid in seen or self._shown(cmd, self.files.live.get("/proc/%s/comm" % pid)):
+                self.deep["/proc/%s/cmdline" % pid] = cmd
         for pid in self.kids:
             under = "/proc/%s/task/" % pid
             got = b" ".join(was or b"" for path, was in self.files.live.items() if path.startswith(under)
@@ -647,7 +649,8 @@ class Engine:
             if self._gist(path, self._read(path, was)) != was:
                 return True
         cmds = {pid: self._read("/proc/%s/cmdline" % pid, b"") for pid in os.listdir("/proc") if pid.isdigit()}
-        if any(cmd is not None and cmd != self.cmds.get(pid) and self._shown(pid, cmd) for pid, cmd in cmds.items()):
+        if any(cmd is not None and cmd != self.cmds.get(pid) and self._shown(cmd, self._read("/proc/%s/comm" % pid, b""))
+               for pid, cmd in cmds.items()):
             return True
         for pid, was in self.kids.items():
             if self._shells(pid, self._children(pid), lambda kid: self._read("/proc/%s/cmdline" % kid, b"")) != was:
@@ -655,8 +658,8 @@ class Engine:
         return self.stuck((self._read("/proc/net/tcp", b"") or b"") + b"\n"
                           + (self._read("/proc/net/tcp6", b"") or b""))
 
-    def _shown(self, pid, cmd):
-        comm = self._read("/proc/%s/comm" % pid, b"") or b""
+    def _shown(self, cmd, comm):
+        cmd, comm = cmd or b"", comm or b""
         hit = self.shown.get((cmd, comm))
         if hit is None:
             if len(self.shown) > 5000:
