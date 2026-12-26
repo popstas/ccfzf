@@ -546,42 +546,49 @@ in more detail".
   | `empty` | 1 | an answer without text |
   | `timeout` | 3 | no answer in 120 s |
 
-### `task status`: the picker's task line in Answer
+### `task status`: the task status of a session
 
-`task status --session-id <uuid>` answers which task a session works on and whose move it is, judged from its last answer; the status is the `Статус:` sub-item of the task in `tasks.md`. The picker calls it over ssh. stdin is always JSON `{text}` (`--set`: `{text, name}`), the output is one JSON line.
+`task status --session-id <uuid>` answers which task a session works on and whose move it is, judged from its last answer; the status is the `Статус:` sub-item of the task in `tasks.md`. The picker calls it over ssh, the Claude Code stop hook calls it at the end of a turn. stdin is always JSON `{text}` (`--set`: `{text, name}`; `--auto`: `{text, questions}`, the hook adds `at`, the stamp of its answer), the output is one JSON line.
 
 | Mode | What it does |
 |---|---|
-| no flag | reads the task; returns the remembered detection if it is for this `text`. Never calls the model |
-| `--detect` | the remembered result for this `text`, otherwise [TypeSafe](https://typesafe.ai) Jev (`jev-1.16.0`). `--force` asks again. `--write` records it if the confidence is at least `--min-confidence` (default 0.6), the status is not `done`, the task is exactly one and there is no manual choice for this `text` |
-| `--set` | records `name` (a status of `task statuses`, any case; not the `done` one) and marks this `text` as chosen by hand |
-| `--undo` | puts back the line that stood before the last write for this `text`, if the file still holds what was written (`error: changed` otherwise); this `text` is then not rewritten automatically |
+| no flag | reads the task; returns the remembered detection if it is for this answer. Never calls the model |
+| `--detect --auto` | the same with the saved `settings` (below) instead of flags; not with `--force`, `--write`, `--min-confidence`. `onlyLinked` and not exactly one task: nothing is asked, `detected: null`, `skipped: "not-linked"`. `questions: true` with `skipQuestions`: the status `decide` with no model call, `confidence: null` (no `decide` in the list: `skipped: "questions"`). The task file is written only with `autoWrite`, from `minConfidence`, and only by the call that determined the status, so a later call does not overwrite a line edited by hand. A hook whose answer is no longer the latest one gets `skipped: "stale"` |
+| `--detect` | the remembered result for this answer, otherwise [TypeSafe](https://typesafe.ai) Jev (`jev-1.16.0`). `--force` asks again. `--write` records it if the confidence is at least `--min-confidence` (default 0.6), the status is not `done`, the task is exactly one and there is no manual choice for this answer |
+| `--set` | records `name` (a status of `task statuses`, any case; not the `done` one) and marks this answer as chosen by hand |
+| `--undo` | puts back the line that stood before the last write for this answer, if the file still holds what was written (`error: changed` otherwise); this answer is then not rewritten automatically |
 
 Success, exit 0:
 
 ```json
 {"ok":true,"session":"kb-head",
- "task":{"title":"...","vault":"home","status":{"name":"В работе","turn":"agent","detail":"kb-head"}},
+ "task":{"title":"...","vault":"home","vaultPath":"<vault root>","status":{"name":"В работе","turn":"agent","detail":"kb-head"}},
  "taskWhy":null,
  "detected":{"name":"Решить","turn":"you","confidence":0.93,"manual":false,"top":[{"name":"Решить","turn":"you","p":0.93}]},
  "written":true,"canUndo":true,"previous":"Осталась проверка"}
 ```
 
-`task`, `status`, `detected` and `previous` can be null; `taskWhy` is `none`, `many` or null; `status.turn` is null for a name that is not in the list; a manual choice has `confidence: 1`; `previous` is the name of the status `--undo` would restore. Refusal, exit 1: `{ok:false, error, why}`, `error` is `usage`, `unknown-session`, `no-key`, `key-refused`, `limit`, `timeout`, `busy`, `changed` or `failed`. When the model or the write refuses, the same answer also has `session`, `task`, `taskWhy` and `detected`.
+`task.vaultPath` is the root directory of the task's vault (where its rules and skills live, `vault` is its last component). `task`, `status`, `detected` and `previous` can be null; `detected.confidence` is null for the `decide` given to questions; `taskWhy` is `none`, `many` or null; `status.turn` is null for a name that is not in the list; a manual choice has `confidence: 1`; `previous` is the name of the status `--undo` would restore. Refusal, exit 1: `{ok:false, error, why}`, `error` is `usage`, `unknown-session`, `no-key`, `key-refused`, `limit`, `timeout`, `busy`, `changed` or `failed`. When the model or the write refuses, the same answer also has `session`, `task`, `taskWhy` and `detected`.
 
 **Which task.** The open top-level `- [ ]` item of a `tasks.md` of the vaults (`CCFZF_VAULTS_CONFIG`, see `durations`) that has a direct sub-item `- Сессия <name>`. Names are the session's current one and its earlier ones (`custom-title` records of the transcript), except names another live session holds now. No such task or two of them: the status is shown, nothing is written. **Claude Code** sessions are found by all their names; **codex** and **agy** sessions by their current bus name only: one on the bus with no such sub-item gets `taskWhy: none`, one that is not on the bus (for example `codex exec`) is refused with `unknown-session`.
 
 **What changes in the file.** Exactly one line: the `Статус:` sub-item is replaced, or inserted after the last of `Сессия`, `Задача`, `Проект`; every other byte, line ends included, stays. A status with the same name as the one in the file is left alone, with the detail the agent wrote. `working` becomes `Статус: В работе - <session>`, the rest `Статус: <name> - см. ответ <session> dd.mm hh:mm`; a waiting status takes the first date of the answer from today to 180 days ahead (`Отложена` without one: in 7 days). The file is re-read before the rename, up to 3 times, then `busy`. An automatic write is refused (`changed`) if the status line was edited while the model was asked, and any write if another task now carries the signature. A vault that exists but cannot be read is an error, never skipped.
 
-**What is sent and kept.** The text goes to `api.typesafe.ai` with tokens, passwords, API keys (also in JSON), `Bearer` credentials and any 32+ character run replaced by `***`; a secret written in any other way goes as is. It is never stored: `~/.ccfzf/task-status/<sid>.json` holds the sha256 of the last message and its result, `~/.ccfzf/stats/task-status.jsonl` one row per model call, write, `--set` and `--undo` (`{at, sid, mode, id, confidence, top, written, manual, was}`, `was` is the status id that stood in the file), with no text and no task title. `CLAUDE_WT_JEV_URL` and `CLAUDE_WT_JEV_TIMEOUT_MS` replace the address and the 10 s limit, for tests.
+**Which answer.** The hook and the picker build the text of one answer differently, so the result is kept both by the sha256 of the text and by the identity of the session's latest answer: `at` of `<id>.answer.json` (written by the stop hook), for a codex turn with questions the `turnId` of `<id>.asked.json`. Every mode that writes is about the latest answer (the picker allows it only there); the plain read also checks that the text is that answer, or a frame of its questions, because the picker reads past answers too. The identity is taken before the model is asked: a status that arrives after a newer answer stays with the old one.
+
+**At the end of a turn** (Claude Code only): with `atTurnEnd` the stop hook starts `task status --detect --auto` as a detached process, see [hooks.md](hooks.md#task-status-at-the-end-of-a-turn). **codex** and **agy** have no such call: their status appears when it is determined from Answer (`task status --detect`).
+
+**What is sent and kept.** The text goes to `api.typesafe.ai` with tokens, passwords, API keys (also in JSON), `Bearer` credentials and any 32+ character run replaced by `***`; a secret written in any other way goes as is. It is never stored: `~/.claude/claude-wt/<sid>.task-status.json` (`CLAUDE_WT_STATE_DIR`) holds the sha256 of the last message, the identity of the answer and the result, and is what `ccfzf --state` reads ([state.md](state.md)); it goes with the other files of the session in the hook's weekly pruning, `~/.ccfzf/stats/task-status.jsonl` one row per model call, write, `--set` and `--undo` (`{at, sid, mode, id, confidence, top, written, manual, was}`, `was` is the status id that stood in the file), with no text and no task title. `CLAUDE_WT_JEV_URL` and `CLAUDE_WT_JEV_TIMEOUT_MS` replace the address and the 10 s limit, for tests.
 
 ### `task statuses`, `task jev-key`: the task status settings
 
-`task statuses` prints the list of task statuses as JSON: `{ok, owner, statuses, custom, keyTail, orphans}`. A status is `{id, name, turn, when, detail, date}`: `turn` is whose move it is (`you`, `agent`, `nobody`, `unclear`, `done`), `when` is the description sent to the model (`{owner}` is replaced by `owner`), `detail` is what agents write after the dash, `date` is where the date goes (`name`, `detail` or null). The order is the priority. The list lives in `~/.config/claude-wt-statuses.json`; with no file it is built in (`custom: false`); a broken file is an error, never silently the built-in list. `orphans` are the names found in `Статус:` lines of open tasks that are not in the list (`{name, count}`): renaming a status does not rewrite old lines.
+`task statuses` prints the list of task statuses as JSON: `{ok, owner, statuses, settings, custom, keyTail, orphans}`. A status is `{id, name, turn, when, detail, date}`: `turn` is whose move it is (`you`, `agent`, `nobody`, `unclear`, `done`), `when` is the description sent to the model (`{owner}` is replaced by `owner`), `detail` is what agents write after the dash, `date` is where the date goes (`name`, `detail` or null). The order is the priority. The list lives in `~/.config/claude-wt-statuses.json`; with no file it is built in (`custom: false`); a broken file is an error, never silently the built-in list. `orphans` are the names found in `Статус:` lines of open tasks that are not in the list (`{name, count}`): renaming a status does not rewrite old lines.
 
 - `--table` - a markdown table `Чей ход | Название | Что писать после тире` without the `done` status, for agents;
-- `--save` - `{owner, statuses}` from stdin; refused (`error: invalid`) for an empty or repeated name, a name with a line break or ` - `, an empty `when`, an unknown `turn`, not exactly one `turn: done`, fewer than two statuses. A status without `id` gets `custom-<n>`;
-- `--reset` - remove the file.
+`settings` are the settings of the automatic determination, kept in the same file: `{atTurnEnd: false, onlyLinked: false, skipQuestions: true, autoWrite: false, minConfidence: 0.6}` (the defaults, also for a file without them). `atTurnEnd` turns on the call of the stop hook; the other four apply to every `task status --detect --auto`.
+
+- `--save` - `{owner, statuses, settings?}` from stdin; `settings` whole (all five) or absent, then the saved ones stay; refused (`error: invalid`) for an empty or repeated name, a name with a line break or ` - `, an empty `when`, an unknown `turn`, not exactly one `turn: done`, fewer than two statuses. A status without `id` gets `custom-<n>`;
+- `--reset` - remove the file: the built-in list and the default settings.
 
 `task jev-key --save` takes the TypeSafe API key from stdin and writes it to `~/.config/claude-wt-jev.env` (`TYPESAFE_API_KEY=...`, mode 0600). Only its last 4 characters are ever printed. `task jev-key --test` makes one request with the saved key and answers `{ok, ms}`. These two commands do not depend on a session or an agent.
 

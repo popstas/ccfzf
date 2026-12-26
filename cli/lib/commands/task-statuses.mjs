@@ -1,5 +1,5 @@
 // claude-wt task statuses [--table | --save | --reset]: список статусов задач. Зовут пикер (настройки) и агенты
-// (--table вместо таблиц в правилах вольтов). --save берёт {owner, statuses} из stdin.
+// (--table вместо таблиц в правилах вольтов). --save берёт {owner, statuses, settings?} из stdin.
 import { homedir } from 'node:os';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit } from '../legacy.mjs';
@@ -31,7 +31,7 @@ export default async function taskStatuses(argv, env) {
   if (flags.save) {
     try { saveStatuses(env, JSON.parse(readCapped(0, 1024 * 1024).toString('utf8'))); } catch (e) { no('invalid', e.message); }
   }
-  const { owner, statuses, custom } = loadStatuses(env);
+  const { owner, statuses, settings, custom } = loadStatuses(env);
   if (flags.table) {
     const rows = statuses.filter((s) => s.turn !== 'done')
       .map((s) => `| ${TURN_LABEL[s.turn] ?? owner} | \`${s.name}\` | ${s.detail} |`);
@@ -39,5 +39,5 @@ export default async function taskStatuses(argv, env) {
     return { code: 0 };
   }
   const key = readKey(env);
-  return { code: 0, out: { ok: true, owner, statuses, custom, keyTail: key && keyTail(key), orphans: orphans(env, statuses) } };
+  return { code: 0, out: { ok: true, owner, statuses, settings, custom, keyTail: key && keyTail(key), orphans: orphans(env, statuses) } };
 }

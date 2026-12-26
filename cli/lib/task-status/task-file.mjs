@@ -63,7 +63,7 @@ export function readTasks(vaults) {
       if (e.code === 'ENOENT') continue;
       throw e;
     }
-    for (const t of tasksIn(text)) out.push({ ...t, file: path, vault: basename(v.vault) });
+    for (const t of tasksIn(text)) out.push({ ...t, file: path, vault: basename(v.vault), vaultPath: resolve(v.vault) });
   }
   return out;
 }
@@ -86,7 +86,7 @@ export function findTask(vaults, names, statuses) {
     const known = statuses.find((s) => s.name.toLowerCase() === name.toLowerCase());
     status = { name, id: known?.id ?? null, detail, line: sub.i, body: sub.body };
   }
-  return { task: { file: t.file, vault: t.vault, title: t.title, status }, why: null };
+  return { task: { file: t.file, vault: t.vault, vaultPath: t.vaultPath, title: t.title, status }, why: null };
 }
 
 const custom = Buffer.from('"custom-title"');

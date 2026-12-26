@@ -1793,6 +1793,29 @@ command_program='(.prompt | strings) as $p
     // ""
   | sub("[.:-]+$"; "") | if . == "" then "" else "/" + . end'
 
+# Статус задачи в конце хода (`claude-wt task status --detect --auto`, ответ и asked.json уже на диске).
+# Только при settings.atTurnEnd в claude-wt-statuses.json: выключенный стоит чтения файла, без единого процесса.
+# Ход его не ждёт: отвязанный процесс, ничего в stdout и stderr хука. Отказ - строкой в ~/.ccfzf/task-status.log.
+# Субагент, `claude -p` (entrypoint sdk-*), пустой ответ и ответ «.» на пинг кеша не определяются.
+# shortcut: лог не ротируется - растёт, только пока функция включена и сломана.
+task_status_auto() {
+  local sid="$in_session_id" conf="$HOME/.config/claude-wt-statuses.json" text="" asked=false cli
+  [ -n "$sid" ] && [ -z "$in_agent_id" ] && [ -f "$conf" ] || return 0
+  case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) return 0 ;; esac
+  read -r -d '' text <"$conf" 2>/dev/null || true
+  [[ $text =~ \"atTurnEnd\":[[:space:]]*true ]] || return 0
+  [ -f "$state_dir/$sid.answer.json" ] || return 0
+  [ -e "$state_dir/$sid.asked.json" ] && asked=true
+  cli="$(hook_dir)/../cli/claude-wt.mjs"
+  (setsid bash -c '
+    body="$(jq -c --argjson q "$2" '\''select(.text | test("^\\s*\\.?\\s*$") | not) | {text, at, questions: $q}'\'' "$1")" && [ -n "$body" ] || exit 0
+    out="$(printf %s "$body" | node "$3" task status --session-id "$4" --detect --auto 2>&1)" && exit 0
+    mkdir -p "${5%/*}" && printf "%s %s %s\n" "$(date -Is)" "$4" "${out:0:300}" >>"$5"
+  ' _ "$state_dir/$sid.answer.json" "$asked" "$cli" "$sid" "$HOME/.ccfzf/task-status.log" \
+    </dev/null >/dev/null 2>&1 &) 2>/dev/null || true
+  return 0
+}
+
 # `stop` сессии без head (она говорит со Стасом): в ответе файл для человека
 # назван путём в scratchpad — печатается решение `block`, и ход возвращается.
 # Один раз на ход (`stop_hook_active`). Что считать таким путём — scratchpad.py;
@@ -2059,6 +2082,7 @@ case "$event" in
     dialog_clear || true
     answer_write || true
     QUIET="$(quiet_verdict review 1)" save_state review || true
+    task_status_auto || true
     emit "$BAR_OFF"
     ;;
 

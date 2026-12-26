@@ -286,6 +286,10 @@ questions. The hook writes it on `stop`:
   `ccfzf --state` is polled every second. `asked.json` and `choices` are
   untouched, so a stop with questions leaves both files.
 
+## Task status at the end of a turn
+
+On Stop, `wt-progress.sh` starts `claude-wt task status --session-id <id> --detect --auto` ([claude-wt.md](claude-wt.md#task-status-the-task-status-of-a-session)) when `settings.atTurnEnd` is true in `~/.config/claude-wt-statuses.json`. Off, it costs one read of that file and starts nothing. On, the call runs detached: the turn does not wait for it, and nothing reaches the hook's stdout, stderr or exit code. It sends `text` and `at` from `<id>.answer.json` and `questions` (is there an `<id>.asked.json`); the result is `<id>.task-status.json`, written by the CLI. A failure is one line in `~/.ccfzf/task-status.log`. Skipped: a subagent, `claude -p` (`CLAUDE_CODE_ENTRYPOINT` is `sdk-*`), a clarification fork, a cache ping, a turn with no text or with the answer `.`. The command is the `cli/` next to the hook, so both come from one checkout. Claude Code only: the codex and agy hooks do not call it.
+
 ## Answers history
 
 `<id>.answers.json` keeps the last significant answers of a Claude Code

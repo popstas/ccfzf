@@ -6,10 +6,13 @@ import { join } from 'node:path';
 import { writeLines } from '../bus/store.mjs';
 
 const TURNS = ['you', 'agent', 'nobody', 'unclear', 'done'];
+// Настройки определения (`task status --detect --auto`); atTurnEnd читает ещё и hooks/wt-progress.sh.
+const SETTINGS = { atTurnEnd: false, onlyLinked: false, skipQuestions: true, autoWrite: false, minConfidence: 0.6 };
 
 // Тексты `when` проверены пробой на ответах агентов: слова не менять без повторной пробы.
 export const DEFAULTS = {
   owner: 'the user',
+  settings: SETTINGS,
   statuses: [
     ['decide', 'Решить', 'you', null, '{owner} has to answer a question, approve something (ok) or review a finished result before work can continue. Any open numbered question with options a, b addressed to {owner}.', 'вопрос, ок или что посмотреть'],
     ['write', 'Написать человеку', 'you', null, '{owner} has to send a message to a person: a ready draft or a text for a colleague, client or vendor is waiting to be sent by {owner}.', 'кому и где текст'],
@@ -27,7 +30,18 @@ export const DEFAULTS = {
 const file = (env) => join(env.HOME || homedir(), '.config', 'claude-wt-statuses.json');
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
 
-// Проверенная копия {owner, statuses}; ошибка называет статус.
+// Все пять ключей или ничего: в файле прежнего вида раздела нет - умолчания.
+function settingsOf(data) {
+  if (data === undefined) return { ...SETTINGS };
+  return Object.fromEntries(Object.entries(SETTINGS).map(([key, def]) => {
+    const v = data?.[key];
+    const ok = key === 'minConfidence' ? typeof v === 'number' && v >= 0 && v <= 1 : typeof v === typeof def;
+    if (!ok) throw new Error(`settings.${key}: ${key === 'minConfidence' ? 'a number from 0 to 1' : 'true or false'}`);
+    return [key, v];
+  }));
+}
+
+// Проверенная копия {owner, statuses, settings}; ошибка называет статус.
 function validate(data) {
   const list = data?.statuses;
   if (!Array.isArray(list) || list.length < 2) throw new Error('need at least two statuses');
@@ -58,10 +72,10 @@ function validate(data) {
     s.id = `custom-${n}`;
     ids.add(s.id);
   }
-  return { owner: str(data.owner) || DEFAULTS.owner, statuses };
+  return { owner: str(data.owner) || DEFAULTS.owner, statuses, settings: settingsOf(data.settings) };
 }
 
-// {owner, statuses, custom}. Битый файл - ошибка с путём: умолчания молча не подставляются.
+// {owner, statuses, settings, custom}. Битый файл - ошибка с путём: умолчания молча не подставляются.
 export function loadStatuses(env) {
   const path = file(env);
   let raw;
@@ -78,7 +92,11 @@ export function loadStatuses(env) {
   }
 }
 
+// Без settings в data прежние настройки остаются; битый прежний файл - умолчания.
 export function saveStatuses(env, data) {
+  if (data && data.settings === undefined) {
+    try { data = { ...data, settings: loadStatuses(env).settings }; } catch { /* умолчания */ }
+  }
   writeLines(file(env), [JSON.stringify(validate(data), null, 2)]);
 }
 
