@@ -21,6 +21,10 @@
 #   ccfzf --serve               keep that picture in a long-running service: --state
 #                               and --dump ask it over a unix socket, and count
 #                               themselves when it is absent (docs/state.md)
+#   ccfzf --follow [--interval <sec>]
+#                               the answer of --state --if-changed as a stream, a
+#                               line per interval (default 1), from the service;
+#                               ends when stdin closes or is silent for 30 s
 #   ccfzf --state               print the whole picture as json on stdout, for a
 #                               picker on another machine; no picker, no fzf
 #   ccfzf --limit <n>           how many newest sessions to look at at all
@@ -96,7 +100,8 @@
 #                                    (default 30; 0 — rewrite every time)
 #   CCFZF_STATE_SOCKET               unix socket of the state service (--serve)
 #                                    (default $XDG_RUNTIME_DIR/ccfzf-state.sock,
-#                                    empty — --state and --dump never ask it)
+#                                    empty — --state and --dump never ask it,
+#                                    --follow exits 3)
 #   CCFZF_WORKTREES_FILE             memory of git worktrees seen: worktree ->
 #                                    main repo and branch, for sessions of a
 #                                    worktree already removed
@@ -180,6 +185,7 @@ kiosk=0
 dump_only=0
 state_only=0
 serve_only=0
+follow_only=0
 search_only=0
 dock_skills=""
 comment_id=""
@@ -218,6 +224,7 @@ limit=500
 # Отпечаток прошлого ответа `--state` (его поле `fingerprint`). Совпал —
 # ответ короткий, см. state_fingerprint в блоке.
 if_changed=""
+interval=""
 claude_args=()
 wrapper_args=("$@")  # служба состояния перезапускает себя этой же командой
 
@@ -230,6 +237,10 @@ while (($#)); do
     --dock-skills-seed) dock_skills=seed; shift ;;
     --state) state_only=1; shift ;;
     --serve) serve_only=1; shift ;;
+    --follow) follow_only=1; shift ;;
+    --interval) interval="${2-}"
+      [[ $interval =~ ^[1-9][0-9]{0,3}$ ]] || { echo "ccfzf: --interval requires 1-9999 seconds" >&2; exit 2; }
+      shift 2 ;;
     --search) search_only=1; shift ;;
     --skills) skills_only=1; shift ;;
     --answers) answers_only=1; answers_id="${2-}"; shift; if (($#)); then shift; fi ;;
@@ -280,6 +291,11 @@ other=$((kiosk + print_mode + ${#session_id} + ${#project} + ${#codex_new} + ${#
 ((state_only && (other || dump_only))) && {
   echo "ccfzf: --state takes no other mode flags" >&2; exit 2;
 }
+((follow_only && (other || dump_only || state_only || serve_only || search_only || skills_only || name_only
+  || answers_only || hidden_only || ${#comment_id} || ${#autocompact_id} || ${#tree_cost_id} || ${#dock_skills}))) && {
+  echo "ccfzf: --follow takes no other mode flags" >&2; exit 2;
+}
+((${#interval} && !follow_only)) && { echo "ccfzf: --interval goes only with --follow" >&2; exit 2; }
 ((serve_only && (other || dump_only || state_only || search_only || skills_only || name_only || answers_only
   || hidden_only || ${#comment_id} || ${#autocompact_id} || ${#tree_cost_id} || ${#dock_skills}))) && {
   echo "ccfzf: --serve takes no other mode flags" >&2; exit 2;
@@ -400,7 +416,7 @@ claude_tail=${claude_tail% }
 # читал это как отсутствие самого ccfzf. Временный каталог заводит та же
 # интерактивная ветка, и это верно: комментарий выходит из скрипта раньше,
 # чем `$tmp` кому-то понадобится.
-if ((dump_only || state_only || serve_only || hidden_only || search_only || skills_only || name_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
+if ((dump_only || state_only || serve_only || follow_only || hidden_only || search_only || skills_only || name_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
   command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
 else
   for dep in fzf python3; do
@@ -418,7 +434,7 @@ dump_argv=(dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$lim
   "$CHILDREN_DIR" "$VAULTS_CONFIG")
 
 # Служба состояния (serve/, `ccfzf --serve`, docs/state.md). Пустой CCFZF_STATE_SOCKET выключает клиента.
-if ((state_only || dump_only || serve_only)); then
+if ((state_only || dump_only || serve_only || follow_only)); then
   state_socket="${CCFZF_STATE_SOCKET-${XDG_RUNTIME_DIR:-/run/user/$UID}/ccfzf-state.sock}"
   # ~/bin/ccfzf - симлинк, serve/ лежит у настоящего файла; readlink -f на стоковом macOS нет.
   self=$0
@@ -442,6 +458,11 @@ ask_service() {
   ((rc == 0)) && exit 0
   ((rc != 4)) || exit 1  # часть ответа ушла в stdout: дописывать нельзя
 }
+# Долгий клиент службы: по строке ответа state на интервал. Сам не считает.
+if ((follow_only)); then
+  [[ -S $state_socket && -f $serve_dir/client.py ]] || exit 3
+  exec python3 -S -E "$serve_dir/client.py" follow "${interval:-1}" "${state_argv[@]}"
+fi
 ((state_only)) && ask_service "${state_argv[@]}"
 ((dump_only)) && [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] && ask_service "${dump_argv[@]}"
 
@@ -8666,6 +8687,10 @@ elif mode == "state":
     if if_changed and if_changed == fingerprint:
         answer = {"unchanged": True, "fingerprint": fingerprint, "generated": now}
     else:
+        # Читателю: `--follow` здесь есть (служба только на Linux, дорога без bash сюда не Linux).
+        # Мимо отпечатка; "fingerprint" обязан остаться последним ключом - по нему его вынимают.
+        if sys.platform.startswith("linux"):
+            answer["follow"] = True
         answer["fingerprint"] = fingerprint
     # dumps, а не dump: тот же текст, но dump идёт медленным кодером на
     # python (C-кодер у json только для разового dumps), ~8 мс на полном ответе.

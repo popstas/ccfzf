@@ -163,7 +163,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_SESSIONS_FILE` | `~/.ccfzf.sessions.json` | dump for a window tracker on another machine, `--limit` newest sessions; empty turns it off |
 | `CCFZF_FACTS_FILE` | `$XDG_CACHE_HOME/ccfzf/facts.json` | memo of per-transcript facts, so a fresh `--state` process does not recompute them; empty turns it off |
 | `CCFZF_PROJECTS_FILE` | `~/.ccfzf.projects.json` | dump of the project list; empty turns it off |
-| `CCFZF_STATE_SOCKET` | `$XDG_RUNTIME_DIR/ccfzf-state.sock` | unix socket of the [state service](docs/state.md#state-service); empty means `--state` and `--dump` never ask it |
+| `CCFZF_STATE_SOCKET` | `$XDG_RUNTIME_DIR/ccfzf-state.sock` | unix socket of the [state service](docs/state.md#state-service); empty means `--state` and `--dump` never ask it, and `--follow` exits 3 |
 | `CCFZF_SENDQ_FILE` | `$XDG_CACHE_HOME/ccfzf/sendq.json` | last send-queue sample of each ssh socket, so two neighbouring `--state` calls can tell a broken link (`disconnected`); empty turns the flag off |
 | `CCFZF_WINDOWS_FILE` | `~/.ccfzf.sessions.claude-wt.json` | file *written by someone else*, read by `--state` and `--dump`; empty turns it off |
 | `CCFZF_WORKTREES_FILE` | `~/.ccfzf/worktrees.json` | memory of git worktrees seen (worktree → main repo, branch), so the sessions of a removed worktree stay under the main project; empty turns writing it off |
@@ -181,7 +181,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_LOKI_URL` | `http://127.0.0.1:33100` | Loki of the claude-otel stack: where `claude-wt stats cost`, `stats spend` and `stats outcomes` read Claude's money (`api_request` events, `cost_usd`); down — `stats cost` falls back to `status.json` (an open period) or shows `?`, `stats spend` shows `?`, exit 0 |
 | `CCFZF_DECISIONS_LOG` | `~/.ccfzf/decisions/decisions.jsonl` | journal of decisions: questions up, heads' answers, vetoes (`wt-progress.sh`), ADRs (`claude-wt notify`), `claude-wt decision count`; read by `claude-wt stats decisions` ([hooks.md](docs/hooks.md#decisions-journal)); empty turns writing off |
 | `CCFZF_REVIEWS_LOG` | `~/.ccfzf/stats/reviews.jsonl` | journal of `claude-wt review` runs: outcome, counters, branch, run number, codex session (no prompts, no findings); read by `claude-wt stats review`; empty turns writing off ([docs/claude-wt.md](docs/claude-wt.md#review-a-code-review-of-the-branch-by-codex)) |
-| `CCFZF_PRS_LOG` | `~/.ccfzf/stats/prs.jsonl` | journal of the PRs a session created with `gh pr create`, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#outcomes-journals)); read by `claude-wt stats outcomes`, the fix-PR line of `stats review` and the span of `stats durations`; empty turns writing off |
+| `CCFZF_PRS_LOG` | `~/.ccfzf/stats/prs.jsonl` | journal of the PRs a session created with `gh pr create`, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#outcomes-journals)); read by `claude-wt why` ([docs/claude-wt.md](docs/claude-wt.md#why-where-a-line-came-from)), `claude-wt stats outcomes`, the fix-PR line of `stats review` and the span of `stats durations`; empty turns writing off |
 | `CCFZF_MESSAGES_LOG` | `~/.ccfzf/stats/messages.jsonl` | journal of `SendMessage` letters between a head and its child (direction, numbered questions or not, no text), appended by `wt-progress.sh`; read by `claude-wt stats outcomes` (rounds); empty turns writing off |
 | `CCFZF_NOTICE_GATE` | `on` | idle notices with no news are not given to a head: `on`, `shadow` (log only) or `off`; the first line of `~/.ccfzf/notice-gate` wins ([hooks.md](docs/hooks.md#idle-notice-gate)) |
 | `CCFZF_NOTICES_LOG` | `~/.ccfzf/stats/notices.jsonl` | journal of the decisions of the idle notice gate, one line per notice; empty turns writing off |
@@ -205,6 +205,8 @@ Every run also writes down what it saw, so whatever else you script around Claud
 `ccfzf --state` is the richer output: one JSON answer on stdout — sessions, projects, snapshots, window information and the default model — for a picker on another machine. The window half is the one thing this side cannot derive, since it sees processes and not windows, so `CCFZF_WINDOWS_FILE` is *read* rather than written, dropped next to the dumps by whoever tracks the windows.
 
 A picker that polls can be served by `ccfzf --serve`, a user service that recounts only when something changed; `--state` and `--dump` then just ask it, and count themselves when it is not there. → [State service](docs/state.md#state-service).
+
+With the service running, `ccfzf --follow [--interval <sec>]` streams the same answer over one connection, a line per interval, for as long as the reader keeps writing to its stdin — no new `ssh` every second. → [`--follow`](docs/state.md#--follow-the-answer-as-a-stream).
 
 A picker polling once a second passes back the answer's `fingerprint` with `--if-changed <fp>`, and while nothing it shows has changed it gets a one-line `{"unchanged":true,...}` instead of the whole answer.
 
