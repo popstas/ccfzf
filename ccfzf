@@ -1667,10 +1667,14 @@ def read_windows(path, now):
     # пишет, и читатель тогда идёт прежней дорогой, через MQTT. Мусор читается
     # так же, как отсутствие, — то же правило, что у `focus` и `openSession`:
     # недоверие к файлу не заводит третьей ветки поведения.
+    # `host` — имя, по которому трекер достижим с других машин. Необязательный:
+    # без него или с мусором читатель берёт имя машины.
     http = o.get("http")
-    if isinstance(http, dict):
-        port = http.get("port")
-        http = {"port": port} if isinstance(port, int) and not isinstance(port, bool) and port > 0 else None
+    port = http.get("port") if isinstance(http, dict) else None
+    if isinstance(port, int) and not isinstance(port, bool) and port > 0:
+        name = http.get("host")
+        name = name.strip() if isinstance(name, str) else ""
+        http = {"port": port, **({"host": name} if name else {})}
     else:
         http = None
 
