@@ -97,7 +97,6 @@
  },
  "state": {
   "fingerprint": "*",
-  "follow": true,
   "generated": "*",
   "projectOwners": true,
   "projects": [],

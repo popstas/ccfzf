@@ -180,7 +180,8 @@ def test_without_a_service_the_wrapper_is_code_3(world):  # noqa: F811
 @pytest.mark.parametrize("args", [
     ["--follow", "--state"], ["--follow", "--dump"], ["--follow", "--serve"], ["--follow", "--search"],
     ["--follow", "--if-changed", "ab"], ["--follow", "project"], ["--state", "--interval", "1"],
-    ["--follow", "--interval", "0"], ["--follow", "--interval", "x"], ["--follow", "--interval"],
+    ["--follow", "--interval", "0"], ["--follow", "--interval", "x"], ["--follow", "--interval", "10000"],
+    ["--follow", "--interval"],
 ])
 def test_flags_that_do_not_go_together(world, args):  # noqa: F811
     r = subprocess.run([str(world.repo / "ccfzf"), *args], env=world.env, capture_output=True, text=True, timeout=30)

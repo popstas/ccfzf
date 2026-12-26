@@ -239,7 +239,7 @@ while (($#)); do
     --serve) serve_only=1; shift ;;
     --follow) follow_only=1; shift ;;
     --interval) interval="${2-}"
-      [[ $interval =~ ^[1-9][0-9]*$ ]] || { echo "ccfzf: --interval requires a positive integer" >&2; exit 2; }
+      [[ $interval =~ ^[1-9][0-9]{0,3}$ ]] || { echo "ccfzf: --interval requires 1-9999 seconds" >&2; exit 2; }
       shift 2 ;;
     --search) search_only=1; shift ;;
     --skills) skills_only=1; shift ;;

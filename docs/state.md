@@ -549,7 +549,7 @@ on an open picker.
 
 ### `--follow`: the answer as a stream
 
-`ccfzf --follow [--interval <seconds>]` (a positive integer, default 1) is a
+`ccfzf --follow [--interval <seconds>]` (1-9999, default 1) is a
 long-lived client of the service, meant for one `ssh` that stays open while a
 picker is visible. Once per interval it prints one line — what
 `ccfzf --state --if-changed <fingerprint of the previous line>` would print at
