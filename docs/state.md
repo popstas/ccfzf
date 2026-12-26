@@ -531,8 +531,8 @@ connection in 300 ms, no complete answer in 3 s, or the service refuses:
 | reply | why |
 |---|---|
 | `refused script` | the client is another checkout of `ccfzf` |
-| `refused stale` | the code on disk (`ccfzf` or `serve/*.py`) is newer than what the service loaded; it restarts itself |
-| `refused env` | different arguments (`--limit`, any path), `HOME`, or environment: every `CCFZF_*`, `XDG_CACHE_HOME`, `CODEX_HOME`, `CLAUDE_WT_TYPED_LOG`, `TZ`, `TMUX_TMPDIR` and the `tmux` found on `PATH` |
+| `refused stale` | the code on disk (`ccfzf` or `serve/*.py`) is newer than what the service loaded; it restarts itself through `ccfzf --serve` |
+| `refused env` | different arguments (`--limit`, any path), `HOME`, or environment: every `CCFZF_*`, `XDG_CACHE_HOME`, `CODEX_HOME`, `CLAUDE_WT_TYPED_LOG`, `TZ`, `TMUX_TMPDIR` and the `tmux` found on `PATH`; `CCFZF_STATE_DUMP_MAX_AGE` other than 0 or less counts too |
 | `refused error` | the pass failed; the client runs it itself and shows the error |
 
 A refusal is silent on the client. The service logs `refused env` with the names

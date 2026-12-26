@@ -15,7 +15,8 @@ CONNECT_TIMEOUT = 0.3
 ANSWER_TIMEOUT = 3
 # Не CCFZF_*, от которых зависит ответ блока: расхождение у службы и клиента - отказ.
 OUTSIDE = ("XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_WT_TYPED_LOG", "TZ", "TMUX_TMPDIR")
-# Эти на ответ службы не влияют: первая уходит признаком `fresh`, вторая и так привела к службе.
+# Не окружение прохода: первая для службы - только «переписать сейчас» (признак `fresh`), вторая и так
+# привела к службе.
 SKIP = ("CCFZF_STATE_DUMP_MAX_AGE", "CCFZF_STATE_SOCKET")
 
 
@@ -36,6 +37,10 @@ def stamp(script):
 
 def request_env():
     env = {k: v for k, v in os.environ.items() if k.startswith("CCFZF_") and k not in SKIP}
+    # Свой срок дампа служба не умеет: с ним запрос расходится с ней, и обёртка считает сама.
+    age = os.environ.get("CCFZF_STATE_DUMP_MAX_AGE")
+    if age is not None and not _fresh():
+        env["CCFZF_STATE_DUMP_MAX_AGE"] = age
     env.update((k, os.environ[k]) for k in OUTSIDE if k in os.environ)
     # Блок зовёт `tmux` по PATH; сам PATH у ssh и systemd разный всегда.
     found = (os.path.join(d, "tmux") for d in os.environ.get("PATH", "").split(os.pathsep))

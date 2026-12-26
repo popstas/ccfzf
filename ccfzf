@@ -219,6 +219,7 @@ limit=500
 # ответ короткий, см. state_fingerprint в блоке.
 if_changed=""
 claude_args=()
+wrapper_args=("$@")  # служба состояния перезапускает себя этой же командой
 
 while (($#)); do
   case "$1" in
@@ -430,7 +431,8 @@ if ((state_only || dump_only || serve_only)); then
   serve_dir=${self%/*}/serve
 fi
 
-((serve_only)) && exec python3 "$serve_dir/service.py" "${#state_argv[@]}" "${state_argv[@]}" "${dump_argv[@]}"
+((serve_only)) && exec python3 "$serve_dir/service.py" "${#wrapper_args[@]}" "${wrapper_args[@]}" \
+  "${#state_argv[@]}" "${state_argv[@]}" "${dump_argv[@]}"
 
 # Ответить службой и выйти. Вернулась - службы нет или она отказала: считаем сами.
 ask_service() {

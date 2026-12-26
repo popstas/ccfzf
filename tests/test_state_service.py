@@ -1,5 +1,6 @@
 """Служба состояния (serve/service.py): очередь запросов, отказы, дамп по таймеру - на поддельном
 движке; перезапуск и равенство ответов - на настоящем `ccfzf --serve` из копии репозитория."""
+import fcntl
 import json
 import os
 import pathlib
@@ -275,15 +276,47 @@ def test_a_leftover_socket_file_is_replaced(short):
 
 
 def test_a_socket_someone_listens_on_is_not_taken(short):
-    """RF-5."""
+    """RF-5: чужой процесс, замка не держащий."""
     path = os.path.join(short, "s")
-    first = service.listen(path)
-    with pytest.raises(SystemExit, match="listens"):
+    with socket.socket(socket.AF_UNIX) as other:
+        other.bind(path)
+        other.listen()
+        with pytest.raises(SystemExit, match="listens"):
+            service.listen(path)
+        c = socket.socket(socket.AF_UNIX)
+        c.connect(path)
+        c.close()
+
+
+@pytest.mark.parametrize("kind", ["file", "link"])
+def test_only_a_socket_is_removed(short, kind):
+    """CCFZF_STATE_SOCKET, по ошибке указывающий на файл, не должен его стереть."""
+    path = os.path.join(short, "s")
+    target = os.path.join(short, "notes")
+    with open(target, "w") as fh:
+        fh.write("keep")
+    if kind == "link":
+        os.symlink(target, path)
+    else:
+        os.rename(target, path)
+    with pytest.raises(SystemExit, match="not a socket"):
         service.listen(path)
-    c = socket.socket(socket.AF_UNIX)
-    c.connect(path)
-    c.close()
+    assert open(path).read() == "keep"
+
+
+def test_two_starts_do_not_race_for_the_socket(short):
+    """Пока один запуск держит замок, второй не трогает его сокет, даже ещё не слушающий."""
+    path = os.path.join(short, "s")
+    with open(path + ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        with pytest.raises(SystemExit, match="another service"):
+            service.listen(path)
+        assert not os.path.exists(path)
+    first = service.listen(path)
+    with pytest.raises(SystemExit, match="another service"):
+        service.listen(path)
     first.close()
+    service.listen(path).close()
 
 
 # --- настоящий `ccfzf --serve` ------------------------------------------------
@@ -312,8 +345,8 @@ def world(tmp_path, short):
     procs = []
 
     class W:
-        def serve(self):
-            p = subprocess.Popen([str(tmp_path / "bin" / "ccfzf"), "--serve"], env=env,
+        def serve(self, *args):
+            p = subprocess.Popen([str(tmp_path / "bin" / "ccfzf"), "--serve", *args], env=env,
                                  stderr=open(tmp_path / "service.log", "ab"))
             procs.append(p)
             wait_for(lambda: self.listening() or p.poll() is not None, 30)
@@ -402,11 +435,33 @@ def test_new_code_is_not_answered_by_the_old_service(world, name):
     assert p.poll() is None  # перезапустился тем же процессом
 
 
+def test_the_restart_takes_new_arguments_from_the_new_wrapper(world):
+    """После git pull обёртка может собирать другие аргументы: со старыми служба отказывала бы всегда."""
+    world.serve()
+    script = world.repo / "ccfzf"
+    text = script.read_text(encoding="utf-8")
+    assert "\nlimit=500\n" in text
+    script.write_text(text.replace("\nlimit=500\n", "\nlimit=499\n"), encoding="utf-8")
+    at = time.time() + 5
+    os.utime(script, (at, at))
+    assert world.run("--state")[1] == "self"
+    wait_for(lambda: world.run("--state")[1] == "service", 30)
+
+
+def test_the_restart_keeps_the_limit(world):
+    world.serve("--limit", "1")
+    at = time.time() + 5
+    os.utime(world.repo / "serve" / "engine.py", (at, at))
+    assert world.run("--state", "--limit", "1")[1] == "self"
+    wait_for(lambda: world.run("--state", "--limit", "1")[1] == "service", 30)
+    assert world.run("--state")[1] == "self"
+
+
 def test_a_second_service_does_not_take_the_socket(world):
     world.serve()
     r = subprocess.run([str(world.repo / "ccfzf"), "--serve"], env=world.env, capture_output=True, text=True,
                        timeout=60)
-    assert r.returncode == 1 and "listens" in r.stderr
+    assert r.returncode == 1 and "another" in r.stderr
     assert world.run("--state")[1] == "service"
 
 

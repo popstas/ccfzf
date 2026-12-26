@@ -3,13 +3,15 @@
 Один поток: запросы, дамп по таймеру и проходы идут по очереди. Пришедшие во время прохода ждут в
 очереди сокета и получают его результат. Протокол - docs/state.md, раздел State service.
 
-Запуск - из обёртки: `service.py <n> <n аргументов py state> <аргументы py dump>`.
+Запуск - из обёртки: `service.py <k> <k аргументов ccfzf> <n> <n аргументов py state> <аргументы py dump>`.
 """
+import fcntl
 import json
 import os
 import re
 import select
 import socket
+import stat
 import sys
 import time
 
@@ -27,22 +29,44 @@ def log(text):
     print("ccfzf --serve: " + text, file=sys.stderr, flush=True)
 
 
+class _Listener(socket.socket):
+    """Сокет службы с замком: пока он открыт, второй запуск не тронет путь."""
+    lock = None
+
+    def close(self):
+        super().close()
+        if self.lock:
+            self.lock.close()
+
+
 def listen(path):
-    """Сокет службы с правами 0600. Оставшийся от упавшей службы файл заменяется, живой - нет."""
-    with socket.socket(socket.AF_UNIX) as probe:
-        probe.settimeout(1)
-        try:
-            probe.connect(path)
-            busy = True
-        except (FileNotFoundError, ConnectionRefusedError):
-            busy = False
-        except OSError:
-            busy = True
-    if busy:
-        raise SystemExit("ccfzf --serve: another process listens on %s" % path)
-    if os.path.exists(path):
+    """Сокет службы с правами 0600. Заменяется только сокет, оставшийся от упавшей службы."""
+    lock = open(path + ".lock", "a")  # не удаляется: замок на удалённом файле никого не держит
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SystemExit("ccfzf --serve: another service holds %s.lock" % path)
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        mode = None
+    if mode is not None:
+        if not stat.S_ISSOCK(mode):
+            raise SystemExit("ccfzf --serve: %s is not a socket, leaving it alone" % path)
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(1)
+            try:
+                probe.connect(path)
+                busy = True
+            except ConnectionRefusedError:
+                busy = False
+            except OSError:
+                busy = True
+        if busy:
+            raise SystemExit("ccfzf --serve: another process listens on %s" % path)
         os.unlink(path)
-    s = socket.socket(socket.AF_UNIX)
+    s = _Listener(socket.AF_UNIX)
+    s.lock = lock
     old = os.umask(0o177)
     try:
         s.bind(path)
@@ -175,19 +199,26 @@ def _for_reader(text, if_changed):
     return json.dumps({"unchanged": True, "fingerprint": fp, "generated": time.time()}, separators=(",", ":"))
 
 
-def restart():
-    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:])
+def restart(script, args):
+    """Той же командой через обёртку: после git pull она может собирать блоку другие аргументы."""
+    os.execvp("bash", ["bash", script] + args)
+
+
+def _counted(args):
+    """(первые args[0] после счётчика, остальное)."""
+    n = int(args[0]) + 1
+    return args[1:n], args[n:]
 
 
 def main(args):
-    n = int(args[0])
-    state_argv, dump_argv = args[1:n + 1], args[n + 1:]
+    wrapper_args, rest = _counted(args)
+    state_argv, dump_argv = _counted(rest)
     listener = listen(client.socket_path())
     env = {k: v for k, v in os.environ.items() if k.startswith("CCFZF_") and k not in client.SKIP}
     script = client.script_path()
     eng = engine.Engine(script, state_argv, dump_argv, env)
     Service(eng, listener, script, state_argv, dump_argv, client.request_env(), os.path.expanduser("~"),
-            STAMP, restart).run()
+            STAMP, lambda: restart(script, wrapper_args)).run()
 
 
 if __name__ == "__main__":

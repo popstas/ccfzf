@@ -138,6 +138,21 @@ def test_the_request(sock, capfdbinary, monkeypatch):
     assert "CCFZF_STATE_DUMP_MAX_AGE" not in env and "CCFZF_STATE_SOCKET" not in env
 
 
+@pytest.mark.parametrize("value,fresh,sent", [
+    (None, False, False), ("0", True, False), ("-1", True, False),
+    ("5", False, True),   # служба так часто не пишет - пусть откажет, и обёртка посчитает сама
+    ("junk", False, True),
+])
+def test_the_dump_age(sock, capfdbinary, monkeypatch, value, fresh, sent):
+    monkeypatch.delenv("CCFZF_STATE_DUMP_MAX_AGE", raising=False)
+    if value is not None:
+        monkeypatch.setenv("CCFZF_STATE_DUMP_MAX_AGE", value)
+    seen = serve(sock, ok(b"{}"))
+    assert client.main(ARGV) == 0
+    assert seen[0]["fresh"] is fresh
+    assert ("CCFZF_STATE_DUMP_MAX_AGE" in seen[0]["env"]) is sent
+
+
 def test_the_stamp_is_the_newest_of_the_script_and_serve(tmp_path):
     """RF-1: после git pull мог смениться один serve/*.py, а не ccfzf."""
     (tmp_path / "serve").mkdir()
