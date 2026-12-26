@@ -1,12 +1,14 @@
-// claude-wt task status --session-id <uuid> [--detect [--force] [--write] [--min-confidence <0..1>] | --set | --undo]:
-// статус задачи сессии по её последнему ответу. Зовёт пикер по ssh из окна Answer. stdin - {text}, у --set ещё name.
-// Ответ - одна строка JSON. Текст ответа не хранится: в памяти и журнале только его sha256 (в журнале и его нет).
+// claude-wt task status --session-id <uuid> [--detect [--auto | --force --write --min-confidence <0..1>] | --set | --undo]:
+// статус задачи сессии по её последнему ответу. Зовут пикер по ssh из окна Answer и stop-хук (--auto).
+// stdin - {text}, у --set ещё name, у --auto ещё questions и (хук) at ответа.
+// Ответ - одна строка JSON. Память - <каталог состояний>/<sid>.task-status.json, её читает `ccfzf --state`.
+// Текст ответа не хранится: в памяти только его sha256, в журнале и его нет.
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit } from '../legacy.mjs';
-import { UUID, readJson } from '../sources.mjs';
+import { UUID, paths, readJson } from '../sources.mjs';
 import { appendJsonl } from '../journal.mjs';
 import { vaultList } from '../durations.mjs';
 import { withLock, writeJson } from '../bus/store.mjs';
@@ -18,19 +20,20 @@ import { readCapped } from './msg-hook.mjs';
 const MIN_CONFIDENCE = 0.6;
 // Второй вызов по той же сессии ждёт, пока первый спросит Jev (до 10 с).
 const LOCK_MS = 30000;
-const USAGE = 'usage: claude-wt task status --session-id <uuid> [--detect [--force] [--write] [--min-confidence <0..1>] | --set | --undo], stdin: {"text"} (--set: {"text","name"})';
+const USAGE = 'usage: claude-wt task status --session-id <uuid> [--detect [--auto | --force --write --min-confidence <0..1>] | --set | --undo], stdin: {"text"} (--set: {"text","name"}; --auto: {"text","questions"})';
 
 const no = (error, why, extra) => exit(1, { ok: false, error, why, ...extra });
 
 function parse(argv) {
-  const { flags } = parseLegacyArgs(argv, { bool: ['detect', 'force', 'write', 'set', 'undo'] });
+  const { flags } = parseLegacyArgs(argv, { bool: ['detect', 'auto', 'force', 'write', 'set', 'undo'] });
   const modes = ['detect', 'set', 'undo'].filter((m) => flags[m]);
   const min = flags['min-confidence'] === undefined ? MIN_CONFIDENCE : Number(flags['min-confidence']);
-  const detectOnly = flags.force || flags.write || flags['min-confidence'] !== undefined;
+  const manual = flags.force || flags.write || flags['min-confidence'] !== undefined;
+  const detectOnly = manual || flags.auto;
   const sid = flags['session-id'];
-  if (typeof sid !== 'string' || !UUID.test(sid) || modes.length > 1 || (detectOnly && !flags.detect)
+  if (typeof sid !== 'string' || !UUID.test(sid) || modes.length > 1 || (detectOnly && !flags.detect) || (flags.auto && manual)
     || !(typeof flags['min-confidence'] !== 'boolean' && min >= 0 && min <= 1)) no('usage', USAGE);
-  return { sid, mode: modes[0] ?? 'read', force: flags.force, write: flags.write, min };
+  return { sid, mode: modes[0] ?? 'read', auto: flags.auto, force: flags.force, write: flags.write, min };
 }
 
 function readBody() {
@@ -39,6 +42,20 @@ function readBody() {
     if (typeof body?.text === 'string' && body.text.trim()) return body;
   } catch { /* не JSON */ }
   return no('usage', USAGE);
+}
+
+// Чем опознаётся последний ответ сессии: хук и пикер собирают его текст по-разному, sha256 мало.
+// id - `at` из <sid>.answer.json (пишет stop-хук), у codex с вопросами - turnId из asked.json.
+// has(text) - текст пикера это он же: сам ответ или кадр с вопросами (message из asked.json и варианты).
+function lastAnswer(env, sid) {
+  const read = (kind) => readJson(join(paths(env).stateDir, `${sid}.${kind}.json`));
+  const answer = read('answer');
+  const asked = read('asked');
+  const flat = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
+  return {
+    id: answer?.at ?? asked?.turnId ?? null,
+    has: (text) => flat(text) === flat(answer?.text) || (Boolean(flat(asked?.message)) && flat(text).startsWith(flat(asked.message))),
+  };
 }
 
 export default async function taskStatus(argv, env) {
@@ -54,19 +71,28 @@ export default async function taskStatus(argv, env) {
   }
 }
 
-async function status(env, { sid, mode, force, write, min }, { text, name }) {
+async function status(env, { sid, mode, auto, force, write, min }, { text, name, questions, at: hookAt }) {
   const home = env.HOME || homedir();
   const info = sessionInfo(env, sid);
   if (!info.known) no('unknown-session', 'no process, bus member or transcript for this session');
-  const { owner, statuses } = loadStatuses(env);
+  const { owner, statuses, settings } = loadStatuses(env);
   const vaults = vaultList(env, home);
   const byId = (id) => statuses.find((s) => s.id === id);
 
-  const memoryFile = join(home, '.ccfzf', 'task-status', `${sid}.json`);
+  const memoryFile = join(paths(env).stateDir, `${sid}.task-status.json`);
   const hash = createHash('sha256').update(text).digest('hex');
   const saved = readJson(memoryFile);
-  // Память - только о последнем сообщении; статус, удалённый из списка, спрашивается заново.
-  let memory = saved?.hash === hash && byId(saved.id) ? saved : null;
+  // Снимок до запроса: пока Jev отвечает, может выйти новый ответ - статус останется за этим.
+  const latest = lastAnswer(env, sid);
+  // Хук называет `at` своего ответа: пока процесс ждал, вышел другой - чужую память не трогаем.
+  const stale = auto && hookAt !== undefined && hookAt !== latest.id;
+  // Память - о том же последнем ответе; read бывает и по прошлым ответам - там сверяется ещё и текст.
+  // Один текст годится, только если ответ опознать нечем или это чтение прошлого ответа: «Готово.» двух ходов - разные.
+  const known = latest.id !== null && saved?.answer != null;
+  const same = !stale && saved && ((known && saved.answer === latest.id && (mode !== 'read' || latest.has(text)))
+    || (saved.hash === hash && (!known || saved.answer === latest.id || (mode === 'read' && !latest.has(text)))));
+  // Статус, удалённый из списка, спрашивается заново.
+  let memory = same && byId(saved.id) ? saved : null;
 
   let found = findTask(vaults, info.names, statuses);
   const view = () => {
@@ -76,7 +102,7 @@ async function status(env, { sid, mode, force, write, min }, { text, name }) {
     return {
       session: info.current,
       task: found.task && {
-        title: found.task.title, vault: found.task.vault,
+        title: found.task.title, vault: found.task.vault, vaultPath: found.task.vaultPath,
         status: file ? { name: file.name, turn: turn(file.name), detail: file.detail } : null,
       },
       taskWhy: found.why,
@@ -111,12 +137,15 @@ async function status(env, { sid, mode, force, write, min }, { text, name }) {
   const was = found.task?.status?.id ?? null;
   let written = false;
   let asked = false;
+  const skip = (skipped) => ({ code: 0, out: { ok: true, ...view(), written: false, skipped } });
+  if (stale) return skip('stale');
+  if (mode !== 'read' && memory) memory = { ...memory, answer: latest.id ?? memory.answer };
 
   if (mode === 'set') {
     const s = typeof name === 'string' && statuses.find((x) => x.name.toLowerCase() === name.trim().toLowerCase());
     if (!s || s.turn === 'done') no('usage', 'name must be a status of `claude-wt task statuses`, not the done one');
     if (!found.task) no('failed', `no single task for this session: ${found.why}`, view());
-    memory = { hash, id: s.id, confidence: 1, top: memory?.top ?? [], at: new Date().toISOString(), manual: true, line: memory?.line ?? null, previous: memory?.previous ?? null };
+    memory = { hash, answer: latest.id, id: s.id, confidence: 1, top: memory?.top ?? [], at: new Date().toISOString(), manual: true, line: memory?.line ?? null, previous: memory?.previous ?? null };
     if (differs(s)) { await record(s); written = true; }
   } else if (mode === 'undo') {
     if (!memory?.line || !found.task) no('changed', 'nothing to undo for this message', view());
@@ -126,18 +155,30 @@ async function status(env, { sid, mode, force, write, min }, { text, name }) {
     written = true;
   } else if (mode === 'detect') {
     if (!memory || (force && !memory.manual)) {
+      if (auto && settings.onlyLinked && !found.task) return skip('not-linked');
       let r;
-      try {
-        r = await detect(env, text, { owner, statuses });
-      } catch (e) {
-        if (!(e instanceof JevError)) throw e;
-        no(e.error, e.message, view());
+      if (auto && questions === true && settings.skipQuestions) {
+        // Сессия ждёт ответа на вопросы - спрашивать модель нечего.
+        if (!byId('decide')) return skip('questions');
+        r = { id: 'decide', confidence: null, top: [] };
+      } else {
+        try {
+          r = await detect(env, text, { owner, statuses });
+        } catch (e) {
+          if (!(e instanceof JevError)) throw e;
+          no(e.error, e.message, view());
+        }
       }
       asked = true;
-      memory = { hash, id: r.id, confidence: r.confidence, top: r.top, at: new Date().toISOString(), manual: false, line: memory?.line ?? null, previous: memory?.previous ?? null };
+      memory = { hash, answer: latest.id, id: r.id, confidence: r.confidence, top: r.top, at: new Date().toISOString(), manual: false, line: memory?.line ?? null, previous: memory?.previous ?? null };
     }
     const s = byId(memory.id);
-    if (write && !memory.manual && memory.confidence >= min && s.turn !== 'done' && found.task && differs(s)) {
+    // --auto пишет только свой свежий статус: повторное открытие не затирает ручную правку строки.
+    const wanted = auto ? settings.autoWrite && asked : write;
+    const sure = memory.confidence === null || memory.confidence >= (auto ? settings.minConfidence : min);
+    // Пока спрашивали Jev, мог начаться новый ход - статус прошлого ответа в файл задачи не идёт.
+    const moved = asked && lastAnswer(env, sid).id !== latest.id;
+    if (wanted && !moved && !memory.manual && sure && s.turn !== 'done' && found.task && differs(s)) {
       // Пока спрашивали Jev, строку могли править руками или агентом - тогда не пишем.
       await record(s, { expect: found.task.status?.body ?? null });
       written = true;

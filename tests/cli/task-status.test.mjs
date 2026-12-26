@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { codexHead, legacyWorld } from './legacy-world.mjs';
 import { CLI } from './helpers.mjs';
 import { saveKey } from '../../cli/lib/task-status/jev-key.mjs';
+import { DEFAULTS } from '../../cli/lib/task-status/statuses.mjs';
 
 // claude-wt task status: временный вольт, поддельные claude и Jev.
 
@@ -23,8 +24,11 @@ before(async () => {
     req.on('end', () => {
       asked++;
       reply.during?.();
-      res.writeHead(reply.status ?? 200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ answers: { status: { choice: reply.choice, probabilities: { [reply.choice]: reply.p, unsorted: 0.01 } } }, usage: { input_tokens: 10 } }));
+      const { status = 200, choice, p, delay = 0 } = reply;
+      setTimeout(() => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ answers: { status: { choice, probabilities: { [choice]: p, unsorted: 0.01 } } }, usage: { input_tokens: 10 } }));
+      }, delay);
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -75,7 +79,7 @@ test('без флага - задача из файла, Jev не зовётся'
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual(r.json, {
     ok: true, session: 'kb-head',
-    task: { title: 'секретный заголовок задачи', vault: 'vault', status: { name: 'Осталась проверка', turn: 'nobody', detail: 'бот до 2026-12-30' } },
+    task: { title: 'секретный заголовок задачи', vault: 'vault', vaultPath: join(e.home, 'vault'), status: { name: 'Осталась проверка', turn: 'nobody', detail: 'бот до 2026-12-30' } },
     taskWhy: null, detected: null, written: false, canUndo: false, previous: null,
   });
   assert.equal(asked, 0);
@@ -211,7 +215,7 @@ test('журнал не содержит text и title; память - толь�
     ['detect', 'decide', true, false, 'check'], ['set', 'working', true, true, 'decide'], ['undo', 'working', true, true, 'working'],
   ]);
   assert.deepEqual(Object.keys(rows[0]).sort(), ['at', 'confidence', 'id', 'manual', 'mode', 'sid', 'top', 'was', 'written']);
-  const memory = readFileSync(join(e.home, '.ccfzf', 'task-status', `${sid}.json`), 'utf8');
+  const memory = readFileSync(memoryPath(), 'utf8');
   for (const s of [log, memory]) {
     assert.ok(!s.includes('Приватный'), s);
     assert.ok(!s.includes('секретный заголовок'), s);
@@ -261,4 +265,152 @@ test('статус правили, пока спрашивали Jev - changed, 
   assert.equal(r.json.task.status.name, 'Ждём ответа');
   assert.equal(r.json.detected.name, 'Решить');
   assert.equal(file(), edited);
+});
+
+const memoryPath = () => join(e.home, '.claude', 'claude-wt', `${sid}.task-status.json`);
+const memory = () => JSON.parse(readFileSync(memoryPath(), 'utf8'));
+// Что оставляет stop-хук: последний ответ сессии и, с вопросами, asked.json.
+const answered = (at, text = TEXT) => e.write(`.claude/claude-wt/${sid}.answer.json`, { text, at });
+const settings = (patch) => e.write('.config/claude-wt-statuses.json', {
+  statuses: DEFAULTS.statuses,
+  settings: { ...DEFAULTS.settings, ...patch },
+});
+const auto = (body = {}) => status(['--detect', '--auto'], { text: TEXT, questions: false, ...body });
+
+test('--auto: onlyLinked без задачи - Jev не звали', async () => {
+  writeFileSync(join(e.home, 'vault', 'tasks.md'), '- [ ] чужая\n');
+  settings({ onlyLinked: true });
+  answered(100);
+  const r = await auto({ at: 100 });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.skipped, 'not-linked');
+  assert.equal(r.json.detected, null);
+  assert.equal(asked, 0);
+  assert.equal(existsSync(memoryPath()), false);
+  // t без --auto работает всегда
+  assert.equal((await status(['--detect'])).json.detected.name, 'Решить');
+  assert.equal(asked, 1);
+});
+
+test('--auto с вопросами: decide, Jev не звали; skipQuestions выключен - зовут; нет decide - пропуск', async () => {
+  answered(100);
+  const r = await auto({ questions: true });
+  assert.deepEqual(r.json.detected, { name: 'Решить', turn: 'you', confidence: null, manual: false, top: [] });
+  assert.equal(asked, 0);
+
+  settings({ skipQuestions: false });
+  answered(200, 'ещё вопрос');
+  reply = { choice: 'run', p: 0.9 };
+  assert.equal((await auto({ text: 'ещё вопрос', questions: true })).json.detected.name, 'Можно запускать');
+  assert.equal(asked, 1);
+
+  e.write('.config/claude-wt-statuses.json', { statuses: DEFAULTS.statuses.filter((s) => s.id !== 'decide') });
+  answered(300, 'третий');
+  const skip = await auto({ text: 'третий', questions: true });
+  assert.equal(skip.json.skipped, 'questions');
+  assert.equal(skip.json.detected, null);
+  assert.equal(asked, 1);
+});
+
+test('--auto и autoWrite: пишет от порога; без autoWrite - не пишет', async () => {
+  answered(100);
+  assert.equal((await auto()).json.written, false);
+  assert.equal(file(), TASKS);
+
+  settings({ autoWrite: true, minConfidence: 0.95 });
+  answered(200, 'второй');
+  assert.equal((await auto({ text: 'второй' })).json.written, false);
+  assert.equal(file(), TASKS);
+
+  settings({ autoWrite: true });
+  answered(300, 'третий');
+  assert.equal((await auto({ text: 'третий' })).json.written, true);
+  assert.match(file(), /\t- Статус: Решить - см\. ответ kb-head/);
+  // Строку поправили руками - повторный --auto на тот же ответ её не затирает.
+  writeFileSync(join(e.home, 'vault', 'tasks.md'), TASKS);
+  assert.equal((await auto({ text: 'третий' })).json.written, false);
+  assert.equal(file(), TASKS);
+});
+
+test('хук определил, потом --auto с другим текстом того же ответа - второго вызова нет', async () => {
+  answered(100);
+  await auto({ at: 100 });
+  assert.equal(memory().answer, 100);
+  reply = { choice: 'run', p: 0.9 };
+  const r = await auto({ text: 'тот же ответ, собранный пикером' });
+  assert.equal(r.json.detected.name, 'Решить');
+  assert.equal(asked, 1);
+});
+
+test('чтение: кадр с вопросами того же ответа видит статус, прошлый ответ - нет', async () => {
+  answered(100, 'Отчёт.\n\n1. Мержить?\n- a) Да');
+  e.write(`.claude/claude-wt/${sid}.asked.json`, { id: 'q', questions: [], message: 'Отчёт.' });
+  await auto({ text: 'Отчёт.\n\n1. Мержить?\n- a) Да', at: 100, questions: true });
+  assert.equal((await status([], { text: 'Отчёт.\n1. Мержить?\na) Да' })).json.detected.name, 'Решить');
+  assert.equal((await status([], { text: 'прошлый ответ' })).json.detected, null);
+});
+
+test('новый ответ - вызов есть, ручной выбор на прошлый ответ не держит', async () => {
+  answered(100);
+  await status(['--set'], { text: TEXT, name: 'В работе' });
+  assert.equal((await auto({ at: 100 })).json.detected.name, 'В работе');
+  assert.equal(asked, 0);
+  answered(200, 'новый ответ');
+  const r = await auto({ text: 'новый ответ', at: 200 });
+  assert.equal(r.json.detected.name, 'Решить');
+  assert.equal(r.json.detected.manual, false);
+  assert.equal(asked, 1);
+});
+
+test('хук опоздал: ответ уже другой - Jev не зовётся, память цела', async () => {
+  answered(200, 'новый');
+  await auto({ text: 'новый', at: 200 });
+  const before = memory();
+  for (const at of [100, 150]) assert.equal((await auto({ at })).json.skipped, 'stale');
+  assert.deepEqual(memory(), before);
+  assert.equal(asked, 1);
+});
+
+test('новый ход, пока отвечал Jev: статус остаётся за прошлым ответом', async () => {
+  answered(100);
+  reply.during = () => answered(200, 'следующий');
+  await auto({ at: 100 });
+  assert.equal(memory().answer, 100);
+});
+
+test('два одновременных --auto - один запрос к серверу', async () => {
+  answered(100);
+  reply.delay = 500;
+  const [a, b] = await Promise.all([auto({ at: 100 }), auto({ text: 'из пикера' })]);
+  assert.equal(a.json.detected.name, 'Решить', a.stdout);
+  assert.equal(b.json.detected.name, 'Решить', b.stdout);
+  assert.equal(asked, 1);
+});
+
+test('--auto только с --detect и без --force, --write, --min-confidence', async () => {
+  for (const args of [['--auto'], ['--detect', '--auto', '--force'], ['--detect', '--auto', '--write'], ['--detect', '--auto', '--min-confidence', '0.5']]) {
+    const r = await status(args);
+    assert.equal(r.json.error, 'usage', `${args} ${r.stdout}`);
+  }
+});
+
+test('тот же текст в новом ответе - спрашивается заново, ручной выбор не держит', async () => {
+  answered(100);
+  await status(['--set'], { text: TEXT, name: 'В работе' });
+  assert.equal((await status()).json.detected.name, 'В работе');
+  answered(200);
+  assert.equal((await status()).json.detected, null);
+  const r = await auto({ at: 200 });
+  assert.equal(r.json.detected.name, 'Решить', r.stdout);
+  assert.equal(r.json.detected.manual, false);
+  assert.equal(asked, 1);
+});
+
+test('новый ход, пока отвечал Jev - tasks.md не трогаем', async () => {
+  settings({ autoWrite: true });
+  answered(100);
+  reply.during = () => answered(200, 'следующий');
+  const r = await auto({ at: 100 });
+  assert.equal(r.json.written, false, r.stdout);
+  assert.equal(file(), TASKS);
 });

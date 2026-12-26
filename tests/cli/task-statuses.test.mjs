@@ -170,3 +170,34 @@ test('незнакомый флаг - error usage до действия', () => 
     assert.equal(r.json.error, 'usage', r.stdout);
   }
 });
+
+const SETTINGS = { atTurnEnd: false, onlyLinked: false, skipQuestions: true, autoWrite: false, minConfidence: 0.6 };
+const ON = { ...SETTINGS, atTurnEnd: true, minConfidence: 0.8 };
+
+test('файл без settings - умолчания, список цел', () => {
+  assert.deepEqual(task(['statuses']).json.settings, SETTINGS);
+  mkdirSync(dirname(statusesFile()), { recursive: true });
+  writeFileSync(statusesFile(), JSON.stringify(custom()));
+  const r = task(['statuses']);
+  assert.deepEqual(r.json.settings, SETTINGS);
+  assert.deepEqual(r.json.statuses.map((s) => s.name), ['Готово', 'Спросить']);
+});
+
+test('--save без settings не сбрасывает их; --reset сбрасывает', () => {
+  assert.deepEqual(task(['statuses', '--save'], JSON.stringify({ ...custom(), settings: ON })).json.settings, ON);
+  assert.deepEqual(task(['statuses', '--save'], JSON.stringify(custom())).json.settings, ON);
+  assert.match(readFileSync(statusesFile(), 'utf8'), /"atTurnEnd": true/); // эту строку ищет хук
+  assert.deepEqual(task(['statuses', '--reset']).json.settings, SETTINGS);
+});
+
+test('--save с неполными или кривыми settings - отказ, файл цел', () => {
+  task(['statuses', '--save'], JSON.stringify({ ...custom(), settings: ON }));
+  const before = readFileSync(statusesFile());
+  const { atTurnEnd, ...partial } = ON;
+  for (const bad of [partial, { ...ON, atTurnEnd: 'yes' }, { ...ON, minConfidence: 2 }, { ...ON, minConfidence: '0.5' }, 'x']) {
+    const r = task(['statuses', '--save'], JSON.stringify({ ...custom(), settings: bad }));
+    assert.equal(r.json.error, 'invalid', `${JSON.stringify(bad)}: ${r.stdout}`);
+    assert.match(r.json.why, /settings/);
+  }
+  assert.deepEqual(readFileSync(statusesFile()), before);
+});

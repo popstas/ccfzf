@@ -5740,6 +5740,51 @@ def waits_all(path=None):
     return out
 
 
+def put_task_status(sessions):
+    """Поле `taskStatus` из `<id>.task-status.json` (пишет `claude-wt task status`).
+
+    Название и чей ход берутся по id из claude-wt-statuses.json, файла нет - поля нет. Поля нет и когда агент
+    работает, последний ответ сессии уже другой (`at` из answer.json, у codex с вопросами - turnId из asked.json),
+    id не из списка или уверенность ниже minConfidence не у ручного выбора. Битые файлы молча без поля.
+    """
+    try:
+        with open(os.path.expanduser("~/.config/claude-wt-statuses.json"), encoding="utf-8") as fh:
+            conf = json.load(fh)
+        names = {}
+        for x in conf["statuses"]:
+            (x["name"] + x["turn"]).encode("utf-8")  # одиночный суррогат уронил бы отпечаток ответа
+            names[x["id"]] = (x["name"], x["turn"])
+        low = float((conf.get("settings") or {}).get("minConfidence", 0.6))
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return
+    saved = _sid_json(STATUS_DIR, ".task-status.json")
+
+    def latest(sid):
+        for kind, key in (("answer", "at"), ("asked", "turnId")):
+            try:
+                with open(os.path.join(STATUS_DIR, "%s.%s.json" % (sid, kind)), encoding="utf-8") as fh:
+                    value = json.load(fh)[key]
+            except (OSError, ValueError, LookupError, TypeError):
+                continue
+            return value
+        return None
+
+    for r in sessions:
+        o = saved.get(r["id"])
+        if not o or (r.get("agent") or {}).get("state") == "active":
+            continue
+        sid, conf_p, manual, at = o.get("id"), o.get("confidence"), o.get("manual") is True, o.get("at")
+        if not isinstance(sid, str) or sid not in names or not isinstance(at, str) or not at.isprintable():
+            continue
+        if conf_p is not None and (not isinstance(conf_p, (int, float)) or (not manual and not conf_p >= low)):
+            continue
+        answer = latest(r["id"])
+        if answer is None or o.get("answer") != answer:
+            continue
+        name, turn = names[sid]
+        r["taskStatus"] = {"name": name, "turn": turn, "confidence": conf_p, "manual": manual, "at": at}
+
+
 def meta_all(path):
     """{id сессии: содержимое <id>.meta.json} — один проход по каталогу.
 
@@ -8430,6 +8475,8 @@ elif mode == "state":
         if r["id"] in waits:
             r["wait"] = waits[r["id"]]
     sessions += extra_rows
+    # Статус задачи по последнему ответу; в дамп не едет (DUMP_KEEP).
+    put_task_status(sessions)
     # Цели выкатки, которые держат живые сессии (`claude-wt deploy`, ADR 0002):
     # пикер рисует по ним метку в круге контекста. Ключа нет без захватов.
     put_deploy(sessions, read_deploy())

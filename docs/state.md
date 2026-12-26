@@ -17,7 +17,7 @@ The sessions are the same set as in [the dump](dumps.md). Each record carries
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
 `todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
-`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
+`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
 empty value — `""`, `0`, `false`, `null`, `[]` — is left out rather than sent;
 the reader treats a missing key exactly as it treated the empty one. Two
@@ -85,6 +85,22 @@ a client that may be long gone, while the session is fine), sessions without
 by `reptyr -T` is judged by the connection of the reptyr that holds it, not by
 the stale one in the agent's own environment. Linux only; an agent that writes
 nothing leaves no trace in the queue. The dump does not carry the flag.
+
+`taskStatus` is whose move it is, judged from the session's last answer:
+`{name, turn, confidence, manual, at}`. `claude-wt task status` writes the
+result into `<id>.task-status.json` of the hook directory (see
+[claude-wt.md](claude-wt.md#task-status-the-task-status-of-a-session)); `name`
+and `turn` (`you`, `agent`, `nobody`, `unclear`, `done`) are looked up by its
+id in `~/.config/claude-wt-statuses.json`, so a renamed status is shown under
+the new name. `confidence` is `null` for the status given to a message with
+questions without asking the model, `manual` is a human's choice, `at` (ISO)
+is when it was determined. The key is absent when: there is no statuses file
+(the built-in list alone does not give it); the agent is working
+(`agent.state: "active"`); the session has a newer answer than the one judged
+(`at` of `<id>.answer.json`, for a codex turn with questions the `turnId` of
+`<id>.asked.json`), or has neither file, as on a machine without the hooks;
+the id is not in the list; the confidence is below `settings.minConfidence`
+and the choice is not manual. The dump does not carry it.
 
 `task` is the Obsidian vault task the session was recorded under:
 `{text, done, vault, more?}`. The link is a `- Сессия <name>` sub-item in a
