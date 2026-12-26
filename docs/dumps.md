@@ -165,6 +165,9 @@ the same rule as in [`--state`](state.md).
 
 ## Cost and atomicity
 
+With the [state service](state.md#state-service) running, both files are also
+rewritten by it, without any picker: at most every 30 s, when the inputs changed.
+
 Both files are written through a temporary file and renamed into place, so a
 reader never sees half a list.
 

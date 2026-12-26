@@ -18,6 +18,9 @@
 #                               (dock-skills.json) from the hook's journal
 #   ccfzf --dock-skills-seed    the same, seeding the journal from 60 days of
 #                               history first (once, on rollout)
+#   ccfzf --serve               keep that picture in a long-running service: --state
+#                               and --dump ask it over a unix socket, and count
+#                               themselves when it is absent (docs/state.md)
 #   ccfzf --state               print the whole picture as json on stdout, for a
 #                               picker on another machine; no picker, no fzf
 #   ccfzf --limit <n>           how many newest sessions to look at at all
@@ -91,6 +94,9 @@
 #   CCFZF_STATE_DUMP_MAX_AGE         seconds; --state rewrites the sessions
 #                                    dump when it is older than this
 #                                    (default 30; 0 — rewrite every time)
+#   CCFZF_STATE_SOCKET               unix socket of the state service (--serve)
+#                                    (default $XDG_RUNTIME_DIR/ccfzf-state.sock,
+#                                    empty — --state and --dump never ask it)
 #   CCFZF_WORKTREES_FILE             memory of git worktrees seen: worktree ->
 #                                    main repo and branch, for sessions of a
 #                                    worktree already removed
@@ -173,6 +179,7 @@ print_mode=0
 kiosk=0
 dump_only=0
 state_only=0
+serve_only=0
 search_only=0
 dock_skills=""
 comment_id=""
@@ -212,6 +219,7 @@ limit=500
 # ответ короткий, см. state_fingerprint в блоке.
 if_changed=""
 claude_args=()
+wrapper_args=("$@")  # служба состояния перезапускает себя этой же командой
 
 while (($#)); do
   case "$1" in
@@ -221,6 +229,7 @@ while (($#)); do
     --dock-skills) dock_skills=run; shift ;;
     --dock-skills-seed) dock_skills=seed; shift ;;
     --state) state_only=1; shift ;;
+    --serve) serve_only=1; shift ;;
     --search) search_only=1; shift ;;
     --skills) skills_only=1; shift ;;
     --answers) answers_only=1; answers_id="${2-}"; shift; if (($#)); then shift; fi ;;
@@ -270,6 +279,10 @@ other=$((kiosk + print_mode + ${#session_id} + ${#project} + ${#codex_new} + ${#
 }
 ((state_only && (other || dump_only))) && {
   echo "ccfzf: --state takes no other mode flags" >&2; exit 2;
+}
+((serve_only && (other || dump_only || state_only || search_only || skills_only || name_only || answers_only
+  || hidden_only || ${#comment_id} || ${#autocompact_id} || ${#tree_cost_id} || ${#dock_skills}))) && {
+  echo "ccfzf: --serve takes no other mode flags" >&2; exit 2;
 }
 ((skills_only && (other || dump_only || state_only || search_only))) && {
   echo "ccfzf: --skills takes no other mode flags" >&2; exit 2;
@@ -387,7 +400,7 @@ claude_tail=${claude_tail% }
 # читал это как отсутствие самого ccfzf. Временный каталог заводит та же
 # интерактивная ветка, и это верно: комментарий выходит из скрипта раньше,
 # чем `$tmp` кому-то понадобится.
-if ((dump_only || state_only || hidden_only || search_only || skills_only || name_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
+if ((dump_only || state_only || serve_only || hidden_only || search_only || skills_only || name_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
   command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
 else
   for dep in fzf python3; do
@@ -396,6 +409,41 @@ else
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
 fi
+
+# Что уходит в блок режимами state и dump. Здесь, а не у вызова: те же списки получает служба
+# состояния, а клиент службы стоит до чтения блока - ради его процессорного бюджета.
+state_argv=(state "$MARKS" "$WINDOWS_FILE" "$SESSIONS_FILE" "$limit" "$WINDOWS_DIR" "$COMMENTS_FILE"
+  "$CHILDREN_DIR" "$if_changed" "$VAULTS_CONFIG" "$AUTOCOMPACT_FILE")
+dump_argv=(dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR"
+  "$CHILDREN_DIR" "$VAULTS_CONFIG")
+
+# Служба состояния (serve/, `ccfzf --serve`, docs/state.md). Пустой CCFZF_STATE_SOCKET выключает клиента.
+if ((state_only || dump_only || serve_only)); then
+  state_socket="${CCFZF_STATE_SOCKET-${XDG_RUNTIME_DIR:-/run/user/$UID}/ccfzf-state.sock}"
+  # ~/bin/ccfzf - симлинк, serve/ лежит у настоящего файла; readlink -f на стоковом macOS нет.
+  self=$0
+  [[ $self == */* ]] || self=./$self
+  while [[ -L $self ]]; do
+    link=$(readlink "$self")
+    [[ $link == /* ]] || link=${self%/*}/$link
+    self=$link
+  done
+  serve_dir=${self%/*}/serve
+fi
+
+((serve_only)) && exec python3 "$serve_dir/service.py" "${#wrapper_args[@]}" "${wrapper_args[@]}" \
+  "${#state_argv[@]}" "${state_argv[@]}" "${dump_argv[@]}"
+
+# Ответить службой и выйти. Вернулась - службы нет или она отказала: считаем сами.
+ask_service() {
+  [[ -S $state_socket && -f $serve_dir/client.py ]] || return 0
+  local rc=0
+  python3 -S -E "$serve_dir/client.py" "$@" || rc=$?
+  ((rc == 0)) && exit 0
+  ((rc != 4)) || exit 1  # часть ответа ушла в stdout: дописывать нельзя
+}
+((state_only)) && ask_service "${state_argv[@]}"
+((dump_only)) && [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] && ask_service "${dump_argv[@]}"
 
 read -r -d '' PY <<'PYEOF' || true
 """Collect Claude Code projects and sessions — a stripped-down ccsessions.
@@ -8913,15 +8961,13 @@ fi
 # the interactive UI. Run in the foreground so ssh returns only after the rename.
 if ((dump_only)); then
   [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] || exit 0
-  py dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR" \
-    "$CHILDREN_DIR" "$VAULTS_CONFIG"
+  py "${dump_argv[@]}"
   exit 0
 fi
 
 # Читателю на другой машине нужен ответ в stdout, а не файл на диске.
 if ((state_only)); then
-  py state "$MARKS" "$WINDOWS_FILE" "$SESSIONS_FILE" "$limit" "$WINDOWS_DIR" "$COMMENTS_FILE" \
-    "$CHILDREN_DIR" "$if_changed" "$VAULTS_CONFIG" "$AUTOCOMPACT_FILE"
+  py "${state_argv[@]}"
   exit 0
 fi
 
@@ -8974,8 +9020,7 @@ build_srows() {
 # which the exit trap takes away the moment the user picks something.
 dump_state() {
   [[ -n $SESSIONS_FILE || -n $PROJECTS_FILE ]] || return 0
-  py dump "$MARKS" "$SESSIONS_FILE" "$PROJECTS_FILE" "$WINDOWS_FILE" "$limit" "$WINDOWS_DIR" \
-    "$CHILDREN_DIR" "$VAULTS_CONFIG" >/dev/null 2>&1 &
+  py "${dump_argv[@]}" >/dev/null 2>&1 &
 }
 
 row_index() { awk -F'\t' -v p="$1" '$1 == p { print NR; exit }' <<<"$all_rows"; }
