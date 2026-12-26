@@ -1,0 +1,13 @@
+# Служба состояния: отвечает `ccfzf --state` и `--dump` этой машины (docs/state.md, State service).
+#   cp deploy/ccfzf-state.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now ccfzf-state
+[Unit]
+Description=ccfzf state service
+
+[Service]
+ExecStart=%h/bin/ccfzf --serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -24,6 +24,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT / "serve"))
 from engine import Engine
 
+# argv обёртки и свежий ответ для сверки - мимо службы состояния.
+os.environ["CCFZF_STATE_SOCKET"] = ""
+
 
 def wrapper_argv(flag):
     """argv, с которым обёртка зовёт блок: вместо python3 ей подставлен печатающий его скрипт."""

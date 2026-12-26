@@ -1,0 +1,15 @@
+# Вторая служба состояния - для стенда minipc: то же окружение, что ssh-вход со стенда получает в
+# ~/.zshenv. Переменные живут в одном файле ~/.ccfzf/minipc.env (deploy/ccfzf-state-minipc.env.example).
+#   cp deploy/ccfzf-state-minipc.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now ccfzf-state-minipc
+[Unit]
+Description=ccfzf state service (minipc test bench)
+
+[Service]
+EnvironmentFile=%h/.ccfzf/minipc.env
+ExecStart=%h/bin/ccfzf --serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
