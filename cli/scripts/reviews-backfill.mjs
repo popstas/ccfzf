@@ -8,9 +8,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { rolloutsDir } from '../lib/codex-rollouts.mjs';
 import { appendJsonl } from '../lib/journal.mjs';
-import { readJsonl } from '../lib/decisions.mjs';
 import { buildHistory } from '../lib/review-history.mjs';
-import { dedupeReviews, reviewsFile } from '../lib/review-log.mjs';
+import { readReviews, reviewsFile } from '../lib/review-log.mjs';
 import { readJson } from '../lib/sources.mjs';
 import { validDate } from '../lib/stats.mjs';
 
@@ -43,9 +42,8 @@ async function main() {
   if (!file) die('the reviews journal is off (CCFZF_REVIEWS_LOG is empty): pass --file <path>');
   const home = env.HOME;
   const recall = readJson(env.CCFZF_WORKTREES_FILE || join(home ?? '', '.ccfzf', 'worktrees.json')) ?? {};
-  const { rows: raw } = readJsonl(file, 'at');
   const { rows, skipped, sources } = buildHistory({
-    existing: dedupeReviews(raw),
+    existing: readReviews(file).rows,
     sessionsDir: o.sessions ? resolve(o.sessions) : rolloutsDir(env),
     tmpDir: o.tmp ? resolve(o.tmp) : tmpdir(),
     since: o.since,

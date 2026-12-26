@@ -38,25 +38,17 @@ export const vendorAgentId = (c) => (agentOf(c?.agent).agentIdInRecord && typeof
 // по обоим (у 3-уровневой цепочки head -> coord -> executor дети coord ссылаются на его agentId).
 export function descendants(id, childrenDir, children = readChildren(childrenDir)) {
   const kids = kidsByParent(children);
-  const out = new Set();
+  // Обход Set проходит и добавленное по дороге: это и очередь, и защита от циклов.
   const seen = new Set([id]);
-  const queue = [id];
-  while (queue.length) {
-    for (const c of kids.get(queue.shift()) ?? []) {
+  for (const cur of seen) {
+    for (const c of kids.get(cur) ?? []) {
+      seen.add(c.sessionId);
       const aid = vendorAgentId(c);
-      if (!seen.has(c.sessionId)) {
-        seen.add(c.sessionId);
-        out.add(c.sessionId);
-        queue.push(c.sessionId);
-      }
-      if (aid && !seen.has(aid)) {
-        seen.add(aid);
-        out.add(aid);
-        queue.push(aid);
-      }
+      if (aid) seen.add(aid);
     }
   }
-  return out;
+  seen.delete(id);
+  return seen;
 }
 
 // Где работает сессия: её метка head, иначе запись ребёнка, иначе живая запись реестра.

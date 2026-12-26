@@ -55,7 +55,6 @@ _KEY_ALT_WORD = frozenset({
     102, 70, 1072, 1040,  # f / F / а / А
     100, 68, 1074, 1042,  # d / D / в / В
 })
-_RAW_ALT_WORD = frozenset({0x62, 0x42, 0x66, 0x46, 0x64, 0x44})  # b / B / f / F / d / D
 
 
 def _env_sec(name: str, default_ms: float) -> float:
@@ -68,17 +67,6 @@ def _env_sec(name: str, default_ms: float) -> float:
         except ValueError:
             pass
     return default_ms / 1000.0
-
-
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name, "").strip().lower()
-    if not raw:
-        return default
-    if raw in ("0", "false", "off", "no"):
-        return False
-    if raw in ("1", "true", "on", "yes"):
-        return True
-    return default
 
 
 def _proc_started(pid: int) -> int:
@@ -127,14 +115,17 @@ def _has_mail(bus_dir: Path, conv_id: str) -> bool:
         return False
 
 
-def _read_state_snapshot(state_dir: Path, conv_id: str) -> tuple[str | None, float | None]:
-    state_file = state_dir / f"{conv_id}.state.json"
+def _read_state(state_dir: Path, conv_id: str) -> dict:
+    """`<id>.state.json`, {} - не прочитать или не объект."""
     try:
-        data = json.loads(state_file.read_text(encoding="utf-8"))
+        data = json.loads((state_dir / f"{conv_id}.state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None, None
-    if not isinstance(data, dict):
-        return None, None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _read_state_snapshot(state_dir: Path, conv_id: str) -> tuple[str | None, float | None]:
+    data = _read_state(state_dir, conv_id)
     st = data.get("state")
     state = st if isinstance(st, str) else None
     raw_turn = data.get("turnAt")
@@ -147,24 +138,13 @@ def _read_state_snapshot(state_dir: Path, conv_id: str) -> tuple[str | None, flo
 
 
 def _is_idle_state(state_dir: Path, conv_id: str, idle_min_sec: float) -> bool:
-    state_file = state_dir / f"{conv_id}.state.json"
-    try:
-        data = json.loads(state_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict):
-        return False
+    data = _read_state(state_dir, conv_id)
     if data.get("state") not in ("idle", "review"):
         return False
     updated = data.get("updated")
     if not isinstance(updated, (int, float)) or isinstance(updated, bool):
         return False
     return (time.time() - float(updated)) >= idle_min_sec
-
-
-def _read_state_turn_at(state_dir: Path, conv_id: str) -> float | None:
-    _, turn_at = _read_state_snapshot(state_dir, conv_id)
-    return turn_at
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -227,27 +207,21 @@ class DraftTracker:
         return int(raw)
 
     @classmethod
-    def _parse_mod_event(cls, raw: str) -> tuple[int, int] | None:
-        """Разбирает поле `mod[:event_type]` из CSI-параметра."""
-        mod = 1
-        event_type = 1
-        if not raw:
-            return mod, event_type
-        sub = raw.split(":")
-        if sub[0]:
-            parsed_mod = cls._parse_int(sub[0])
-            if parsed_mod is None:
-                return None
-            mod = parsed_mod
-        if len(sub) >= 2 and sub[1]:
-            parsed_ev = cls._parse_int(sub[1])
-            if parsed_ev is not None:
-                event_type = parsed_ev
-        return mod, event_type
+    def _eff(cls, parts: list[str]) -> int | None:
+        """Модификаторы из поля `mod[:event_type]`; None - поле битое или это отпускание клавиши."""
+        sub = (parts[1] if len(parts) >= 2 else "").split(":")
+        mod = cls._parse_int(sub[0]) if sub[0] else 1
+        if mod is None or (len(sub) >= 2 and cls._parse_int(sub[1]) == 3):
+            return None
+        return max(0, mod - 1) & 0x0F  # без CapsLock (64) и NumLock (128)
 
     def _touch(self, now: float, wall_now: float) -> None:
         self.last_printable_at = now
         self.last_printable_wall = wall_now
+
+    def _taint(self, now: float, wall_now: float) -> None:
+        self.opaque = True
+        self._touch(now, wall_now)
 
     def _reset_draft(self) -> None:
         self.chars.clear()
@@ -272,11 +246,8 @@ class DraftTracker:
 
     def mark_opaque(self, now: float, wall_now: float | None = None) -> None:
         """Помечает содержимое поля неизвестным (запрет stash/restore до очистки или нового хода)."""
-        self.chars.clear()
-        self.pos = 0
-        self.opaque = True
-        self._utf8.reset()
-        self._touch(now, time.time() if wall_now is None else wall_now)
+        self._reset_draft()
+        self._taint(now, time.time() if wall_now is None else wall_now)
 
     def _insert_text(self, text: str, now: float, wall_now: float) -> None:
         if not text:
@@ -307,29 +278,28 @@ class DraftTracker:
             self.pos = i
         self._touch(now, wall_now)
 
+    def _line_start(self) -> int:
+        for idx in range(self.pos - 1, -1, -1):
+            if self.chars[idx] == "\n":
+                return idx + 1
+        return 0
+
+    def _line_end(self) -> int:
+        try:
+            return self.chars.index("\n", self.pos)
+        except ValueError:
+            return len(self.chars)
+
     def _kill_to_end(self, now: float, wall_now: float) -> None:
-        if self.pos < len(self.chars):
-            try:
-                nl = self.chars.index("\n", self.pos)
-            except ValueError:
-                del self.chars[self.pos :]
-            else:
-                if nl == self.pos:
-                    del self.chars[self.pos]
-                else:
-                    del self.chars[self.pos : nl]
+        # До конца строки; курсор на самом переводе строки - снимается он.
+        del self.chars[self.pos : max(self._line_end(), self.pos + 1)]
         self._touch(now, wall_now)
 
     def _kill_to_start(self, now: float, wall_now: float) -> None:
         """Ctrl+U: в agy 1.5.32 удаляет от начала текущей строки до курсора."""
-        if self.pos > 0:
-            start = 0
-            for idx in range(self.pos - 1, -1, -1):
-                if self.chars[idx] == "\n":
-                    start = idx + 1
-                    break
-            del self.chars[start : self.pos]
-            self.pos = start
+        start = self._line_start()
+        del self.chars[start : self.pos]
+        self.pos = start
         if not self.chars:
             self.opaque = False
         else:
@@ -348,21 +318,13 @@ class DraftTracker:
     def _move_line_start(self, now: float, wall_now: float) -> None:
         if not self.chars:
             return
-        start = 0
-        for idx in range(self.pos - 1, -1, -1):
-            if self.chars[idx] == "\n":
-                start = idx + 1
-                break
-        self.pos = start
+        self.pos = self._line_start()
         self._touch(now, wall_now)
 
     def _move_line_end(self, now: float, wall_now: float) -> None:
         if not self.chars:
             return
-        try:
-            self.pos = self.chars.index("\n", self.pos)
-        except ValueError:
-            self.pos = len(self.chars)
+        self.pos = self._line_end()
         self._touch(now, wall_now)
 
     def _handle_ctrl_key(self, keys: set[int], now: float, wall_now: float) -> None:
@@ -392,8 +354,7 @@ class DraftTracker:
             self._insert_text("\n", now, wall_now)
             return
         if keys & (_KEY_V | _KEY_G | _KEY_UNDERSCORE):
-            self.opaque = True
-            self._touch(now, wall_now)
+            self._taint(now, wall_now)
 
     @staticmethod
     def _valid_printable_cp(cp: int | None) -> bool:
@@ -420,13 +381,9 @@ class DraftTracker:
                 return
             shifted_key = self._parse_int(key_sub[1]) if len(key_sub) >= 2 and key_sub[1] else None
             base_key = self._parse_int(key_sub[2]) if len(key_sub) >= 3 and key_sub[2] else None
-            parsed_me = self._parse_mod_event(parts[1] if len(parts) >= 2 else "")
-            if parsed_me is None:
+            eff = self._eff(parts)
+            if eff is None:
                 return
-            mod, event_type = parsed_me
-            if event_type == 3:  # key release
-                return
-            eff = max(0, mod - 1) & 0x0F  # без CapsLock (64) и NumLock (128)
 
             if keycode == 27 and eff == 0:
                 if self._last_esc_key_at > 0 and (now - self._last_esc_key_at) <= _DOUBLE_ESC_WINDOW_SEC:
@@ -451,8 +408,7 @@ class DraftTracker:
                 return
             if keycode == 9:
                 if eff == 0:  # Tab (Shift+Tab eff==1 переключает режим в agy, не трогает черновик)
-                    self.opaque = True
-                    self._touch(now, wall_now)
+                    self._taint(now, wall_now)
                 return
 
             keys = {keycode}
@@ -460,16 +416,14 @@ class DraftTracker:
                 keys.add(base_key)
             if eff == 2:  # Alt
                 if (keys & _KEY_ALT_WORD) and self.chars:
-                    self.opaque = True
-                    self._touch(now, wall_now)
+                    self._taint(now, wall_now)
                 return
             if eff == 4:  # Ctrl
                 self._handle_ctrl_key(keys, now, wall_now)
                 return
             if eff == 5:  # Ctrl+Shift
                 if keys & (_KEY_Z | _KEY_UNDERSCORE):
-                    self.opaque = True
-                    self._touch(now, wall_now)
+                    self._taint(now, wall_now)
                 return
             if eff in (0, 1):
                 if eff == 1 and self._valid_printable_cp(shifted_key):
@@ -512,48 +466,32 @@ class DraftTracker:
                     elif eff in (1, 2):
                         self._insert_text("\n", now, wall_now)
                 elif eff == 2 and keycode in _KEY_ALT_WORD and self.chars:
-                    self.opaque = True
-                    self._touch(now, wall_now)
+                    self._taint(now, wall_now)
                 elif eff == 4:
                     self._handle_ctrl_key({keycode}, now, wall_now)
                 elif eff == 5 and keycode in _KEY_Z:
-                    self.opaque = True
-                    self._touch(now, wall_now)
+                    self._taint(now, wall_now)
                 return
 
             code = self._parse_int(parts[0])
             if code is None:
                 return
-            parsed_me = self._parse_mod_event(parts[1] if len(parts) >= 2 else "")
-            if parsed_me is None:
+            eff = self._eff(parts)
+            if eff is None:
                 return
-            mod, event_type = parsed_me
-            if event_type == 3:
-                return
-            eff = max(0, mod - 1) & 0x0F
             self._last_esc_key_at = 0.0
 
-            if code == 3:  # Delete
-                if eff == 0:
-                    self._delete_forward(now, wall_now)
-                elif self.chars:
-                    self.opaque = True
-                    self._touch(now, wall_now)
+            if code in (3, 1, 7, 4, 8) and eff:  # Delete / Home / End с модификатором
+                if self.chars:
+                    self._taint(now, wall_now)
+            elif code == 3:  # Delete
+                self._delete_forward(now, wall_now)
             elif code in (1, 7):  # Home
-                if eff == 0:
-                    self._move_line_start(now, wall_now)
-                elif self.chars:
-                    self.opaque = True
-                    self._touch(now, wall_now)
+                self._move_line_start(now, wall_now)
             elif code in (4, 8):  # End
-                if eff == 0:
-                    self._move_line_end(now, wall_now)
-                elif self.chars:
-                    self.opaque = True
-                    self._touch(now, wall_now)
+                self._move_line_end(now, wall_now)
             elif code == 15 and eff == 0:  # F5
-                self.opaque = True
-                self._touch(now, wall_now)
+                self._taint(now, wall_now)
             return
 
         if final in (0x41, 0x42, 0x43, 0x44, 0x48, 0x46):  # A/B/C/D/H/F
@@ -561,48 +499,29 @@ class DraftTracker:
             count = self._parse_int(parts[0]) if parts[0] else 1
             if count is None:
                 return
-            parsed_me = self._parse_mod_event(parts[1] if len(parts) >= 2 else "")
-            if parsed_me is None:
+            eff = self._eff(parts)
+            if eff is None:
                 return
-            mod, event_type = parsed_me
-            if event_type == 3:
-                return
-            eff = max(0, mod - 1) & 0x0F
             self._last_esc_key_at = 0.0
 
             if final in (0x41, 0x42):  # Up / Down — история
-                self.opaque = True
-                self._touch(now, wall_now)
+                self._taint(now, wall_now)
+            elif eff:  # с модификатором курсор не отследить
+                if self.chars:
+                    self._taint(now, wall_now)
             elif final == 0x43:  # Right
-                if eff == 0:
-                    self._move_right(count, now, wall_now)
-                elif self.chars:
-                    self.opaque = True
-                    self._touch(now, wall_now)
+                self._move_right(count, now, wall_now)
             elif final == 0x44:  # Left
-                if eff == 0:
-                    self._move_left(count, now, wall_now)
-                elif self.chars:
-                    self.opaque = True
-                    self._touch(now, wall_now)
+                self._move_left(count, now, wall_now)
             elif final == 0x48:  # Home
-                if eff == 0:
-                    self._move_line_start(now, wall_now)
-                elif self.chars:
-                    self.opaque = True
-                    self._touch(now, wall_now)
-            elif final == 0x46:  # End
-                if eff == 0:
-                    self._move_line_end(now, wall_now)
-                elif self.chars:
-                    self.opaque = True
-                    self._touch(now, wall_now)
+                self._move_line_start(now, wall_now)
+            else:  # End
+                self._move_line_end(now, wall_now)
 
     def _handle_ss3(self, b: int, now: float, wall_now: float) -> None:
         self._last_esc_key_at = 0.0
         if b in (0x41, 0x42):  # Up / Down
-            self.opaque = True
-            self._touch(now, wall_now)
+            self._taint(now, wall_now)
         elif b == 0x43:  # Right
             self._move_right(1, now, wall_now)
         elif b == 0x44:  # Left
@@ -627,8 +546,7 @@ class DraftTracker:
             # Не совпало с \x1b[201~ — сбрасываем буфер; если сам байт ESC, начинаем новый поиск.
             self._paste_end_buf.clear()
             self._utf8.reset()
-            self.opaque = True
-            self._touch(now, wall_now)
+            self._taint(now, wall_now)
             if b == 0x1B:
                 self._paste_end_buf.append(b)
                 return
@@ -709,9 +627,8 @@ class DraftTracker:
                     if 0x20 <= b <= 0x7E:  # Alt+<printable> (напр. Alt+S) — глотаем без вставки
                         self._esc_state = "normal"
                         self._last_esc_key_at = 0.0
-                        if b in _RAW_ALT_WORD and self.chars:
-                            self.opaque = True
-                            self._touch(now, wnow)
+                        if b in _KEY_ALT_WORD and self.chars:
+                            self._taint(now, wnow)
                         continue
                 # Одиночный Esc перед управляющим байтом (\r, ^C, ^U) или после таймаута:
                 # сбрасываем состояние и обрабатываем байт как обычный.
@@ -779,28 +696,12 @@ class DraftTracker:
             self._last_esc_key_at = 0.0
             if b < 0x20 or b == 0x7F:
                 self._utf8.reset()
-                if b in (0x0D, 0x03):  # CR, ^C
-                    self._reset_draft()
-                elif b == 0x0A:  # ^J — перенос строки без отправки
-                    self._insert_text("\n", now, wnow)
-                elif b == 0x15:  # ^U — до начала текущей строки
-                    self._kill_to_start(now, wnow)
-                elif b == 0x04:  # ^D — forward-delete 1 символа при непустом буфере
-                    if self.chars or self.opaque:
-                        self._delete_forward(now, wnow)
-                elif b == 0x17:  # ^W — удалить слово слева
-                    self._delete_word_left(now, wnow)
-                elif b == 0x0B:  # ^K — удалить до конца строки
-                    self._kill_to_end(now, wnow)
-                elif b == 0x01:  # ^A — начало строки
-                    self._move_line_start(now, wnow)
-                elif b == 0x05:  # ^E — конец строки
-                    self._move_line_end(now, wnow)
-                elif b in (0x7F, 0x08):  # Backspace
+                if b in (0x7F, 0x08):  # Backspace
                     self._backspace(now, wnow)
-                elif b in (0x09, 0x16, 0x07, 0x1F):  # Tab, ^V, ^G, ^_
-                    self.opaque = True
-                    self._touch(now, wnow)
+                elif b == 0x09:  # Tab
+                    self._taint(now, wnow)
+                else:  # ^<буква> (CR - это ^M, ^_ - код «_»): таблица в _handle_ctrl_key
+                    self._handle_ctrl_key({0x5F if b == 0x1F else b + 0x60}, now, wnow)
                 continue
 
             decoded = self._utf8.decode(bytes([b]))
@@ -922,7 +823,8 @@ def main() -> int:
     sweep_interval_sec = _env_sec("CCFZF_AGY_PTY_SWEEP_MS", 3000.0)
     idle_min_sec = _env_sec("CCFZF_AGY_PTY_IDLE_MIN_MS", 2000.0)
     cooldown_sec = _env_sec("CCFZF_AGY_PTY_COOLDOWN_MS", 5000.0)
-    stash_restore_enabled = _env_bool("CCFZF_AGY_PTY_STASH_RESTORE", True)
+    stash_restore_enabled = os.environ.get("CCFZF_AGY_PTY_STASH_RESTORE", "").strip().lower() not in (
+        "0", "false", "off", "no")
     restore_wait_sec = _env_sec("CCFZF_AGY_PTY_RESTORE_WAIT_MS", 2500.0)
 
     stdin_is_tty = os.isatty(0)
@@ -985,7 +887,7 @@ def main() -> int:
                 return
             cid = _find_conv_id(child_pid)
             if cid:
-                tracker.clear_if_turn_started(_read_state_turn_at(state_dir, cid))
+                tracker.clear_if_turn_started(_read_state_snapshot(state_dir, cid)[1])
 
         def set_title(raw_name: str) -> tuple[bool, str]:
             clean = _CTRL_RE.sub(" ", raw_name).strip()
@@ -1017,8 +919,6 @@ def main() -> int:
             nonlocal wake_tx
             tx = wake_tx
             wake_tx = None
-            if tx is None:
-                return
             wall_mark = max(time.time(), cur_turn_at or 0.0)
             if restored:
                 saved_text: str = tx["saved_text"]
@@ -1062,7 +962,6 @@ def main() -> int:
                     "prev_state": prev_state,
                     "prev_turn_at": prev_turn_at or 0.0,
                     "cr_at": now + cr_delay_sec,
-                    "deadline": now + cr_delay_sec + restore_wait_sec,
                     "stdin_buf": [],
                 }
                 # Очищаем однострочный черновик (^E^U) и шлём wake-триггер.
@@ -1083,7 +982,7 @@ def main() -> int:
                     _write_all(master_fd, b"\r")
                     wake_tx["phase"] = "wait_turn"
                     wake_tx["deadline"] = now + restore_wait_sec
-                if wake_tx is not None and wake_tx["phase"] == "wait_turn":
+                if wake_tx["phase"] == "wait_turn":
                     cid = wake_tx["conv_id"] or _find_conv_id(child_pid)
                     if cid:
                         wake_tx["conv_id"] = cid
@@ -1124,10 +1023,7 @@ def main() -> int:
             if stdin_open:
                 rlist.append(0)
 
-            try:
-                readable, _, _ = select.select(rlist, [], [], timeout)
-            except InterruptedError:
-                continue
+            readable, _, _ = select.select(rlist, [], [], timeout)
 
             if master_fd in readable:
                 try:
@@ -1156,8 +1052,6 @@ def main() -> int:
                 while True:
                     try:
                         conn, _ = srv_sock.accept()
-                    except BlockingIOError:
-                        break
                     except OSError:
                         break
                     _handle_client(conn, trigger_wake, set_title, get_status, default_wake_text)

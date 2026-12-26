@@ -8,15 +8,15 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ghMergedBetween, ghPr, ghRunner } from './gh-pr.mjs';
-import { costBySession, dayStartMs, lokiUrl } from './loki.mjs';
+import { costBySession, dayStartMs, lokiUrl, pool } from './loki.mjs';
 import { EXIT } from './out.mjs';
 import { messagesFile, prsFile, readMessages, readPrs } from './outcomes-log.mjs';
-import { alignTable, pct } from './report-table.mjs';
+import { alignTable, groupBy, pct } from './report-table.mjs';
 import { readReviews, reviewsFile } from './review-log.mjs';
-import { reviewsByBranch } from './review-stats.mjs';
+import { median, reviewsByBranch } from './review-stats.mjs';
 import { jsonFiles, readJson } from './sources.mjs';
 import { buildTree } from './spend.mjs';
-import { inPeriod, localDate, parsePeriod, periodLabel, readStats, statsFile } from './stats.mjs';
+import { inPeriod, localDate, parsePeriod, periodLabel, readStats, share, statsFile } from './stats.mjs';
 
 const DAY = 86400000;
 export const FIX_WINDOW_MS = 7 * DAY;
@@ -25,14 +25,7 @@ export const ROUNDS_RULE = 'rounds: a report of the executor after the PR opened
 
 const ms = (at) => (typeof at === 'number' ? at : Date.parse(at));
 const str = (v) => (typeof v === 'string' && v ? v : null);
-const median = (xs) => {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const m = s.length >> 1;
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-};
 const round2 = (x) => (x == null ? null : Math.round(x * 100) / 100);
-const share = (n, of) => (of ? Math.round((n / of) * 1000) / 1000 : null);
 
 // --- модели ---
 
@@ -139,6 +132,11 @@ export function isMainCheckout(cwd, recall = {}) {
   return false;
 }
 
+// Подтверждённые запуски исполнителя тем же head в том же cwd после spawn и не позже untilMs - кандидаты замены.
+const replacementsOf = (spawn, untilMs, spawns) => spawns.filter((s) => s.sessionId !== spawn.sessionId
+  && s.headId === spawn.headId && s.cwd === spawn.cwd && s.role === 'executor' && s.ok === true
+  && ms(s.at) > ms(spawn.at) && ms(s.at) <= untilMs);
+
 // Эскалация (решение coord 07.12): позже spawn исполнителя и до мержа его PR тот же head запустил в том же cwd
 // исполнителя другого подтверждённого семейства; в worktree это перезапуск, в основном каталоге - только с тем
 // же именем без хвоста -opus|-sonnet|-haiku|-N (параллельные исполнители с другими именами - не эскалация).
@@ -146,13 +144,8 @@ export function escalationOf(spawn, mergedMs, spawns, { familyOf, recall }) {
   if (!spawn) return null;
   const mine = familyOf(spawn);
   if (!mine) return null;
-  const t0 = ms(spawn.at);
   const main = isMainCheckout(spawn.cwd, recall);
-  for (const s of spawns) {
-    if (s.sessionId === spawn.sessionId || s.headId !== spawn.headId || s.cwd !== spawn.cwd) continue;
-    if (s.role !== 'executor' || s.ok !== true) continue; // замена - подтверждённый запуск исполнителя
-    const t = ms(s.at);
-    if (!(t > t0 && t <= mergedMs)) continue;
+  for (const s of replacementsOf(spawn, mergedMs, spawns)) {
     const other = familyOf(s);
     if (!other || other === mine) continue;
     if (main && stem(s.name) !== stem(spawn.name)) continue;
@@ -204,14 +197,6 @@ export function apiErrorsIn(raw, fromMs, toMs) {
 }
 
 // --- сборка ---
-
-async function pool(items, limit, fn) {
-  const out = new Array(items.length);
-  let next = 0;
-  const worker = async () => { for (let i = next++; i < items.length; i = next++) out[i] = await fn(items[i], i); };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
-}
 
 // Всё для отчёта за период: { rows, executors, noPr, unconfirmed, afterMerge, warnings, lokiOk }.
 // withCost: false - без Loki (секция fix-PR в stats review).
@@ -321,14 +306,12 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
       lokiFamily.set(r.sessionId, m);
     }
   };
-  const actualFamily = (sid) => {
-    const m = lokiFamily.get(sid);
-    return m ? [...m].sort((a, b) => b[1] - a[1])[0][0] : null;
-  };
+  const heaviest = (m) => (m?.size ? [...m].sort((a, b) => b[1] - a[1])[0][0] : null);
+  const actualFamily = (sid) => heaviest(lokiFamily.get(sid));
   const topFamily = (rows) => {
     const m = new Map();
     for (const r of rows) { const f = family(r.model); if (f) m.set(f, (m.get(f) ?? 0) + r.usd); }
-    return m.size ? [...m].sort((a, b) => b[1] - a[1])[0][0] : null;
+    return heaviest(m);
   };
   const execSessions = new Map();
   const sessionsOf = (sid) => {
@@ -411,12 +394,10 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
     for (const x of inP) {
       const s0 = spawnOf.get(x.log.sessionId);
       if (!s0) continue;
-      for (const s of spawns) {
-        if (s.sessionId === s0.sessionId || s.headId !== s0.headId || s.cwd !== s0.cwd || s.role !== 'executor' || s.ok !== true) continue;
-        const t = ms(s.at);
-        if (!(t > ms(s0.at) && t <= x.endMs) || chosenFamily(s.model) || lokiFamily.has(s.sessionId)) continue;
+      for (const s of replacementsOf(s0, x.endMs, spawns)) {
+        if (chosenFamily(s.model) || lokiFamily.has(s.sessionId)) continue;
         const was = ask.get(s.sessionId);
-        ask.set(s.sessionId, { fromMs: t, toMs: Math.max(was?.toMs ?? 0, x.endMs) });
+        ask.set(s.sessionId, { fromMs: ms(s.at), toMs: Math.max(was?.toMs ?? 0, x.endMs) });
       }
     }
     for (const [sid, w] of ask) {
@@ -551,13 +532,7 @@ export async function outcomesReport(args, opts, env, deps = {}) {
   const total = summarizeOutcomes(o.rows);
   const groups = [];
   if (by) {
-    const buckets = new Map();
-    for (const r of o.rows) {
-      const k = BY[by](r, o.lokiOk);
-      if (!buckets.has(k)) buckets.set(k, []);
-      buckets.get(k).push(r);
-    }
-    for (const k of [...buckets.keys()].sort()) groups.push({ key: k, ...summarizeOutcomes(buckets.get(k)) });
+    for (const [k, rs] of groupBy(o.rows, (r) => BY[by](r, o.lokiOk))) groups.push({ key: k, ...summarizeOutcomes(rs) });
   }
   const t = total;
   const lines = [

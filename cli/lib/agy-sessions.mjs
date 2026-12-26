@@ -1,15 +1,10 @@
-// Живые agy-сессии шины, обновление OSC 0 заголовка и сохранение имени.
-import { closeSync, constants, openSync, readlinkSync, writeSync } from 'node:fs';
-import { isatty } from 'node:tty';
-import { busSessions } from './bus-sessions.mjs';
+// Agy: обновление OSC 0 заголовка и сохранение имени.
 import {
   agy, agyDirOf, sendSocketRequest, wakeSocketPath, writeAnnotationTitle,
 } from './bus/adapters/agy.mjs';
 import { processState, procOf } from './bus/proc.mjs';
 import { cleanName } from './bus/render.mjs';
-import { terminalTitle } from './codex-title.mjs';
-
-export const agySessions = (p, env) => busSessions(p, env, 'agy');
+import { writeTtyTitle } from './codex-title.mjs';
 
 // OSC 0 отправляем через Unix-сокет agy-pty.py (атомарно в stdout прокси -> WezTerm);
 // если прокси нет, ищем /dev/pts/N в /proc/<pid>/fd/{1,0,2} (у живого agy fd/1 — лог, PTY на fd/0).
@@ -32,23 +27,8 @@ export async function updateAgyTitle(member, name, { bus, procOf: readProc = pro
   }
 
   for (const n of ['1', '0', '2']) {
-    const path = `/proc/${member.pid}/fd/${n}`;
-    let target;
-    try { target = readlinkSync(path); } catch { continue; }
-    if (!/^\/dev\/pts\/\d+$/.test(target)) continue;
-    let fd;
-    try {
-      fd = openSync(path, constants.O_WRONLY | constants.O_NOCTTY | constants.O_NONBLOCK);
-      if (!isatty(fd) || processState(member, readProc) !== 'alive') return false;
-      const title = terminalTitle(clean);
-      return writeSync(fd, title) === Buffer.byteLength(title);
-    } catch {
-      continue;
-    } finally {
-      if (fd !== undefined) {
-        try { closeSync(fd); } catch { /* заголовок уже отправлен */ }
-      }
-    }
+    const written = writeTtyTitle(member, n, clean, readProc);
+    if (written !== undefined) return written;
   }
   return false;
 }

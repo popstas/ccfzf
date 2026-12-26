@@ -15,7 +15,7 @@ import { AGENTS, agentOf, perAgent } from './agents.mjs';
 import { codexRolloutState } from './codex-busy.mjs';
 import { legacyPaths } from './legacy.mjs';
 import {
-  dropSide, dropVendorSide, leaveBus, markClosed, pidMatches, registry, stop,
+  alive, dropSide, dropVendorSide, leaveBus, markClosed, pidMatches, registry, stop,
 } from './session-signal.mjs';
 import { noteSelfClosed } from './self-closed.mjs';
 import { openBus } from './bus/adapters/index.mjs';
@@ -26,7 +26,6 @@ export const WATCH = fileURLToPath(import.meta.url);
 const TURN_OVER = new Set(['review', 'idle']);
 const STATUS_OK = new Set(['idle', 'shell']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const alive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const log = (o) => process.stdout.write(`${JSON.stringify({ ts: new Date().toISOString(), ...o })}\n`);
 
 function verifyVendor(ctx) {
@@ -119,7 +118,6 @@ export async function watch({
   });
   let since = null;
   let seen = '';
-  let lastActiveId = targetId;
   let activeId = targetId;
   let state;
   let status;
@@ -127,19 +125,17 @@ export async function watch({
     if (!alive(pid)) return log({ result: 'gone', why: 'the session exited before the signal' });
     const mismatch = handler.verify(ctx);
     if (mismatch) return log({ result: 'pid-mismatch', why: mismatch });
-    const res = handler.probe(ctx);
-    activeId = res.activeId;
-    state = res.state;
-    status = res.status;
+    const prev = activeId;
+    let ready;
+    ({ activeId, state, status, ready } = handler.probe(ctx));
     const key = `${activeId}/${state}/${status}`;
     if (key !== seen) {
       seen = key;
       log({ ev: 'state', ...(activeId !== sessionId && { activeId }), state, status });
     }
-    if (!res.ready) since = null;
-    else if (since === null || activeId !== lastActiveId) since = Date.now();
+    if (!ready) since = null;
+    else if (since === null || activeId !== prev) since = Date.now();
     else if (Date.now() - since >= settleMs) break;
-    lastActiveId = activeId;
     if (Date.now() >= deadline) return log({ result: 'timeout', state, status, why: `the turn did not end in ${waitIdle} s: not signalling` });
     await sleep(pollMs);
   }

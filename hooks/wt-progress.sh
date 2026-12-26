@@ -20,6 +20,9 @@ heads_dir="${CCFZF_HEADS_DIR:-$HOME/.ccfzf/heads}"
 # Журнал `claude-wt session type|compact` (cli/lib/commands/session-type.mjs).
 typed_log="${CLAUDE_WT_TYPED_LOG:-$HOME/.ccfzf/typed.jsonl}"
 
+# Журнал решений; пустая CCFZF_DECISIONS_LOG его выключает.
+decisions_log="${CCFZF_DECISIONS_LOG-$HOME/.ccfzf/decisions/decisions.jsonl}"
+
 # Сколько секунд строка-намерение `session compact` считается свежей для
 # PreCompact: Enter ушёл, сжатие начинается сразу, хук приходит за секунды.
 AUTOCOMPACT_FRESH=120
@@ -808,13 +811,12 @@ save_state() {
   # сдвигает и ответ субагента (`[Subagent hand-back]`, turnFrom у него human).
   # Происхождение — сырое (`turn_origin`), а не turn_from, пониженный до
   # прошлого хода. turnFrom и turnAt этим не меняются.
-  local human_at=0 origin=""
+  local human_at=0
   if [ "$event" = "start" ] && [ -n "$raw_prompt" ]; then
-    origin="${TURN_ORIGIN:-$(turn_origin)}"
+    case "${TURN_ORIGIN:-$(turn_origin)}" in
+      human | head) is_handback || human_at="$now" ;;
+    esac
   fi
-  case "$origin" in
-    human | head) is_handback || human_at="$now" ;;
-  esac
   if [ "$human_at" = 0 ] && [ "$snap" = 1 ]; then
     human_at="$s_human_at"
     case "$human_at" in '' | *[!0-9]*) human_at=0 ;; esac
@@ -826,9 +828,9 @@ save_state() {
   local branch="" pr_url="" found_pr="" repo="" found_repo=""
   if [ "$rescan" = "1" ]; then
     branch="$(git_branch "$cwd")"
-    repo="$(git_repo "$cwd")"
     found_pr="$(pr_from_transcript "$transcript")"
     if [ -n "$found_pr" ]; then
+      repo="$(git_repo "$cwd")"
       # Ссылка идёт в карту и в состояние только если её репозиторий и есть
       # репозиторий проекта. Пустой $repo (origin не github или его вовсе
       # нет) тоже отбрасывает ссылку молча — «не знаем» здесь не «наш».
@@ -1359,10 +1361,11 @@ dialog_write() {
   return 0
 }
 
-# Снять файл: start, stop, fail и tool-done самого AskUserQuestion. Проверка
-# встроенным `[`: на обычном событии без файла ни одного процесса.
-dialog_clear() {
-  local file="$state_dir/$in_session_id.dialog.json"
+# Снять боковой файл сессии: dialog - start, stop, fail и tool-done самого
+# AskUserQuestion; answer - start и stop с пустым ответом; attention - start.
+# Проверка встроенным `[`: на обычном событии без файла ни одного процесса.
+sidecar_clear() { # <dialog|answer|attention>
+  local file="$state_dir/$in_session_id.$1.json"
   [ -n "$in_session_id" ] && [ -e "$file" ] || return 0
   rm -f -- "$file" 2>/dev/null || true
   return 0
@@ -1388,7 +1391,7 @@ answer_write() {
   file="$state_dir/$sid.answer.json"
   case "$in_answer" in
     *[![:space:]]*) ;;
-    *) answer_clear; return 0 ;;
+    *) sidecar_clear answer; return 0 ;;
   esac
   [ -d "$state_dir" ] || mkdir -p "$state_dir" 2>/dev/null || return 0  # как save_state
   printf -v at '%(%s)T' -1
@@ -1405,15 +1408,6 @@ answer_write() {
     mv -f "$file.new" "$file" 2>/dev/null || true
   fi
   rm -f "$file.txt" "$file.new" 2>/dev/null || true
-  return 0
-}
-
-# Стереть файл: start следующего хода и stop с пустым ответом. Проверка
-# встроенным `[`: на обычном событии без файла ни одного процесса.
-answer_clear() {
-  local file="$state_dir/$in_session_id.answer.json"
-  [ -n "$in_session_id" ] && [ -e "$file" ] || return 0
-  rm -f -- "$file" 2>/dev/null || true
   return 0
 }
 
@@ -1465,13 +1459,15 @@ divergence_log() {
 # редкие события — всё прочее отсекается встроенными `[`, `case` и `[[`, без
 # единого процесса. Сбой журнала молчит, stdout хука не трогает.
 
-decisions_run() {
-  local log="$1"
-  shift
-  timeout 2 python3 -I "${DECISIONS_PY:-$(hook_dir)/decisions.py}" "$@" --session "$in_session_id" \
+journal_run() { # <скрипт> <журнал> <команда> [аргументы]
+  local script="$1" log="$2"
+  shift 2
+  timeout 2 python3 -I "$script" "$@" --session "$in_session_id" \
     --cwd "$in_cwd" --log "$log" --children "$children_dir" --heads "$heads_dir" \
     --sessions "$sessions_dir" >/dev/null 2>&1 || true
 }
+
+decisions_run() { journal_run "${DECISIONS_PY:-$(hook_dir)/decisions.py}" "$@"; }
 
 # PostToolUse SendMessage с пронумерованными вопросами из сессии-ребёнка:
 # decisions.py сам разберёт вопросы (choices.py --questions) и сверит
@@ -1489,7 +1485,7 @@ decisions_up() {
     *) return 0 ;;
   esac
   case "$input" in *'\n'*a[.\):]*) ;; *) return 0 ;; esac
-  log="${CCFZF_DECISIONS_LOG-$HOME/.ccfzf/decisions/decisions.jsonl}"
+  log="$decisions_log"
   [ -n "$log" ] || return 0
   printf '%s' "$input" | decisions_run "$log" up
   return 0
@@ -1503,7 +1499,7 @@ decisions_on_prompt() {
   [ -n "$sid" ] || return 0
   case "${TURN_ORIGIN:-}" in
     head)
-      log="${CCFZF_DECISIONS_LOG-$HOME/.ccfzf/decisions/decisions.jsonl}"
+      log="$decisions_log"
       [ -n "$log" ] || return 0
       # Каталог журнала — как dirname в decisions.py: путь без `/` — текущий.
       case "$log" in */*) dir="${log%/*}" ;; *) dir=. ;; esac
@@ -1517,7 +1513,7 @@ decisions_on_prompt() {
         'вето' | 'вето'[[:space:]]* | 'Вето' | 'Вето'[[:space:]]* | 'ВЕТО' | 'ВЕТО'[[:space:]]*) ;;
         *) return 0 ;;
       esac
-      log="${CCFZF_DECISIONS_LOG-$HOME/.ccfzf/decisions/decisions.jsonl}"
+      log="$decisions_log"
       [ -n "$log" ] || return 0
       printf '%s' "$raw" | decisions_run "$log" veto
       ;;
@@ -1530,13 +1526,7 @@ decisions_on_prompt() {
 # журнала решений: python — только на редких событиях, отсев встроенными `[` и
 # `case`, сбой журнала молчит, stdout хука не трогает.
 
-outcomes_run() {
-  local log="$1"
-  shift
-  timeout 2 python3 -I "${OUTCOMES_PY:-$(hook_dir)/outcomes.py}" "$@" --session "$in_session_id" \
-    --cwd "$in_cwd" --log "$log" --children "$children_dir" --heads "$heads_dir" \
-    --sessions "$sessions_dir" >/dev/null 2>&1 || true
-}
+outcomes_run() { journal_run "${OUTCOMES_PY:-$(hook_dir)/outcomes.py}" "$@"; }
 
 # PostToolUse Bash, в команде есть `gh pr create`, в ответе - `/pull/` (признак in_pr_create считает
 # тот же запуск jq, что разбирает событие: `case` по сырому вводу с выводом
@@ -1809,8 +1799,6 @@ typed_sent() {
 # `<id>.autoextend` (фаза `started`/`stopped`) ведёт ход до idle-уведомления;
 # снимают её следующий start, уведомление и выход из тишины (вопрос,
 # продолжение после stop — письмо шины будит сессию без UserPromptSubmit).
-extend_file() { printf '%s' "$state_dir/$1.autoextend"; }
-
 # Одно поле, которое ход всё же ставит: `quiet: true`. Звонит сам Claude Code
 # (конец хода, idle-уведомление), и менеджер глушит звонок только по `quiet`
 # (требование head 19.12: ни звонка, ни новой вспышки). Ставится, только если
@@ -1834,7 +1822,7 @@ extend_quiet() {
 extend_turn() {
   local sid="$in_session_id" f phase
   [ -n "$sid" ] || return 1
-  f="$(extend_file "$sid")"
+  f="$state_dir/$sid.autoextend"
   if [ "$event" = start ]; then
     # Промпт субагента посреди хода точки — часть этого хода.
     if [ -n "$in_agent_id" ] && [ "$(head -n1 -- "$f" 2>/dev/null)" = started ]; then
@@ -1848,7 +1836,7 @@ extend_turn() {
       extend_quiet "$sid" || true
       return 0
     fi
-    rm -f -- "$f" 2>/dev/null || true
+    [ ! -e "$f" ] || rm -f -- "$f" 2>/dev/null || true
     return 1
   fi
   [ -f "$f" ] || return 1
@@ -2101,16 +2089,18 @@ case "$event" in
     if [ "$event" = "start" ]; then
       TURN_ORIGIN="$(turn_origin || true)"
       sid="$in_session_id"
-      [ -n "$sid" ] && rm -f -- "$state_dir/$sid.autocompact" "$state_dir/$sid.notice" "$state_dir/$sid.marked" 2>/dev/null || true
+      # Проверка встроенным `[`: на обычном промпте снимать нечего, и rm не запускается.
+      [ -n "$sid" ] && { [ -e "$state_dir/$sid.autocompact" ] || [ -e "$state_dir/$sid.notice" ] || [ -e "$state_dir/$sid.marked" ]; } \
+        && rm -f -- "$state_dir/$sid.autocompact" "$state_dir/$sid.notice" "$state_dir/$sid.marked" 2>/dev/null || true
     fi
     # Файл диалога снимается до записи состояния: догон, увидевший, что файла
     # нет, не воскресит его.
     if [ "$event" = start ] || { [ "$event" = tool-done ] && [ "$in_tool_name" = AskUserQuestion ]; }; then
-      dialog_clear || true
+      sidecar_clear dialog || true
     fi
     if [ "$event" = start ]; then
-      answer_clear || true
-      [ -e "$state_dir/$sid.attention.json" ] && { rm -f -- "$state_dir/$sid.attention.json" 2>/dev/null || true; }
+      sidecar_clear answer || true
+      sidecar_clear attention || true
     fi
     save_state active || true
     [ "$event" = "tool-start" ] && { dialog_write || true; }
@@ -2197,7 +2187,7 @@ case "$event" in
     # Работа закончена, результат ещё никто не смотрел. Тихий ли это конец
     # (quiet), решается до записи: менеджер звонит и мигает по первой же
     # версии review, переправлять её поздно.
-    dialog_clear || true
+    sidecar_clear dialog || true
     answer_write || true
     QUIET="$(quiet_verdict review 1)" save_state review || true
     emit "$BAR_OFF"
@@ -2208,7 +2198,7 @@ case "$event" in
     # чтобы статус не «висел» после прерывания/ошибки.
     # Для списка сессий это тот же «ждёт проверки»: агент встал, к нему надо
     # вернуться — тем более после ошибки.
-    dialog_clear || true
+    sidecar_clear dialog || true
     QUIET=false save_state review || true
     emit "$BAR_FAIL"
     ;;

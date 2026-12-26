@@ -300,16 +300,22 @@ export function countRejected(text) {
   return String(text).split(/\n\s*\n/).filter((b) => b.trim() && !/^\s*#/.test(b)).length || 1;
 }
 
+// Непустой файл из флага: {text} или {error} с именем флага.
+function readFlagFile(flag, path) {
+  let text;
+  try {
+    if (!statSync(path).isFile()) return { error: `${flag} is not a file: ${path}` };
+    text = readFileSync(path, 'utf8');
+  } catch (e) { return { error: `${flag}: ${e.message}` }; }
+  if (!text.trim()) return { error: `${flag} is empty: ${path}` };
+  return { text };
+}
+
 function readRejectedFile(o, cwd) {
   if (!o.rejected) return { path: null, count: 0 };
   const path = resolve(cwd, o.rejected);
-  let text;
-  try {
-    if (!statSync(path).isFile()) return { error: `--rejected is not a file: ${path}` };
-    text = readFileSync(path, 'utf8');
-  } catch (e) { return { error: `--rejected: ${e.message}` }; }
-  if (!text.trim()) return { error: `--rejected is empty: ${path}` };
-  return { path, count: countRejected(text) };
+  const f = readFlagFile('--rejected', path);
+  return f.error ? f : { path, count: countRejected(f.text) };
 }
 
 // Ревью ветки: база, diff <база>...HEAD, предупреждение о грязном дереве - и промпт по ним.
@@ -354,12 +360,8 @@ function planTarget(o, top, cwd, rejected) {
   if (o['prompt-file']) return { error: '--plan uses its own prompt; with --prompt-file name the plan in your own prompt' };
   if (o.base !== undefined) return { error: '--base has no meaning with --plan: a plan review reads no diff' };
   const plan = resolve(cwd, o.plan);
-  let text;
-  try {
-    if (!statSync(plan).isFile()) return { error: `--plan is not a file: ${plan}` };
-    text = readFileSync(plan, 'utf8');
-  } catch (e) { return { error: `--plan: ${e.message}` }; }
-  if (!text.trim()) return { error: `--plan is empty: ${plan}` };
+  const f = readFlagFile('--plan', plan);
+  if (f.error) return f;
   const ctx = readContextFile(o, cwd);
   if (ctx.error) return ctx;
   return { prompt: planPrompt({ plan, contextFile: ctx.path, rejectedFile: rejected.path }), headSha: headOf(top), branch: branchOf(top), warnings: [], fields: { plan } };

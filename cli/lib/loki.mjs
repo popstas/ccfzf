@@ -42,10 +42,12 @@ export function dayStartMs(key) {
   return wall - zoneOffsetMs(first);
 }
 
-export function nextDayKey(key) {
+export function shiftDay(key, days) {
   const [y, m, d] = key.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 }
+
+export const nextDayKey = (key) => shiftDay(key, 1);
 
 // Сегменты [from, to) по суткам: [{ day, fromMs, toMs }], первый и последний обрезаны периодом.
 export function daySegments(fromMs, toMs) {
@@ -137,7 +139,7 @@ function fold(parts) {
     .map((r) => ({ sessionId: r.sessionId, project: r.project, model: r.model, usd: usdOf(r.micro) }));
 }
 
-async function pool(items, limit, fn) {
+export async function pool(items, limit, fn) {
   const out = new Array(items.length);
   let next = 0;
   const worker = async () => {

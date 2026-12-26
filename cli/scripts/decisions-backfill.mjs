@@ -5,7 +5,6 @@
 // Дописывает в --out; OP_ID, которые там уже есть (записал notify или прошлый бэкфилл), пропускает - повтор
 // безопасен. Ответы Стаса не переносятся: stats decisions читает divergence.jsonl напрямую. Счётчики из нот
 // не переносятся (решение Стаса 06.12: только машинные источники).
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { botDir } from '../lib/bot/store.mjs';
 import { jsonFiles, readJson } from '../lib/sources.mjs';
@@ -57,7 +56,6 @@ function main() {
   const opsDir = opts.ops ?? join(botDir(env), 'ops');
   let known = new Set();
   try {
-    readFileSync(opts.out);
     known = new Set(readJsonl(opts.out).rows.filter((r) => typeof r.op === 'string').map((r) => r.op));
   } catch (e) {
     if (e.code !== 'ENOENT') die(`cannot read ${opts.out}: ${e.code ?? e.message}`);

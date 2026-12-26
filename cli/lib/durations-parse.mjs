@@ -6,9 +6,10 @@
 // следующим входом. Записи работы - ответ модели, результат инструмента, system turn_duration; служебные записи
 // (custom-title, last-prompt, ...) пишутся и вне хода и конец хода не двигают. Пауза AskUserQuestion /
 // ExitPlanMode (tool_use → tool_result) - ожидание человека, а не работа: она сохраняется в asks хода.
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { SERVICE_PREFIXES } from './advisor-usage.mjs';
+import { writeJson } from './bus/store.mjs';
 
 export const CACHE_VERSION = 4;
 const ASK_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
@@ -166,7 +167,7 @@ export function parseRollout(text) {
 
 // --- файлы и кеш ---
 
-const gone = (e) => e.code === 'ENOENT' || e.code === 'ENOTDIR';
+export const gone = (e) => e.code === 'ENOENT' || e.code === 'ENOTDIR';
 
 // Все транскрипты: { file, sid, sub, born, mtime, size }; sub - субагент сессии sid (каталог <sid>/subagents).
 export function listTranscripts(root, fail = () => {}) {
@@ -205,11 +206,7 @@ export function loadCache(dir) {
 // Целиком: временный файл и rename. Не бросает: кеш - ускорение, без него отчёт тот же.
 export function saveCache(dir, cache) {
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = cacheFile(dir);
-    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(cache), { mode: 0o600 });
-    renameSync(tmp, file);
+    writeJson(cacheFile(dir), cache);
     return undefined;
   } catch (e) {
     return `durations cache not written (${dir}): ${e.code ?? e.message}`;

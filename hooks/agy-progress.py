@@ -159,53 +159,37 @@ def handle(payload: dict) -> None:
         if not model and facts["model"]:
             model = facts["model"]
         wait_rec = read_json_dict(wait_path)
-        if wait_rec.get("kind") == "external":
-            quiet = True
-        else:
-            quiet = False
+        quiet = wait_rec.get("kind") == "external"
+        if not quiet:
             loud_at = now
 
         raw_last = payload.get("lastAssistantMessage") or payload.get("last_assistant_message") or ""
         answer_text = raw_last if isinstance(raw_last, str) and raw_last.strip() else facts["answer"]
         carry = (turn_from == "bus") and (not quiet or wait_rec.get("ask") == "-")
+        # Вопросы прошлого хода переживают Stop только переносом (carry).
+        kept = (choices, free_question_flag, turn_id)
+        choices, free_question_flag, turn_id = None, False, ""
         if answer_text.strip() and not api_error:
             new_turn_id = uuid.uuid4().hex
             short, full = analyze(answer_text, new_turn_id)
-            new_free = (short is None) and free_question(answer_text)
+            ans_data = {"text": limited(answer_text), "at": now_f, "source": SOURCE, "turnId": new_turn_id}
             if short and full:
                 asked_data = {**full, "source": SOURCE, "turnId": new_turn_id}
                 write_atomic(asked_path, asked_data)
-                if asked_path.is_file() and read_json_dict(asked_path) == asked_data:
-                    ans_data = {"text": limited(answer_text), "at": now_f, "source": SOURCE, "turnId": new_turn_id}
+                if read_json_dict(asked_path) == asked_data:
                     write_atomic(answer_path, ans_data)
-                    choices = short
-                    free_question_flag = False
-                    turn_id = new_turn_id
+                    choices, turn_id = short, new_turn_id
                 else:
                     _unlink(asked_path)
-                    choices = None
-                    free_question_flag = False
-                    turn_id = ""
             elif carry and isinstance(prev.get("choices"), dict):
-                choices = prev["choices"]
-                free_question_flag = bool(prev.get("freeQuestion", False))
-                turn_id = prev.get("turnId") if isinstance(prev.get("turnId"), str) else ""
+                choices, free_question_flag, turn_id = kept
             else:
                 _unlink(asked_path)
-                ans_data = {"text": limited(answer_text), "at": now_f, "source": SOURCE, "turnId": new_turn_id}
                 write_atomic(answer_path, ans_data)
-                if answer_path.is_file() and read_json_dict(answer_path) == ans_data:
-                    choices = None
-                    free_question_flag = new_free
+                if read_json_dict(answer_path) == ans_data:
+                    free_question_flag = short is None and free_question(answer_text)
                     turn_id = new_turn_id
-                else:
-                    choices = None
-                    free_question_flag = False
-                    turn_id = ""
         else:
-            choices = None
-            free_question_flag = False
-            turn_id = ""
             _unlink(asked_path)
             _unlink(answer_path)
 

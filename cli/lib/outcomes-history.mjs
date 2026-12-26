@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { groupBy } from './report-table.mjs';
 import { projectOf } from './stats.mjs';
 
 export const INTRO = 'Ты дочерняя сессия head-сессии';
@@ -319,12 +320,7 @@ export function prProject(cwd, repo, recall) {
 // История за период: { prs, messages, counts }. Строки в формате хука, с `backfill: true`, `source: backfill`.
 export function buildHistory({ transcripts, children, heads, recall = {}, sinceMs = 0, python }) {
   const byId = new Map(children.map((c) => [c.sessionId, c]));
-  const kidsOf = new Map();
-  for (const c of children) {
-    if (!c.headId) continue;
-    if (!kidsOf.has(c.headId)) kidsOf.set(c.headId, []);
-    kidsOf.get(c.headId).push(c);
-  }
+  const kidsOf = new Map(groupBy(children.filter((c) => c.headId), (c) => c.headId));
   const headIds = new Set(heads.map((h) => h.sessionId));
   const scans = [];
   for (const t of transcripts) {

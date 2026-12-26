@@ -70,7 +70,6 @@ export function readTree(env) {
     for (const n of [records.get(sid)?.name, headMark(sid)?.name]) if (typeof n === 'string' && n) return n;
     return registryName(sid);
   };
-  const labelOf = nameOf;
   // coord - имя co-*; head - есть дети или метка head; иначе executor. Тот же порядок, что в decisions.py.
   const roleOf = (sid, name) => {
     const n = name ?? nameOf(sid);
@@ -78,7 +77,7 @@ export function readTree(env) {
     if (hasKids.has(sid) || headMark(sid)) return 'head';
     return 'executor';
   };
-  return { records, headOf, rootOf, nameOf, labelOf, roleOf };
+  return { records, headOf, rootOf, nameOf, roleOf };
 }
 
 export function decisionRow(tree, { sessionId, cwd = null, project, kind, n, by, source, name, at, ...extra }) {

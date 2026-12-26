@@ -1,20 +1,20 @@
 // claude-wt stats models: отчёт по журналу запусков детей ~/.ccfzf/stats/spawn-models.jsonl - доля запусков
 // исполнителей с --model и --no-advisor, модели, --effort; coord и codex отдельно. Спека:
 // docs/superpowers/specs/2026-12-04-model-stats-design.md.
-import { AGENTS, busKinds, spawnableKinds } from '../agents.mjs';
-import { busSessions } from '../bus-sessions.mjs';
+import { AGENTS, spawnableKinds } from '../agents.mjs';
+import { vendorSessions } from '../bus-sessions.mjs';
+import { alignTable, groupBy, pct } from '../report-table.mjs';
 import { homedir } from 'node:os';
 import { EXIT } from '../out.mjs';
 import { inPeriod, localDate, parsePeriod, periodLabel, readStats, statsFile, summarize } from '../stats.mjs';
 import { paths, readAgents, readChildren, readState, UUID } from '../sources.mjs';
 import { resolveSession, resolveError } from '../resolve.mjs';
-import { buildReport, parseSince, readTreeCost, renderReport } from '../tree-cost.mjs';
+import { buildReport, readTreeCost, renderReport } from '../tree-cost.mjs';
 import { costBySession, lokiUrl } from '../loki.mjs';
 import { buildTree, periodOf, spendReport } from '../spend.mjs';
 import { decisionsFile, divergenceFile, fromDivergence, readJsonl, readTree, ROLES, summarizeDecisions } from '../decisions.mjs';
 
 const BY = { day: (r) => localDate(r.at), project: (r) => r.project ?? '?' };
-const pct = (x) => (x == null ? '' : `${Math.round(x * 100)}%`);
 const list = (o) => Object.entries(o).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) => `${k} ${n}`).join(', ');
 
 function overview(s, head) {
@@ -63,17 +63,7 @@ export async function models(args, opts, env) {
   if (missing) warnings.push(`no journal yet: ${file}`);
   if (bad) warnings.push(`${bad} unreadable line${bad === 1 ? '' : 's'} skipped in ${file}`);
   const total = summarize(rows);
-  const groups = [];
-  if (by) {
-    const keyOf = BY[by];
-    const buckets = new Map();
-    for (const r of rows) {
-      const k = keyOf(r);
-      if (!buckets.has(k)) buckets.set(k, []);
-      buckets.get(k).push(r);
-    }
-    for (const k of [...buckets.keys()].sort()) groups.push({ key: k, ...summarize(buckets.get(k)) });
-  }
+  const groups = by ? groupBy(rows, BY[by]).map(([key, rs]) => ({ key, ...summarize(rs) })) : [];
   const head = `${file}: ${total.launches} launches${periodLabel(period)}`;
   const text = by ? `${head}\n${table(groups, total, by)}` : overview(total, head);
   return { code: EXIT.OK, warnings, text, file, since: period.since, until: period.until, by: by ?? null, total, groups };
@@ -82,7 +72,7 @@ export async function models(args, opts, env) {
 // codex/agy-детей в claude agents не бывает: открыты, если их участник шины жив. Шину не прочитать - null.
 function liveBusIds(p, env) {
   try {
-    return new Set(busKinds().flatMap((k) => busSessions(p, env, k)).flatMap((s) => [s.sessionId, s.agentId]));
+    return new Set(vendorSessions(p, env).flatMap((s) => [s.sessionId, s.agentId]));
   } catch {
     return null;
   }
@@ -153,7 +143,7 @@ const DECISIONS_BY = {
   tree: (r) => str(r.rootHead) ?? '?',
 };
 function treeLabels(keys, tree) {
-  const label = new Map(keys.map((k) => [k, k === '?' ? '?' : (tree.labelOf(k) ?? k.slice(0, 8))]));
+  const label = new Map(keys.map((k) => [k, k === '?' ? '?' : (tree.nameOf(k) ?? k.slice(0, 8))]));
   const seen = new Map();
   for (const l of label.values()) seen.set(l, (seen.get(l) ?? 0) + 1);
   for (const [k, l] of label) if (seen.get(l) > 1 && k !== '?') label.set(k, `${l} (${k.slice(0, 8)})`);
@@ -177,11 +167,6 @@ function rolesTable(s) {
     return [k, r.decided, r.self, r.answered, r.adr, r.up, r.upReported, r.ok, r.relayed].map(String);
   })];
   return alignTable(rows);
-}
-
-function alignTable(rows) {
-  const width = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
-  return rows.map((r) => r.map((c, i) => (i === 0 ? c.padEnd(width[i]) : c.padStart(width[i]))).join('  ').trimEnd()).join('\n');
 }
 
 function groupsTable(groups, total, by) {
@@ -215,12 +200,7 @@ export async function decisions(args, opts, env) {
   const total = summarizeDecisions(rows);
   const groups = [];
   if (by) {
-    const buckets = new Map();
-    for (const r of rows) {
-      const k = DECISIONS_BY[by](r);
-      if (!buckets.has(k)) buckets.set(k, []);
-      buckets.get(k).push(r);
-    }
+    const buckets = new Map(groupBy(rows, DECISIONS_BY[by]));
     const label = by === 'tree' ? treeLabels([...buckets.keys()], tree) : new Map([...buckets.keys()].map((k) => [k, k]));
     const keys = [...buckets.keys()].sort((a, b) => label.get(a).localeCompare(label.get(b)) || a.localeCompare(b));
     for (const k of keys) {

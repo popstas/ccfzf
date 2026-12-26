@@ -1,10 +1,12 @@
 // Проекты kb: список из конфига windows11-manager (nb, по ssh) с кешем, проект по cwd
 // (worktree - к своему репо), группа и область, файлы-источники проекта.
 import { execFileSync } from 'node:child_process';
-import { existsSync, globSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, globSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isReadOnly, kbDir } from './paths.mjs';
+import { writeText } from '../bus/store.mjs';
+import { readJson } from '../sources.mjs';
 
 export const TTL_MS = 10 * 60e3;
 const CONFIG_HOST = 'nb.popstas.pro';
@@ -36,17 +38,9 @@ export function normalizeProjects(list) {
   }));
 }
 
-const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
-function writeJson(f, v) {
-  mkdirSync(dirname(f), { recursive: true, mode: 0o700 });
-  const tmp = `${f}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(v, null, 1), { mode: 0o600 });
-  renameSync(tmp, f);
-}
-
 // Кеш не записать (песочница) - не беда: список всё равно есть.
 function writeCache(f, v) {
-  try { writeJson(f, v); } catch (e) { if (!isReadOnly(e)) throw e; }
+  try { writeText(f, JSON.stringify(v, null, 1)); } catch (e) { if (!isReadOnly(e)) throw e; }
 }
 
 // {projects, warnings}. Кеш живёт TTL с последней попытки: спящий nb не держит каждый вызов на ssh.

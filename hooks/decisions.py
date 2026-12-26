@@ -242,17 +242,6 @@ class Tree:
         return hits[0] if len(hits) == 1 else None
 
 
-def append(path, row):
-    """Строка одной записью с O_APPEND: параллельные сессии не рвут её."""
-    data = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
-
-
 def append_locked(path, row):
     """Строка журнала статистики (~/.ccfzf/stats/*.jsonl) под flock на `<журнал>.lock` — тот же файл блокировки,
     что берёт CLI (cli/lib/journal.mjs). Обрыв прошлой записи (нет `\n` в конце) — `\n` перед строкой в том же
@@ -354,8 +343,8 @@ def cmd_up(args, stdin, tree):
                             "to": head, "at": time.time(),
                             "questions": kept + [{**q, "askedId": digest} for q in qs]})
     ok = sum(1 for q in qs if q.get("ok") is True)
-    append(log, tree.row(sid, args.get("--cwd"), "up", len(qs) - ok, ok=ok, to=head,
-                         askedId=digest, questions=[brief(q) for q in qs]))
+    divergence.append(log, [tree.row(sid, args.get("--cwd"), "up", len(qs) - ok, ok=ok, to=head,
+                                     askedId=digest, questions=[brief(q) for q in qs])])
 
 
 def find_answers(body, questions):
@@ -436,8 +425,8 @@ def cmd_answer(args, stdin, tree):
                 else:
                     n += 1
                 answers.append(item)
-            append(log, tree.row(answerer, args.get("--cwd"), "answer", n, ok=ok, relayed=relayed,
-                                 childId=sid, askedId=answers[0]["askedId"], answers=answers))
+            divergence.append(log, [tree.row(answerer, args.get("--cwd"), "answer", n, ok=ok, relayed=relayed,
+                                             childId=sid, askedId=answers[0]["askedId"], answers=answers)])
         # Неотвеченные ждут следующего хода head (неразобранный ход их не снимает); вопросы
         # финального ответа переходят сюда же — asked.json хук на этом ходе удаляет.
         rest = [q for q in waiting if q["n"] not in found]
@@ -461,10 +450,18 @@ def cmd_veto(args, stdin, tree):
             return
         extra = {"adr": m.group(1)}
     sid = args["--session"]
-    append(args["--log"], tree.row(sid, args.get("--cwd"), "veto", 1, by="stas", **extra))
+    divergence.append(args["--log"], [tree.row(sid, args.get("--cwd"), "veto", 1, by="stas", **extra)])
 
 
 COMMANDS = {"up": cmd_up, "answer": cmd_answer, "veto": cmd_veto}
+
+
+def tree_of(args):
+    """Tree по каталогам из аргументов, без них - по умолчанию."""
+    home = os.path.expanduser("~")
+    return Tree(args.get("--children") or os.path.join(home, ".ccfzf", "children"),
+                args.get("--heads") or os.path.join(home, ".ccfzf", "heads"),
+                args.get("--sessions") or os.path.join(home, ".claude", "sessions"))
 
 
 def main(argv):
@@ -473,10 +470,7 @@ def main(argv):
     args = dict(zip(argv[1::2], argv[2::2]))
     if not args.get("--log") or not UUID.match(args.get("--session") or ""):
         return
-    home = os.path.expanduser("~")
-    tree = Tree(args.get("--children") or os.path.join(home, ".ccfzf", "children"),
-                args.get("--heads") or os.path.join(home, ".ccfzf", "heads"),
-                args.get("--sessions") or os.path.join(home, ".claude", "sessions"))
+    tree = tree_of(args)
     stdin = sys.stdin.buffer.read().decode("utf-8", "replace")
     COMMANDS[argv[0]](args, stdin, tree)
 

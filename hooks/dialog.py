@@ -21,10 +21,13 @@ import os
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # -I его не добавляет
+
+from choices import MESSAGE_MAX, limited  # noqa: E402 - потолок тот же, что у asked.json
+
 FIELD_MAX = 2000
 OPTIONS_MAX = 20
 QUESTIONS_MAX = 10
-MESSAGE_MAX = 16 * 1024  # как у asked.json (choices.py)
 WINDOW = 64 * 1024
 WINDOW_MAX = 8 * 1024 * 1024
 WAIT_MS = 1500
@@ -76,15 +79,6 @@ def build(stdin, question):
         out["toolUseId"] = tool_use_id
     out["questions"] = questions
     return out
-
-
-def limited(text):
-    """Не больше MESSAGE_MAX байт UTF-8; обрезанное кончается «…»."""
-    data = text.encode("utf-8")
-    if len(data) <= MESSAGE_MAX:
-        return text
-    cut = data[:MESSAGE_MAX - len("…".encode("utf-8"))]
-    return cut.decode("utf-8", "ignore").rstrip() + "…"
 
 
 def is_human(row):

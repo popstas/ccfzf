@@ -20,7 +20,7 @@ import { hasBatches, hasSub } from '../telegram-in.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, text,
 } from './common.mjs';
-import { paths } from '../../sources.mjs';
+import { jsonFiles, paths } from '../../sources.mjs';
 import { readWait } from '../../commands/wait.mjs';
 
 // Тесты берут паузы отсюда.
@@ -47,10 +47,7 @@ export function liveClaudeNames(env = process.env, readProc = null) {
   const out = new Set();
   const dir = sessionsDir(env);
   const of = readProc ?? (env?.CCFZF_PROC_DIR ? (pid) => procOf(pid, env.CCFZF_PROC_DIR) : procOf);
-  let files;
-  try { files = readdirSync(dir); } catch { return out; }
-  for (const f of files) {
-    if (!f.endsWith('.json')) continue;
+  for (const f of jsonFiles(dir)) {
     const rec = readJson(join(dir, f));
     if (!isObject(rec)) continue;
     if (rec.kind !== undefined && rec.kind !== 'interactive') continue;

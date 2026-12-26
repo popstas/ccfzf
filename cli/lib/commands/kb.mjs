@@ -43,7 +43,7 @@ function context(opts, env, { refresh = false } = {}) {
     const d = reportDir(p, projects, { home });
     return d ? { ...p, paths: [...(p.paths ?? []), join(d, '*.md')] } : p;
   };
-  return { projects, warnings, here, target, set: set.map(withReports), withReports, scope, home, cwd };
+  return { projects, warnings, here, target, set: set.map(withReports), scope, home, cwd };
 }
 
 function logCall(env, row) {
@@ -118,7 +118,6 @@ export async function get(rest, opts, env) {
 
 export async function toc(rest, opts, env) {
   return run('toc', { ...opts, scope: false, group: undefined }, env, ({ k, db, target }) => {
-    if (!target) throw new Error('kb toc needs a project: -p <project>');
     const rows = k.toc(db, target.name);
     return { rules: rows, text: rows.map((r) => `#${r.id} ${r.path}#${r.heading}`).join('\n'), n: rows.length };
   });
@@ -159,8 +158,7 @@ export async function add(rest, opts, env) {
   const body = (opts.stdin ? readFileSync(0, 'utf8') : rest.join(' ')).trim();
   if (!body) return { code: EXIT.REFUSED, error: 'kb add needs the fact text (or --stdin)' };
   const by = await author(env);
-  return run('add', { ...opts, scope: false, group: undefined }, env, ({ k, db, target, here, projects, cwd, home, withReports }) => {
-    if (!target) throw new Error('kb add needs a project: -p <project>');
+  return run('add', { ...opts, scope: false, group: undefined }, env, ({ k, db, target, here, projects, cwd, home }) => {
     if (here && here.scope !== target.scope) throw new Error(`${target.name} is ${target.scope}, this session is ${here.scope}: kb add writes only within the session's own scope`);
     const wt = worktreeOf(cwd);
     const root = wt && wt.main === target.cwd ? wt.root : target.cwd;

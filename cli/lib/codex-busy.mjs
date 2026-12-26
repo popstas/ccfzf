@@ -1,6 +1,6 @@
 // Rollout codex по id треда и занят ли codex по его хвосту: session end и session close.
 import { closeSync, fstatSync, openSync, readdirSync, readSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { listRollouts, rolloutsDir } from './codex-rollouts.mjs';
 import { codex } from './bus/adapters/codex.mjs';
 
@@ -11,10 +11,8 @@ const pad2 = (n) => String(n).padStart(2, '0');
 function findRolloutInDir(dir, suffix) {
   let names;
   try { names = readdirSync(dir); } catch { return null; }
-  for (const n of names.sort().reverse()) {
-    if (n.startsWith('rollout-') && n.toLowerCase().endsWith(suffix)) return join(dir, n);
-  }
-  return null;
+  const hit = names.sort().findLast((n) => n.startsWith('rollout-') && n.toLowerCase().endsWith(suffix));
+  return hit ? join(dir, hit) : null;
 }
 
 // Поиск rollout-файла codex по id: сначала дата из UUIDv7 со сдвигами 0, -1, +1 день,
@@ -32,11 +30,7 @@ export function findCodexRollout(env, id, { fullScan = true } = {}) {
     }
   }
   if (!fullScan) return null;
-  const all = listRollouts(root);
-  for (let i = all.length - 1; i >= 0; i -= 1) {
-    if (basename(all[i]).toLowerCase().endsWith(suffix)) return all[i];
-  }
-  return null;
+  return listRollouts(root).findLast((f) => f.toLowerCase().endsWith(suffix)) ?? null;
 }
 
 // Хвост rollout-файла codex (до 512 КБ, как codex_tail_facts в ccfzf): последнее событие хода

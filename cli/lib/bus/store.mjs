@@ -64,7 +64,7 @@ export function writeLines(file, lines) {
   writeText(file, lines.map((l) => `${l}\n`).join(''));
 }
 
-function writeText(file, data, { fsync = false } = {}) {
+export function writeText(file, data, { fsync = false } = {}) {
   ensureDir(dirname(file));
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   let fd = null;

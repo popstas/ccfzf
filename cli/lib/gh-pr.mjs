@@ -4,8 +4,9 @@
 // Повреждённый кеш - промах (запрос заново); сбой или неполный ответ gh - { ok: false }, вызывающий различает
 // «подтверждённо нет» и «неизвестно».
 import { execFile } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeJson } from './bus/store.mjs';
+import { readJson } from './sources.mjs';
 
 export const GH_TIMEOUT_MS = 20000;
 const VIEW_FIELDS = 'number,url,state,mergedAt,createdAt,headRefName,title,files,changedFiles,commits';
@@ -24,20 +25,8 @@ export function ghRunner(env = process.env) {
 // Ключ кеша без коллизий: foo/bar-baz и foo-bar/baz - разные файлы.
 const safe = (s) => encodeURIComponent(String(s)).replace(/%/g, '_');
 
-function readCache(file) {
-  try {
-    const v = JSON.parse(readFileSync(file, 'utf8'));
-    return v && typeof v === 'object' ? v : null;
-  } catch { return null; }
-}
-
 function writeCache(file, data) {
-  try {
-    mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data), { mode: 0o600 });
-    renameSync(tmp, file);
-  } catch { /* кеш - ускорение, без него отчёт тот же */ }
+  try { writeJson(file, data); } catch { /* кеш - ускорение, без него отчёт тот же */ }
 }
 
 // Ответ gh в форму отчёта. files - пути; filesComplete - gh отдал все файлы (до 100 у GraphQL).
@@ -56,7 +45,7 @@ const parse = (stdout) => { try { return { ok: true, v: JSON.parse(stdout) }; } 
 
 export async function ghPr(repo, number, { cacheDir, gh }) {
   const file = cacheDir ? join(cacheDir, `gh-pr-${safe(repo)}-${number}.json`) : null;
-  const hit = file ? readCache(file) : null;
+  const hit = file ? readJson(file) : null;
   // Кеш - только окончательное состояние MERGED (закрытый PR могут переоткрыть) и только свой PR (номер и repo
   // в url сверяются).
   const mine = hit && hit.number === number && typeof hit.url === 'string' && hit.url.toLowerCase().includes(`/${String(repo).toLowerCase()}/pull/`);
@@ -77,7 +66,7 @@ const day = (ms) => new Date(ms).toISOString().slice(0, 10);
 // Ответ длиной limit - неполный (gh дальше не листал): { ok: false }. cacheKey + cacheable - кешировать список.
 export async function ghMergedBetween(repo, fromMs, toMs, { cacheDir, cacheKey, cacheable = false, gh, limit = 300 }) {
   const file = cacheDir && cacheKey ? join(cacheDir, `gh-merged-${safe(repo)}-${safe(cacheKey)}.json`) : null;
-  const hit = file && cacheable ? readCache(file) : null;
+  const hit = file && cacheable ? readJson(file) : null;
   if (hit && Array.isArray(hit.prs)) return { ok: true, prs: hit.prs, cached: true };
   const res = await gh(['pr', 'list', '--repo', repo, '--state', 'merged', '--search', `merged:${day(fromMs - DAY)}..${day(toMs + DAY)}`,
     '--limit', String(limit), '--json', LIST_FIELDS]);

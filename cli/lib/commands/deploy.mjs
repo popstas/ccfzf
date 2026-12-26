@@ -334,11 +334,7 @@ function claudeLiveness(rec, ctx) {
     const c = codexLiveness(rec, ctx);
     if (c.alive) return c;
   }
-  const r = agyPresencePid(rec.sessionId, { procDir: procDirOf(ctx.env) });
-  if (r === 'unreadable') return { alive: true, aliveUnknown: true };
-  if (r !== null) return { alive: true, name: agyName(ctx.env, rec.sessionId) };
-  if (Date.parse(rec.updated) >= snap.at) return { alive: true };
-  return { alive: false };
+  return agyLiveness(rec, { env: ctx.env, at: snap.at });
 }
 
 const LIVENESS = perAgent({ claude: claudeLiveness, codex: codexLiveness, agy: agyLiveness });
@@ -458,8 +454,7 @@ async function claimAs(args, opts, env, stop) {
   const t0 = Date.now(); // срок --wait считается от начала команды, снимки живости — внутри него
   const p = prepare('claim', args, opts, env);
   if (p.fail) return p.fail;
-  const { target } = p;
-  let { ctx } = p;
+  const { target, ctx } = p;
   const branch = branchOf(opts);
   if (!branch) return { code: EXIT.REFUSED, error: '--branch <branch> is required', target };
   let pr = null;
@@ -485,6 +480,9 @@ async function claimAs(args, opts, env, stop) {
   return waitLoop(env, target, me, ctx, fields, self, timeoutS, t0, stop);
 }
 
+// Запись очереди этого ждущего: его сессия и его процесс.
+const isEntry = (e, sessionId, self) => e.sessionId === sessionId && e.pid === self.pid && e.pidStarted === self.pidStarted;
+
 // Одно решение под блокировкой цели: захват ({code: 0, ...}), отказ ({code: 1, ...}) или, у ждущего
 // (self не null), {waiting: true, ...} — встал или остался в очереди. Мёртвых ждущих снимает.
 // w — память ждущего между опросами: deadBefore — ключ держателя, которого прошлый опрос уже видел
@@ -493,10 +491,9 @@ function step(env, target, me, ctx, kids, fields, self, w = {}) {
   const cur = readClaim(env, target);
   const q0 = readQueue(env, target);
   const now = new Date().toISOString();
-  const isSelf = (e) => Boolean(self) && e.sessionId === me.id && e.pid === self.pid && e.pidStarted === self.pidStarted;
-  const now0 = new Date().toISOString();
+  const isSelf = (e) => Boolean(self) && isEntry(e, me.id, self);
   // Своя запись продлевает аренду каждым опросом.
-  const queue = q0.filter((e) => isSelf(e) || waiterAlive(e, ctx)).map((e) => (isSelf(e) ? { ...e, renewed: now0 } : e));
+  const queue = q0.filter((e) => isSelf(e) || waiterAlive(e, ctx)).map((e) => (isSelf(e) ? { ...e, renewed: now } : e));
   const save = (q) => { if (JSON.stringify(q) !== JSON.stringify(q0)) writeQueue(env, target, q); };
   const myName = nameOf(me, ctx);
   const rec = recordOf(me, myName, { ...fields, since: now, updated: now });
@@ -578,15 +575,11 @@ function step(env, target, me, ctx, kids, fields, self, w = {}) {
       code: EXIT.REFUSED, error: `${target} is free, but ${before.length} session(s) wait in its queue, first ${first.name ?? '?'} (${first.sessionId}); ${hint}`, target, holder, queue: waiters,
     };
   }
-  let mine = queue;
-  let requeued = false;
-  if (at < 0) {
-    const entry = recordOf(me, myName, { branch: fields.branch, pr: fields.pr, ...self, since: now, updated: now, renewed: now, pollMs: pollMs(env) });
-    mine = [...queue, entry];
-    requeued = true;
-  }
+  const mine = at < 0
+    ? [...queue, recordOf(me, myName, { branch: fields.branch, pr: fields.pr, ...self, since: now, updated: now, renewed: now, pollMs: pollMs(env) })]
+    : queue;
   save(mine);
-  return { waiting: true, joined: requeued, position: mine.findIndex(isSelf) + 1, holder, deadKey, queue: mine.map((e) => waiterOf(e)) };
+  return { waiting: true, joined: at < 0, position: mine.findIndex(isSelf) + 1, holder, deadKey, queue: mine.map((e) => waiterOf(e)) };
 }
 
 const nap = (ms, stop) => new Promise((resolve) => {
@@ -616,7 +609,7 @@ async function waitLoop(env, target, me, ctx0, fields, self, timeoutS, started, 
         const c = { env, at: Date.now() };
         return await withLock({ dir: dirOf(env), env }, lockName(target), () => {
           const q0 = readQueue(env, target);
-          const q = q0.filter((e) => !(e.sessionId === me.id && e.pid === self.pid && e.pidStarted === self.pidStarted) && waiterAlive(e, c));
+          const q = q0.filter((e) => !isEntry(e, me.id, self) && waiterAlive(e, c));
           if (q.length !== q0.length) writeQueue(env, target, q);
           return q.map((e) => waiterOf(e));
         }, { waitMs: LEAVE_LOCK_MS });

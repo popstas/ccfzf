@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   checkId, isObject, journal, readJson, withLock, writeJson,
 } from '../store.mjs';
-import { paths } from '../../sources.mjs';
+import { paths, UUID } from '../../sources.mjs';
 import {
   FLAGS_ENV, parseFlags, recordCodexSession, validFlags,
 } from './codex-sessions.mjs';
@@ -33,7 +33,6 @@ export const NAME_ENV = 'CLAUDE_WT_AGENT_NAME';
 // codex. Хук по нему дописывает id codex в запись ребёнка (session close находит по нему процесс). Дальше хука
 // не уходит (cleanEnv): повтор получает его во входных данных.
 export const SPAWN_ENV = 'CLAUDE_WT_SPAWN_ID';
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Входные данные отдельного процесса повтора (JSON). Только для него: ни команды, ни флага, ни строки справки.
 export const RETRY_ENV = 'CLAUDE_WT_CODEX_RETRY';
 // Срок одного `codex queue`; переменная - для тестов.
@@ -117,13 +116,16 @@ function windowKind(argv) {
 // Бинарник того же codex, что у живого процесса (у хука и CLI может быть другой PATH). exe с хвостом
 // « (deleted)» (codex обновили) - тот же путь, если там уже лежит новый файл. Иначе CODEX_BIN, затем codex.
 export function codexBinary(proc, env = process.env) {
+  return liveExe(proc) ?? text(env?.CODEX_BIN) ?? 'codex';
+}
+
+// Бинарник живого процесса, если он на месте, иначе null. Общее с agy.
+export function liveExe(proc) {
   const exe = typeof proc?.exe === 'string' ? proc.exe : '';
-  if (exe !== '' && !exe.endsWith(DELETED)) return exe;
-  if (exe !== '') {
-    const path = exe.slice(0, -DELETED.length);
-    if (path !== '' && existsSync(path)) return path;
-  }
-  return text(env?.CODEX_BIN) ?? 'codex';
+  if (exe === '') return null;
+  if (!exe.endsWith(DELETED)) return exe;
+  const path = exe.slice(0, -DELETED.length);
+  return path !== '' && existsSync(path) ? path : null;
 }
 
 const timeoutOf = (env) => {
@@ -150,14 +152,14 @@ const childrenDir = (env) => paths(env ?? {}).childrenDir;
 // окно сделало clear: session close пройдёт цепочку movedTo от первого id) - не переписывается. Чтение, проверка и
 // запись - под блокировкой шины children (два хука одного spawn-id не перепишут друг друга), запись - атомарно,
 // как у claude-wt-new. Сбой (и блокировку не взять) - строка журнала, регистрация от него не срывается.
-async function linkSpawn(bus, spawnId, id, opts = {}) {
+export async function linkSpawn(bus, tool, spawnId, id, opts = {}) {
   if (spawnId === null || !UUID.test(spawnId)) return;
   try {
     const file = join(childrenDir(bus.env), `${spawnId.toLowerCase()}.json`);
     await withLock(bus, 'children', () => {
       const rec = readJson(file);
       if (!isObject(rec)) return;
-      if (String(rec.sessionId).toLowerCase() !== spawnId.toLowerCase() || rec.agent !== TOOL) return;
+      if (String(rec.sessionId).toLowerCase() !== spawnId.toLowerCase() || rec.agent !== tool) return;
       if (rec.agentId === id) return;
       if (rec.agentId !== undefined) {
         journal(bus, {
@@ -230,7 +232,7 @@ async function recordSession(bus, member, flags, spawnId, opts) {
 // отправителя с push (приёмник waiter возьмёт предупреждение сам).
 async function afterRegister(bus, r, reason, opts, spawnId = null, flags = null) {
   if (r.ignored) return;
-  await linkSpawn(bus, spawnId, r.member.id, opts);
+  await linkSpawn(bus, TOOL, spawnId, r.member.id, opts);
   const from = await recordSession(bus, r.member, flags, spawnId, opts);
   try { await retireMovedBellMail(r.member, from, bus.env); } catch {
     journal(bus, { ev: 'bell-mail', operation: 'retire', id: r.member.id, reason: 'unconfirmed' });

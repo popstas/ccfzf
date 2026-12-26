@@ -1,5 +1,5 @@
-import { AGENTS, agentOf, busKinds, perAgent, spawnableKinds } from '../agents.mjs';
-import { busSessions } from '../bus-sessions.mjs';
+import { AGENTS, agentOf, perAgent, spawnableKinds } from '../agents.mjs';
+import { vendorSessions } from '../bus-sessions.mjs';
 // claude-wt session spawn: открыть дочернюю сессию Claude Code в окне claude-wt (POST /claude-wt/session-new).
 //   session spawn --task <slug> --prompt-file <path> [--cwd <dir>] [--dry-run]
 //                 [--name <full name>] [--machine <host>] [--url http://host:port]
@@ -111,7 +111,7 @@ function profileCwd(p, me, projects, env) {
   const dirs = { headsDir: p.headsDir, childrenDir: p.childrenDir, sessionsDir: p.sessionsDir };
   // Предки бывают любого вида: участник шины знает свои cwd и head, остальное - записи на диске.
   let list = [];
-  try { list = busKinds().flatMap((k) => busSessions(p, env, k)); } catch { /* шина не читается - остаются записи */ }
+  try { list = vendorSessions(p, env); } catch { /* шина не читается - остаются записи */ }
   const bus = new Map(list.map((s) => [s.agentId, s]));
   const seen = new Set([me.headId]);
   for (let id = me.headId; ;) {
