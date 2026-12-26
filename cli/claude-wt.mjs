@@ -152,7 +152,8 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          then gh pr merge --merge --match-head-commit. Exit 3 - outcome unknown
   deploy status [--target <t>]           who holds what, whether the holder is alive, and who waits ("queue")
   Targets: pc-virt:ccfzf, nb:windows11-manager, nb:ccfzf-picker, minipc:windows11-manager, minipc:ccfzf-picker
-  (the test stand), mac:ccfzf-picker, mac:macos-windows-manager, nb:streamdock-http-button (both OpenDeck plugins of the board: one target for the repo);
+  (the test stand), mac:ccfzf-picker, mac:macos-windows-manager, nb:streamdock-http-button (both OpenDeck plugins of the board: one target for the repo),
+  pc-virt:rust (a queue for cargo on pc-virt: claim --wait, cargo, release; check and merge refuse);
   an unknown target - exit 2 with the list
 
 Knowledge base of the agents (docs/claude-wt.md, "kb"; pc-virt only; markdown is the truth, SQLite in ~/.ccfzf/kb/ an index):

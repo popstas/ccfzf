@@ -163,7 +163,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_SESSIONS_FILE` | `~/.ccfzf.sessions.json` | dump for a window tracker on another machine, `--limit` newest sessions; empty turns it off |
 | `CCFZF_FACTS_FILE` | `$XDG_CACHE_HOME/ccfzf/facts.json` | memo of per-transcript facts, so a fresh `--state` process does not recompute them; empty turns it off |
 | `CCFZF_PROJECTS_FILE` | `~/.ccfzf.projects.json` | dump of the project list; empty turns it off |
-| `CCFZF_STATE_SOCKET` | `$XDG_RUNTIME_DIR/ccfzf-state.sock` | unix socket of the [state service](docs/state.md#state-service); empty means `--state` and `--dump` never ask it |
+| `CCFZF_STATE_SOCKET` | `$XDG_RUNTIME_DIR/ccfzf-state.sock` | unix socket of the [state service](docs/state.md#state-service); empty means `--state` and `--dump` never ask it, and `--follow` exits 3 |
 | `CCFZF_SENDQ_FILE` | `$XDG_CACHE_HOME/ccfzf/sendq.json` | last send-queue sample of each ssh socket, so two neighbouring `--state` calls can tell a broken link (`disconnected`); empty turns the flag off |
 | `CCFZF_WINDOWS_FILE` | `~/.ccfzf.sessions.claude-wt.json` | file *written by someone else*, read by `--state` and `--dump`; empty turns it off |
 | `CCFZF_WORKTREES_FILE` | `~/.ccfzf/worktrees.json` | memory of git worktrees seen (worktree → main repo, branch), so the sessions of a removed worktree stay under the main project; empty turns writing it off |
@@ -205,6 +205,8 @@ Every run also writes down what it saw, so whatever else you script around Claud
 `ccfzf --state` is the richer output: one JSON answer on stdout — sessions, projects, snapshots, window information and the default model — for a picker on another machine. The window half is the one thing this side cannot derive, since it sees processes and not windows, so `CCFZF_WINDOWS_FILE` is *read* rather than written, dropped next to the dumps by whoever tracks the windows.
 
 A picker that polls can be served by `ccfzf --serve`, a user service that recounts only when something changed; `--state` and `--dump` then just ask it, and count themselves when it is not there. → [State service](docs/state.md#state-service).
+
+With the service running, `ccfzf --follow [--interval <sec>]` streams the same answer over one connection, a line per interval, for as long as the reader keeps writing to its stdin — no new `ssh` every second. → [`--follow`](docs/state.md#--follow-the-answer-as-a-stream).
 
 A picker polling once a second passes back the answer's `fingerprint` with `--if-changed <fp>`, and while nothing it shows has changed it gets a one-line `{"unchanged":true,...}` instead of the whole answer.
 
