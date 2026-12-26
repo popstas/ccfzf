@@ -157,6 +157,10 @@ def test_the_dump_age(sock, capfdbinary, monkeypatch, value, fresh, sent):
     (ARGV[:1] + ["marks"] + ARGV[2:], {}),
     (ARGV[:6] + ["../c"] + ARGV[7:], {}),
     (ARGV, {"CCFZF_HIDE_CONFIG": "hide.json"}),
+    (ARGV, {"CODEX_HOME": "codex"}),
+    (ARGV, {"XDG_CACHE_HOME": "cache"}),
+    (ARGV, {"CLAUDE_WT_TYPED_LOG": "typed.jsonl"}),
+    (ARGV[:1] + ["500"] + ARGV[2:], {}),  # числом может быть только предел
 ])
 def test_a_relative_path_is_not_asked_about(sock, capfdbinary, monkeypatch, argv, env):
     """Относительный путь у службы и клиента из разных каталогов - разные файлы."""

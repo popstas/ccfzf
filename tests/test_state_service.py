@@ -471,6 +471,13 @@ def test_the_restart_takes_new_arguments_from_the_new_wrapper(world):
     wait_for(lambda: world.run("--state")[1] == "service", 30)
 
 
+def test_a_dump_age_of_its_own_is_refused_even_when_the_service_shares_it(world):
+    """Движок срок дампа не получает: совпавшее окружение дало бы его молча не выполнить."""
+    world.env["CCFZF_STATE_DUMP_MAX_AGE"] = "5"
+    world.serve()
+    assert world.run("--state")[1] == "self"
+
+
 def test_the_restart_keeps_the_limit(world):
     world.serve("--limit", "1")
     at = time.time() + 5

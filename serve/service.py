@@ -218,7 +218,9 @@ def main(args):
     env = {k: v for k, v in os.environ.items() if k.startswith("CCFZF_") and k not in client.SKIP}
     script = client.script_path()
     eng = engine.Engine(script, state_argv, dump_argv, env)
-    Service(eng, listener, script, state_argv, dump_argv, client.request_env(), os.path.expanduser("~"),
+    expected = client.request_env()
+    expected.pop("CCFZF_STATE_DUMP_MAX_AGE", None)  # движку не передан: запрос со своим сроком - отказ
+    Service(eng, listener, script, state_argv, dump_argv, expected, os.path.expanduser("~"),
             STAMP, lambda: restart(script, wrapper_args)).run()
 
 

@@ -65,13 +65,15 @@ def ask(argv):
     if_changed = ""
     if op == "state":
         if_changed, argv[8] = argv[8], ""
+    env = request_env()
     # Относительный путь у службы и клиента из разных каталогов - разные файлы: считаем сами.
-    paths = argv[1:] + [v for k, v in os.environ.items()
-                        if k.startswith("CCFZF_") and k.endswith(("_FILE", "_DIR", "_CONFIG"))]
-    if any(p and not p.isdigit() and not os.path.isabs(p) for p in paths):
+    limit = {"state": 4, "dump": 5}.get(op)
+    paths = [a for i, a in enumerate(argv) if i not in (0, limit)]
+    paths += [v for k, v in env.items() if k.endswith(("_FILE", "DIR", "_CONFIG", "_HOME", "_LOG"))]
+    if any(p and not os.path.isabs(p) for p in paths):
         return None
     script = script_path()
-    req = {"op": op, "script": script, "argv": argv, "env": request_env(), "home": os.path.expanduser("~"),
+    req = {"op": op, "script": script, "argv": argv, "env": env, "home": os.path.expanduser("~"),
            "scriptMtime": stamp(script), "ifChanged": if_changed, "fresh": _fresh()}
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(CONNECT_TIMEOUT)
