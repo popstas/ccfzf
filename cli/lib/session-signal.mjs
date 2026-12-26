@@ -2,7 +2,9 @@
 // по просьбе человека из пикера): сверка pid с реестром, SIGTERM и ожидание выхода, уборка после выхода.
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { jsonFiles, readJson } from './sources.mjs';
+import { jsonFiles, paths, readJson } from './sources.mjs';
+import { AGENTS } from './agents.mjs';
+import { isCodexRolloutBusy } from './codex-busy.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const SIDE = ['md', 'task.md', 'mcp.json', 'channels', 'fork', 'model', 'effort', 'no-advisor', 'env', 'agent', 'sandbox'];
@@ -16,7 +18,7 @@ export function pidMatches(p, sessionId, pid) {
   return Boolean(reg) && !(reg.procStart && startOf(pid) !== String(reg.procStart));
 }
 
-const alive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+export const alive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 async function waitExit(pid, ms) {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (!alive(pid)) return true; await sleep(300); }
@@ -107,4 +109,13 @@ export async function leaveBus(env, sessionId) {
     const { forgetSession } = await import('./bus/forget.mjs');
     await forgetSession(env, sessionId);
   } catch {}
+}
+
+// Занят ли участник шины (session close и end): state.json в ходу, у codex - ещё и хвост rollout (хуки codex
+// пишут не всегда).
+export function memberBusy(kind, env, id) {
+  const st = readJson(join(paths(env).stateDir, `${id}.state.json`));
+  if (st?.state === 'active') return 'busy';
+  if (AGENTS[kind].busyFrom === 'state+rollout' && isCodexRolloutBusy(env, id)) return 'busy';
+  return st?.state ? 'idle' : 'unknown';
 }

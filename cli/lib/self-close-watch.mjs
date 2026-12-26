@@ -15,7 +15,7 @@ import { AGENTS, agentOf, perAgent } from './agents.mjs';
 import { codexRolloutState } from './codex-busy.mjs';
 import { legacyPaths } from './legacy.mjs';
 import {
-  dropSide, dropVendorSide, leaveBus, markClosed, pidMatches, registry, stop,
+  alive, dropSide, dropVendorSide, leaveBus, markClosed, pidMatches, registry, stop,
 } from './session-signal.mjs';
 import { noteSelfClosed } from './self-closed.mjs';
 import { openBus } from './bus/adapters/index.mjs';
@@ -26,7 +26,6 @@ export const WATCH = fileURLToPath(import.meta.url);
 const TURN_OVER = new Set(['review', 'idle']);
 const STATUS_OK = new Set(['idle', 'shell']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const alive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const log = (o) => process.stdout.write(`${JSON.stringify({ ts: new Date().toISOString(), ...o })}\n`);
 
 function verifyVendor(ctx) {

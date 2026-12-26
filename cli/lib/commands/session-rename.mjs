@@ -1,8 +1,8 @@
 import { updateCodexTitle } from '../codex-title.mjs';
 import { renameCodexSession } from '../bus/adapters/codex-sessions.mjs';
 import { persistAgyTitle, updateAgyTitle } from '../agy-sessions.mjs';
-import { busSessions } from '../bus-sessions.mjs';
-import { busKinds, inAgy, inCodex, perAgent } from '../agents.mjs';
+import { vendorSessions } from '../bus-sessions.mjs';
+import { inAgy, inCodex, perAgent } from '../agents.mjs';
 import { currentHead } from '../current-head.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { renameMember } from '../bus/members.mjs';
@@ -33,20 +33,17 @@ const RENAME = perAgent({
     persist: (env, bus, id, to) => renameCodexSession(bus, id, to),
     title: (member, to) => updateCodexTitle(member, to),
     notChild: 'expected yourself or a live Codex child',
+    cancel: 'Codex bus renames are immediate',
   },
   agy: {
     persist: (env, bus, id, to) => persistAgyTitle(env, id, to),
     title: (member, to, bus) => updateAgyTitle(member, to, { bus }),
     notChild: 'expected yourself or a live agy child',
+    cancel: 'agy bus renames are immediate',
   },
 }, (r) => r.liveFrom === 'bus');
-const CANCEL_REFUSED = perAgent({
-  codex: 'Codex bus renames are immediate',
-  agy: 'agy bus renames are immediate',
-}, (r) => r.liveFrom === 'bus');
-
 // Участник шины любого вида по id запуска или треда.
-const findVendor = (p, env, id) => busKinds().flatMap((k) => busSessions(p, env, k))
+const findVendor = (p, env, id) => vendorSessions(p, env)
   .find((s) => s.sessionId === id || s.agentId === id);
 
 // Имя в шине меняется сразу: target - строка busSessions.
@@ -80,8 +77,9 @@ export default async function sessionRename(argv, env) {
 
   const id = args['session-id'];
   if (typeof id !== 'string') fail('usage: claude-wt session rename --session-id <uuid> --to <new name> | --cancel');
-  if (inCodex(env) && args.cancel) fail(CANCEL_REFUSED.codex);
-  if (inAgy(env) && args.cancel) fail(CANCEL_REFUSED.agy);
+  // Вызывающий из шины. Оба id сразу отклонит currentHead ниже.
+  const kind = inCodex(env) ? 'codex' : inAgy(env) ? 'agy' : null;
+  if (kind && args.cancel) fail(RENAME[kind].cancel);
   const file = join(dir, id);
 
   if (args.cancel) { rmSync(file, { force: true }); return { code: 0, out: { ok: true, cancelled: true, sessionId: id } }; }
@@ -89,10 +87,6 @@ export default async function sessionRename(argv, env) {
   const to = typeof args.to === 'string' ? args.to.trim() : '';
   if (!to || /[\x00-\x1f]/.test(to)) fail('--to <new name> is required, one line');
 
-  // Вызывающий из шины: agy раньше codex (оболочка agy несёт и чужие id).
-  let kind = null;
-  if (inAgy(env)) kind = 'agy';
-  else if (inCodex(env)) kind = 'codex';
   if (kind) {
     const me = await currentHead(env);
     const target = findVendor(p, env, id);

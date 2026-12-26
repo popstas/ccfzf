@@ -14,8 +14,8 @@ import { parseLegacyArgs } from '../args.mjs';
 import { AGENTS, agentOf } from '../agents.mjs';
 import { agyPresencePid } from '../agy-presence.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
-import { dropSide, dropVendorSide, leaveBus, markClosed, pidMatches, stop } from '../session-signal.mjs';
-import { findCodexRollout, isCodexRolloutBusy } from '../codex-busy.mjs';
+import { dropSide, dropVendorSide, leaveBus, markClosed, memberBusy, pidMatches, stop } from '../session-signal.mjs';
+import { findCodexRollout } from '../codex-busy.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { agyDirOf } from '../bus/adapters/agy.mjs';
 import { readCodexSessions } from '../bus/adapters/codex-sessions.mjs';
@@ -25,10 +25,10 @@ import { processState } from '../bus/proc.mjs';
 const WAIT_MS = 15000;
 const no = (code, error, why, o = {}) => exit(code, { ok: false, error, ...o, why });
 
-// Транскрипт есть - сессия Claude была, просто закрыта; нет - id чужой или опечатка.
-function hasTranscript(p, sessionId) {
-  const dir = join(p.home, '.claude', 'projects');
-  try { return readdirSync(dir).some((d) => existsSync(join(dir, d, `${sessionId}.jsonl`))); } catch { return false; }
+// Каталог проекта с транскриптом сессии. Есть - сессия Claude была, просто закрыта; undefined - id чужой или опечатка.
+export function transcriptDir(home, sid) {
+  const root = join(home, '.claude', 'projects');
+  try { return readdirSync(root).find((d) => existsSync(join(root, d, `${sid}.jsonl`))); } catch { return undefined; }
 }
 
 // Живой интерактивный процесс agy вне шины или null.
@@ -89,20 +89,21 @@ export function hasCodexHistory(env, sid, { fullScan = true } = {}) {
   return Boolean(findCodexRollout(env, sid, { fullScan }));
 }
 
-async function endVendorSession(env, p, sessionId, sid, target) {
-  const st = readJson(join(paths(env).stateDir, `${target.id}.state.json`));
-  if (st?.state === 'active') no(1, 'busy', 'session is working: not ending it', { sessionId, pid: target.pid });
-  if (AGENTS[target.tool].busyFrom === 'state+rollout' && isCodexRolloutBusy(env, target.id)) {
-    no(1, 'busy', 'session is working: not ending it', { sessionId, pid: target.pid });
-  }
-
+// Сигнал и ожидание выхода; не вышел в срок - отказ timeout. Отдаёт waitedMs.
+async function endProcess(env, sessionId, pid, signal) {
   const waitMs = Number(env.SESSION_END_WAIT_MS) || WAIT_MS; // shortcut: подмена только для тестов
   const t0 = Date.now();
-  // SIGTERM: agy и codex штатно закрываются по нему, а обёртки (--kiosk, claude-wt-new) сводят 143 к 0.
-  const signal = AGENTS[target.tool].endSignal;
-  const { closed } = await stop(target.pid, { wait: waitMs / 1000, signal });
+  const { closed } = await stop(pid, { wait: waitMs / 1000, signal });
   const waitedMs = Date.now() - t0;
-  if (!closed) no(3, 'timeout', `did not exit ${waitMs / 1000} s after ${signal}`, { sessionId, pid: target.pid, waitedMs });
+  if (!closed) no(3, 'timeout', `did not exit ${waitMs / 1000} s after ${signal}`, { sessionId, pid, waitedMs });
+  return waitedMs;
+}
+
+async function endVendorSession(env, p, sessionId, sid, target) {
+  if (memberBusy(target.tool, env, target.id) === 'busy') no(1, 'busy', 'session is working: not ending it', { sessionId, pid: target.pid });
+
+  // SIGTERM: agy и codex штатно закрываются по нему, а обёртки (--kiosk, claude-wt-new) сводят 143 к 0.
+  const waitedMs = await endProcess(env, sessionId, target.pid, AGENTS[target.tool].endSignal);
   await dropVendorSide(p, env, target.tool, sid, target.id);
   markClosed(env, p, target.id, 'human');
   if (sid !== target.id) markClosed(env, p, sid, 'human');
@@ -133,7 +134,7 @@ export default async function sessionEnd(argv, env) {
   }
   const target = live.find((s) => s.sessionId === sessionId);
   if (!target) {
-    if (hasTranscript(p, sessionId) || hasAgyHistory(env, sid) || hasCodexHistory(env, sid)) {
+    if (transcriptDir(p.home, sessionId) || hasAgyHistory(env, sid) || hasCodexHistory(env, sid)) {
       no(1, 'not-running', 'session is not running: nothing to end', { sessionId });
     }
     no(1, 'unknown-session', 'no such session: no process and no transcript', { sessionId });
@@ -142,15 +143,10 @@ export default async function sessionEnd(argv, env) {
   if (target.status === 'busy') no(1, 'busy', 'session is working: not ending it', { sessionId, pid });
   if (!pidMatches(p, sessionId, pid)) no(1, 'pid-mismatch', `pid ${pid} does not match the session registry: not signalling`, { sessionId, pid });
 
-  const waitMs = Number(env.SESSION_END_WAIT_MS) || WAIT_MS; // shortcut: подмена только для тестов
-  const t0 = Date.now();
   // SIGINT, а не SIGTERM: на него claude выходит с кодом 0, на SIGTERM - со 143, и окно, запущенное
   // без обёртки claude-wt-new (хоткей проекта, resume), висело с «didn't exit cleanly». Работающую
   // SIGINT только прервал бы, но busy отказан выше.
-  const signal = AGENTS.claude.endSignal;
-  const { closed } = await stop(pid, { wait: waitMs / 1000, signal });
-  const waitedMs = Date.now() - t0;
-  if (!closed) no(3, 'timeout', `did not exit ${waitMs / 1000} s after ${signal}`, { sessionId, pid, waitedMs });
+  const waitedMs = await endProcess(env, sessionId, pid, AGENTS.claude.endSignal);
   dropSide(p, sessionId);
   markClosed(env, p, sessionId, 'human');
   await leaveBus(env, sessionId);

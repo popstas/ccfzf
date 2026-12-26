@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { cleanLabel } from '../durations.mjs';
 import { legacyPaths, liveAgents } from '../legacy.mjs';
 import { paths } from '../sources.mjs';
-import { busSessions } from '../bus-sessions.mjs';
+import { vendorSessions } from '../bus-sessions.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { listMembers, visibleName } from '../bus/members.mjs';
 import { withLock } from '../bus/store.mjs';
@@ -126,7 +126,7 @@ export function sessionInfo(env, sid) {
   let bus = [];
   let member = null;
   try {
-    bus = ['codex', 'agy'].flatMap((kind) => busSessions(paths(env), env, kind));
+    bus = vendorSessions(paths(env), env);
     const b = openBus(env);
     const m = listMembers(b).find((x) => x.id === sid);
     member = m ? visibleName(b, m) : null;

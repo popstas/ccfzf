@@ -1,6 +1,5 @@
 import { currentHead } from '../current-head.mjs';
-import { AGENTS, agentOf, inAgy, inCodex, perAgent } from '../agents.mjs';
-import { isCodexRolloutBusy } from '../codex-busy.mjs';
+import { AGENTS, agentOf, agentOfEnv, inAgy, inCodex, perAgent } from '../agents.mjs';
 // claude-wt session close: закрыть дочернюю сессию этого head — SIGTERM её claude, дождаться выхода.
 //   session close --session-id <uuid> [--wait 15] [--force] [--kill]
 //     --force  закрыть и занятого ребёнка
@@ -23,9 +22,14 @@ import { dirname, join } from 'node:path';
 import { jsonFiles, paths, readJson, UUID } from '../sources.mjs';
 import { WATCH } from '../self-close-watch.mjs';
 import { parseLegacyArgs } from '../args.mjs';
+import { agyPresencePid } from '../agy-presence.mjs';
+import { openBus } from '../bus/adapters/index.mjs';
+import { agyDirOf, readAnnotationTitle } from '../bus/adapters/agy.mjs';
+import { currentMember, getMember, visibleName } from '../bus/members.mjs';
+import { isFullProc, processState, procOf } from '../bus/proc.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { createdAtMs, ISSUED_NAME_TTL_MS } from './session-spawn.mjs';
-import { dropSide, leaveBus, markClosed, pidMatches, registry as readRegistry, stop } from '../session-signal.mjs';
+import { alive, dropSide, leaveBus, markClosed, memberBusy, pidMatches, registry as readRegistry, stop } from '../session-signal.mjs';
 
 const NOT_HEAD = 'session-close только из head-сессии: вызови /head-session';
 const out = (ok, o) => exit(ok ? 0 : 1, { ok, ...o });
@@ -61,11 +65,10 @@ export default async function sessionClose(argv, env) {
   const agy = inAgy(env);
   const busVendor = agy ? 'agy' : codex ? 'codex' : null;
   const me = busVendor ? (await currentHead(env)).headId : env.CLAUDE_CODE_SESSION_ID;
-  const registry = () => readRegistry(p);
   if (!me) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'CLAUDE_CODE_SESSION_ID missing' });
   const mark = readJson(join(p.headsDir, `${me}.json`));
   if (mark?.sessionId !== me || (busVendor && mark.tool !== busVendor)) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'no head mark' });
-  if (!busVendor && !registry().some((r) => r.sessionId === me)) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'head mark of a session that is not alive' });
+  if (!busVendor && !readRegistry(p).some((r) => r.sessionId === me)) out(false, { sessionId, closed: false, why: NOT_HEAD, detail: 'head mark of a session that is not alive' });
   if (sessionId === me) out(false, { sessionId, closed: false, why: 'a head does not close itself' });
 
   // codex/agy-ребёнок - до liveAgents: среди сессий Claude Code его нет.
@@ -120,11 +123,8 @@ const SELF_NEXT = 'now write the full result for the user as the last message of
   + 'may not have been saved. Do not write that the window will close by itself';
 
 function callerSelfAgent(env) {
-  if (env.CLAUDE_WT_AGENT) return agentOf(env.CLAUDE_WT_AGENT);
-  if (inAgy(env) && inCodex(env)) out(false, { closed: false, why: 'conflicting Codex and Antigravity session identities' });
-  if (inAgy(env)) return AGENTS.agy;
-  if (inCodex(env)) return AGENTS.codex;
-  return AGENTS.claude;
+  if (!env.CLAUDE_WT_AGENT && inAgy(env) && inCodex(env)) out(false, { closed: false, why: 'conflicting Codex and Antigravity session identities' });
+  return agentOfEnv(env) ?? AGENTS.claude;
 }
 
 const SELF_RESOLVERS = perAgent({
@@ -146,13 +146,6 @@ const SELF_RESOLVERS = perAgent({
     const me = raw.toLowerCase();
     const rootId = env.ANTIGRAVITY_ROOT_CONVERSATION_ID?.trim();
     if (rootId && rootId.toLowerCase() !== me) out(false, { sessionId: me, closed: false, why: 'subagent cannot self-close' });
-    const [{ openBus }, { getMember, visibleName }, { isFullProc, processState, procOf }, { agyPresencePid }, { agyDirOf, readAnnotationTitle }] = await Promise.all([
-      import('../bus/adapters/index.mjs'),
-      import('../bus/members.mjs'),
-      import('../bus/proc.mjs'),
-      import('../agy-presence.mjs'),
-      import('../bus/adapters/agy.mjs'),
-    ]);
     let bus;
     let member = null;
     try {
@@ -187,11 +180,6 @@ const SELF_RESOLVERS = perAgent({
   codex: async (env) => {
     const me = env[AGENTS.codex.envId] ?? '';
     if (!UUID.test(me)) out(false, { closed: false, why: `${AGENTS.codex.envId} missing: --self needs a valid thread id` });
-    const [{ openBus }, { currentMember, visibleName }, { processState }] = await Promise.all([
-      import('../bus/adapters/index.mjs'),
-      import('../bus/members.mjs'),
-      import('../bus/proc.mjs'),
-    ]);
     let bus;
     let member = null;
     try {
@@ -228,13 +216,10 @@ async function selfClose(args, env, p) {
   const self = await SELF_RESOLVERS[kind.key](env, p);
   const isVendor = kind.key !== AGENTS.claude.key;
   const agentField = isVendor ? { agent: kind.key } : {};
-  const headIds = self.targetId === self.sessionId ? [self.sessionId] : [self.sessionId, self.targetId];
-  const children = await liveChildren(p, env, headIds);
+  const who = { ...agentField, sessionId: self.sessionId, name: self.name, pid: self.pid };
+  const children = await liveChildren(p, env, new Set([self.sessionId, self.targetId]));
   if (children.length && !args.force) {
-    out(false, {
-      ...agentField, sessionId: self.sessionId, name: self.name, pid: self.pid,
-      closed: false, children, why: 'live children: close them first, or --force',
-    });
+    out(false, { ...who, closed: false, children, why: 'live children: close them first, or --force' });
   }
   const log = join(p.home, '.ccfzf', 'tmp', `self-close-${self.targetId}.log`);
   const payload = {
@@ -259,19 +244,18 @@ async function selfClose(args, env, p) {
     child.unref();
     watcherPid = child.pid;
   } catch (e) {
-    out(false, { ...agentField, sessionId: self.sessionId, name: self.name, pid: self.pid, closed: false, why: `cannot start the watcher: ${e.code ?? e.message}` });
+    out(false, { ...who, closed: false, why: `cannot start the watcher: ${e.code ?? e.message}` });
   }
-  if (!watcherPid) out(false, { ...agentField, sessionId: self.sessionId, name: self.name, pid: self.pid, closed: false, why: 'cannot start the watcher' });
+  if (!watcherPid) out(false, { ...who, closed: false, why: 'cannot start the watcher' });
   out(true, {
-    ...agentField, sessionId: self.sessionId, name: self.name, pid: self.pid,
+    ...who,
     scheduled: true, waitIdle, watcherPid, log, ...(children.length && { children }),
     ...(!isVendor && { next: SELF_NEXT }),
   });
 }
 
 // Живые дети сессии me (один id или пара после /clear codex): Claude - по реестру, codex/agy - по участнику шины.
-async function liveChildren(p, env, me) {
-  const headIds = new Set(Array.isArray(me) ? me : [me]);
+async function liveChildren(p, env, headIds) {
   const reg = readRegistry(p);
   const kids = [];
   let bus;
@@ -283,36 +267,24 @@ async function liveChildren(p, env, me) {
     if (kind.liveFrom === 'bus') {
       if (typeof rec.agentId !== 'string' || rec.agentId === '') continue;
       try {
-        const { openBus } = await import('../bus/adapters/index.mjs');
-        const { currentMember } = await import('../bus/members.mjs');
-        const { processState } = await import('../bus/proc.mjs');
         bus ??= openBus(env);
         const member = currentMember(bus, rec.agentId);
         // Не прочесть процесс - считаем живым: лучше лишний отказ, чем брошенный ребёнок.
         live = member?.tool === kind.key && processState(member, bus.procOf) !== 'gone';
       } catch { live = true; }
     } else {
-      live = reg.some((r) => r.sessionId === rec.sessionId && pidMatches(p, rec.sessionId, Number(r.pid)) && isAlive(Number(r.pid)));
+      live = reg.some((r) => r.sessionId === rec.sessionId && pidMatches(p, rec.sessionId, Number(r.pid)) && alive(Number(r.pid)));
     }
     if (live) kids.push({ name: rec.name ?? null, sessionId: rec.sessionId, ...(rec.agent && { agent: rec.agent }) });
   }
   return kids;
 }
-const isAlive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // Что в отказе различается по агенту (остальное - по ключу агента).
 const CLOSE_TEXTS = perAgent({
   codex: { resumed: ' (it resumed another thread)' },
   agy: { resumed: '' },
 }, (r) => r.liveFrom === 'bus');
-
-// Занят ли участник: state.json в ходу, у codex - ещё и хвост rollout (хуки codex пишут не всегда).
-function memberBusy(kind, env, id) {
-  const st = readJson(join(paths(env).stateDir, `${id}.state.json`));
-  if (st?.state === 'active') return 'busy';
-  if (AGENTS[kind].busyFrom === 'state+rollout' && isCodexRolloutBusy(env, id)) return 'busy';
-  return st?.state ? 'idle' : 'unknown';
-}
 
 // codex/agy-ребёнок: своя запись (headId) - до всего остального; затем участник шины по agentId (конец цепочки
 // movedTo: после clear у окна другой id) и его процесс. Сигнал - только доказанно живому процессу участника (тот
@@ -328,9 +300,6 @@ async function closeVendor(kind, p, env, args, me, sessionId, record) {
   let member;
   let state;
   try {
-    const { openBus } = await import('../bus/adapters/index.mjs');
-    const { currentMember, visibleName } = await import('../bus/members.mjs');
-    const { processState } = await import('../bus/proc.mjs');
     bus = openBus(env);
     member = currentMember(bus, record.agentId);
     const liveName = member ? visibleName(bus, member) : null;

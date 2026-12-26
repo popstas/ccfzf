@@ -12,7 +12,7 @@ import { UUID } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit, legacyPaths } from '../legacy.mjs';
 import { readCapped } from './msg-hook.mjs';
-import { hasAgyHistory, hasCodexHistory } from './session-end.mjs';
+import { hasAgyHistory, hasCodexHistory, transcriptDir } from './session-end.mjs';
 
 const TIMEOUT_MS = 120000;
 const TEXT_MAX = 8 * 1024;
@@ -37,9 +37,7 @@ function records(fd, from, len) {
 // файл: `claude --resume` ищет транскрипт по нему, а сессия могла уйти по cd. Файл читается с хвоста кусками.
 function sessionFacts(home, sid) {
   const root = join(home, '.claude', 'projects');
-  let dirs = [];
-  try { dirs = readdirSync(root); } catch { /* проектов нет */ }
-  const dir = dirs.find((d) => existsSync(join(root, d, `${sid}.jsonl`)));
+  const dir = transcriptDir(home, sid);
   if (!dir) return null;
   const inDir = (r) => typeof r.cwd === 'string' && r.cwd.replace(/[^a-zA-Z0-9]/g, '-') === dir;
   const fd = openSync(join(root, dir, `${sid}.jsonl`), 'r');

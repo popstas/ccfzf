@@ -1,5 +1,5 @@
-import { busKinds, inAgy, inCodex } from '../agents.mjs';
-import { busSessions } from '../bus-sessions.mjs';
+import { inAgy, inCodex } from '../agents.mjs';
+import { vendorSessions } from '../bus-sessions.mjs';
 // claude-wt session find: живая сессия по sessionId (или имени) и её текущее имя.
 //   session find --session-id <uuid> [--timeout 45] [--interval 2]
 //   session find --name <name>
@@ -52,7 +52,6 @@ function describe(p, s, all) {
   };
 }
 
-const vendorSessions = (p, env) => busKinds().flatMap((k) => busSessions(p, env, k));
 
 // Кого видит вызывающий. Из песочницы codex/agy - только участников шины (claude agents там не зовём). Claude -
 // свои сессии и участников шины; один sessionId - запись Claude. Шину не прочитать - только Claude, как раньше.

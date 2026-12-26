@@ -1,6 +1,7 @@
 // Живые codex/agy-сессии шины, сшитые с записями children/*.json.
 import { join } from 'node:path';
 import { jsonFiles, readJson } from './sources.mjs';
+import { busKinds } from './agents.mjs';
 import { openBus } from './bus/adapters/index.mjs';
 import { chainEndIn, listMembers, visibleName } from './bus/members.mjs';
 import { processState } from './bus/proc.mjs';
@@ -29,3 +30,6 @@ export function busSessions(p, env, kind) {
       status: 'alive',
     }));
 }
+
+// Участники шины всех видов.
+export const vendorSessions = (p, env) => busKinds().flatMap((k) => busSessions(p, env, k));
