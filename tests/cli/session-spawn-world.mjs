@@ -31,6 +31,19 @@ export const asSide = () => {
 
 export const SID = '11111111-2222-4333-8444-555555555555';
 
+// Ошибку соединения без недоступной сети не получить: fetch подменяется в процессе spawn. «Закрытый порт
+// из listen(0)» не годится - его тут же берёт мок соседнего файла и отвечает 200; любой постоянный порт
+// зависит от машины (в WSL соединение с никем не слушаемым портом висит до таймаута).
+export const fetchThrows = (cause) => ({
+  ...e.env,
+  NODE_OPTIONS: `--import data:text/javascript,${encodeURIComponent(
+    `globalThis.fetch=async()=>{throw new TypeError('fetch failed',{cause:Object.assign(new Error('x'),${JSON.stringify(cause)})})}`,
+  )}`,
+});
+// Менеджера не достать: адрес не важен, fetch подменён.
+export const NOWHERE = 'http://127.0.0.1:9';
+export const refused = () => fetchThrows({ code: 'ECONNREFUSED' });
+
 // Мок менеджера на порту 0: запоминает тела, отвечает данным статусом.
 export async function mockManager(status = 200) {
   const bodies = [];
