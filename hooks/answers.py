@@ -234,18 +234,21 @@ def log_items(path, stored, keep=LOG_KEEP):
     `stored` из прочитанных ходов."""
     items, count, after, latest = [], 0, float("inf"), True
     for start, rows in log_turns(path):
+        found = None if quiet_turn(rows) else last_text(rows)
+        # «.» — ответ на пинг продления кеша. Запись сессии он не трогает, и это не ход:
+        # `last` и пункты его времени достаются ходу перед ним.
+        if found and found[1].strip() == ".":
+            continue
         own = [i for i in stored if start <= i["at"] < after]
         turn = [{"id": i["id"], "at": i["at"], "stored": True} for i in own]
-        # Последний ход лога показывает живой кадр пикера.
-        found = None if latest or quiet_turn(rows) else last_text(rows)
-        # «.» — ответ на пинг продления кеша, листать там нечего.
-        if found and found[1].strip() != ".":
+        if found:
             uid, text, at = found
             text = choices.limited(text)
             asked = any(i.get("kind") == "questions" for i in own) and choices.analyze(text, "")[1]
             marked = any(i.get("kind") == "marked" and str(i.get("text", "")).strip() == text.strip() for i in own)
             if not asked and not marked:
-                turn.append({"id": "log-%s" % uid, "at": at, "text": text})
+                # Ответ последнего хода бывает и в живом кадре пикера: брать ли строку, решает он.
+                turn.append({"id": "log-%s" % uid, "at": at, "text": text, **({"last": True} if latest else {})})
                 count += 1
         items += sorted(turn, key=lambda i: i["at"])[::-1]
         after, latest = start, False

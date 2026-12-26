@@ -85,7 +85,8 @@ def run(tmp_path):
             return out["items"]
 
         def texts(self, *rows):
-            return [i.get("text", i["id"]) for i in self.items(*rows)]
+            """Без строки последнего хода (`last`) - у неё свои тесты."""
+            return [i.get("text", i["id"]) for i in self.items(*rows) if not i.get("last")]
 
         def stored(self, *items):
             (state / (SID + ".answers.json")).write_text(json.dumps({"items": list(items)}), encoding="utf-8")
@@ -95,8 +96,10 @@ def run(tmp_path):
 
 def test_previous_turns_oldest_first(run):
     items = run.items(*turn(1, "первый"), *turn(2, "второй"), *turn(3, "третий"))
-    assert [(i["text"], i["at"]) for i in items] == [("первый", T0 + 110), ("второй", T0 + 210)]
-    assert all(i["id"].startswith("log-u") and set(i) == {"id", "at", "text"} for i in items)
+    assert [(i["text"], i["at"]) for i in items] == [("первый", T0 + 110), ("второй", T0 + 210), ("третий", T0 + 310)]
+    assert all(i["id"].startswith("log-u") for i in items)
+    assert [set(i) - {"id", "at", "text"} for i in items] == [set(), set(), {"last"}]
+    assert items[-1]["last"] is True
 
 
 def test_same_ids_on_second_read(run):
@@ -119,17 +122,44 @@ def test_tool_result_does_not_split_turn(run):
 
 
 def test_long_text_is_cut(run):
-    [item] = run.items(*turn(1, "я" * 20000), *turn(2, "дальше"))
+    [item, _] = run.items(*turn(1, "я" * 20000), *turn(2, "дальше"))
     assert len(item["text"].encode("utf-8")) <= 16 * 1024 and item["text"].endswith("…")
 
 
-def test_running_turn_not_shown(run):
-    """Идущий ход: недописанный текст не показывается, ответ прошлого хода - на месте."""
-    assert run.texts(*turn(1, "первый"), *turn(2, "ещё пишу")) == ["первый"]
-    assert run.texts(*turn(1, "первый"), *turn(2)) == ["первый"]
+def marked_last(items):
+    return [(i["text"], i.get("last", False)) for i in items]
+
+
+def test_last_turn_is_marked(run):
+    """Идущий ход отдаётся той же строкой с `last`: показывать ли её, решает пикер."""
+    assert marked_last(run.items(*turn(1, "первый"), *turn(2, "ещё пишу"))) == [("первый", False), ("ещё пишу", True)]
+    # Без текста в последнем ходе `last` не получает никто.
+    assert marked_last(run.items(*turn(1, "первый"), *turn(2))) == [("первый", False)]
     with open(run.transcript, "a", encoding="utf-8") as fh:
         fh.write('{"type":"assistant","message":{"content":[{"type":"te')
-    assert run.texts() == ["первый"]
+    assert marked_last(run.items()) == [("первый", False)]
+
+
+def test_quiet_last_turn_leaves_no_last(run):
+    assert marked_last(run.items(
+        *turn(1, "первый"), user(T0 + 200, "p2"), bash(T0 + 201, "claude-wt wait set --kind external"),
+        said(T0 + 203, "жду"))) == [("первый", False)]
+
+
+def test_cache_ping_is_not_a_turn(run):
+    """Пинг «.» записи сессии не трогает: живой кадр показывает ответ до него."""
+    run.stored(item("s", T0 + 205, text="другое"))
+    items = run.items(*turn(1, "первый"), user(T0 + 200, "p2", "."), said(T0 + 210, "."),
+                      user(T0 + 300, "p3", "."), said(T0 + 310, "."))
+    assert [(i.get("text", i["id"]), i.get("last", False)) for i in items] == [("первый", True), ("s", False)]
+
+
+@pytest.mark.parametrize("kind,text", [("questions", ASK), ("marked", REPORT.strip())])
+def test_stored_last_turn_not_duplicated(run, kind, text):
+    run.stored(item("s", T0 + 211, kind, text=text, questions=[]))
+    items = run.items(*turn(1, "первый"), *turn(2, text))
+    assert [i["id"] if i.get("stored") else i["text"] for i in items] == ["первый", "s"]
+    assert not any(i.get("last") for i in items)
 
 
 @pytest.mark.parametrize("command", [
@@ -167,7 +197,7 @@ def test_stored_item_in_its_turn(run):
     run.stored(item("old", T0 - 50, text="раньше лога"), item("a", T0 + 115, text="другое"),
                item("b", T0 + 305, text="идущее"))
     items = run.items(*turn(1, "первый"), *turn(2, "второй"), *turn(3, "третий"))
-    assert [i["id"] if i.get("stored") else i["text"] for i in items] == ["первый", "a", "второй", "b"]
+    assert [i["id"] if i.get("stored") else i["text"] for i in items] == ["первый", "a", "второй", "b", "третий"]
     assert items[1] == {"id": "a", "at": T0 + 115, "stored": True}
 
 
@@ -175,7 +205,7 @@ def test_stored_item_of_stop_before_next_prompt_in_same_second(run):
     """`at` пункта - целые секунды: следующий ход, начатый в ту же секунду, его не забирает."""
     run.stored(item("a", T0 + 200, text="x"))
     items = run.items(*turn(1, "первый"), user(T0 + 200.5, "p2"), said(T0 + 210, "второй"), *turn(3, "дальше"))
-    assert [i.get("text", i["id"]) for i in items] == ["первый", "a", "второй"]
+    assert [i.get("text", i["id"]) for i in items] == ["первый", "a", "второй", "дальше"]
 
 
 def test_stored_item_of_quiet_turn_is_kept(run):
@@ -207,7 +237,7 @@ def test_keeps_fifty(run):
     run.stored(item("old", T0 + 105, text="старое"), item("new", T0 + 5905, text="новое"))
     rows = [r for n in range(1, 61) for r in turn(n, "ответ %d" % n)]
     items = run.items(*rows)
-    assert [i["text"] for i in items if "text" in i] == ["ответ %d" % n for n in range(10, 60)]
+    assert [i["text"] for i in items if "text" in i] == ["ответ %d" % n for n in range(11, 61)]
     assert [i["id"] for i in items if i.get("stored")] == ["new"]
 
 
@@ -252,4 +282,4 @@ def test_symlinked_ccfzf_without_fzf(run, tmp_path):
     for name in ("bash", "python3", "env"):
         (bin_dir / name).symlink_to(shutil.which(name))
     assert [i["text"] for i in run.items(
-        *turn(1, "первый"), *turn(2, "дальше"), script=bin_dir / "ccfzf", PATH=str(bin_dir))] == ["первый"]
+        *turn(1, "первый"), *turn(2, "дальше"), script=bin_dir / "ccfzf", PATH=str(bin_dir))] == ["первый", "дальше"]
