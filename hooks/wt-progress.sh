@@ -1011,6 +1011,19 @@ save_state() {
   esac
   [ "$choices" = null ] && [ "$free_question" = true ] || free_question=false
 
+  # Статус задачи и метка «что делать человеку» (task_status_auto). Метку спрашивают, только если ход
+  # иначе был бы громким; она ставит лишь quiet=true - `carry` уже посчитан, прежние вопросы остаются.
+  # Пустой `parsed` - разбор не отработал: есть ли в ответе вопрос, неизвестно.
+  if [ "$event" = stop ]; then
+    local why=""
+    if [ "$quiet" = true ]; then why=quiet
+    elif [ -z "$parsed" ] || [ "$new_free" = true ] || { [ "$from_parse" = true ] && [ "$choices" != null ]; }; then why=question
+    elif [ -f "$state_dir/$session_id.wait.json" ]; then why=wait
+    elif [[ $in_answer == *'```'* ]]; then why=code
+    fi
+    if task_status_auto "$why"; then quiet=true; fi
+  fi
+
   # `apiError` — ход оборвался ошибкой API: StopFailure (`fail`) приходит
   # ровно на неё — перегрузка, обрыв связи, исчерпанный лимит, истёкший вход.
   # В транскрипте такой ответ помечен `isApiErrorMessage: true` (модель
@@ -1675,6 +1688,13 @@ quiet_verdict() {
   [ -f "$state_dir/$sid.wait.json" ] \
     && kind="$(jq -r '.kind // empty' "$state_dir/$sid.wait.json" 2>/dev/null || true)"
   case "$kind" in decision | review) echo false; return 0 ;; external) echo true; return 0 ;; esac
+  # Уведомление о простое берёт метку этого хода (task_status_auto), Jev заново не спрашивает. Только
+  # если тихим по ней кончил сам stop: опоздавшая метка прозвеневший ход не переписывает.
+  if [ "$end_state" = idle ] && [ -f "$state_dir/$sid.attention.json" ] \
+      && jq -e --slurpfile a "$state_dir/$sid.answer.json" --slurpfile s "$state_dir/$sid.state.json" \
+           '.quiet == true and .at == $a[0].at and $s[0].quiet == true' "$state_dir/$sid.attention.json" >/dev/null 2>&1; then
+    echo true; return 0
+  fi
   # Своё ожидание `external` решает и в ходе человека или своего head (решение
   # Стаса 26.11): их промпт ожидание снимает (wait_clear_on_prompt), значит
   # оно объявлено в этом же ходе — агент сам сказал «от Стаса ничего не нужно,
@@ -1797,25 +1817,49 @@ command_program='(.prompt | strings) as $p
 
 # Статус задачи в конце хода (`claude-wt task status --detect --auto`, ответ и asked.json уже на диске).
 # Только при settings.atTurnEnd в claude-wt-statuses.json: выключенный стоит чтения файла, без единого процесса.
-# Ход его не ждёт: отвязанный процесс, ничего в stdout и stderr хука. Отказ - строкой в ~/.ccfzf/task-status.log.
+# Отвязанный процесс, ничего в stdout и stderr хука. Отказ - строкой в ~/.ccfzf/task-status.log.
 # Субагент, `claude -p` (entrypoint sdk-*), пустой ответ и ответ «.» на пинг кеша не определяются.
+#
+# Тем же запросом к Jev - метка «что делать человеку» (<id>.attention.json). $1 - почему ход громкий или
+# тихий и без неё (quiet|question|wait|code), тогда она не спрашивается, а причина идёт в тот же файл.
+# Пустой $1 - спросить и ждать файл этого ответа до 1 с; процесс после этого доделывает статус сам.
+# Выключатель метки - `off` первой строкой ~/.ccfzf/attention-gate. Код 0 - метка велит кончить ход тихо.
 # shortcut: лог не ротируется - растёт, только пока функция включена и сломана.
 task_status_auto() {
-  local sid="$in_session_id" conf="$HOME/.config/claude-wt-statuses.json" text="" asked=false cli
-  [ -n "$sid" ] && [ -z "$in_agent_id" ] && [ -f "$conf" ] || return 0
-  case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) return 0 ;; esac
+  local why="${1:-}" sid="$in_session_id" conf="$HOME/.config/claude-wt-statuses.json" text="" asked=false cli
+  [ -n "$sid" ] && [ -z "$in_agent_id" ] && [ -f "$conf" ] || return 1
+  case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) return 1 ;; esac
   read -r -d '' text <"$conf" 2>/dev/null || true
-  [[ $text =~ \"atTurnEnd\"[[:space:]]*:[[:space:]]*true ]] || return 0
-  [ -n "$answer_at" ] && [ -f "$state_dir/$sid.answer.json" ] || return 0
+  [[ $text =~ \"atTurnEnd\"[[:space:]]*:[[:space:]]*true ]] || return 1
+  [ -n "$answer_at" ] && [ -f "$state_dir/$sid.answer.json" ] || return 1
+  [[ $in_answer =~ ^[[:space:]]*\.?[[:space:]]*$ ]] && return 1
   [ -e "$state_dir/$sid.asked.json" ] && asked=true
+  local file="$state_dir/$sid.attention.json" gate="" label=false
+  { read -r gate <"$HOME/.ccfzf/attention-gate"; } 2>/dev/null || true
+  if [ "$gate" != off ]; then
+    if [ -n "$why" ]; then
+      printf '{"at":%s,"why":"%s"}' "$answer_at" "$why" 2>/dev/null >"$file" || true
+    elif command -v node >/dev/null; then
+      label=true
+    fi
+  fi
   cli="$(hook_dir)/../cli/claude-wt.mjs"
   (setsid bash -c '
-    body="$(jq -c --argjson q "$2" --argjson at "$6" '\''select(.at == $at and (.text | test("^\\s*\\.?\\s*$") | not)) | {text, at, questions: $q}'\'' "$1")" && [ -n "$body" ] || exit 0
+    body="$(jq -c --argjson q "$2" --argjson at "$6" --argjson a "$7" '\''select(.at == $at and (.text | test("^\\s*\\.?\\s*$") | not)) | {text, at, questions: $q, attention: $a}'\'' "$1")" && [ -n "$body" ] || exit 0
     out="$(printf %s "$body" | node "$3" task status --session-id "$4" --detect --auto 2>&1)" && exit 0
     mkdir -p "${5%/*}" && printf "%s %s %s\n" "$(date -Is)" "$4" "${out:0:300}" >>"$5"
-  ' _ "$state_dir/$sid.answer.json" "$asked" "$cli" "$sid" "$HOME/.ccfzf/task-status.log" "$answer_at" \
+  ' _ "$state_dir/$sid.answer.json" "$asked" "$cli" "$sid" "$HOME/.ccfzf/task-status.log" "$answer_at" "$label" \
     </dev/null >/dev/null 2>&1 &) 2>/dev/null || true
-  return 0
+  [ "$label" = true ] || return 1
+  # CLI пишет файл одной строкой: `{"at":N,…,"quiet":true|false}` или `{"at":N,"why":…}`.
+  local line="" end=$((${EPOCHREALTIME/[.,]/} + 1000000))
+  while :; do
+    line=""; { read -r line <"$file"; } 2>/dev/null || true
+    [[ $line == "{\"at\":$answer_at,"* ]] && break
+    ((${EPOCHREALTIME/[.,]/} < end)) || break
+    sleep 0.05
+  done
+  [[ $line == "{\"at\":$answer_at,"*',"quiet":true}' ]]
 }
 
 # `stop` сессии без head (она говорит со Стасом): в ответе файл для человека
@@ -1997,7 +2041,10 @@ case "$event" in
     if [ "$event" = start ] || { [ "$event" = tool-done ] && [ "$in_tool_name" = AskUserQuestion ]; }; then
       dialog_clear || true
     fi
-    [ "$event" = start ] && { answer_clear || true; }
+    if [ "$event" = start ]; then
+      answer_clear || true
+      [ -e "$state_dir/$sid.attention.json" ] && { rm -f -- "$state_dir/$sid.attention.json" 2>/dev/null || true; }
+    fi
     save_state active || true
     [ "$event" = "tool-start" ] && { dialog_write || true; }
     if [ "$event" = "start" ]; then
@@ -2085,7 +2132,6 @@ case "$event" in
     dialog_clear || true
     answer_write || true
     QUIET="$(quiet_verdict review 1)" save_state review || true
-    task_status_auto || true
     emit "$BAR_OFF"
     ;;
 

@@ -137,7 +137,7 @@ export function sessionInfo(env, sid) {
   const current = live.find(mine)?.name ?? member ?? titles.at(-1) ?? null;
   const taken = new Set(live.filter((s) => !mine(s)).map((s) => s.name));
   const names = [...new Set([current, ...titles.reverse()])].filter((n) => n && !taken.has(n));
-  return { known: found || live.some(mine) || member !== null, current, names };
+  return { known: found || live.some(mine) || member !== null, current, names, cwd: live.find(mine)?.cwd ?? null };
 }
 
 export const sessionNames = (env, sid) => sessionInfo(env, sid).names;

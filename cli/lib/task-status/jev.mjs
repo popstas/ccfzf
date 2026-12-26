@@ -1,5 +1,6 @@
 // Статус по последнему ответу агента: вопрос типа choice к TypeSafe Jev.
 import { readKey } from './jev-key.mjs';
+import { attentionOf, QUESTION as ATTENTION } from './attention.mjs';
 
 const URL_DEFAULT = 'https://api.typesafe.ai/v1/systemone';
 const MODEL = 'jev-1.16.0'; // закреплена: пороги и тексты проверены на ней
@@ -12,7 +13,7 @@ export class JevError extends Error {
 }
 
 // Токены и пароли не уходят наружу; кавычка после слова - это JSON ("password":"...").
-const mask = (text) => text
+export const mask = (text) => text
   .replace(/((?:token|токен|пароль|password|api[_-]?key|secret)["'`]?\s*[:=]\s*)\S+/giu, '$1***')
   .replace(/(\bbearer\s+)[\w.~+/=-]{6,}/giu, '$1***')
   .replace(/\b[A-Za-z0-9_\-]{32,}\b/g, '***');
@@ -43,7 +44,8 @@ async function post(env, key, body) {
 
 // {id, confidence, top, tokens, ms}; confidence - вероятность выбранного статуса из probabilities (у согласного
 // ответа она наибольшая; порог подобран по ней, не по полю confidence).
-export async function detect(env, text, { owner, statuses }) {
+// attention: true - вторым вопросом того же запроса метка (attention.mjs), в ответе поле attention.
+export async function detect(env, text, { owner, statuses, attention }) {
   const key = readKey(env);
   if (!key) throw new JevError('no-key', 'no TypeSafe key: claude-wt task jev-key --save');
   const named = (s) => s.replaceAll('{owner}', () => owner);
@@ -53,6 +55,13 @@ export async function detect(env, text, { owner, statuses }) {
     state: mask(text),
     questions: {
       status: { type: 'choice', instructions: named(INSTRUCTIONS), criteria: Object.fromEntries(statuses.map((s) => [s.id, named(s.when)])) },
+      ...(attention && {
+        attention: {
+          type: 'choice',
+          instructions: named(ATTENTION.instructions),
+          criteria: Object.fromEntries(Object.entries(ATTENTION.criteria).map(([id, when]) => [id, named(when)])),
+        },
+      }),
     },
   });
   const answer = data?.answers?.status;
@@ -63,5 +72,8 @@ export async function detect(env, text, { owner, statuses }) {
     .sort((a, b) => b.p - a.p);
   const chosen = top.find((t) => t.id === answer?.choice);
   if (!chosen) throw failed('unexpected answer from TypeSafe');
-  return { id: chosen.id, confidence: chosen.p, top: top.slice(0, 3), tokens: data.usage?.input_tokens ?? null, ms: Date.now() - t0 };
+  return {
+    id: chosen.id, confidence: chosen.p, top: top.slice(0, 3), tokens: data.usage?.input_tokens ?? null, ms: Date.now() - t0,
+    ...(attention && { attention: attentionOf(data.answers.attention) }),
+  };
 }

@@ -49,6 +49,7 @@ claude-wt session close --session-id <id> [--force] [--kill] [--wait s]
 claude-wt session close --self [--wait-idle s] [--wait s] [--force]
 claude-wt session end --session-id <id>
 claude-wt session clarify --session-id <id>   (stdin: the question as JSON)
+claude-wt session false-call --session-id <id>   (stdin: {"kind","text"})
 claude-wt session spawn --task <slug> --prompt-file <f> [...]
 claude-wt session spawn --agent codex|agy --task <slug> --cwd <repo> [--name <n>] [--prompt-file <f>]
 claude-wt head mark
@@ -546,9 +547,17 @@ in more detail".
   | `empty` | 1 | an answer without text |
   | `timeout` | 3 | no answer in 120 s |
 
+### `session false-call`: the picker's `Shift+Q`
+
+`session false-call --session-id <uuid>` records that a session called the human for nothing: `Shift+Q` or the button in the picker's Answer window, over ssh. Input on stdin: `{"kind": "review"|"choices"|"dialog"|"none", "text": "…"}`, the text of the frame up to 64 KB. It only writes a row; marking the session seen is the picker's job.
+
+One row of `~/.ccfzf/stats/false-calls.jsonl` (0600, never sent anywhere): `at` (ISO), `sid`, `name`, `project`, `cwd`, `role` (`head`, `child`, `plain`), `kind`, `text` in full and unmasked, `turnFrom` and `wait` (the kind of the declared wait) as they are now, and `attention`, the content of `<sid>.attention.json` ([the label of Jev](hooks.md#turn-origin-and-quiet)); what there is no file for is null. Claude Code, codex and agy sessions alike; codex and agy have no label. The same text of the same session is written once: `{ok: true, duplicate: true}`. Nothing uses the file to change the threshold or the prompts.
+
+The answer is one JSON line: `{ok: true}` with code 0, or `{ok: false, error, why}` with code 1, `error` being `usage` (not a UUID, an unknown `kind`, an empty or too long `text`) or `failed` (the file could not be read or written).
+
 ### `task status`: the task status of a session
 
-`task status --session-id <uuid>` answers which task a session works on and whose move it is, judged from its last answer; the status is the `Статус:` sub-item of the task in `tasks.md`. The picker calls it over ssh, the Claude Code stop hook calls it at the end of a turn. stdin is always JSON `{text}` (`--set`: `{text, name}`; `--auto`: `{text, questions}`, the hook adds `at`, the stamp of its answer), the output is one JSON line.
+`task status --session-id <uuid>` answers which task a session works on and whose move it is, judged from its last answer; the status is the `Статус:` sub-item of the task in `tasks.md`. The picker calls it over ssh, the Claude Code stop hook calls it at the end of a turn. stdin is always JSON `{text}` (`--set`: `{text, name}`; `--auto`: `{text, questions}`, the hook adds `at`, the stamp of its answer, and may add `attention: true`), the output is one JSON line.
 
 | Mode | What it does |
 |---|---|
@@ -577,6 +586,8 @@ Success, exit 0:
 **Which answer.** The hook and the picker build the text of one answer differently, so the result is kept both by the sha256 of the text and by the identity of the session's latest answer: `at` of `<id>.answer.json` (written by the stop hook), for a codex turn with questions the `turnId` of `<id>.asked.json`. The same text is enough only when the answer cannot be identified (no hooks) or for the plain read of a past answer: two turns ending with the same words are two answers. Every mode that writes is about the latest answer (the picker allows it only there); the plain read also checks that the text is that answer, or a frame of its questions, because the picker reads past answers too. The identity is taken before the model is asked: a status that arrives after a newer answer stays with the old one and is not written into the task file.
 
 **At the end of a turn** (Claude Code only): with `atTurnEnd` the stop hook starts `task status --detect --auto` as a detached process, see [hooks.md](hooks.md#task-status-at-the-end-of-a-turn). **codex** and **agy** have no such call: their status appears when it is determined from Answer (`task status --detect`).
+
+**The attention label** (`--auto` with `attention: true`, only the stop hook sends it): the same Jev request carries a second question, what the human has to do with the message: `decide` (answer, approve, do something), `read` (a new result, finding or problem) or `nobody` (a report to a head session, waiting for a session, build or tests, old news). The answer goes to `<sid>.attention.json` next to the status memory, at once, before the status and `tasks.md`: `{at, choice, p: {decide, read, nobody}, quiet}`, `quiet` being `nobody` with `p.nobody >= 0.95`; [the hook waits for it](hooks.md#turn-origin-and-quiet). Not asked or failed: `{at, why}`, `why` being `not-linked` (`onlyLinked`), `known` (the status of this answer is already remembered), an `error` of the table above, or `failed` for an answer without a usable label. A late call, or one overtaken by a new turn while the model was asked, leaves the file alone. With a question still on the screen (`questions: true`, `skipQuestions`) the status is `decide` as before and the model is asked for the label only; its failure does not fail the call. Every answer of the model is a row of `~/.ccfzf/stats/attention.jsonl`: the file's content plus `sid`, `ms` and `head` (the first 200 characters of the message, masked as below). Without `attention: true` (the picker) there is no second question, file or row. The label never changes the status.
 
 **What is sent and kept.** The text goes to `api.typesafe.ai` with tokens, passwords, API keys (also in JSON), `Bearer` credentials and any 32+ character run replaced by `***`; a secret written in any other way goes as is. It is never stored: `~/.claude/claude-wt/<sid>.task-status.json` (`CLAUDE_WT_STATE_DIR`) holds the sha256 of the last message, the identity of the answer and the result, and is what `ccfzf --state` reads ([state.md](state.md)); it goes with the other files of the session in the hook's weekly pruning, `~/.ccfzf/stats/task-status.jsonl` one row per model call, write, `--set` and `--undo` (`{at, sid, mode, id, confidence, top, written, manual, was}`, `was` is the status id that stood in the file), with no text and no task title. `CLAUDE_WT_JEV_URL` and `CLAUDE_WT_JEV_TIMEOUT_MS` replace the address and the 10 s limit, for tests.
 
@@ -1986,8 +1997,8 @@ The one difference: a flag the command does not know, or a word that is not the
 value of a flag, is refused (exit 1, `why: "unknown flag: --x"` or
 `"unexpected argument: x"`, nothing done), where the scripts silently ignored
 it — `session close --dry-run` closed the session for real. This covers every
-command of this group, `session end` and `session clarify` included (their
-`error` stays `usage`); only `head adopt` takes such words, its targets.
+command of this group, `session end`, `session clarify` and `session false-call`
+included (their `error` stays `usage`); only `head adopt` takes such words, its targets.
 
 | Command | What it does | Exit codes |
 |---|---|---|
