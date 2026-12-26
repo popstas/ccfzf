@@ -1,9 +1,12 @@
 """Движок службы состояния (serve/engine.py): ответ равен свежему `ccfzf --state`,
 а смена входов замечается без ручного списка путей."""
+import ast
 import gc
+import glob  # noqa: F401 - нужен eval в сторожевом тесте
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -21,6 +24,16 @@ from engine import FULL_EVERY, SWEEP_EVERY, Engine, Files
 
 C = "cccccccc-1111-2222-3333-444444444444"
 D = "dddddddd-1111-2222-3333-444444444444"
+
+
+@pytest.fixture(autouse=True)
+def pids(monkeypatch):
+    """Номера процессов, которые видны тесту в /proc; остальных нет. Без этого в ответ попадают
+    процессы машины и поддельные агенты соседнего воркера xdist, да ещё успевают смениться между
+    ответом движка и свежим."""
+    shown, real = set(), os.listdir
+    monkeypatch.setattr(os, "listdir", lambda d=".": sorted(shown) if d == "/proc" else real(d))
+    return shown
 
 
 @pytest.fixture
@@ -228,7 +241,7 @@ def test_a_stuck_socket_is_probed_again_at_once(home):
     assert not eng.stuck((head + line % ("00000000", "00000000")).encode())
 
 
-def test_a_new_agent_process_is_noticed_without_files(home, monkeypatch):
+def test_a_new_agent_process_is_noticed_without_files(home, monkeypatch, pids):
     """Процесс, какого прошлый проход не видел, даёт новый проход; виденный - нет."""
     eng = engine(home)
     eng.state()
@@ -240,13 +253,14 @@ def test_a_new_agent_process_is_noticed_without_files(home, monkeypatch):
     q = subprocess.Popen(["bash", "-c", 'exec -a claude python3 -c "import time; time.sleep(60)" --session-id ' + A])
     try:
         deadline = time.monotonic() + 10
-        while b"--session-id" not in pathlib.Path("/proc/%d/cmdline" % q.pid).read_bytes():
+        while not pathlib.Path("/proc/%d/cmdline" % q.pid).read_bytes().startswith(b"claude\0"):
             assert time.monotonic() < deadline
-        time.sleep(0.05)
+        pids.add(str(q.pid))
         assert not eng.dirty()
         assert row(json.loads(eng.state()), A)["live"] is True
         q.kill()
         q.wait()
+        pids.clear()
         shift[0] = 6
         assert row(json.loads(eng.state()), A)["live"] is False
     finally:
@@ -254,19 +268,21 @@ def test_a_new_agent_process_is_noticed_without_files(home, monkeypatch):
         q.wait()
 
 
-def test_a_closed_zellij_server_is_noticed(home, monkeypatch):
+def test_a_closed_zellij_server_is_noticed(home, monkeypatch, pids):
     """У сервера zellij блок читает только cmdline и время каталога процесса."""
     q = subprocess.Popen(["bash", "-c", "exec -a zellij python3 -c "
                           "'import time; time.sleep(60)' --server /x/test-engine"])
     try:
         deadline = time.monotonic() + 10
-        while b"--server" not in pathlib.Path("/proc/%d/cmdline" % q.pid).read_bytes():
+        while not pathlib.Path("/proc/%d/cmdline" % q.pid).read_bytes().startswith(b"zellij\0"):
             assert time.monotonic() < deadline
+        pids.add(str(q.pid))
         eng = engine(home)
         eng.state()
         assert "test-engine" in {z["name"] for z in json.loads(eng.state())["zellij"]}
         q.kill()
         q.wait()
+        pids.clear()
         real = time.time
         monkeypatch.setattr(time, "time", lambda: real() + 3)
         assert "test-engine" not in {z["name"] for z in json.loads(eng.state())["zellij"]}
@@ -323,6 +339,41 @@ def test_every_file_the_pass_opens_goes_through_the_memory(home):
     assert ours <= set(eng.files.stats) | set(eng.files.names)
 
 
+def test_a_new_kind_of_read_in_the_block_is_caught():
+    """Сторож по тексту блока, а не по исполнению: чтение, которого `Files` не подменяет, служба не
+    увидит. Краснеет - замени вызов на учтённый (docs/kb), а если режимы state и dump его не
+    исполняют, впиши функцию в `outside`."""
+    counted = {"os.stat", "os.listdir", "os.scandir", "os.readlink", "os.replace", "glob.glob"} | {
+        "os.path." + n for n in ("exists", "isdir", "isfile", "getmtime", "getsize")}
+    files = Files()
+    assert all(eval(n, {"os": files.os, "glob": files.glob}) is not eval(n) for n in counted)
+    no_reads = {"os.path." + n for n in ("join", "basename", "dirname", "expanduser", "normpath", "isabs", "abspath")} | {
+        "os." + n for n in ("path", "environ", "name", "getpid", "makedirs", "unlink", "sysconf", "SEEK_END",
+                            "O_CREAT", "O_RDWR", "chmod", "close")} | {"glob.escape"}
+    outside = {"os.walk": {"_skill_files"}, "os.fstat": {"session_by_name"}, "os.fdopen": {""},
+               "os.open": {"search_lock", "search_open"},
+               # База agy: за файлом и его -wal движок следит по isfile рядом.
+               "sqlite3.connect": {"search_open", "agy_read_db_rows"}, "io": set(), "pathlib": set(),
+               "shutil": set(), "codecs": set(), "tomllib": set(), "configparser": set(), "mmap": set()}
+    strange = set()
+
+    def visit(node, where):
+        if isinstance(node, ast.FunctionDef) and not where:
+            where = node.name
+        names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
+            [node.module] if isinstance(node, ast.ImportFrom) else
+            [ast.unparse(node)] if isinstance(node, ast.Attribute) else [])
+        for name in names:
+            watched = name in outside or re.fullmatch(r"(os|os\.path|glob)\.\w+", name)
+            if watched and name not in counted | no_reads and where not in outside.get(name, ()):
+                strange.add((name, where))
+        for child in ast.iter_child_nodes(node):
+            visit(child, where)
+
+    visit(ast.parse(harness.block()), "")
+    assert not strange
+
+
 def test_a_glob_with_a_literal_name_sees_the_file_appear(tmp_path):
     """glob спрашивает имя без маски через lexists, а не через список каталога."""
     (tmp_path / "a").mkdir()
@@ -374,18 +425,29 @@ def test_a_change_through_a_hard_link_elsewhere_is_noticed(tmp_path):
     assert files.open(str(near)).read() == "other"
 
 
-def test_a_second_write_in_the_same_tick_is_noticed_through_a_link(tmp_path, monkeypatch):
-    """Две записи одного размера за один тик часов файловой системы: stat у них одинаковый."""
-    (tmp_path / "far").write_text("one")
-    (tmp_path / "near").symlink_to(tmp_path / "far")
-    near = str(tmp_path / "near")
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_second_write_in_the_same_tick_is_noticed(tmp_path, monkeypatch, linked):
+    """Две записи одного размера за один тик часов файловой системы: stat у них одинаковый.
+    Между stat и часами процесс вытеснен на 50 мс - под нагрузкой это обычное дело."""
+    far, near = tmp_path / "far", tmp_path / "near"
+    far.write_text("one")
+    if linked:
+        near.symlink_to(far)
+    path = str(near if linked else far)
+    same = os.stat(path)
+    now = [same.st_ctime_ns]
+
+    def slow_stat(p, *a, **k):
+        now[0] += 50_000_000
+        return same
+
     files = Files()
-    assert files.open(near).read() == "one"
-    same = os.stat(near)
-    (tmp_path / "far").write_text("two")
-    monkeypatch.setattr(os, "stat", lambda p, *a, **k: same)
+    monkeypatch.setattr(time, "time_ns", lambda: now[0])
+    monkeypatch.setattr(os, "stat", slow_stat)
+    assert files.open(path).read() == "one"
+    far.write_text("two")
     files.refresh()
-    assert files.open(near).read() == "two"
+    assert files.open(path).read() == "two"
 
 
 def test_the_sweep_finds_what_inotify_kept_silent_about(tmp_path):

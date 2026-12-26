@@ -309,7 +309,8 @@ class Files:
         if hit is None:
             # Наблюдение - до stat: смена между ними иначе потерялась бы.
             seen = path == os.path.normpath(path) and self._watch(os.path.dirname(path))
-            hit = self.stats[path] = (self._real(os.stat, path), time.time_ns())
+            at = time.time_ns()  # до stat: вытеснение между ними скрыло бы вторую запись за тот же тик
+            hit = self.stats[path] = (self._real(os.stat, path), at)
             if not seen or self._linked(path, hit[0]):
                 self.polled.add(path)
         if path.endswith(".db"):
