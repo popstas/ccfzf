@@ -17,6 +17,7 @@ import { legacyPaths } from './legacy.mjs';
 import {
   dropSide, dropVendorSide, leaveBus, markClosed, pidMatches, registry, stop,
 } from './session-signal.mjs';
+import { noteSelfClosed } from './self-closed.mjs';
 import { openBus } from './bus/adapters/index.mjs';
 import { currentMember } from './bus/members.mjs';
 import { processState, procOf } from './bus/proc.mjs';
@@ -48,12 +49,15 @@ const HANDLERS = perAgent({
     verify: (ctx) => (pidMatches(ctx.p, ctx.sessionId, ctx.pid) ? null : `pid ${ctx.pid} does not match the session registry: not signalling`),
     probe: (ctx) => {
       const state = readJson(join(ctx.stateDir, `${ctx.sessionId}.state.json`))?.state ?? null;
-      const status = registry(ctx.p).find((r) => r.sessionId === ctx.sessionId && Number(r.pid) === ctx.pid)?.status ?? null;
+      const reg = registry(ctx.p).find((r) => r.sessionId === ctx.sessionId && Number(r.pid) === ctx.pid);
+      ctx.name = reg?.name ?? ''; // после выхода claude запись реестра убирает
+      const status = reg?.status ?? null;
       return { activeId: ctx.sessionId, state, status, ready: TURN_OVER.has(state) && STATUS_OK.has(status) };
     },
     cleanup: async (ctx) => {
       dropSide(ctx.p, ctx.sessionId);
       markClosed(ctx.env, ctx.p, ctx.sessionId, ctx.sessionId);
+      await noteSelfClosed(ctx.env, ctx.p, ctx.sessionId, ctx.name);
       await leaveBus(ctx.env, ctx.sessionId);
     },
   },
