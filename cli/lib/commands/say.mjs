@@ -7,7 +7,7 @@
 // и прочитать SAPI — ответ с fallback: "sapi", это тоже в выводе.
 // Окна у речи нет, машина выбирается так (первое, что есть):
 //   --url > --machine > env CLAUDE_WT_MACHINE > машина окна вызывающей сессии >
-//   единственная машина со свежим трекером с http > код 2 со списком машин.
+//   единственная машина со свежим трекером с http и без openSession: false > код 2 со списком машин.
 // id — для журнала менеджера: --id или CLAUDE_CODE_SESSION_ID вызывающей сессии.
 // Текст уходит как есть: не режется, регистр не меняется.
 // Голос: --voice (разовая проба) > env > ~/.config/claude-wt-voice.env > умолчание
@@ -48,7 +48,9 @@ export function pickMachine({ opts, env, trackers, callerHosts }) {
   if (opts.machine !== undefined) return { host: opts.machine, source: '--machine' };
   if (env.CLAUDE_WT_MACHINE) return { host: env.CLAUDE_WT_MACHINE, source: 'CLAUDE_WT_MACHINE' };
   if (callerHosts.length) return { host: callerHosts[0], source: 'window of this session' };
-  const live = [...new Set(trackers.filter((t) => t.http && t.fresh).map((t) => t.host))];
+  // shortcut: трекер не объявляет, умеет ли озвучивать; openSession: false - это мак, у него /claude-wt/say нет.
+  // Появится озвучка на маке - нужен свой признак в трекере.
+  const live = [...new Set(trackers.filter((t) => t.http && t.fresh && t.openSession).map((t) => t.host))];
   if (live.length === 1) return { host: live[0], source: 'the only live manager' };
   const all = [...new Set(trackers.map((t) => t.host))].sort();
   const known = all.length ? `; machines: ${all.join(', ')}` : '; no trackers found';

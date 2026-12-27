@@ -28,7 +28,7 @@ Commands:
   window badge <session> <name>|--clear  set the badge on your session's taskbar button (beats project and head badges)
   window taskbar <session> hide|show|auto|background  hide or show your session's taskbar button (show beats the picker's auto-hiding; background keeps the window minimized and hidden until it needs you)
   window icons [--machine HOST]          names you can use with window icon/badge (.ico in the icons folder)
-  snapshot list [--json]                 snapshots of trackers that have an http manager
+  snapshot list [--json]                 snapshots of trackers whose http manager opens sessions
   snapshot restore <id|last> [--sessions a,b]
                                          restore a snapshot of your own sessions
   session open <session>                 open a window for your session that has none (never a second one)

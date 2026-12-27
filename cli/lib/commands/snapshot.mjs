@@ -1,5 +1,5 @@
 // claude-wt snapshot list / restore: снимки раскладки трекеров, у которых есть
-// http-менеджер; восстановить можно только свои сессии. Менеджер отвечает
+// http-менеджер, открывающий сессии (не openSession: false - у мака restore нет); восстановить можно только свои сессии. Менеджер отвечает
 // сразу, а окна поднимает хвостом до 30 с — исход CLI не знает (pending).
 import { EXIT } from '../out.mjs';
 import { picture } from './tree.mjs';
@@ -8,8 +8,8 @@ import { readAgents, readTrackers } from '../sources.mjs';
 import { resolveSession, resolveError } from '../resolve.mjs';
 import { post, answer, timeoutMs } from '../manager.mjs';
 
-function withHttp(snapshots, trackers) {
-  const hosts = new Set(trackers.filter((t) => t.http).map((t) => t.host));
+function restorable(snapshots, trackers) {
+  const hosts = new Set(trackers.filter((t) => t.http && t.openSession).map((t) => t.host));
   return snapshots.filter((x) => hosts.has(x.host)).sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
 }
 
@@ -20,7 +20,7 @@ function human(list) {
 
 export async function list(_args, _opts, env) {
   const pic = picture(env);
-  const snapshots = withHttp(pic.snapshots, readTrackers(pic.p.windowsDir));
+  const snapshots = restorable(pic.snapshots, readTrackers(pic.p.windowsDir));
   return { code: EXIT.OK, snapshots, text: human(snapshots) };
 }
 
@@ -31,7 +31,7 @@ export async function restore(args, opts, env) {
   const arg = args[0];
   if (!arg) return { code: EXIT.REFUSED, error: 'missing <id|last>' };
   const trackers = ctx.trackers();
-  const snaps = withHttp(pic.snapshots, trackers);
+  const snaps = restorable(pic.snapshots, trackers);
   const titleOf = (id) => pic.sessions.find((s) => s.id === id)?.title ?? '?';
 
   // --sessions: каждое имя → id; своё и (ниже) входит в снимок.
@@ -56,7 +56,7 @@ export async function restore(args, opts, env) {
     if (!snap) return { code: EXIT.NOT_FOUND, error: wanted ? 'no snapshot holds all of --sessions' : 'no snapshot of your own sessions' };
   } else {
     snap = snaps.find((x) => x.id === arg);
-    if (!snap) return { code: EXIT.NOT_FOUND, error: `snapshot not found: ${arg} (only trackers with an http manager)` };
+    if (!snap) return { code: EXIT.NOT_FOUND, error: `snapshot not found: ${arg} (only trackers with an http manager that opens sessions)` };
   }
 
   let sessionIds;

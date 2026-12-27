@@ -14,11 +14,11 @@ const FAKE = { CLAUDE_WT_TTS_PYTHON: process.execPath, CLAUDE_WT_TTS_SCRIPT: joi
 const fakeAudio = (text) => Buffer.from(`FAKE-MP3:${text}`).toString('base64');
 
 // box-a — мок m, box-b (если second) — мок m2; caller по умолчанию нет.
-async function run(args, reply, { caller, env = {}, second = null, input } = {}) {
+async function run(args, reply, { caller, env = {}, second = null, secondFields = {}, input } = {}) {
   const m = await mockManager(reply);
   const m2 = second ? await mockManager(second) : null;
   const t = trackers(now(), { port: m.port });
-  if (m2) t['box-b'] = { host: 'box-b', generated: now(), http: { port: m2.port, host: '127.0.0.1' }, windows: {} };
+  if (m2) t['box-b'] = { host: 'box-b', generated: now(), http: { port: m2.port, host: '127.0.0.1' }, windows: {}, ...secondFields };
   const w = world({ state: loadState(), trackers: t, children: CHILDREN, heads: HEADS, caller });
   try {
     const all = [...args, '--json'];
@@ -82,6 +82,14 @@ test('два живых менеджера, нет ни флага, ни env, н
   assert.match(r.o.error, /no machine to speak on \(2 live managers\)/);
   assert.match(r.o.error, /machines: box-a, box-b, box-m/);
   assert.equal(r.requests.length + r.requests2.length, 0);
+});
+
+test('менеджер мака (openSession: false) не озвучивает: он не в счёте живых', async () => {
+  const r = await run(['say', 'привет'], QUEUED, { second: QUEUED, secondFields: { openSession: false } });
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(r.o.host, 'box-a');
+  assert.equal(r.o.via, 'the only live manager');
+  assert.equal(r.requests2.length, 0);
 });
 
 test('CLAUDE_WT_MACHINE перебивает окно сессии, --machine перебивает env', async () => {

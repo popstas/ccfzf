@@ -28,7 +28,8 @@ function nearHosts(pic) {
 }
 
 // Куда слать: {m} или {fail}. near — машины, рядом с которыми открывать прежде прочих.
-function where(trackers, opts, near = []) {
+// Им же выбирает машину session spawn.
+export function where(trackers, opts, near = []) {
   if (opts.url !== undefined) {
     const r = manager(undefined, trackers, { url: opts.url, machine: opts.machine });
     if (r.fail) return r;
