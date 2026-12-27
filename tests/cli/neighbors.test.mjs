@@ -58,12 +58,45 @@ test('render: точный текст', () => {
     'Соседи:',
     'sister · ~/p/sister · задача моего head (та же задача) · ждёт',
     'other · ~/p/other, ветка feat/x · чужая задача · работает',
-    '  kid · ~/p/kid · чужая задача (та же задача) · ждёт',
+    '  kid · ~/p/kid · та же задача · ждёт',
     '    grandkid · ~/p/grandkid · своя задача внука · ждёт',
     'Обновить: claude-wt neighbors',
   ].join('\n'));
   assert.equal(render(build([row(OTHER, 'a')])).split('\n')[1], 'a · ~/p/a · без задачи · ждёт');
   assert.equal(render([]), 'Соседей нет\nОбновить: claude-wt neighbors');
+});
+
+test('render: «та же задача» без повтора, только когда текст напечатан выше по цепочке', () => {
+  const lines = (sessions, children) => render(build(sessions, children)).split('\n').slice(1, -1);
+  const family = [row(OTHER, 'a', task('дело')), row(KID, 'b'), row(GRANDKID, 'c')];
+  const tree = [child(KID, OTHER), child(GRANDKID, KID)];
+  assert.deepEqual(lines(family, tree), [
+    'a · ~/p/a · дело · ждёт',
+    '  b · ~/p/b · та же задача · ждёт',
+    '    c · ~/p/c · та же задача · ждёт',
+  ]);
+  // Предок исключён (мой head): первый в цепочке печатает текст, дальше - коротко.
+  assert.deepEqual(lines([row(MYHEAD, 'boss', task('дело')), ...family.slice(1)],
+    [child(ME, MYHEAD), child(KID, MYHEAD), child(GRANDKID, KID)]), [
+    'b · ~/p/b · дело (та же задача) · ждёт',
+    '  c · ~/p/c · та же задача · ждёт',
+  ]);
+  // Задача от закрытого посредника: строкой выше другой текст, поэтому свой печатается.
+  assert.deepEqual(lines([family[0], row(KID, 'b', { ...task('другое'), live: false }), family[2]], tree), [
+    'a · ~/p/a · дело · ждёт',
+    '  c · ~/p/c · другое (та же задача) · ждёт',
+  ]);
+});
+
+test('render: лимит в 30 режет хвост дерева, предок напечатанной строки остаётся', () => {
+  const solo = Array.from({ length: 28 }, (_, i) => row(`id-${i}`, `s${i}`));
+  const family = [row(OTHER, 'a', task('дело')), row(KID, 'b'), row(GRANDKID, 'c')];
+  assert.deepEqual(render(build([...solo, ...family], [child(KID, OTHER), child(GRANDKID, KID)])).split('\n').slice(29), [
+    'a · ~/p/a · дело · ждёт',
+    '  b · ~/p/b · та же задача · ждёт',
+    'ещё 1',
+    'Обновить: claude-wt neighbors',
+  ]);
 });
 
 test('render: больше 30 - первые 30 и «ещё N»', () => {
