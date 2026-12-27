@@ -16,7 +16,7 @@ const PATH = '/claude-wt/notify-card';
 const TYPES = ['alert', 'busy', 'success'];
 const UNIT_MS = { s: 1000, m: 60000, h: 3600000 };
 // Больше не влезает на клавишу: отказ, а не обрезка.
-const MAX_CARD_TEXT = 60;
+const MAX_CARD_TEXT = 40;
 
 export function parseFor(s) {
   const m = /^(\d+)([smh])$/.exec(s);

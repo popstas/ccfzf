@@ -38,13 +38,13 @@ test('тело по контракту: срок 30 минут, who - проек
   assert.equal(r.o.count, 1);
 });
 
-test('--for, --stdin и переводы строк в пробел, ровно 60 знаков', async (t) => {
+test('--for, --stdin и переводы строк в пробел, ровно 40 знаков', async (t) => {
   const { m, run } = await setup(t);
   assert.equal((await run(['--stdin', '--type', 'success', '--for', '30s'], { input: 'nb больше\r\nне нужен\n' })).status, 0);
-  assert.equal((await run(['я'.repeat(60), '--type=busy', '--for=24h'])).status, 0);
+  assert.equal((await run(['я'.repeat(40), '--type=busy', '--for=24h'])).status, 0);
   const [a, b] = m.requests.map((q) => q.body);
   assert.deepEqual([a.type, a.text, a.ttlMs], ['success', 'nb больше не нужен', 30000]);
-  assert.deepEqual([b.type, b.text.length, b.ttlMs], ['busy', 60, 86400000]);
+  assert.deepEqual([b.type, b.text.length, b.ttlMs], ['busy', 40, 86400000]);
 });
 
 test('parseFor: s, m, h от 1 с до 24 ч, прочее - null', () => {
@@ -69,7 +69,7 @@ test('плохие аргументы - код 1, запроса нет', async 
     [['текст', '--type', 'info'], /--type/],
     [['текст', '--type', 'alert', '--for', '0s'], /bad --for/],
     [['текст', '--type', 'alert', '--for', '2d'], /bad --for/],
-    [['я'.repeat(61), '--type', 'alert'], /61 chars.*60/],
+    [['я'.repeat(41), '--type', 'alert'], /41 chars.*40/],
     [['--type', 'alert'], /nothing to/],
     [['a', '--stdin', '--type', 'alert'], /one way/],
     [['текст', '--clear'], /--clear takes no/],

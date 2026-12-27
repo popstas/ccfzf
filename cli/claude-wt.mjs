@@ -65,7 +65,7 @@ Commands:
                                          mqtt is missing, fails or times out
   notify-card (<text> | --stdin) --type alert|busy|success [--for 30s]
                                          a card of this session on the board and desktop of nb: project and text of
-                                         1-60 characters (red, orange, green), gone after --for (30s, 5m, 1h; 1s to 24h,
+                                         1-40 characters (red, orange, green), gone after --for (30s, 5m, 1h; 1s to 24h,
                                          default 30m), a new one replaces it. Sent to nb's window manager (--url:
                                          another one). Claude, Codex and agy; a session that cannot be identified - exit 1
   notify-card --clear                    take this session's card off

@@ -1343,7 +1343,7 @@ Unlike [`notify-desktop`](#notify-desktop-a-toast-on-the-desktop-of-nb) nothing
 has to be clicked away. The manager of nb (windows11-manager) holds and draws the
 cards.
 
-- **Text** is 1-60 characters, newlines and other runs of whitespace become one
+- **Text** is 1-40 characters, newlines and other runs of whitespace become one
   space; longer is refused, not cut.
 - **`--for`** is `30s`, `5m`, `1h`, from 1 s to 24 h; default 30 minutes.
 - **One card per session**: a new one replaces it, `--clear` takes it off.
