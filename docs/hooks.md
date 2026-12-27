@@ -13,6 +13,7 @@ context fill. Most of that is written by Claude Code hooks into
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost (`costUsd` in whole dollars; `costUsdExact` with cents, for the tree cost of `ccfzf --tree-cost` and `treeCostUsd`, never copied to `state.json`), context % (`contextPct`), tokens in context (`contextTokens`) and the share to auto-compact (`compactPct`, 0 = unknown; recomputed from the previous record when the status line sends no `used_percentage`, and by `--compact` after `/compact`), and the model (`model`, the raw `model.id`, no key without one). Hooks get none of them; the status line gets all, together with the context window size. A fresh file (under 5 s) is not rewritten, except when the model changed: `/model` redraws the line once. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
+| [`claude-wt-neighbors.sh`](../hooks/claude-wt-neighbors.sh) | SessionStart, UserPromptSubmit, PostToolUse | Claude Code head sessions only: `additionalContext` with the [neighbors note](#neighbors-note); `~/.ccfzf/neighbors/<id>.json` (the list sent last) and `<id>.checked` (when) |
 | `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes only under `~/.ccfzf/bus/`, never the files above ([below](#bus-mail-hooks)) |
 | [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records, which can update `bell-mail-down.json` there. |
 | [`agy-progress.py`](../hooks/agy-progress.py) | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | Antigravity CLI (`agy`) lifecycle hook (`source: "agy"`): `<id>.state.json` with state, summary, `turnAt`, `turnId`, `turnFrom`, `quiet`, `loudAt`, `choices`, `freeQuestion`, context tokens/pct; `<id>.asked.json` for numbered `1a` questions and `<id>.answer.json` for the full last answer (reading `transcript_full.jsonl` when `transcript.jsonl` truncates `content`). Publishes data files before `state.json` and clears them on `SessionStart`, human `PreInvocation`, error/empty `Stop`, or quiet external `Stop` (unless `wait.ask == "-"`) |
@@ -963,6 +964,22 @@ It comes from the first line of `~/.ccfzf/notice-gate`, else from
 the gate off in running sessions, without a rollout:
 `echo off > ~/.ccfzf/notice-gate`.
 
+## Neighbors note
+
+A head (a session with a mark in `CCFZF_HEADS_DIR`; a coordinator has one too)
+gets the list of [`claude-wt neighbors`](claude-wt.md#neighbors-who-else-is-working)
+in its context: the full list at the first check after the mark and after a
+SessionStart (start, `/clear`, resume, compact), then only what changed — a
+session appeared or closed, or its name, directory, branch or task changed.
+`working` against `waiting` is printed but is not a change. It comes with the
+next prompt or tool result, so an idle session is not woken.
+
+The wrapper starts Node only for a head, not for a subagent (`agent_id` in the
+input) and at most once a minute per session; a non-head costs one `bash` and one
+`cat`. Any failure is silent with exit 0: a broken input, no `node`, `ccfzf` that
+does not answer (the stored list stays, so nothing is reported as closed). A
+clarification fork (`CLAUDE_WT_CLARIFY=1`) is skipped.
+
 ## Why the dump hook
 
 Without it, only the picker's own polling rewrites the dump (`--state` does it
@@ -1015,7 +1032,8 @@ skills widget, which fills its cache only from `ccstatusline --hook`.
     "SessionStart": [
       { "hooks": [
         { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-agent-state.sh session" },
-        { "type": "command", "command": "bash ~/.claude/hooks/ccfzf-dump.sh" }
+        { "type": "command", "command": "bash ~/.claude/hooks/ccfzf-dump.sh" },
+        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 }
       ] },
       { "hooks": [
         { "type": "command", "command": "~/bin/claude-wt msg hook claude", "asyncRewake": true, "rewakeSummary": "mail received", "timeout": 2000000 }
@@ -1024,7 +1042,8 @@ skills widget, which fills its cache only from `ccstatusline --hook`.
     "UserPromptSubmit": [
       { "hooks": [
         { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh start" },
-        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-statusline.sh --hook" }
+        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-statusline.sh --hook" },
+        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 }
       ] }
     ],
     "PreToolUse": [
@@ -1036,7 +1055,8 @@ skills widget, which fills its cache only from `ccstatusline --hook`.
       ] }
     ],
     "PostToolUse": [
-      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh tool-done" } ] }
+      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh tool-done" } ] },
+      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 } ] }
     ],
     "Notification": [
       { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh attention" } ] }

@@ -11,6 +11,7 @@ something.
 
 ```
 claude-wt tree [--json]                  sessions, windows, heads and children, snapshots; marks your own
+claude-wt neighbors [--json]             the other live sessions: directory, branch, vault task
 claude-wt waiting [--tree] [--json]      live sessions waiting for something, and how to clear it
 claude-wt wait set --kind decision|review|external --ask "..." [--clear-by "..."] [<session>]
 claude-wt wait clear [<session>]         drop the declared wait
@@ -296,6 +297,33 @@ agent sessions.
   next tick (a second). A manager that answers `ok` without `unreadAt`
   (`focusedAt` for `seen`) is an old one: code 0 with a warning. Both are
   idempotent, so code 3 is safe to retry.
+
+### `neighbors`: who else is working
+
+`neighbors` lists the live sessions of this machine except the caller, its
+children down any depth and its heads up the chain; background forks
+(`kind: "background"`) and sessions [hidden by name](state.md#hidden-sessions)
+are left out too. One line each, children indented by two spaces under their
+head:
+
+```
+Соседи:
+other · ~/projects/other, ветка feat/x · task text · работает
+  child · ~/projects/other · task text (та же задача) · ждёт
+Обновить: claude-wt neighbors
+```
+
+The task is the session's vault task (`task` of `--state`, up to 100
+characters), else that of the nearest head above it with the mark
+`(та же задача)`, else `без задачи`. The branch is printed for a git worktree
+only. More than 30 lines end with `ещё N`; no neighbors answer `Соседей нет`.
+`--json` gives `rows`: `{id, name, dir, branch, task, inherited, state, depth}`
+with `state` `working` or `waiting`. Exit 1 when `ccfzf --state` fails.
+
+It works for Claude Code, Codex and `agy` callers (the caller is found by its own
+session variable) and outside a session, where the list has everyone. The note
+that arrives by itself is for Claude Code heads only:
+[hooks.md](hooks.md#neighbors-note); a Codex or `agy` head runs the command.
 
 ### `session type`: typing into a child's input box
 

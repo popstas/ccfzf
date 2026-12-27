@@ -244,6 +244,7 @@ The `Stop` hook also returns a turn once when a session that talks to you names 
 
 ```sh
 claude-wt tree --json                   # sessions, windows, heads and children, snapshots
+claude-wt neighbors                     # other live sessions with their directory, branch and task; a head also gets it by hook
 claude-wt window focus <session>        # raise an existing window; never opens one
 claude-wt window layout <head>          # lay out the head's group
 claude-wt window place <session> --zone 3:1  # move an existing window into a FancyZones zone (Windows)

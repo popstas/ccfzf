@@ -31,7 +31,7 @@ case "${1:-}" in
   *) echo "install.sh: unknown argument: $1" >&2; exit 2 ;;
 esac
 
-FILES="wt-progress.sh claude-wt-statusline.sh claude-wt-agent-state.sh ccfzf-dump.sh"
+FILES="wt-progress.sh claude-wt-statusline.sh claude-wt-agent-state.sh ccfzf-dump.sh claude-wt-neighbors.sh"
 
 self="$(readlink -f "${BASH_SOURCE[0]}")"
 src_dir="$(dirname "$self")"
@@ -111,7 +111,8 @@ don't use bus mail:
     "SessionStart": [
       { "hooks": [
         { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-agent-state.sh session" },
-        { "type": "command", "command": "bash ~/.claude/hooks/ccfzf-dump.sh" }
+        { "type": "command", "command": "bash ~/.claude/hooks/ccfzf-dump.sh" },
+        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 }
       ] },
       { "hooks": [
         { "type": "command", "command": "~/bin/claude-wt msg hook claude", "asyncRewake": true, "rewakeSummary": "mail received", "timeout": 2000000 }
@@ -120,7 +121,8 @@ don't use bus mail:
     "UserPromptSubmit": [
       { "hooks": [
         { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh start" },
-        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-statusline.sh --hook" }
+        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-statusline.sh --hook" },
+        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 }
       ] }
     ],
     "PreToolUse": [
@@ -132,7 +134,8 @@ don't use bus mail:
       ] }
     ],
     "PostToolUse": [
-      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh tool-done" } ] }
+      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh tool-done" } ] },
+      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 } ] }
     ],
     "Notification": [
       { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh attention" } ] }

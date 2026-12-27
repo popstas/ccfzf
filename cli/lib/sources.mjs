@@ -56,7 +56,7 @@ export function readState({ bin }) {
 }
 
 // Свой ccfzf, из того же checkout: тот, что в PATH, может не знать `--hidden`.
-const OWN_CCFZF = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'ccfzf');
+export const OWN_CCFZF = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'ccfzf');
 
 // Какие из сессий скрыты по имени (`ccfzf --hidden`, шаблоны живут там).
 export function readHidden(env, ids) {
