@@ -18,12 +18,14 @@ sid=${BASH_REMATCH[1]}
 dir=$HOME/.ccfzf/neighbors
 stamp=$dir/$sid.checked
 [[ -d $dir ]] || mkdir -p "$dir" || exit 0
+# Замок держится до конца node: параллельные хуки не пришлют одно и то же дважды, а сброс на SessionStart
+# не проиграет идущей проверке. Поэтому отметку не удаляют, а обнуляют.
+exec 9>>"$stamp" || exit 0
 re='"hook_event_name"[[:space:]]*:[[:space:]]*"SessionStart"'
 if [[ $top =~ $re ]]; then
-  rm -f -- "$stamp"
+  flock -w 4 9
+  : > "$stamp"
 else
-  # Замок: хуки параллельных инструментов не должны прислать одно и то же дважды. Держится до конца node.
-  exec 9>>"$stamp" || exit 0
   flock -n 9 || exit 0
   read -r last < "$stamp"
   printf -v now '%(%s)T' -1

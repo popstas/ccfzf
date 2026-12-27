@@ -1,8 +1,11 @@
 """hooks/claude-wt-neighbors.sh — обёртка: кого и как часто пускать к `claude-wt neighbors --hook`."""
+import fcntl
 import json
 import os
 import shutil
 import sys
+import threading
+import time
 
 import pytest
 
@@ -78,6 +81,26 @@ def test_session_start_is_not_throttled_and_resets_the_minute(h):
     assert calls(h) == 2
     run(h)
     assert calls(h) == 3
+
+
+def test_session_start_waits_for_a_running_check(h):
+    """Иначе идущая проверка вернула бы снимок после сброса, и полный список не пришёл бы."""
+    mark(h)
+    run(h)
+    stamp = h.home / ".ccfzf" / "neighbors" / (SID + ".checked")
+    inode = stamp.stat().st_ino
+    with open(stamp, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        age(h, 61)
+        assert run(h) == "" and calls(h) == 1
+        release = threading.Timer(0.5, fcntl.flock, (held, fcntl.LOCK_UN))
+        release.start()
+        started = time.monotonic()
+        assert run(h, event="SessionStart", source="compact") == "OUT\n"
+        assert time.monotonic() - started >= 0.4
+        release.join()
+    # Файл замка тот же: удалённый не держал бы никого.
+    assert stamp.stat().st_ino == inode
 
 
 def test_a_subagent_is_skipped_and_does_not_take_the_minute(h):
