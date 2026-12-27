@@ -835,7 +835,7 @@ def test_choices_through_symlink():
 # --- установщик ------------------------------------------------------------
 
 HOOK_FILES = ["wt-progress.sh", "claude-wt-statusline.sh",
-              "claude-wt-agent-state.sh", "ccfzf-dump.sh"]
+              "claude-wt-agent-state.sh", "ccfzf-dump.sh", "claude-wt-neighbors.sh"]
 
 
 def plain_clone(root):

@@ -10,6 +10,9 @@ const USAGE = `usage: claude-wt <group> <action> [args] [--json] [--url URL] [--
 
 Commands:
   tree [--json]                          sessions, windows, heads and children, snapshots; marks your own
+  neighbors [--json]                     the other live sessions with their directory, branch and vault task, without
+                                         yourself, your children and your heads (--hook: the note for a head, run by
+                                         hooks/claude-wt-neighbors.sh)
   why <file>:<line> [--json]             the commit, merged PR, session and prompt that brought the line
   waiting [--tree] [--json]              live sessions waiting for something (declared, permission, question, reply, PR) and how to clear it
   wait set --kind decision|review|external --ask "..." [--clear-by "..."] [<session>]
@@ -395,6 +398,7 @@ const GROUP_FLAGS = {
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },
   bot: { value: [], list: [], bool: ['--once'] },
   say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
+  neighbors: { value: [], list: [], bool: ['--hook'] },
   'notify-desktop': { value: [], list: [], bool: ['--stdin'] },
   deploy: { value: ['--target', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },
   kb: { value: ['--project', '--group', '--limit', '--tags', '--source', '--replace'], list: [], bool: ['--scope', '--all-kinds', '--context', '--stdin', '--rebuild'], alias: { '-p': '--project', '-g': '--group' } },
@@ -447,6 +451,7 @@ function firstWord(argv) {
 const cmd = (file, name = 'default') => async () => (await import(`./lib/commands/${file}.mjs`))[name];
 const COMMANDS = {
   tree: cmd('tree'),
+  neighbors: cmd('neighbors'),
   why: cmd('why'),
   waiting: cmd('waiting'),
   'wait set': cmd('wait', 'set'),
