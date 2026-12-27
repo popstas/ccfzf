@@ -196,11 +196,11 @@ function managerUrl(p, args) {
   const url = str(args.url);
   const w = where(trackers, { url, machine: str(args.machine) });
   if (w.fail) fail(w.fail.error, { machine: args.machine });
-  const t = trackers.find((x) => x.host === w.m.host);
+  // Без --url - тот самый файл, чей адрес взят: --machine набран в любом регистре, файлов у машины бывает два.
+  const t = trackers.find((x) => (url === undefined ? x.file === w.m.source : x.host === w.m.host));
   return {
     url: w.m.url,
     source: url === undefined ? `~/.ccfzf/windows/${w.m.source}` : '--url',
-    ...(url === undefined && { machine: w.m.host }),
     projects: t?.projects ?? [],
   };
 }
