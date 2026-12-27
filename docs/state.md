@@ -15,7 +15,7 @@ that is not a non-empty string — the key is absent. A change of the model chan
 The sessions are the same set as in [the dump](dumps.md). Each record carries
 `id`, `cwd`, `title`, `mtime`, `live` and `kind` always, and beyond them only
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
-`todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `spec`/`plan`, `agent`, `window`/`windows`,
+`todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `createdAt`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
 `shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), `autopilot` (see below), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
@@ -29,6 +29,13 @@ on. `leaf` is always a boolean, `true` included: a ccfzf without the field
 sends no key, and the reader must tell that from an answer.
 Inside `agent` the same rule applies, and `lastSummary` is left out whenever
 `summary` is set, since the reader only falls back to it on an empty `summary`.
+
+`createdAt` is when the session was created, in whole epoch seconds: the time of
+the first timed record of its transcript (Claude), rollout (`codex`) or
+`transcript.jsonl` (`agy`). Unlike `agent.started`, which the hook rewrites on
+`/compact` and resume, it does not move. No transcript yet, or no time in its
+first 40 lines — no key. A fork or a resume into a new file that copies the
+history keeps the date of the original. It is not in [the dump](dumps.md).
 
 `spec`/`plan` come from what the session itself said or passed to a tool (`user`
 and `assistant` records of the transcript), not from tool output or attachments
