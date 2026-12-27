@@ -252,6 +252,7 @@ claude-wt snapshot restore last         # restore the newest snapshot of your ow
 claude-wt session open <session>        # open a window for your session that has none
 claude-wt session false-call --session-id <id>  # the human marked a needless call (picker Shift+Q); stdin {kind, text}
 claude-wt notify-desktop "Testing once you are idle"  # a toast on the desktop of nb, stays until OK
+claude-wt notify-card "nb is needed for 1 min" --type alert  # a card on the board and desktop of nb, 30 min by default (--for 30s, --clear)
 claude-wt telegram connect @chat        # replies from a Telegram chat come into this session (ADR 0009)
 claude-wt task status --session-id <id> --detect --write  # the session's task in tasks.md: whose move it is, by its last answer (stdin {text}; TypeSafe Jev)
 claude-wt task statuses --table        # the list of task statuses (task jev-key --save: the TypeSafe key)

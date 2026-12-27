@@ -63,6 +63,12 @@ Commands:
                                          notify): published by \`mqtt\` from PATH, titled "project - session name",
                                          with the icon of this session's window, else of its project. Exit 1 when
                                          mqtt is missing, fails or times out
+  notify-card (<text> | --stdin) --type alert|busy|success [--for 30s]
+                                         a card of this session on the board and desktop of nb: project and text of
+                                         1-40 characters (red, orange, green), gone after --for (30s, 5m, 1h; 1s to 24h,
+                                         default 30m), a new one replaces it. Sent to nb's window manager (--url:
+                                         another one). Claude, Codex and agy; a session that cannot be identified - exit 1
+  notify-card --clear                    take this session's card off
   stats models [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
                                          how often heads pick a model for their children: launches of
                                          executors with --model, --no-advisor, --effort (coord and codex
@@ -322,7 +328,8 @@ Options:
   --json            one JSON line on stdout
   --url URL         send to this manager instead of the window's tracker
   --machine HOST    use the tracker of this machine
-  --clear           window icon/badge: drop what was set, back to the automatic one
+  --clear           window icon/badge: drop what was set, back to the automatic one;
+                    notify-card: take the card off
   --tree            waiting: group by head -> children
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
@@ -344,7 +351,9 @@ Options:
                     stats models, decisions, review: the journal to read
   --dry-run         session compact, extend: every check and the probe, nothing typed or logged
   --to MEMBER       msg send: a recipient; repeat for more
-  --stdin           msg send: read the letter from stdin; say, notify-desktop, kb add: read the text from stdin
+  --stdin           msg send: read the letter from stdin; say, notify-desktop, notify-card, kb add: read the text from stdin
+  --type T          notify-card: alert (nb is needed), busy (being used), success (free again)
+  --for DUR         notify-card: how long the card stays: 30s, 5m, 1h (default 30m)
   --id ID           say: the id the manager logs (default: this session's id)
   --voice NAME      say: try a Silero ru voice once (aidar, baya, kseniya, eugene, xenia); unknown
                     voice or failed synthesis - exit 1, nothing spoken (no SAPI fallback)
@@ -375,7 +384,7 @@ Exit codes:
   1  refused, the reason is on stderr ("error" with --json)
   2  not found: session, window or machine
   3  outcome unknown (timeout, or connection lost after sending); retry only focus/layout/place
-     session unread/seen and window icon/badge/taskbar, never session open or session spawn (a second window).
+     session unread/seen, window icon/badge/taskbar and notify-card, never session open or session spawn (a second window).
      session type: never resend blindly, the text could double. Run session type <child> --check first:
      an empty input box or exactly your text in it — the same command again is safe (a text already
      in the box is not typed twice, --enter only presses Enter); anything else — leave it to the human
@@ -400,6 +409,7 @@ const GROUP_FLAGS = {
   say: { value: ['--id', '--voice'], list: [], bool: ['--stdin'] },
   neighbors: { value: [], list: [], bool: ['--hook'] },
   'notify-desktop': { value: [], list: [], bool: ['--stdin'] },
+  'notify-card': { value: ['--type', '--for'], list: [], bool: ['--stdin'] },
   deploy: { value: ['--target', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },
   kb: { value: ['--project', '--group', '--limit', '--tags', '--source', '--replace'], list: [], bool: ['--scope', '--all-kinds', '--context', '--stdin', '--rebuild'], alias: { '-p': '--project', '-g': '--group' } },
 };
@@ -499,6 +509,7 @@ const COMMANDS = {
   bot: cmd('bot'),
   say: cmd('say'),
   'notify-desktop': cmd('notify-desktop'),
+  'notify-card': cmd('notify-card'),
   'deploy claim': cmd('deploy', 'claim'),
   'deploy release': cmd('deploy', 'release'),
   'deploy check': cmd('deploy', 'check'),

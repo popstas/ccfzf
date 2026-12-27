@@ -15,6 +15,15 @@ import { sayText } from './say.mjs';
 
 export const TOPIC = 'home/room/nb/notify/notify';
 
+// Трекер nb и проект сессии в нём: ближайший предок cwd; имя - его name, иначе имя каталога.
+export function nbProject(env, cwd) {
+  const tracker = readJson(join(paths(env).windowsDir, 'popstas-nb.json'));
+  const [project] = (Array.isArray(tracker?.projects) ? tracker.projects : [])
+    .filter((p) => p?.cwd && (cwd === p.cwd || cwd.startsWith(`${p.cwd}/`)))
+    .sort((a, b) => b.cwd.length - a.cwd.length);
+  return { tracker, project, name: project?.name || basename(cwd) };
+}
+
 export default async function notifyDesktop(args, opts, env) {
   const t = sayText(args, opts);
   if (t.error) return { code: EXIT.REFUSED, error: t.error };
@@ -23,11 +32,8 @@ export default async function notifyDesktop(args, opts, env) {
   // Ключи окон в трекере - строчные UUID, а agy отдаёт свой id любым регистром.
   const id = (who?.headId ?? env[agentOfEnv(env)?.envId])?.toLowerCase();
   const cwd = who?.cwd ?? process.cwd();
-  const tracker = readJson(join(paths(env).windowsDir, 'popstas-nb.json'));
-  const [project] = (Array.isArray(tracker?.projects) ? tracker.projects : [])
-    .filter((p) => p?.cwd && (cwd === p.cwd || cwd.startsWith(`${p.cwd}/`)))
-    .sort((a, b) => b.cwd.length - a.cwd.length);
-  const title = [project?.name || basename(cwd), who?.name].filter(Boolean).join(' - ');
+  const { tracker, project, name } = nbProject(env, cwd);
+  const title = [name, who?.name].filter(Boolean).join(' - ');
   const icon = tracker?.windows?.[id]?.icon || project?.icon || undefined;
   try {
     // Свой таймаут mqtt - 15 с (код 124); запас сверху - на случай другого mqtt в PATH.
