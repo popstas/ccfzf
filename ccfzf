@@ -803,7 +803,10 @@ STALE_ACTIVE_AGE = 1800
 # реплика человека, у сжатой и не продолженной сессии — `idle` и
 # `agentCompactAt`. Причина та же: у такой сессии mtime не сдвинется, и
 # прежний ответ («работает» с секунды сжатия) остался бы в памятке навсегда.
-FACTS_VERSION = 11
+# 12: дата создания (`createdAt`, у codex и agy — в их записях той же памятки).
+# Причина та же: у простаивающей сессии mtime не сдвинется, и запись без поля
+# осталась бы без даты навсегда.
+FACTS_VERSION = 12
 
 
 def env_unset_only(name, default):
@@ -3636,6 +3639,31 @@ def codex_tail_facts(path):
     return out
 
 
+def created_of(path):
+    """Когда сессию создали: время первой записи со временем, целые секунды; 0 — не известно.
+
+    `agent.started` для этого не годится: хук переписывает его при `/compact` и
+    resume. Ключ времени — `timestamp` у Claude и Codex, `created_at` у agy.
+    """
+    try:
+        with open(path, "rb") as fh:
+            for _ in range(40):
+                line = fh.readline()
+                if not line.endswith(b"\n"):
+                    break
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict):
+                    at = int(stamp_of({"timestamp": rec.get("timestamp") or rec.get("created_at")}))
+                    if at:
+                        return at
+    except OSError:
+        pass
+    return 0
+
+
 def codex_facts_for(path, mtime, cache, tail=None):
     """Факты rollout с памяткой по mtime — как facts_for у транскриптов Claude.
 
@@ -3646,7 +3674,8 @@ def codex_facts_for(path, mtime, cache, tail=None):
     old = cache.get(path) or {}
     if old.get("mtime") == mtime and old.get("v") == 2 and isinstance(old.get("codex"), dict):
         return old
-    return {"mtime": mtime, "v": 2, "codex": (tail or codex_tail_facts)(path)}
+    return {"mtime": mtime, "v": 2, "createdAt": created_of(path),
+            "codex": (tail or codex_tail_facts)(path)}
 
 
 def record_agent_id(agent, rec):
@@ -3785,6 +3814,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
         rec, m = journal.get(sid) or {}, members.get(sid) or {}
         path = codex_rollout_memo(sid, now, cache, facts)
         mtime = 0.0
+        created = 0
         f = {}
         if path:
             try:
@@ -3795,6 +3825,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             entry = codex_facts_for(path, mtime, cache)
             facts[path] = entry
             f = entry["codex"]
+            created = entry.get("createdAt", 0)
         cwd = codex_text_field(rec.get("cwd"), m.get("cwd"), f.get("cwd"))
         title = codex_text_field(rec.get("name"), m.get("name")) or sid
         if not mtime:
@@ -3824,6 +3855,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             **(heads.get(spawns[sid], {}) if sid in spawns else by_agent.get(sid, {})),
             "mtime": mtime, "age": ago(mtime, now) if mtime else "",
             "live": sid in live, "kind": "interactive", "parent": "", "vendor": "codex",
+            "createdAt": created,
             "activityAt": int(num(mtime)), "shell": shell, "shellCmd": shell_cmd,
             **({"pid": m["pid"]} if sid in live else {}),
             "agent": agent,
@@ -4161,7 +4193,7 @@ def agy_model_window(model):
 
 def agy_transcript_facts(path, mtime, cache):
     cached = (cache or {}).get(path)
-    if isinstance(cached, dict) and cached.get("mtime") == mtime and cached.get("v") == 3 and isinstance(cached.get("agy"), dict):
+    if isinstance(cached, dict) and cached.get("mtime") == mtime and cached.get("v") == 4 and isinstance(cached.get("agy"), dict):
         return cached
     out = {"summary": "", "model": "", "contextPct": 0, "contextTokens": 0}
     try:
@@ -4172,7 +4204,7 @@ def agy_transcript_facts(path, mtime, cache):
                 fh.readline()
             lines = fh.read().decode("utf-8", errors="replace").splitlines()
     except OSError:
-        return {"mtime": mtime, "v": 3, "agy": out}
+        return {"mtime": mtime, "v": 4, "agy": out}
     for line in reversed(lines):
         if not line.strip():
             continue
@@ -4197,7 +4229,7 @@ def agy_transcript_facts(path, mtime, cache):
                     out["contextTokens"] = int(total)
             if out["summary"] and out["model"] and out["contextPct"]:
                 break
-    return {"mtime": mtime, "v": 3, "agy": out}
+    return {"mtime": mtime, "v": 4, "createdAt": created_of(path), "agy": out}
 
 
 def agy_read_db_rows(adir):
@@ -4248,6 +4280,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
         mtime = agy_parse_time(mod_time)
         tr_path = os.path.join(root, "brain", sid, ".system_generated", "logs", "transcript.jsonl")
         tr_facts = {}
+        created = 0
         try:
             tr_mtime = os.path.getmtime(tr_path)
         except OSError:
@@ -4259,6 +4292,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
             if facts is not None:
                 facts[tr_path] = entry
             tr_facts = entry["agy"]
+            created = entry.get("createdAt", 0)
         # Приоритет — файл хука `~/.claude/claude-wt/<sid>.state.json` (мгновенные переходы + status.json).
         agent = agent_of(sid, now=now)
         if agent is None:
@@ -4294,6 +4328,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
             "worktree": worktree_field(cwd) if cwd else {},
             "mtime": mtime, "age": ago(mtime, now) if mtime else "",
             "live": is_live, "kind": "interactive", "parent": "", "vendor": "agy",
+            "createdAt": created,
             "activityAt": int(num(mtime)), "shell": shell, "shellCmd": shell_cmd,
             **({"pid": live_pids[sid]} if is_live else {}),
             **head_info,
@@ -7271,6 +7306,9 @@ def facts_for(path, mtime, cache, tail=None, head=None,
         path, counted_from, 0 if truncated else old.get("prompts", 0))
     result["prompts"] = prompts
     result["countedTo"] = counted_to
+    # Дата создания неизменна: найденная переносится, первые строки заново не
+    # читаются (первый промпт с картинкой — мегабайты).
+    result["createdAt"] = (not truncated and old.get("createdAt")) or created_of(path)
 
     # Спека и план живут в памятке по тому же правилу, что и `gist`: найденное
     # переносится через изменения файла. Путь, названный однажды и уехавший за
@@ -8456,6 +8494,7 @@ elif mode == "state":
         owner = owner_at(cwd)
         sessions.append({
             "id": sid, "cwd": cwd, "file": path,
+            "createdAt": f.get("createdAt", 0),
             "projects": owners_at(cwd),
             # Проект-владелец и его тип — для группировки по типу и пункта
             # `Type` в ^K пикера: у пикера есть только точное совпадение cwd,
