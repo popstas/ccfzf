@@ -25,7 +25,8 @@ The model goes the same way, as `model` and `modelFamily` (the word after
 no key when the id does not parse). When `status.json` has no model, the one of
 the previous `state.json` stays. `--hook` and `--compact` never touch it.
 Files of sessions silent for a week are pruned on UserPromptSubmit, all of a
-session's files at once.
+session's files at once; so are week-old temp files (`*.json.<pid>`) of hooks
+killed between writing and `mv`.
 
 ## Permission requests and subagents
 

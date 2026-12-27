@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCli, world } from './helpers.mjs';
 import { adrOfOp, appendDecisions, readJsonl, summarizeDecisions } from '../../cli/lib/decisions.mjs';
@@ -263,6 +263,19 @@ test('summarizeDecisions: неизвестная роль и кривой n не
 // --- бэкфилл ---
 
 const SCRIPT = new URL('../../cli/scripts/decisions-backfill.mjs', import.meta.url).pathname;
+
+test('бэкфилл работает по пути с пробелом и не-ASCII и через симлинк', () => withWorld((w) => {
+  const dir = join(w.dir, 'мой каталог');
+  cpSync(new URL('../../cli', import.meta.url).pathname, join(dir, 'cli'), { recursive: true });
+  const link = join(dir, 'link.mjs');
+  symlinkSync(SCRIPT, link);
+  for (const script of [join(dir, 'cli/scripts/decisions-backfill.mjs'), link]) {
+    const r = spawnSync(process.execPath, [script, '--out', join(w.dir, 'o.jsonl'), '--ops', join(w.dir, 'none'), '--dry-run'],
+      { encoding: 'utf8', env: { ...w.env, PATH: process.env.PATH } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout || '{}').rows, 0, script);
+  }
+}));
 
 test('бэкфилл: ADR из ops - строки backfill, taste/report/неотправленные мимо, повтор не дублирует', () => withWorld((w) => {
   const ops = join(w.dir, 'ops');

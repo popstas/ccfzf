@@ -132,7 +132,7 @@ export function writeAnnotationTitle(agyDir, id, title, { onlyIfMissing = false 
   const line = `title: "${clean}"`;
   let next;
   if (PBTXT_TITLE_RE.test(existing)) {
-    next = existing.replace(/(^|\n)(\s*)title\s*:\s*"(?:\\.|[^"\\])*"/, `$1$2${line}`);
+    next = existing.replace(/(^|\n)(\s*)title\s*:\s*"(?:\\.|[^"\\])*"/, (_, nl, indent) => `${nl}${indent}${line}`); // функцией: `$` в названии - не подстановка
   } else {
     next = `${existing && !existing.endsWith('\n') ? `${existing}\n` : existing}${line}\n`;
   }

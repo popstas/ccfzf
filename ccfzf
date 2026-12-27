@@ -285,10 +285,10 @@ done
 ((kiosk && print_mode)) && { echo "ccfzf: --kiosk and --print are mutually exclusive" >&2; exit 2; }
 # Режимы запуска: новый флаг запуска добавляется сюда, а не в каждую проверку.
 other=$((kiosk + print_mode + ${#session_id} + ${#project} + ${#codex_new} + ${#agy_new}))
-((dump_only && other)) && {
+((dump_only && (other || search_only))) && {
   echo "ccfzf: --dump takes no other mode flags" >&2; exit 2;
 }
-((state_only && (other || dump_only))) && {
+((state_only && (other || dump_only || search_only))) && {
   echo "ccfzf: --state takes no other mode flags" >&2; exit 2;
 }
 ((follow_only && (other || dump_only || state_only || serve_only || search_only || skills_only || name_only

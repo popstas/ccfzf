@@ -394,7 +394,7 @@ export function vaultLabels(vaults) {
   const find = (list, names) => {
     for (const name of names) {
       if (!name) continue;
-      const re = new RegExp(`Сессия\\s+\`?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`?(?![\\w.-])`, 'u');
+      const re = new RegExp(`Сессия\\s+\`?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`?(?![\\p{L}\\p{N}_.-])`, 'u');
       for (const doc of list) {
         const i = doc.lines.findIndex((l) => re.test(l));
         if (i < 0) continue;

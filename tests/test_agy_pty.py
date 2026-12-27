@@ -875,6 +875,26 @@ def wait_for_file_bytes(path: Path, needle: bytes, timeout: float = 5.0) -> byte
     raise AssertionError(f"Не дождались {needle!r} в {path}; последнее: {last!r}")
 
 
+def test_keys_between_wake_text_and_cr_go_after_the_cr(tmp_path, short_bus_dir):
+    conv_id = "22222222-3333-4444-8555-666666666666"
+    proc, sock, out_file, _ = _start_raw_proxy(
+        tmp_path, short_bus_dir, conv_id, stop_marker=b"TAIL",
+        extra_env={"CCFZF_AGY_PTY_CR_DELAY_MS": "500"},
+    )
+    try:
+        assert send_wake(sock, {"action": "wake", "text": "WAKE_MAIL"}) == {"ok": True}
+        wait_for_file_bytes(out_file, b"WAKE_MAIL")
+        proc.stdin.write(b"TAIL")
+        proc.stdin.flush()
+        raw = wait_for_file_bytes(out_file, b"TAIL")
+        assert b"WAKE_MAIL\rTAIL" in raw, raw
+        proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def test_wake_tx_stash_restore_cursor_and_buffered_stdin(tmp_path, short_bus_dir):
     """wake_tx чистит черновик (^E^U), шлёт wake+CR, ждёт turnAt, восстанавливает paste+курсор и проигрывает stdin."""
     conv_id = "33333333-4444-4555-8666-777777777777"

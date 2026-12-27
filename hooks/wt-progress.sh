@@ -1286,6 +1286,8 @@ prune_state() {
   done
   # Метки убитых сессий: снять их было уже некому.
   find "$state_dir" -maxdepth 1 -name '*.toolpending' -mtime +7 -delete 2>/dev/null || true
+  # Временные `<цель>.json.<pid>` хуков, убитых до `mv`.
+  find "$state_dir" -maxdepth 1 -name '*.json.[0-9]*' -mtime +7 -delete 2>/dev/null || true
   return 0
 }
 

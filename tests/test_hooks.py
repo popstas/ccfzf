@@ -264,6 +264,23 @@ def test_start_prunes_old_toolpending_marks():
         h.close()
 
 
+def test_start_prunes_old_temp_files_of_killed_writers():
+    """Хук убит между записью временного файла и `mv`: `<id>.*.json.<pid>` убрать больше некому."""
+    h = Home()
+    try:
+        d = h.state_dir
+        d.mkdir(parents=True, exist_ok=True)
+        old, fresh = d / "dead.status.json.123", d / "live.status.json.456"
+        old.touch(), fresh.touch()
+        week = time.time() - 9 * 86400
+        os.utime(str(old), (week, week))
+        res = h.run("wt-progress.sh", "start", stdin=h.stdin(hook_event_name="UserPromptSubmit", prompt="x"))
+        assert res.returncode == 0, res.stderr
+        assert not old.exists() and fresh.exists()
+    finally:
+        h.close()
+
+
 def test_statusline_keeps_cents_apart_from_the_whole_dollars():
     """$0.4049 — целый `costUsd` 0 (как прежде), `costUsdExact` с центами."""
     h = Home()

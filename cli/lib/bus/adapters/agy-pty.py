@@ -877,6 +877,7 @@ def main() -> int:
 
         tracker = DraftTracker(typing_grace_sec)
         pending_cr_at: float | None = None
+        held: list[tuple[bytes, float, float]] = []  # клавиши между текстом побудки и \r
         wake_tx: dict | None = None
         last_wake_at = 0.0
         next_sweep_at = time.monotonic() + sweep_interval_sec
@@ -976,6 +977,8 @@ def main() -> int:
             if pending_cr_at is not None and now >= pending_cr_at:
                 _write_all(master_fd, b"\r")
                 pending_cr_at = None
+                replay_stdin_buf(held, min_mono=now, min_wall=time.time())
+                held.clear()
 
             if wake_tx is not None:
                 if wake_tx["phase"] == "wait_cr" and now >= wake_tx["cr_at"]:
@@ -1044,6 +1047,8 @@ def main() -> int:
                     stdin_open = False
                 elif wake_tx is not None:
                     wake_tx["stdin_buf"].append((inp, time.monotonic(), time.time()))
+                elif pending_cr_at is not None:
+                    held.append((inp, time.monotonic(), time.time()))
                 else:
                     tracker.feed(inp, time.monotonic())
                     _write_all(master_fd, inp)

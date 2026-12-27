@@ -217,6 +217,13 @@ test('подпись: старое имя, которое теперь носи�
   assert.equal(again.tasks.find((x) => x.id === S).label, 'Задача S');
 }));
 
+test('подпись: имя перед кириллицей - другое имя', () => inWorld(async (w) => {
+  scene(w);
+  writeFileSync(join(w.vault, 'tasks.md'), '- [x] Чужая\n\t- Сессия x-headовая\n- [x] Своя\n\t- Сессия x-head\n');
+  const r = await w.run({ by: 'task', json: true }, { gh: merged });
+  assert.equal(r.tasks.find((x) => x.id === H).label, 'Своя');
+}));
+
 test('кеш: повторный прогон не читает файлы, изменённый файл читается заново', () => inWorld(async (w) => {
   scene(w);
   const a = await w.run({}, { gh: merged });

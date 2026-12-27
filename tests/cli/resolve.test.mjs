@@ -11,6 +11,14 @@ const agents = [
   { sessionId: OTHER, name: 'someone-else', status: 'idle' },
 ];
 
+test('claude agents упал: имя ищется по title, а не исключение наружу', () => {
+  const broken = () => { throw new Error('claude agents --json failed'); };
+  const id = 'eeeeeeee-1234-4000-8000-000000000009';
+  const st = { ...state, sessions: [...state.sessions, { id, title: 'only-title' }] };
+  assert.deepEqual(resolveSession('only-title', { state: st, agents: broken }), { id });
+  assert.deepEqual(resolveSession('no-such-thing', { state, agents: broken }), { error: 'not found' });
+});
+
 test('префикс id', () => {
   const st = { ...state, sessions: [...state.sessions, { id: 'eeeeeeee-1234-4000-8000-000000000009', title: 'x' }] };
   assert.deepEqual(resolveSession('eeeeee', { state: st, agents }), { id: 'eeeeeeee-1234-4000-8000-000000000009' });
