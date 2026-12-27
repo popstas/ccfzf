@@ -81,9 +81,9 @@ export function diffNeighbors(prev, next) {
   };
 }
 
-function line(r) {
+function line(r, same) {
   const name = r.was && r.was !== r.name ? `${r.name} (был ${r.was})` : r.name;
-  const task = r.task ? `${r.task}${r.inherited ? ' (та же задача)' : ''}` : 'без задачи';
+  const task = same ? 'та же задача' : r.task ? `${r.task}${r.inherited ? ' (та же задача)' : ''}` : 'без задачи';
   return [name, r.branch ? `${r.dir}, ветка ${r.branch}` : r.dir, task, STATES[r.state]].filter(Boolean).join(' · ');
 }
 
@@ -92,7 +92,13 @@ const note = (title, lines) => [title, ...lines.slice(0, MAX_LINES),
 
 export function render(rows) {
   if (!rows.length) return `Соседей нет\n${FOOT}`;
-  return note('Соседи:', rows.map((r) => `${'  '.repeat(r.depth)}${line(r)}`));
+  const above = []; // задача последней строки на каждом отступе: цепочка предков текущей
+  return note('Соседи:', rows.map((r) => {
+    // Задача родителя уже видна (текстом или таким же «та же задача») - не повторяем.
+    const same = r.inherited && above[r.depth - 1] === r.task;
+    above[r.depth] = r.task;
+    return `${'  '.repeat(r.depth)}${line(r, same)}`;
+  }));
 }
 
 export function renderDiff({ added, gone, changed }) {

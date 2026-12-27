@@ -309,13 +309,15 @@ head:
 ```
 Соседи:
 other · ~/projects/other, ветка feat/x · task text · работает
-  child · ~/projects/other · task text (та же задача) · ждёт
+  child · ~/projects/other · та же задача · работает
 Обновить: claude-wt neighbors
 ```
 
 The task is the session's vault task (`task` of `--state`, up to 100
-characters), else that of the nearest head above it with the mark
-`(та же задача)`, else `без задачи`. The branch is printed for a git worktree
+characters), else that of the nearest head above it, else `без задачи`. An
+inherited task that the line above in the tree already shows is printed as just
+`та же задача`; otherwise (that head is not listed) as the text with the mark
+`(та же задача)`. Change lines (`+ - ~`) always carry the text. The branch is printed for a git worktree
 only. More than 30 lines end with `ещё N`; no neighbors answer `Соседей нет`.
 `--json` gives `rows`: `{id, name, dir, branch, task, inherited, state, depth}`
 with `state` `working` or `waiting`. Exit 1 when `ccfzf --state` fails.
