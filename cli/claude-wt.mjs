@@ -272,6 +272,8 @@ an unknown flag is refused with exit 1 before anything is done):
   task jev-key --save | --test           --save: TypeSafe key from stdin into ~/.config/claude-wt-jev.env (0600),
                                          prints the last 4 characters only; --test: one request with that key
   head mark                              mark this session as a head
+  head autopilot on|off                  set the autopilot flag in this head's mark, shown by the picker (Claude only;
+                                         exit 2 on any other word)
   head adopt [--release] <name|id>...    take live sessions in as children (or let them go)
 
 Bus mail between agent sessions (Claude Code and codex), run from inside a session:
@@ -508,6 +510,7 @@ const COMMANDS = {
 // разбора; вывод — JSON скрипта всегда (cli/lib/legacy.mjs).
 const LEGACY = {
   'head mark': cmd('head-mark'),
+  'head autopilot': cmd('head-autopilot'),
   'session find': cmd('session-find'),
   'session rename': cmd('session-rename'),
   'session close': cmd('session-close'),
@@ -528,6 +531,7 @@ const LEGACY_TEXT_FLAGS = new Set(['--name', '--to', '--task']);
 // и `session close … dry-run` закрывали сессию.
 const LEGACY_FLAGS = {
   'head mark': '',
+  'head autopilot': '',
   'head adopt': 'release',
   'session find': 'session-id timeout interval name list cwd',
   'session rename': 'session-id to cancel settings',
@@ -559,6 +563,7 @@ function unknownFlag(key, args) {
 // `--fork x` и `--no-advisor x` отсюда уходят значением: у spawn на них свой отказ.
 function extraWord(key, args) {
   if (key === 'head adopt') return undefined; // цели - позиционные
+  if (key === 'head autopilot') return undefined; // on|off разбирает сама команда, код 2
   const bool = [...LEGACY_BOOL_FLAGS].map((f) => f.slice(2)).filter((f) => f !== 'fork' && f !== 'no-advisor');
   return parseLegacyArgs(args, { bool }).positional.find((w) => w && !w.startsWith('-'));
 }
