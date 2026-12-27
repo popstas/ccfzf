@@ -160,6 +160,24 @@ def test_files_that_did_not_exist_are_watched(home):
     assert row(same(eng, home), B)["headId"] == A
 
 
+def test_an_edited_head_mark_is_noticed(home):
+    heads = home / ".ccfzf" / "heads"
+    heads.mkdir(parents=True)
+
+    def mark(autopilot):
+        tmp = heads / ".tmp"
+        tmp.write_text(json.dumps({"sessionId": A, "autopilot": autopilot}))
+        os.replace(tmp, heads / (A + ".json"))
+
+    mark(False)
+    eng = engine(home)
+    eng.state()
+    for want in (True, False):
+        mark(want)
+        assert eng.dirty()
+        assert row(same(eng, home), A)["autopilot"] is want
+
+
 def test_a_removed_and_renamed_directory_is_noticed(home):
     eng = engine(home)
     eng.state()

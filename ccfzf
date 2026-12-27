@@ -2610,6 +2610,29 @@ def heads_dir():
             or os.path.join(os.path.expanduser("~"), ".ccfzf", "heads"))
 
 
+def autopilot_marks(sids):
+    """id → поле `autopilot` строки по метке head (`claude-wt head autopilot`).
+    Без метки или с чужим sessionId внутри ключа нет; битая метка — False."""
+    d = heads_dir()
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return {}
+    out = {}
+    for name in names:
+        sid = name[:-5] if name.endswith(".json") else ""
+        if sid not in sids:
+            continue
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as fh:
+                mark = json.load(fh)
+            if mark["sessionId"] == sid:
+                out[sid] = mark.get("autopilot") is True
+        except (OSError, ValueError, LookupError, TypeError):
+            out[sid] = False
+    return out
+
+
 def parent_ids(children_dir, cache=None, facts=None, marks_dir=None, edges=None,
                live=None, live_heads=()):
     """Сессии, у которых есть дети: id → для поля `leaf` (False у них).
@@ -7050,9 +7073,10 @@ def state_record(s):
         # `autoCompact` бывает только ложью (выключен), и ложь — весь смысл
         # поля: пустым её считать нельзя.
         # `leaf` — булев всегда: `false` и есть ответ «у сессии есть дети».
+        # `autopilot` — тоже: `false` — «выключен», нет ключа — не head.
         if (k in STATE_REQUIRED or (k == "pid" and s.get("live"))
                 or (k == "autoCompact" and v is False)
-                or (k == "leaf" and isinstance(v, bool)) or not _empty(v)):
+                or (k in ("leaf", "autopilot") and isinstance(v, bool)) or not _empty(v)):
             out[k] = v
     return out
 
@@ -8385,8 +8409,9 @@ elif mode == "state":
     # `None` отличает «не спрашивали» от безымянной записи реестра.
     extra = fileless_sessions(registry_by_pid(), procs,
                               {sid_of(f) for f, _, _ in files})
-    heads = read_children(children_dir,
-                          {sid_of(p) for p, _, _ in picked} | {sid_of(r[0]) for r in extra})
+    sids = {sid_of(p) for p, _, _ in picked} | {sid_of(r[0]) for r in extra}
+    heads = read_children(children_dir, sids)
+    autopilot = autopilot_marks(sids)
 
     cache = load_facts(FACTS_FILE)
     facts = {}
@@ -8484,6 +8509,9 @@ elif mode == "state":
             # сессии-руководителя, `headId` — её id. Ключей нет у обычной
             # сессии. Не `parent`: тот у фоновых форков, см. read_children.
             **heads.get(sid, {}),
+            # Автопилот head-сессии; у coord (`co-…`) его нет. В дамп не едет.
+            **({"autopilot": autopilot[sid]}
+               if sid in autopilot and not (f["title"] or "").startswith("co-") else {}),
             # Лист дерева сессий: живых детей нет (записи claude-wt-new с
             # `headId` этой сессии; закрытый ребёнок не считается) и нет метки
             # head без единой записи ребёнка (свежий head не лист). Значение ставится после цикла (parent_ids). По нему

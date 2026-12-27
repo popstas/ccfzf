@@ -11,6 +11,14 @@ import { legacyPaths } from '../legacy.mjs';
 
 import { currentHead } from '../current-head.mjs';
 
+// Через временный файл: читатель не должен увидеть полу-запись.
+export function writeMark(headsDir, sessionId, mark) {
+  mkdirSync(headsDir, { recursive: true });
+  const tmp = join(headsDir, `.${sessionId}.${process.pid}.tmp`);
+  writeFileSync(tmp, `${JSON.stringify(mark)}\n`);
+  renameSync(tmp, join(headsDir, `${sessionId}.json`));
+}
+
 export default async function headMark(_argv, env) {
   const p = legacyPaths(env);
   const reg = await currentHead(env);
@@ -30,11 +38,9 @@ export default async function headMark(_argv, env) {
     name: reg.name,
     cwd: reg.cwd ?? process.cwd(),
     createdAt: Number.isInteger(prev?.createdAt) ? prev.createdAt : Math.floor(Date.now() / 1000),
+    // Ставит head autopilot: повторная метка его не стирает.
+    ...(typeof prev?.autopilot === 'boolean' && { autopilot: prev.autopilot }),
   };
-  mkdirSync(p.headsDir, { recursive: true });
-  // Через временный файл: читатель не должен увидеть полу-запись.
-  const tmp = join(p.headsDir, `.${sessionId}.${process.pid}.tmp`);
-  writeFileSync(tmp, `${JSON.stringify(mark)}\n`);
-  renameSync(tmp, file);
+  writeMark(p.headsDir, sessionId, mark);
   return { code: 0, out: { ok: true, marked: true, already: Boolean(prev), file, ...mark, parent } };
 }

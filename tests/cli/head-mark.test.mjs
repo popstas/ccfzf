@@ -73,3 +73,60 @@ test('нет имени в реестре: отказ', () => {
   assert.match(r.json.error, /no registry name/);
   assert.ok(!e.exists(`.ccfzf/heads/${e.me.sessionId}.json`));
 });
+
+const AUTOPILOT = ['head', 'autopilot'];
+const markFile = () => `.ccfzf/heads/${e.me.sessionId}.json`;
+
+test('autopilot on / off пишет поле в метку, остальное не трогает', () => {
+  e.mark();
+  const before = e.read(markFile());
+  for (const [word, autopilot] of [['on', true], ['off', false]]) {
+    const r = run(AUTOPILOT, [word], e.env);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.json, { ok: true, sessionId: e.me.sessionId, autopilot });
+    assert.deepEqual(e.read(markFile()), { ...before, autopilot });
+  }
+  assert.deepEqual(readdirSync(join(e.home, '.ccfzf/heads')), [`${e.me.sessionId}.json`], 'без .tmp');
+});
+
+test('повторный head mark не стирает autopilot', () => {
+  e.mark();
+  for (const [word, autopilot] of [['on', true], ['off', false]]) {
+    run(AUTOPILOT, [word], e.env);
+    assert.equal(run(MARK, [], e.env).code, 0);
+    assert.equal(e.read(markFile()).autopilot, autopilot);
+  }
+});
+
+test('autopilot без своей метки: отказ 1 с подсказкой', () => {
+  for (const mark of [undefined, { sessionId: 'чужой' }]) {
+    if (mark) e.write(markFile(), mark);
+    const r = run(AUTOPILOT, ['on'], e.env);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.json.error, /claude-wt head mark/);
+    if (mark) assert.deepEqual(e.read(markFile()), mark);
+    else assert.ok(!e.exists(markFile()));
+  }
+});
+
+test('autopilot: другое слово, лишнее слово или без слова - 2', () => {
+  e.mark();
+  const before = e.read(markFile());
+  for (const args of [[], ['yes'], ['on', 'off']]) {
+    const r = run(AUTOPILOT, args, e.env);
+    assert.equal(r.code, 2, `${args}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.json.ok, false);
+  }
+  assert.deepEqual(e.read(markFile()), before);
+});
+
+test('autopilot из Codex: явный отказ, метка не тронута', () => {
+  const env = codexHead(e);
+  assert.equal(run(MARK, [], env).code, 0);
+  const file = `.ccfzf/heads/${env.CODEX_THREAD_ID}.json`;
+  const before = e.read(file);
+  const r = run(AUTOPILOT, ['on'], env);
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.json.error, /Claude Code sessions only/);
+  assert.deepEqual(e.read(file), before);
+});

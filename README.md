@@ -275,7 +275,7 @@ claude-wt kb search deploy             # ranked chunks of the project's docs and
 claude-wt kb add --tags deploy "Deploy goes through deploy.sh"  # a fact for the next agent: docs/kb/<date>-<slug>.md, indexed at once
 ```
 
-It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts.
+It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts. `claude-wt head autopilot on|off` sets the autopilot flag of a head session, which `--state` reports as `autopilot`.
 
 Codex children accept independent, optional model and effort flags, for example
 `claude-wt session spawn --task terra --agent codex --model gpt-6.1-terra --effort high`

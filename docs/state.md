@@ -17,7 +17,7 @@ The sessions are the same set as in [the dump](dumps.md). Each record carries
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
 `todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
-`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), and the `head`/`headId` of a session started by
+`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), `autopilot` (see below), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
 empty value — `""`, `0`, `false`, `null`, `[]` — is left out rather than sent;
 the reader treats a missing key exactly as it treated the empty one. Two
@@ -111,6 +111,14 @@ is when it was determined. The key is absent when: there is no statuses file
 `<id>.asked.json`), or has neither file, as on a machine without the hooks;
 the id is not in the list; the confidence is below `settings.minConfidence`
 and the choice is not manual. The dump does not carry it.
+
+`autopilot` is the autopilot flag of a head session: `true` or `false`, written
+into its head mark (`$CCFZF_HEADS_DIR/<id>.json`) by `claude-wt head autopilot
+on|off`. The key is present only on a Claude row with a head mark whose title
+does not start with `co-` (a coordinator), so unlike the other booleans `false`
+is sent: a missing key means "no such switch here". A broken mark or a value that
+is not a boolean reads as `false`; a mark naming another `sessionId` gives no
+key. The dump does not carry it.
 
 `task` is the Obsidian vault task the session was recorded under:
 `{text, done, vault, more?}`. The link is a `- Сессия <name>` sub-item in a
