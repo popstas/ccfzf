@@ -37,6 +37,8 @@ claude-wt session extend <session> [--min-idle <min>] [--dry-run]
                                          "." into an idle session's empty input box (the picker's cache extension)
 claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]   speak the text on a machine (Silero, SAPI fallback)
 claude-wt notify-desktop (<text> | --stdin)   a toast on the desktop of nb, stays until OK
+claude-wt notify-card (<text> | --stdin) --type alert|busy|success [--for 30s]   a card of this session on nb
+claude-wt notify-card --clear            take this session's card off
 claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--json]
                                          a code review of the branch by codex exec --sandbox read-only
 claude-wt review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--json]
@@ -1327,6 +1329,39 @@ Telegram. The text is taken as by `say` (words joined by spaces or `--stdin`,
 - **Failure** (`mqtt` not in PATH, non-zero exit, timeout) is exit 1,
   `notification not sent: ...`. Exit 0 means the broker took the message, not that
   nb showed it: with nb off or windows-mqtt down it is lost.
+
+### `notify-card`: a card on the board and desktop of nb
+
+```
+claude-wt notify-card (<text> | --stdin) --type alert|busy|success [--for 30s] [--json]
+claude-wt notify-card --clear [--json]
+```
+
+tells Stas that an agent needs the laptop and when it is free again: `alert` (red,
+nb is needed), `busy` (orange, nb is being used), `success` (green, free again).
+Unlike [`notify-desktop`](#notify-desktop-a-toast-on-the-desktop-of-nb) nothing
+has to be clicked away. The manager of nb (windows11-manager) holds and draws the
+cards.
+
+- **Text** is 1-60 characters, newlines and other runs of whitespace become one
+  space; longer is refused, not cut.
+- **`--for`** is `30s`, `5m`, `1h`, from 1 s to 24 h; default 30 minutes.
+- **One card per session**: a new one replaces it, `--clear` takes it off.
+- **Transport.** `POST /claude-wt/notify-card` to the manager of `popstas-nb` (its
+  tracker; `--url` names another manager, `--machine` is refused). Body
+  `{id, who, type, text, ttlMs}` or `{id, clear: true}`; answer
+  `{ok: true, shown, count}`, refusal 400 `{error}`. `id` is the session id,
+  `who` the project name, found as in the title of `notify-desktop`.
+- **Answer** (`--json`): `url`, `id`, `shown` (this card is the visible one now:
+  a `success` stays hidden while another session needs nb), `count`.
+- **Claude, Codex, agy** all run it, a Codex or agy session only as a live bus
+  member. A session that cannot be identified (no registry name, not on the bus,
+  a plain terminal) is refused with exit 1: without its id a card could not be
+  replaced or taken off. A Codex sandbox (`workspace-write`) has no network, so
+  there the manager is unreachable.
+- **Failure**: an old manager - `manager has no /claude-wt/notify-card (old
+  manager?)`, exit 1; no tracker for nb - exit 2; timeout - exit 3, a retry is
+  safe (it replaces the same card).
 
 ### Voice messages to text (for the bot)
 
