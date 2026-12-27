@@ -41,6 +41,15 @@ test('profileCwd: цикл в записях', () => {
   assert.ok(!('profileCwd' in r.json.body));
 });
 
+test('profileCwd: --machine в другом регистре', () => {
+  assert.equal(dry('--machine', 'BOX-A').json.body.profileCwd, '/p/demo');
+});
+
+test('profileCwd: у машины два файла трекера - берётся тот, чей адрес', () => {
+  e.write('.ccfzf/windows/aaa.json', { host: 'box-a', generated: 1, windows: {}, http: { port: 1 }, projects: [] });
+  assert.equal(dry().json.body.profileCwd, '/p/demo');
+});
+
 test('--url: трекер по хосту', () => {
   assert.equal(dry('--url', 'http://box-a.test:9722').json.body.profileCwd, '/p/demo');
   const other = dry('--url', 'http://other.test:1');

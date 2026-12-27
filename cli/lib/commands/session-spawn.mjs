@@ -57,7 +57,8 @@ import { readJson, readTrackers, UUID } from '../sources.mjs';
 import { lc } from '../hosts.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { sessionCwd } from '../lineage.mjs';
-import { managerFor, neverSent } from '../manager.mjs';
+import { neverSent } from '../manager.mjs';
+import { where } from './session-open.mjs';
 import {
   exit, legacyPaths, LegacyExit, liveAgents,
 } from '../legacy.mjs';
@@ -188,30 +189,20 @@ function uniqueName(base, taken) {
   for (let i = 2; ; i++) if (!taken.has(`${base}-${i}`)) return `${base}-${i}`;
 }
 
-// --- где откроется окно: самый свежий файл трекера с http-портом (или --machine / --url) ---
-// Выбор машины — свой (у spawn нет окна-ориентира: берётся свежайший трекер), адрес — managerFor.
+// --- где откроется окно: тот же выбор, что у session open (без --machine - свежайший открывающий трекер) ---
 function managerUrl(p, args) {
   const trackers = readTrackers(p.windowsDir); // --url работает и на машине без трекеров
-  if (typeof args.url === 'string') {
-    const m = managerFor({ url: args.url, trackers });
-    if (m.error) fail(m.error);
-    let hostname = null;
-    try { hostname = new URL(m.url).hostname; } catch {}
-    // URL может называть адрес трекера (http.host) или саму машину (host).
-    const t = trackers.find((x) => [x.http?.host, x.host].some((h) => h && lc(h) === hostname));
-    return { url: m.url, source: '--url', projects: t?.projects ?? [] };
-  }
-  const cands = trackers
-    .filter((t) => t.http && t.fresh)
-    .filter((t) => typeof args.machine !== 'string' || lc(t.host) === lc(args.machine))
-    .sort((a, b) => b.generated - a.generated);
-  if (!cands.length) {
-    fail('no fresh tracker with http in ~/.ccfzf/windows (pass --machine or --url)', { machine: args.machine });
-  }
-  const t = cands[0];
-  const m = managerFor({ host: t.host, trackers });
-  if (m.error) fail(m.error);
-  return { url: m.url, source: `~/.ccfzf/windows/${t.file}`, machine: t.host, projects: t.projects };
+  const str = (v) => (typeof v === 'string' ? v : undefined);
+  const url = str(args.url);
+  const w = where(trackers, { url, machine: str(args.machine) });
+  if (w.fail) fail(w.fail.error, { machine: args.machine });
+  // Без --url - тот самый файл, чей адрес взят: --machine набран в любом регистре, файлов у машины бывает два.
+  const t = trackers.find((x) => (url === undefined ? x.file === w.m.source : x.host === w.m.host));
+  return {
+    url: w.m.url,
+    source: url === undefined ? `~/.ccfzf/windows/${w.m.source}` : '--url',
+    projects: t?.projects ?? [],
+  };
 }
 
 // --zone 3:2 -> {monitor: 3, position: 2}; только целые > 0. Менеджер сверяет с headZones.

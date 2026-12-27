@@ -348,7 +348,38 @@ test('нет свежего трекера с http; --machine выбирает �
   assert.equal(r.json.urlSource, '~/.ccfzf/windows/box-b.json');
   r = dry('--machine', 'ghost');
   assert.equal(r.code, 1);
-  assert.deepEqual(r.json, { ok: false, error: 'no fresh tracker with http in ~/.ccfzf/windows (pass --machine or --url)', machine: 'ghost' });
+  assert.deepEqual(r.json, { ok: false, error: 'no tracker for ghost', machine: 'ghost' });
+});
+
+// Трекер мака (macos-windows-manager #19) тоже с http, но сессий не открывает: session-new там 404.
+const macTracker = () => e.write('.ccfzf/windows/macbook.json', {
+  host: 'macbook', generated: Math.floor(Date.now() / 1000) + 5, windows: {}, openSession: false,
+  http: { port: 9722, host: 'mac.test' },
+});
+
+test('мак свежее всех, но openSession: false — без --machine он не выбирается', () => {
+  macTracker();
+  const r = dry();
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.url, 'http://box-a.test:9722/claude-wt/session-new');
+});
+
+test('--machine и --url на мак — отказ до записи и запроса', () => {
+  macTracker();
+  for (const flag of [['--machine', 'macbook'], ['--machine', 'mac.test'], ['--url', 'http://mac.test:9722']]) {
+    const r = dry(...flag);
+    assert.equal(r.code, 1, r.stdout);
+    assert.match(r.json.error, /does not open sessions|no tracker for mac\.test/, flag.join(' '));
+  }
+  assert.deepEqual(prompts(), []);
+});
+
+test('свежий только мак — отказ называет причину', () => {
+  rmSync(join(e.home, '.ccfzf/windows/box-a.json'));
+  macTracker();
+  const r = dry();
+  assert.equal(r.code, 1, r.stdout);
+  assert.match(r.json.error, /no tracker opens sessions: macbook/);
 });
 
 test('кривой --url — отказ до записи и запроса', () => {

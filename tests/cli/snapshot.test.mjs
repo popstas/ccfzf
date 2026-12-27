@@ -8,9 +8,11 @@ const OWN_SNAP = '2026-01-01T10-00-00'; // HEAD + CHILD1, box-a, created 200
 const MIXED_SNAP = '2026-01-01T11-00-00'; // HEAD + OTHER, box-a, created 300
 const MAC_SNAP = '2026-01-01T12-00-00'; // box-m без http, created 400
 
-async function cli(args, { reply = () => ({ status: 200, body: { ok: true } }), caller = HEAD, state = loadState() } = {}) {
+async function cli(args, { reply = () => ({ status: 200, body: { ok: true } }), caller = HEAD, state = loadState(), macHttp = false } = {}) {
   const m = await mockManager(reply);
-  const w = world({ state, trackers: trackers(now(), { port: m.port }), children: CHILDREN, heads: HEADS, caller });
+  const t = trackers(now(), { port: m.port });
+  if (macHttp) t['box-m'].http = { port: m.port, host: '127.0.0.1' };
+  const w = world({ state, trackers: t, children: CHILDREN, heads: HEADS, caller });
   try {
     const r = await runCliAsync([...args, '--json'], w.env);
     return { ...r, o: r.stdout ? JSON.parse(r.stdout) : null, requests: m.requests };
@@ -27,6 +29,14 @@ test('list без снимков мака', async () => {
   assert.equal(r.o.snapshots[1].own, true);
   assert.equal(r.o.snapshots[0].own, false);
   assert.deepEqual(r.o.snapshots[1].sessions, [HEAD, CHILD1]);
+});
+
+test('мак с http, но openSession: false — его снимков нет и восстановить нельзя', async () => {
+  const l = await cli(['snapshot', 'list'], { macHttp: true });
+  assert.deepEqual(l.o.snapshots.map((x) => x.id), [MIXED_SNAP, OWN_SNAP]);
+  const r = await cli(['snapshot', 'restore', MAC_SNAP], { macHttp: true });
+  assert.equal(r.status, 2, r.stdout);
+  assert.equal(r.requests.length, 0);
 });
 
 test('list работает и без вызывающей сессии', async () => {
