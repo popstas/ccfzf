@@ -330,6 +330,14 @@ def test_a_query_that_is_not_utf8_still_searches_the_rest(box):
     assert ids(json.loads(p.stdout)) == [sid(1)]
 
 
+@pytest.mark.parametrize("flag", ["--state", "--dump"])
+def test_state_and_dump_refuse_search(box, flag):
+    p = subprocess.run(["bash", SRC, flag, "--search"], env=box.env, capture_output=True, timeout=60,
+                       input=b"x\n")
+    assert p.returncode == 2 and p.stdout == b"", (p.stdout, p.stderr)
+    assert b"takes no other mode flags" in p.stderr
+
+
 def bytes_read_by_search(tmp_path, monkeypatch, cache):
     """(ответ search_run, прочитано из транскрипта, его размер). Сессия без
     заголовка и втрое больше хвоста — на такой и видно чтение целиком."""

@@ -73,7 +73,8 @@ The `msg` and `agent` commands are mail between agent sessions:
 `<session>` is a sessionId, a unique prefix of it (6 characters or more) or a
 name: the live name from `claude agents --json`, then the `title` of a closed
 session in `ccfzf --state`. Two sessions with the same name are a refusal that
-lists both ids, never the first match.
+lists both ids, never the first match. When `claude agents` fails, the name is
+looked up by title only.
 
 ## Only your own sessions
 

@@ -203,6 +203,14 @@ test('SessionStart: регистрирует в шине, линкует spawnId
   assert.equal(agy.liveName(m, w.bus.env), 'manual-rename');
 });
 
+test('writeAnnotationTitle: `$` в названии не трактуется строкой замены', (t) => {
+  const w = makeWorld(t);
+  const file = join(w.agyDir, 'annotations', `${AGY_ID}.pbtxt`);
+  writeAnnotationTitle(w.agyDir, AGY_ID, 'старое');
+  writeAnnotationTitle(w.agyDir, AGY_ID, 'цена $& и $$ и $1');
+  assert.equal(readFileSync(file, 'utf8'), 'title: "цена $& и $$ и $1"\n');
+});
+
 test('PreInvocation: дорегистрирует при resume, инжектит письма ровно один раз и пишет hand ok', async (t) => {
   const w = makeWorld(t);
   await register(w.bus, {

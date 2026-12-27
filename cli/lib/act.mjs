@@ -22,10 +22,7 @@ export function ownTarget(arg, pic) {
   if (!arg) return { fail: { code: EXIT.REFUSED, error: 'missing <session>' } };
   const r = resolveSession(arg, {
     state: pic.state,
-    agents: () => {
-      if (pic.inAgy) return [];
-      try { return readAgents({ bin: pic.p.claudeBin }); } catch { return []; }
-    },
+    agents: () => (pic.inAgy ? [] : readAgents({ bin: pic.p.claudeBin })),
   });
   if (r.error === 'not found') return { fail: { code: EXIT.NOT_FOUND, error: resolveError(arg, r) } };
   if (r.error) return { fail: { code: EXIT.REFUSED, error: resolveError(arg, r), candidates: r.candidates } };

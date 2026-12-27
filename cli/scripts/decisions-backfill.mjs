@@ -5,7 +5,9 @@
 // Дописывает в --out; OP_ID, которые там уже есть (записал notify или прошлый бэкфилл), пропускает - повтор
 // безопасен. Ответы Стаса не переносятся: stats decisions читает divergence.jsonl напрямую. Счётчики из нот
 // не переносятся (решение Стаса 06.12: только машинные источники).
+import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { botDir } from '../lib/bot/store.mjs';
 import { jsonFiles, readJson } from '../lib/sources.mjs';
 import { adrOfOp, appendDecisions, decisionRow, readJsonl, readTree } from '../lib/decisions.mjs';
@@ -68,4 +70,5 @@ function main() {
   process.stdout.write(`${JSON.stringify({ out: opts.out, ops: opsDir, dryRun: opts.dryRun, written: opts.dryRun ? 0 : rows.length, rows: rows.length, skipped })}\n`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+// realpath: import.meta.url - настоящий путь, а argv[1] может быть симлинком.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();

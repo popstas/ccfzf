@@ -11,7 +11,10 @@ export function resolveSession(arg, { state, agents }) {
   const titleOf = new Map(sessions.map((s) => [s.id, s.title ?? null]));
   let live = null;
   const getAgents = () => {
-    if (live === null) live = (typeof agents === 'function' ? agents() : agents) ?? [];
+    // `claude agents` не ответил - имя ищется дальше по title из --state.
+    if (live === null) {
+      try { live = (typeof agents === 'function' ? agents() : agents) ?? []; } catch { live = []; }
+    }
     return live;
   };
   const pick = (ids) => {

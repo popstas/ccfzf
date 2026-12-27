@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { EXIT } from '../out.mjs';
-import { callerSessionId } from '../own.mjs';
+import { agentOfEnv } from '../agents.mjs';
 import { chunkMarkdown, parseFront } from '../kb/chunk.mjs';
 import { kbDir } from '../kb/paths.mjs';
 import { groupOf, liveWorktrees, loadProjects, relOf, reportDir, reportOwner, resolveProject, under, worktreeOf } from '../kb/projects.mjs';
@@ -132,7 +132,8 @@ export async function index(rest, opts, env) {
 
 // Имя автора факта: видимое имя участника шины, иначе id сессии.
 async function author(env) {
-  const id = callerSessionId(env);
+  // Свой id по агенту вызывающего: оболочка codex может нести чужой CLAUDE_CODE_SESSION_ID.
+  const id = env[agentOfEnv(env)?.envId]?.toLowerCase();
   try {
     const { openBus } = await import('../bus/adapters/index.mjs');
     const { listMembers, visibleName } = await import('../bus/members.mjs');

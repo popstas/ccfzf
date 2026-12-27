@@ -91,6 +91,15 @@ test('отказы: cwd вне проектов, короткие слова, н
   assert.match(mixed.err, /group chain mixes home and work: repo, repo2 \(home\); jobx \(work\)/);
 });
 
+test('add из codex подписывается тредом, а не USER и не протёкшим id Claude', () => {
+  const { kb, wt } = fixture();
+  for (const extra of [{ CODEX_THREAD_ID: 'thread-1' }, { CODEX_THREAD_ID: 'thread-1', CLAUDE_CODE_SESSION_ID: '', USER: 'someone' }]) {
+    const r = kb(['add', 'факт из codex'], { cwd: wt, extra });
+    assert.equal(r.code, 0, r.err);
+    assert.match(readFileSync(join(wt, /(docs\/kb\/\S+\.md)/.exec(r.out)[1]), 'utf8'), /^by: thread-1$/m);
+  }
+});
+
 test('CLAUDE_WT_KB_OFF=1 - любая команда kb отказывает одной строкой', () => {
   const { kb, home } = fixture();
   for (const args of [['search', 'деплой'], ['get', 'abc'], ['toc'], ['add', 'x'], ['index']]) {
