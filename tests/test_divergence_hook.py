@@ -281,3 +281,16 @@ def test_typed_letter_line_with_a_comment_after_own_text():
         (121, None, False, "free", "своё"),
         (122, "b", False, "diverge", "и ещё комментарий"),
         (123, "a", False, "match", "и ещё комментарий")]
+
+
+def test_auto_mark_is_logged():
+    """`1a!` проходит проверку «начинается с цифры» и доезжает до журнала с `auto`."""
+    w = World()
+    try:
+        ask(w)
+        w.start("1a! 2b")
+        lines = journal(w)
+        assert [(l["n"], l["chosen"], l.get("auto")) for l in lines] == [(1, "a", True), (2, "b", None)], lines
+        assert not asked_file(w).exists()
+    finally:
+        w.close()

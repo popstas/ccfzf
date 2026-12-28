@@ -14,6 +14,8 @@
 Буква и ниже `1 - своё` на тот же номер (окно Answer пикера) — вариант вместе со
 своим текстом: `plus`, текст в `comment`. Свой текст на заданный вопрос может
 быть в несколько строк, см. `own_end`.
+`1a!` (Shift в окне Answer) — «такой вопрос агент должен был решить сам»:
+в строке `auto: true`, у непомеченных поля нет.
 После записи `--asked` удаляется: второй ответ на те же вопросы не пишется.
 Хук удаляет его и сам; ошибки здесь молчат — ход важнее журнала.
 """
@@ -25,8 +27,9 @@ import sys
 
 COMMENT_MAX = 500
 SEP = r"[\s,;]*"
-# `1a`, `2c+`: после буквы — разделитель, точка или конец, иначе «1abc» — слово.
-LETTER = re.compile(SEP + r"([0-9]{1,3})([a-zA-Z])(\+)?(?=[\s,;.]|$)")
+# `1a`, `2c+`, `1a!`, `1a!+`: после буквы и меток (каждая не больше раза, в любом
+# порядке) — разделитель, точка или конец, иначе «1abc» — слово.
+LETTER = re.compile(SEP + r"([0-9]{1,3})([a-zA-Z])(\+!?|!\+?)?(?=[\s,;.]|$)")
 # `1 - своё`, `1: своё` — ответ мимо вариантов; «1. сделай X» — не ответ.
 FREE = re.compile(SEP + r"([0-9]{1,3})\s*[-–—:]\s+([^\n]*)")
 NEXT_FREE = re.compile(r"\s*([0-9]{1,3})\s*[-–—:]\s")
@@ -60,13 +63,14 @@ def own_end(prompt, pos, asked):
 def parse_answer(prompt, asked=()):
     """Ответы из начала промпта и комментарий после них.
 
-    Ответ — (номер, буква или None, plus, текст свободного ответа или None).
+    Ответ — (номер, буква или None, plus, текст свободного ответа или None, auto).
     """
     answers, pos = [], 0
     while True:
         m = LETTER.match(prompt, pos)
         if m:
-            answers.append((int(m.group(1)), m.group(2).lower(), bool(m.group(3)), None))
+            marks = m.group(3) or ""
+            answers.append((int(m.group(1)), m.group(2).lower(), "+" in marks, None, "!" in marks))
             pos = m.end()
             continue
         m = FREE.match(prompt, pos)
@@ -74,7 +78,7 @@ def parse_answer(prompt, asked=()):
             n, pos = int(m.group(1)), m.end()
             if n in asked:  # чужой номер — как был: одна строка, в журнал не идёт
                 pos = own_end(prompt, pos, asked)
-            answers.append((n, None, False, cut(prompt[m.start(2):pos])))
+            answers.append((n, None, False, cut(prompt[m.start(2):pos]), False))
             continue
         break
     return answers, (cut(prompt[pos:]) if answers else None)
@@ -88,15 +92,16 @@ def lines(prompt, asked, session, cwd, now=None):
         questions[q["n"]] = q
     answers, comment = parse_answer(prompt, questions)
     chosen = {}
-    for n, letter, plus, free in answers:
+    for n, letter, plus, free, auto in answers:
         if n in questions:
             had = chosen.pop(n, None)  # «1a 1b» — поправил себя: последний ответ
             if letter is None and had and had[0]:
-                letter, plus = had[0], True  # `1b` и `1 - текст` — вариант со своим текстом
-            chosen[n] = (letter, plus, free)
+                # `1b` и `1 - текст` — вариант со своим текстом, метка `!` при нём
+                letter, plus, auto = had[0], True, had[3]
+            chosen[n] = (letter, plus, free, auto)
     ts = (now or datetime.datetime.now().astimezone()).isoformat(timespec="seconds")
     out = []
-    for n, (letter, plus, free) in chosen.items():
+    for n, (letter, plus, free, auto) in chosen.items():
         q = questions[n]
         rec = q.get("recommended")
         if letter is None:
@@ -114,6 +119,8 @@ def lines(prompt, asked, session, cwd, now=None):
         # Вопрос-ок (метка в choices.py): строка пишется, в счёт решений не идёт.
         if q.get("ok") is True:
             row["ok"] = True
+        if auto:
+            row["auto"] = True
         out.append(row)
     return out
 
