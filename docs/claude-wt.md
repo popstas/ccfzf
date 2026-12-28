@@ -17,7 +17,7 @@ claude-wt wait set --kind decision|review|external --ask "..." [--clear-by "..."
 claude-wt wait clear [<session>]         drop the declared wait
 claude-wt wait show [<session>]          the declared wait, if any
 claude-wt steps set|add "<percent> <name>"... [--forecast <min>] [--session <s>]   execution steps of your session, shown by the picker
-claude-wt steps done|undo N... [--session <s>]                  mark or unmark steps by number
+claude-wt steps done|undo N... [--session <s>]                  mark or unmark steps; done prints plan vs fact
 claude-wt steps forecast <min> [--session <s>]                  change the forecast, minutes for the whole task
 claude-wt steps show|clear [--session <s>]                      the list; drop it
 claude-wt mark important                 keep this turn's longest text in the Answer window, end the turn loud
@@ -202,6 +202,34 @@ agent sessions.
   min` without a forecast, no line without `startedAt`); the count stops at
   `finishedAt`. With `--json` the same three keys are `time`, or `null`.
 
+  **Plan vs fact.** `done` stamps `doneAt` on each step it newly marks (a repeated
+  `done` does not move it, `undo` removes it, `add` keeps it, `set` writes the
+  new list without it) and prints, after the list, how the time went:
+
+  ```
+  steps 1-2 Code and tests, PR: plan 39 min, fact 12 min, 3.3x faster
+  off by more than 2x: add a line to estimate_errors.md
+  total: 55% done in 16% of the forecast (12 of 70 min)
+  the forecast looks wrong: about 21 min at this pace - claude-wt steps forecast 21
+  ```
+
+  The first line is the piece just finished: the steps of this call, plus those
+  marked less than a minute apart right before them. Its fact runs from the
+  latest earlier mark, or from `startedAt`; its plan is the piece's share of the
+  forecast. Times are off when one is **over** 2x the other **and** they differ
+  by at least 5 minutes; only then `Nx faster` / `Nx slower` is printed. While
+  steps are open, `total` compares the forecast with the pace so far (time spent
+  / share done) and, when off, gives the `steps forecast` to run (up to 6000).
+  After the last step it compares the fact with the **first** forecast of this
+  count, kept as `firstForecastMin`: `total: 17 min, first forecast 45 min,
+  2.6x faster`. A record that has only `forecastMin` takes it as the first.
+  Without a forecast there is only `step 1 Code: fact 8 min`. Without
+  `startedAt`, or when the call marks nothing new, no line is added. The step
+  line is also left out when a step done earlier has no `doneAt` (marked before
+  this version). With `--json`, `done` carries `piece` (`{steps, factMin,
+  planMin?, off}`) and `total` (`{donePercent, factMin, forecastMin, off,
+  paceMin?}`), or `null`; minutes are unrounded except `paceMin`.
+
   Refused with exit 1, the
   file untouched: a word without a share or a name, a share of 0, a name over
   40 characters, more than 12 steps, an `add` that leaves an earlier step
@@ -209,10 +237,10 @@ agent sessions.
   without a list, a forecast that is not a whole number from 1 to 6000,
   `--forecast` on any command but `set` and `add`.
   The record is `~/.claude/claude-wt/<id>.steps.json` (`CLAUDE_WT_STATE_DIR`):
-  `{sessionId, steps: [{name, percent, done}], startedAt?, forecastMin?,
-  finishedAt?, updatedAt, setBy}`, and `ccfzf --state` passes the list on as the
-  session's [`steps`](state.md) and the times as `stepsTime` (neither into the
-  dump). It outlives compaction and resume, and is pruned with the rest of
+  `{sessionId, steps: [{name, percent, done, doneAt?}], startedAt?, forecastMin?,
+  firstForecastMin?, finishedAt?, updatedAt, setBy}`, and `ccfzf --state` passes
+  the list on as the session's [`steps`](state.md) and the times as `stepsTime`
+  (neither into the dump; `doneAt` and `firstForecastMin` stay in the record). It outlives compaction and resume, and is pruned with the rest of
   the session's state files after a week of silence. Claude Code, Codex and agy
   use it the same way as `wait`. Writing calls take one lock
   (`~/.ccfzf/locks/steps.lock`), so parallel marks are not lost.

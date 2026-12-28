@@ -27,7 +27,8 @@ Commands:
                                          steps clear first)
   steps add "<percent> <name>"... [--forecast <min>] [--session <s>]
                                          append steps: their shares stay, earlier ones shrink to the rest
-  steps done N... [--session <s>]        mark steps by number
+  steps done N... [--session <s>]        mark steps by number and print plan vs fact: the steps just done, the
+                                         whole task, and whether the forecast looks wrong (over 2x and 5 min)
   steps undo N... [--session <s>]        unmark
   steps forecast <min> [--session <s>]   minutes for the whole task from its start, 1 to 6000
   steps show [--session <s>]             the list and the time spent, or "no steps"

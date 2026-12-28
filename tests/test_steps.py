@@ -60,7 +60,7 @@ BAD = [
 
 def test_steps_all_keeps_three_keys_of_a_valid_list():
     with tempfile.TemporaryDirectory() as d:
-        _write(d, A + ".steps.json", _record(dict(_step("ccfzf: команды", 30, True), extra=1), _step("Пикер", 70)))
+        _write(d, A + ".steps.json", _record(dict(_step("ccfzf: команды", 30, True), extra=1, doneAt=1798494060), _step("Пикер", 70)))
         _write(d, "not-a-uuid.steps.json", _record(_step()))
         _write(d, A + ".state.json", {"state": "idle"})
         got = CC["steps_all"](d)
@@ -117,7 +117,7 @@ def test_state_carries_the_steps_of_a_session_and_keeps_a_broken_one_listed():
     with tempfile.TemporaryDirectory() as tmp:
         build_home(tmp, [A, B, C])
         hooks = _hooks(tmp)
-        _write(hooks, A + ".steps.json", dict(_record(_step("Пикер", 100)), **TIMES))
+        _write(hooks, A + ".steps.json", dict(_record(dict(_step("Пикер", 100), doneAt=1798494060)), firstForecastMin=90, **TIMES))
         _write(hooks, B + ".steps.json", _record(_step(percent="100")))
         dump = os.path.join(tmp, "dump.json")
         by_id = {s["id"]: s for s in run_state(tmp, dump)["sessions"]}

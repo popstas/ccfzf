@@ -7,7 +7,7 @@ import { runCli, runCliAsync, world } from './helpers.mjs';
 import { procRoot, tail } from './bus-proc-world.mjs';
 import { codexHead, legacyWorld } from './legacy-world.mjs';
 import { tryLock } from '../../cli/lib/bus/store.mjs';
-import { parseStep, scaleTo } from '../../cli/lib/commands/steps.mjs';
+import { parseStep, planFact, scaleTo } from '../../cli/lib/commands/steps.mjs';
 
 const ME = 'dddddddd-0000-4000-8000-000000000001';
 const KID = 'dddddddd-0000-4000-8000-000000000002';
@@ -29,7 +29,8 @@ function ok(e, ...args) {
 }
 const percents = (o) => o.steps.map((s) => s.percent);
 const fileOf = (dir, id = ME) => join(dir, `${id}.steps.json`);
-const stepsOf = (dir, id = ME) => JSON.parse(readFileSync(fileOf(dir, id), 'utf8')).steps;
+// Без doneAt: отметки времени проверяют тесты план-факта через recordOf.
+const stepsOf = (dir, id = ME) => JSON.parse(readFileSync(fileOf(dir, id), 'utf8')).steps.map(({ doneAt, ...s }) => s);
 const step = (name, percent, done = false) => ({ name, percent, done });
 
 test('set пересчитывает доли на 100 методом наибольших остатков', (t) => {
@@ -223,7 +224,8 @@ test('Codex пишет под id своего треда', (t) => {
   const file = JSON.parse(readFileSync(fileOf(stateDir, id), 'utf8'));
   assert.equal(file.sessionId, id);
   assert.equal(file.setBy, id);
-  assert.deepEqual(file.steps, [step('A', 50), step('B', 50, true)]);
+  assert.deepEqual(file.steps, [step('A', 50), { ...step('B', 50, true), doneAt: file.steps[1].doneAt }]);
+  assert.ok(file.steps[1].doneAt > 0);
   assert.equal(ok(e, 'clear').cleared, true);
   assert.deepEqual(readdirSync(stateDir), []);
 });
@@ -307,7 +309,7 @@ test('forecast меняет только прогноз, списку без н�
   backdate(stateDir, { startedAt: 1000 });
   const before = recordOf(stateDir);
   ok(e, 'forecast', '55');
-  assert.deepEqual({ ...recordOf(stateDir), updatedAt: 0 }, { ...before, forecastMin: 55, updatedAt: 0 });
+  assert.deepEqual({ ...recordOf(stateDir), updatedAt: 0 }, { ...before, forecastMin: 55, firstForecastMin: 55, updatedAt: 0 });
   ok(e, 'done', '1', '2');
   backdate(stateDir, { finishedAt: 2000 });
   ok(e, 'forecast', '20');
@@ -414,4 +416,215 @@ test('parseStep и scaleTo', () => {
   assert.deepEqual(parseStep('  3  3D модель'), { name: '3D модель', percent: 3 });
   assert.ok(parseStep('3D модель').error);
   assert.deepEqual(scaleTo([step('A', 40, true), step('B', 40)], 3), [step('A', 2, true), step('B', 1)]);
+});
+
+// План-факт в `steps done`.
+const out = (e, ...args) => {
+  const r = runCli(['steps', ...args], e);
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trimEnd().split('\n');
+};
+// Строки после списка шагов.
+const facts = (e, ...args) => out(e, ...args).filter((l) => !/^\[[ x]\] /.test(l));
+const ago = (sec) => nowSec() - sec;
+const ASK = 'off by more than 2x: add a line to estimate_errors.md';
+const STAS = ['45 Код и тесты', '10 PR', '30 Мерж', '15 Проверка'];
+const stasLines = [
+  'steps 1-2 Код и тесты, PR: plan 39 min, fact 12 min, 3.3x faster',
+  ASK,
+  'total: 55% done in 16% of the forecast (12 of 70 min)',
+  'the forecast looks wrong: about 21 min at this pace - claude-wt steps forecast 21',
+];
+
+test('план-факт: два шага одним вызовом - один кусок и пересчёт прогноза', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', ...STAS, '--forecast', '70');
+  backdate(stateDir, { startedAt: ago(690) });
+  assert.deepEqual(out(e, 'done', '1', '2'),
+    ['[x] 1. Код и тесты - 45%', '[x] 2. PR - 10%', '[ ] 3. Мерж - 30%', '[ ] 4. Проверка - 15%', ...stasLines]);
+});
+
+test('план-факт: два вызова подряд - тот же кусок, а не «факт 0»', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', ...STAS, '--forecast', '70');
+  backdate(stateDir, { startedAt: ago(690) });
+  assert.equal(facts(e, 'done', '1')[0], 'step 1 Код и тесты: plan 32 min, fact 12 min, 2.7x faster');
+  assert.deepEqual(facts(e, 'done', '2'), stasLines);
+});
+
+test('план-факт: номера не подряд', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', ...STAS, '--forecast', '10');
+  backdate(stateDir, { startedAt: ago(450) });
+  assert.equal(facts(e, 'done', '3', '1')[0], 'steps 1, 3 Код и тесты, Мерж: plan 8 min, fact 8 min');
+});
+
+test('план-факт: вдвое и больше медленнее', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '20');
+  backdate(stateDir, { startedAt: ago(1500) });
+  assert.deepEqual(facts(e, 'done', '1'), [
+    'step 1 A: plan 10 min, fact 25 min, 2.5x slower',
+    ASK,
+    'total: 50% done in 125% of the forecast (25 of 20 min)',
+    'the forecast looks wrong: about 50 min at this pace - claude-wt steps forecast 50',
+  ]);
+});
+
+test('план-факт: прогноз ошибается, когда сам шаг ещё в пределах порога', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '15');
+  backdate(stateDir, { startedAt: ago(180) });
+  assert.deepEqual(facts(e, 'done', '1'), [
+    'step 1 A: plan 8 min, fact 3 min',
+    'total: 50% done in 20% of the forecast (3 of 15 min)',
+    'the forecast looks wrong: about 6 min at this pace - claude-wt steps forecast 6',
+  ]);
+});
+
+test('planFact: ровно вдвое и разница меньше 5 минут - не расхождение', () => {
+  const two = (percent) => [{ ...step('A', percent, true), doneAt: 0 }, step('B', 100 - percent)];
+  const off = (percent, forecastMin, sec) => {
+    const steps = two(percent);
+    steps[0].doneAt = 1000 + sec;
+    return planFact(steps, { startedAt: 1000, forecastMin }, [1], 1000 + sec).piece.off;
+  };
+  assert.equal(off(50, 20, 1200), false, 'ровно 2x медленнее');
+  assert.equal(off(50, 20, 1201), true);
+  assert.equal(off(50, 20, 300), false, 'ровно 2x быстрее');
+  assert.equal(off(40, 20, 192), false, '2,5x при разнице 4,8 мин');
+  assert.equal(off(50, 15, 150), true, 'разница ровно 5 мин');
+  assert.equal(off(50, 15, 151), false);
+});
+
+test('planFact: темп не выходит за пределы прогноза', () => {
+  const steps = (percent) => [{ ...step('A', percent, true), doneAt: 2000 }, step('B', 100 - percent)];
+  const pace = (percent, now) => planFact(steps(percent), { startedAt: 2000, forecastMin: 6000 }, [1], now).total.paceMin;
+  assert.equal(pace(50, 2000), 1);
+  assert.equal(pace(1, 2000 + 6000 * 60), 6000);
+});
+
+test('план-факт: следующий шаг считается от прошлой отметки', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '20');
+  ok(e, 'done', '1');
+  const [a, b] = recordOf(stateDir).steps;
+  backdate(stateDir, { startedAt: ago(1800), steps: [{ ...a, doneAt: ago(600) }, b] });
+  assert.equal(facts(e, 'done', '2')[0], 'step 2 B: plan 10 min, fact 10 min');
+});
+
+test('план-факт: undo снимает отметку, повторный done её не двигает и не считает', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '20');
+  const since = nowSec();
+  ok(e, 'done', '1');
+  recent(recordOf(stateDir).steps[0].doneAt, since);
+  assert.equal(recordOf(stateDir).steps[1].doneAt, undefined);
+  const [a, b] = recordOf(stateDir).steps;
+  backdate(stateDir, { steps: [{ ...a, doneAt: 1000 }, b] });
+  const again = ok(e, 'done', '1');
+  assert.deepEqual([again.piece, again.total], [null, null]);
+  assert.equal(recordOf(stateDir).steps[0].doneAt, 1000);
+  assert.deepEqual(facts(e, 'done', '1'), []);
+  const undone = ok(e, 'undo', '1');
+  assert.ok(!('piece' in undone) && !('total' in undone));
+  assert.deepEqual(recordOf(stateDir).steps[0], step('A', 50));
+});
+
+test('план-факт: add хранит отметки, set пишет список без них, негодная отбрасывается', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B');
+  ok(e, 'done', '1');
+  const { doneAt } = recordOf(stateDir).steps[0];
+  ok(e, 'add', '20 C');
+  assert.equal(recordOf(stateDir).steps[0].doneAt, doneAt);
+  ok(e, 'set', '50 A', '50 B');
+  assert.deepEqual(recordOf(stateDir).steps, [step('A', 50), step('B', 50)]);
+  for (const bad of ['1000', 0, 1.5, true]) {
+    backdate(stateDir, { steps: [{ ...step('A', 50, true), doneAt: bad }, step('B', 50)] });
+    assert.deepEqual(ok(e, 'show').steps, [step('A', 50, true), step('B', 50)], String(bad));
+  }
+});
+
+test('план-факт без прогноза и без начала', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B');
+  backdate(stateDir, { startedAt: ago(480) });
+  const o = ok(e, 'done', '1');
+  assert.equal(o.total, null);
+  assert.deepEqual({ ...o.piece, factMin: Math.round(o.piece.factMin) }, { steps: [1], factMin: 8, off: false });
+  ok(e, 'undo', '1');
+  assert.deepEqual(facts(e, 'done', '1'), ['step 1 A: fact 8 min']);
+
+  writeFileSync(fileOf(stateDir), JSON.stringify({ sessionId: ME, steps: [step('A', 50), step('B', 50)] }));
+  assert.deepEqual(out(e, 'done', '1'), ['[x] 1. A - 50%', '[ ] 2. B - 50%']);
+});
+
+test('план-факт: шаг, отмеченный до doneAt, - строки шага нет, общая есть', (t) => {
+  const { stateDir, e } = env(t);
+  mkdirSync(stateDir);
+  writeFileSync(fileOf(stateDir), JSON.stringify({
+    sessionId: ME, steps: [step('A', 50, true), step('B', 25), step('C', 25)], startedAt: ago(600), forecastMin: 20,
+  }));
+  assert.deepEqual(facts(e, 'done', '2'), ['total: 75% done in 50% of the forecast (10 of 20 min)']);
+});
+
+test('план-факт: после последнего шага итог сверяется с первым прогнозом', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '45');
+  ok(e, 'done', '1');
+  ok(e, 'forecast', '20');
+  const [a, b] = recordOf(stateDir).steps;
+  backdate(stateDir, { startedAt: ago(1020), steps: [{ ...a, doneAt: ago(600) }, b] });
+  assert.deepEqual(facts(e, 'done', '2'), [
+    'step 2 B: plan 10 min, fact 10 min',
+    'total: 17 min, first forecast 45 min, 2.6x faster',
+    ASK,
+  ]);
+});
+
+test('план-факт: конец без расхождения и с расхождением шага и итога разом', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '20');
+  backdate(stateDir, { startedAt: ago(1020) });
+  assert.deepEqual(facts(e, 'done', '1', '2'), ['steps 1-2 A, B: plan 20 min, fact 17 min', 'total: 17 min, forecast 20 min']);
+
+  ok(e, 'set', '50 A', '50 B', '--forecast', '60');
+  backdate(stateDir, { startedAt: ago(600) });
+  assert.deepEqual(facts(e, 'done', '1', '2'), [
+    'steps 1-2 A, B: plan 60 min, fact 10 min, 6.0x faster',
+    'total: 10 min, forecast 60 min, 6.0x faster',
+    ASK,
+  ]);
+});
+
+test('первый прогноз не меняется до нового отсчёта', (t) => {
+  const { stateDir, e } = env(t);
+  const first = () => recordOf(stateDir).firstForecastMin;
+  ok(e, 'set', '50 A', '50 B', '--forecast', '40');
+  assert.equal(first(), 40);
+  ok(e, 'forecast', '55');
+  ok(e, 'add', '10 C', '--forecast', '70');
+  ok(e, 'set', '10 D', '10 E', '--forecast', '80');
+  ok(e, 'done', '1');
+  assert.equal(first(), 40);
+  assert.deepEqual(Object.keys(ok(e, 'show').time), ['startedAt', 'forecastMin']);
+  ok(e, 'done', '2');
+  ok(e, 'set', '10 F', '--forecast', '5');
+  assert.equal(first(), 5);
+
+  // Старая запись: первым считается тот прогноз, что в ней есть.
+  writeFileSync(fileOf(stateDir), JSON.stringify({ sessionId: ME, steps: [step('A', 100)], startedAt: 1000, forecastMin: 30 }));
+  ok(e, 'forecast', '10');
+  assert.equal(first(), 30);
+});
+
+test('план-факт в --json', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', ...STAS, '--forecast', '70');
+  backdate(stateDir, { startedAt: ago(690) });
+  const { piece, total } = ok(e, 'done', '1', '2');
+  assert.deepEqual({ ...piece, factMin: Math.round(piece.factMin) }, { steps: [1, 2], factMin: 12, planMin: 38.5, off: true });
+  assert.deepEqual({ ...total, factMin: Math.round(total.factMin) },
+    { donePercent: 55, factMin: 12, forecastMin: 70, off: true, paceMin: 21 });
 });
