@@ -836,8 +836,10 @@ is in neither of those two.
 `--since` keeps lines from that day on, `--until` before that day
 ([the period](#the-period-of-the-reports)). `--by` prints a table by day,
 by project (a worktree counts as its main repo; Stas's lines get it from the
-`cwd` of the divergence log when read) or by tree (the root head's name, by
-`~/.ccfzf/children`, `~/.ccfzf/heads` or `~/.claude/sessions`
+`cwd` of the divergence log when read) or by tree (a session's head is the
+`headId` of its `~/.ccfzf/children` record, and with no record — a closed
+child — of its last line in `~/.ccfzf/stats/spawn-models.jsonl`; the root
+head's name, by `~/.ccfzf/children`, `~/.ccfzf/heads` or `~/.claude/sessions`
 (`CLAUDE_WT_SESSIONS_DIR`), else its first 8 characters; roots are told apart
 by the full id, so two roots with one name are two rows, `name (<8 chars>)`,
 and a tree group has `rootHead`), with a `total` row. An ADR whose OP_ID is in
