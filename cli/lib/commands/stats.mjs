@@ -255,3 +255,9 @@ export async function outcomes(args, opts, env, deps) {
 export async function durations(args, opts, env, deps) {
   return (await import('../durations.mjs')).durationsReport(args, opts, env, deps);
 }
+
+// claude-wt stats tasks [--since] [--until] [--by day] [--json]: решения, время и деньги на закрытую задачу
+// (cli/lib/tasks-stats.mjs).
+export async function tasks(args, opts, env, deps) {
+  return (await import('../tasks-stats.mjs')).tasksReport(args, opts, env, deps);
+}

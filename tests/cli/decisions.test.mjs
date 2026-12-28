@@ -183,6 +183,28 @@ test('stats decisions: текст, --since, --by tree/day/project, отказы'
   }
 }));
 
+// Закрытый ребёнок: записи в children уже нет, родитель остался только в журнале запусков.
+function journal(w, rows) {
+  mkdirSync(join(w.dir, '.ccfzf', 'stats'), { recursive: true });
+  writeFileSync(join(w.dir, '.ccfzf', 'stats', 'spawn-models.jsonl'), rows.map((r) => `${JSON.stringify({ at: at(1), ...r })}\n`).join(''));
+}
+const byTree = (w, session) => {
+  mkdirSync(join(w.dir, '.ccfzf', 'decisions'), { recursive: true });
+  writeFileSync(join(w.dir, '.ccfzf', 'decisions', 'divergence.jsonl'), `${JSON.stringify(DIV(4, { session }))}\n`);
+  return stats(w, ['--by', 'tree', '--json']).json.groups.map((g) => [g.rootHead, g.decisions]);
+};
+
+test('tree: closed child is joined to its head by the spawn journal', () => withWorld((w) => {
+  journal(w, [{ sessionId: LONE, headId: EXEC, role: 'executor' }, { sessionId: LONE, headId: ROOT, role: 'executor' }]);
+  assert.deepEqual(byTree(w, LONE), [[ROOT, 1]], 'последняя строка журнала');
+}));
+
+test('tree: a child record wins over the spawn journal, itself is not a parent', () => withWorld((w) => {
+  journal(w, [{ sessionId: EXEC, headId: LONE }, { sessionId: LONE, headId: LONE }]);
+  assert.deepEqual(byTree(w, EXEC), [[ROOT, 1]]);
+  assert.deepEqual(byTree(w, LONE), [[LONE, 1]]);
+}));
+
 test('stats decisions: консультант - своя роль и своё вето, в общий veto не входит', () => withWorld((w) => {
   files(w);
   const rows = [D(5, { by: 'consultant', kind: 'self', n: 4, source: 'cli' }),
