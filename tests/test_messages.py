@@ -2,6 +2,7 @@
 import datetime
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -75,8 +76,8 @@ class Store:
         self.path = str(tmp_path / "idx" / "messages.db")
         self.db = CC["messages_open"](self.path)
 
-    def sync(self, related=lambda a, b: False, task_of=lambda s: None, now=NOW):
-        CC["messages_sync"](self.db, CC["transcript_stats"](str(self.projects)), related, task_of, now)
+    def sync(self, related=lambda a, b: False, now=NOW):
+        CC["messages_sync"](self.db, CC["transcript_stats"](str(self.projects)), related, now)
 
     def letters(self):
         return self.db.execute("select id, src, dst, at, body from letters "
@@ -187,23 +188,12 @@ def test_shortened_transcript_does_not_duplicate_letters(store):
     assert [r[0] for r in store.letters()] == ["m1", "m2"]
 
 
-def test_related_and_task_are_kept_when_they_disappear(store):
+def test_related_is_kept_when_it_disappears(store):
     write(store.projects, sid(1), sent("m1"))
     write(store.projects, sid(2), got("m1"))
-    store.sync(related=lambda a, b: True, task_of=lambda s: "задача " + s[-1])
+    store.sync(related=lambda a, b: True)
     store.sync()
     assert store.db.execute("select a, b from kin").fetchall() == [(sid(1), sid(2))]
-    assert sorted(store.db.execute("select sid, task from tasks")) == [
-        (sid(1), "задача 1"), (sid(2), "задача 2")]
-
-
-def test_task_found_later_is_filled_in(store):
-    write(store.projects, sid(1), sent("m1"))
-    write(store.projects, sid(2), got("m1"))
-    store.sync()
-    assert store.db.execute("select count(*) from tasks").fetchone() == (0,)
-    store.sync(task_of=lambda s: "позже" if s == sid(2) else None)
-    assert store.db.execute("select sid, task from tasks").fetchall() == [(sid(2), "позже")]
 
 
 def test_db_file_is_private(store):
@@ -311,18 +301,44 @@ def test_adopted_child_stays_related_to_its_previous_head(box):
     assert ends(box.ask()) == []
 
 
-def test_task_falls_back_to_ancestor_then_saved_then_labels(box):
+def tasks_of(box):
+    return {p[k]["name"]: p[k]["task"] for p in box.ask()["pairs"] for k in "ab"}
+
+
+def labels(box, by_number):
+    box.put(".ccfzf/stats/task-labels.json",
+            {sid(n): {"label": text, "source": "tasks.md"} for n, text in by_number.items()})
+
+
+def test_task_falls_back_to_ancestor_then_shared_store(box):
     box.child(2, 1)
     box.send(2, 3)
     box.send(2, 4)
-    box.put(".ccfzf/stats/task-labels.json", {sid(4): {"label": "из меток", "source": "tasks"}})
+    labels(box, {4: "из меток"})
     box.vault("- [ ] задача головы\n\t- Сессия alpha\n- [ ] своя задача\n\t- Сессия gamma\n")
-    tasks = lambda: {p[k]["name"]: p[k]["task"] for p in box.ask()["pairs"] for k in "ab"}
-    assert tasks() == {"beta": "задача головы", "gamma": "своя задача", "delta": "из меток"}
-    box.vault("")           # недельный отчёт убрал задачи
-    assert tasks() == {"beta": "задача головы", "gamma": "своя задача", "delta": "из меток"}
+    assert tasks_of(box) == {"beta": "задача головы", "gamma": "своя задача", "delta": "из меток"}
+    box.vault("")           # недельный отчёт убрал задачи: остаётся то, что в общем хранилище
+    assert tasks_of(box) == {"beta": None, "gamma": None, "delta": "из меток"}
+    labels(box, {1: "[[нота|задача головы]]", 3: "своя задача", 4: "из меток"})
+    assert tasks_of(box) == {"beta": "задача головы", "gamma": "своя задача", "delta": "из меток"}
     box.put(".ccfzf/stats/task-labels.json", "{битый")
-    assert tasks()["delta"] is None
+    assert tasks_of(box)["delta"] is None
+
+
+def test_old_tasks_table_is_only_a_fallback_and_is_not_written(box):
+    box.send(1, 2)
+    box.vault("- [ ] из вольта\n\t- Сессия alpha\n")
+    assert tasks_of(box) == {"alpha": "из вольта", "beta": None}
+    db = sqlite3.connect(box.db)
+    assert db.execute("select count(*) from tasks").fetchone() == (0,)
+    rows = [(sid(1), "старая"), (sid(2), "только в старой")]
+    with db:
+        db.executemany("insert into tasks values (?,?)", rows)
+    box.vault("")
+    labels(box, {1: "из общего"})
+    assert tasks_of(box) == {"alpha": "из общего", "beta": "только в старой"}
+    assert sorted(db.execute("select sid, task from tasks")) == rows
+    db.close()
 
 
 def test_messages_of_a_pair_oldest_first_last_500(box):
