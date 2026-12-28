@@ -6155,6 +6155,32 @@ def waits_all(path=None):
     return out
 
 
+def is_step(s):
+    """Годный шаг: непустое имя, целый процент не меньше 1, done строго булев."""
+    if not isinstance(s, dict) or not isinstance(s.get("name"), str) or not s["name"].strip():
+        return False
+    try:
+        s["name"].encode("utf-8")  # одиночный суррогат уронил бы отпечаток ответа
+    except UnicodeError:
+        return False
+    return type(s.get("percent")) is int and s["percent"] >= 1 and type(s.get("done")) is bool
+
+
+def steps_all(path=None):
+    """{id сессии: шаги выполнения} из `<id>.steps.json` хукового каталога.
+
+    Пишет файл `claude-wt steps` — см. docs/claude-wt.md. Один негодный шаг
+    отбрасывает весь список: доли без него врали бы. Наружу уходят только
+    `name`, `percent` и `done`.
+    """
+    out = {}
+    for sid, o in _sid_json(path or STATUS_DIR, ".steps.json").items():
+        steps = o.get("steps")
+        if isinstance(steps, list) and steps and all(map(is_step, steps)):
+            out[sid] = [{"name": s["name"], "percent": s["percent"], "done": s["done"]} for s in steps]
+    return out
+
+
 # Тот же список, что COLORS в cli/lib/task-status/statuses.mjs.
 TURN_COLORS = ("project", "grey", "amber", "orange", "red", "green", "cyan", "blue", "purple")
 
@@ -8667,6 +8693,7 @@ elif mode == "state":
     limit = int(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] else DUMP_SESSIONS
     comments = read_comments(sys.argv[7] if len(sys.argv) > 7 else "")
     waits = waits_all()
+    steps = steps_all()
     children_dir = sys.argv[8] if len(sys.argv) > 8 else ""
     if_changed = sys.argv[9] if len(sys.argv) > 9 else ""
     # Задачи вольтов — один раз на ответ, ключом по имени сессии (sess2task
@@ -8838,6 +8865,9 @@ elif mode == "state":
             # Ожидание, объявленное агентом (`claude-wt wait set`): чего он
             # ждёт и чем снять. Ключа нет, когда не объявлено; в дамп не едет.
             **({"wait": waits[sid]} if sid in waits else {}),
+            # Шаги выполнения (`claude-wt steps`): пикер рисует их полосой.
+            # Ключа нет без списка; в дамп не едет.
+            **({"steps": steps[sid]} if sid in steps else {}),
             # Задача вольта, под которой сессию записал sess2task: по имени,
             # точно. Ключа нет, когда задачи нет.
             **({"task": task} if task else {}),
@@ -8922,6 +8952,8 @@ elif mode == "state":
             r["comment"] = comments[r["id"]]["text"]
         if r["id"] in waits:
             r["wait"] = waits[r["id"]]
+        if r["id"] in steps:
+            r["steps"] = steps[r["id"]]
     sessions += extra_rows
     # Статус задачи по последнему ответу; в дамп не едет (DUMP_KEEP).
     put_task_status(sessions)
