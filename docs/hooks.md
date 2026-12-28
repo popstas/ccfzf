@@ -95,7 +95,10 @@ what to do.
 - A question marked `(ок)` or `(ok)` is a permission and goes to the human as
   is. An approval of a design or a plan has to carry the mark too.
 - A line that starts with `Консультант:` lets all the questions of the answer
-  through: the head says why the consultant did not settle them.
+  through: the head says why the consultant did not settle them. It is written
+  only when the consultant was started and got the question; otherwise the human
+  would read it as the consultant's answer. A head that did not start one repeats
+  the answer without the line, and the second stop lets it through (`repeat`).
   `Консультант K1: …` is a report of a past answer, not that line.
 - Once per turn, by `~/.claude/claude-wt/<id>.consult.json`
   (`{open, returned}`), not by `stop_hook_active`: a turn woken by a bus letter
