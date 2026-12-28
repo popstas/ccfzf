@@ -47,7 +47,8 @@
 #   ccfzf --skills              the skills and commands of a project and of
 #                               ~/.claude, as json: the project's absolute
 #                               directory is line 1 of stdin; hidden ones
-#                               (user-invocable: false) are left out
+#                               (user-invocable: false) are left out; plus the
+#                               `@` lists of CCFZF_SUGGEST_CONFIG
 #   ccfzf --session-name [head] a name for a new session, made from the task
 #                               on stdin by the Anthropic API, as json
 #                               {"name": "..."}; `head` adds -head. Key and
@@ -164,6 +165,10 @@ DOCK_SKILLS_FILE="${CCFZF_DOCK_SKILLS_FILE-${CLAUDE_WT_STATE_DIR:-$HOME/.claude/
 DOCK_SKILLS_LOG="${CCFZF_DOCK_SKILLS_LOG-$HOME/.ccfzf/dock-skills.jsonl}"
 DOCK_SKILLS_SEED="${CCFZF_DOCK_SKILLS_SEED-$HOME/.ccfzf/dock-skills-seed.jsonl}"
 DOCK_SKILLS_CONFIG="${CCFZF_DOCK_SKILLS_CONFIG-$HOME/.ccfzf/dock-skills-config.json}"
+
+# Списки для `@` в окне ask пикера: после каких команд и из какого файла брать
+# имена (`mentions` в `--skills`). Пустая строка выключает.
+SUGGEST_CONFIG="${CCFZF_SUGGEST_CONFIG-$HOME/.config/claude-wt-suggest.json}"
 
 # Записи claude-wt-new о дочерних сессиях, по файлу на сессию: из них --state
 # ставит строке `head`/`headId` — кто её открыл, а в дамп уезжает `headId`.
@@ -8066,6 +8071,53 @@ def skills_list(cwd, home, dock_file):
     return first + [out[n] for n in sorted(out)]
 
 
+def mention_lists(config_file):
+    """Поле `mentions` ответа `--skills`: кого подсказать под `@` после команды.
+
+    Настройка — `[{"after": [команда], "file": путь}]`, в файле строка
+    «логин имя». Битое пропускается с причиной в stderr: скиллы нужны и без
+    подсказок.
+    """
+    def skip(why):
+        sys.stderr.write("ccfzf: --skills: mentions: %s\n" % why)
+
+    if not config_file:
+        return []
+    config_file = os.path.expanduser(config_file)
+    try:
+        with open(config_file, encoding="utf-8") as fh:
+            entries = json.load(fh)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as e:
+        skip("%s: %s" % (config_file, e))
+        return []
+    if not isinstance(entries, list):
+        skip("%s: a list is expected" % config_file)
+        return []
+    out = []
+    for entry in entries:
+        after = entry.get("after") if isinstance(entry, dict) else None
+        path = entry.get("file") if isinstance(entry, dict) else None
+        if not (isinstance(after, list) and isinstance(path, str)
+                and all(isinstance(c, str) for c in after)):
+            skip('%s: {"after": [...], "file": "..."} is expected' % config_file)
+            continue
+        items = {}
+        try:
+            with open(os.path.expanduser(path), encoding="utf-8-sig", errors="replace") as fh:
+                for line in fh:
+                    login, _, rest = clean(line).partition(" ")
+                    name = login.lstrip("@")
+                    if name and not login.startswith("#"):
+                        items.setdefault(name.lower(), {"name": name, "description": rest})
+        except (OSError, ValueError) as e:
+            skip("%s: %s" % (path, e))
+            continue
+        out.append({"after": [c.lstrip("/") for c in after], "items": list(items.values())})
+    return out
+
+
 def dock_plugin_skills(plugins_file):
     """{`плагин:скилл`} установленных плагинов (installed_plugins.json)."""
     try:
@@ -9266,7 +9318,8 @@ elif mode == "skills":
     if not os.path.isabs(cwd):
         sys.stderr.write("ccfzf: --skills: an absolute project directory is expected on stdin\n")
         sys.exit(2)
-    print(json.dumps({"skills": skills_list(cwd, os.path.expanduser("~"), sys.argv[2])},
+    print(json.dumps({"skills": skills_list(cwd, os.path.expanduser("~"), sys.argv[2]),
+                      "mentions": mention_lists(sys.argv[3])},
                      ensure_ascii=False))
 
 elif mode == "session-name":
@@ -9351,7 +9404,7 @@ fi
 # Список скиллов проекта для окна ask: каталог — на stdin, по той же причине.
 if ((skills_only)); then
   IFS= read -r skills_cwd || true
-  CCFZF_SKILLS_CWD="$skills_cwd" py skills "$DOCK_SKILLS_FILE"
+  CCFZF_SKILLS_CWD="$skills_cwd" py skills "$DOCK_SKILLS_FILE" "$SUGGEST_CONFIG"
   exit $?
 fi
 

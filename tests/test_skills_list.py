@@ -1,8 +1,9 @@
 """`ccfzf --skills`: список скиллов и команд проекта для окна ask пикера.
 
 cwd приходит строкой на stdin, ответ — `{"skills": [{name, description,
-scope}]}`. Гоняется весь скрипт, а не блок: коды выхода и чтение stdin — часть
-контракта. Имена скиллов и проектов здесь выдуманные.
+scope}], "mentions": [{after, items}]}`. Гоняется весь скрипт, а не блок: коды
+выхода и чтение stdin — часть контракта. Имена скиллов, проектов и людей здесь
+выдуманные.
 """
 import json
 import os
@@ -20,6 +21,8 @@ class Stand:
         self.home = pathlib.Path(tmp) / "home"
         self.cwd = pathlib.Path(tmp) / "project"
         self.dock = pathlib.Path(tmp) / "dock-skills.json"
+        self.suggest = self.home / ".config" / "claude-wt-suggest.json"
+        self.env = {}
         self.home.mkdir()
         self.cwd.mkdir()
 
@@ -39,7 +42,26 @@ class Stand:
             input="%s\n" % (self.cwd if cwd is None else cwd),
             capture_output=True, encoding="utf-8",
             env={"PATH": os.environ["PATH"], "HOME": str(self.home),
-                 "CCFZF_DOCK_SKILLS_FILE": str(self.dock)})
+                 "CCFZF_DOCK_SKILLS_FILE": str(self.dock), **self.env})
+
+    def config(self, value, path=None):
+        path = path or self.suggest
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value if isinstance(value, str) else json.dumps(value))
+
+    def names_file(self, text, name="names.txt"):
+        """Файл логинов в домашнем каталоге стенда; путь — через `~`."""
+        data = text.encode() if isinstance(text, str) else text
+        (self.home / name).write_bytes(data)
+        return "~/" + name
+
+    def mentions(self):
+        """(`mentions` ответа, stderr); скиллы и код выхода проверены тут же."""
+        r = self.run()
+        assert r.returncode == 0, r.stderr
+        out = json.loads(r.stdout)
+        assert [x["name"] for x in out["skills"]] == ["kb"]
+        return out["mentions"], r.stderr
 
     def skills(self, cwd=None):
         r = self.run(cwd)
@@ -157,6 +179,76 @@ def test_no_other_modes(s):
     for extra in ("--state", "--dump", "--search", "--print", "webapp"):
         r = s.run(None, extra)
         assert (r.returncode, r.stdout) == (2, ""), (extra, r.stderr)
+
+
+@stand
+def test_mentions_absent(s):
+    s.skill(s.home, "kb")
+    assert s.mentions() == ([], "")
+
+
+@stand
+def test_mentions_file(s):
+    s.skill(s.home, "kb")
+    path = s.names_file(
+        "# комментарий\n"
+        "@petr_demo Пётр Примеров\n"
+        "\n"
+        "Ivan_Test  Иван  Тестов\n"
+        "ivan_test повтор\n"
+        "anna_sample\n")
+    s.config([{"after": ["telegram-connect", "telegram-download-chat"], "file": path}])
+    assert s.mentions() == ([{
+        "after": ["telegram-connect", "telegram-download-chat"],
+        "items": [
+            {"name": "petr_demo", "description": "Пётр Примеров"},
+            {"name": "Ivan_Test", "description": "Иван Тестов"},
+            {"name": "anna_sample", "description": ""},
+        ],
+    }], "")
+
+
+@stand
+def test_mentions_after_slash(s):
+    s.skill(s.home, "kb")
+    other = s.home / "other.json"
+    s.config([{"after": ["/telegram-connect"], "file": s.names_file("ivan_test")}], other)
+    s.env["CCFZF_SUGGEST_CONFIG"] = str(other)
+    assert s.mentions()[0][0]["after"] == ["telegram-connect"]
+    # Пустая переменная выключает подсказки молча.
+    s.config("{")
+    s.env["CCFZF_SUGGEST_CONFIG"] = ""
+    assert s.mentions() == ([], "")
+
+
+@stand
+def test_mentions_broken_config(s):
+    s.skill(s.home, "kb")
+    for config in ("{", '[1, {"after": "x"}]', '{"after": ["x"]}',
+                   '[{"after": "x", "file": "~/names.txt"}]', '[{"after": ["x"]}]'):
+        s.names_file("ivan_test")
+        s.config(config)
+        mentions, err = s.mentions()
+        assert (mentions, "mentions" in err) == ([], True), (config, err)
+
+
+@stand
+def test_mentions_missing_file(s):
+    s.skill(s.home, "kb")
+    s.config([{"after": ["a"], "file": "~/no-such.txt"},
+              {"after": ["b"], "file": s.names_file("ivan_test")}])
+    mentions, err = s.mentions()
+    assert [x["after"] for x in mentions] == [["b"]]
+    assert "no-such.txt" in err
+
+
+@stand
+def test_mentions_bad_bytes(s):
+    s.skill(s.home, "kb")
+    s.config([{"after": ["a"], "file": s.names_file(b"ivan_test \xff\xfe\n")}])
+    mentions, err = s.mentions()
+    assert (mentions[0]["items"], err) == (
+        [{"name": "ivan_test", "description": "\ufffd\ufffd"}], "")
 
 
 if __name__ == "__main__":
