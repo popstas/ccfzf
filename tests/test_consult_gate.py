@@ -35,7 +35,7 @@ class Gate(Stop):
     def mark(self, **fields):
         heads = self.home / ".ccfzf" / "heads"
         heads.mkdir(parents=True, exist_ok=True)
-        (heads / (SID + ".json")).write_text(json.dumps({"sessionId": SID, "name": "x-head", **fields}))
+        (heads / (SID + ".json")).write_text(json.dumps({"sessionId": SID, "name": "x-head"} | fields))
 
     def rows(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
@@ -95,8 +95,55 @@ def test_report_of_a_past_answer_is_not_that_line(g):
 
 @with_gate
 def test_second_stop_of_the_turn_ends_it(g):
+    assert g.stop(ASK)["decision"] == "block"
     assert ended(g.stop(ASK, stop_hook_active=True))
-    assert g.recorded() and g.rows() == []
+    assert g.recorded()
+    assert [r["verdict"] for r in g.rows()] == ["gate", "repeat"]
+
+
+@with_gate
+def test_turn_woken_by_a_bus_letter_is_checked(g):
+    # asyncRewake: stop_hook_active стоит, хотя вопрос ещё никто не возвращал.
+    assert g.stop(ASK, stop_hook_active=True)["decision"] == "block"
+    assert ended(g.stop("Жду консультанта.", stop_hook_active=True))
+    assert g.stop(ASK, stop_hook_active=True)["decision"] == "block"
+
+
+@with_gate
+def test_new_turn_after_an_abandoned_return(g):
+    assert g.stop(ASK)["decision"] == "block"
+    assert g.stop(ASK)["decision"] == "block"
+
+
+@with_gate
+def test_returned_question_stays_out_of_the_history(g):
+    def says(text):
+        rows = [json.loads(line) for line in g.transcript.read_text().splitlines()]
+        rows.append({"type": "assistant", "timestamp": "2026-12-28T10:00:00.000Z",
+                     "message": {"role": "assistant", "id": text[:9], "content": [{"type": "text", "text": text}]}})
+        g.transcript.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    history = g.state_dir / (SID + ".answers.json")
+    g.mode("off")
+    says(ASK)
+    g.stop("Жду консультанта.")
+    assert "Какой вид" in json.dumps(json.loads(history.read_text()), ensure_ascii=False)
+    history.unlink()
+    g.mode("on")
+    assert g.stop(ASK)["decision"] == "block"
+    g.stop("Жду консультанта.", stop_hook_active=True)
+    assert not history.exists()
+
+
+@with_gate
+def test_report_with_lettered_items_is_not_a_question(g):
+    assert ended(g.stop("1. Сделал:\n   a) одно\n   b) другое\n"))
+    assert g.rows() == []
+
+
+@with_gate
+def test_mark_of_another_session(g):
+    g.mark(autopilot=True, sessionId="other")
+    assert ended(g.stop(ASK))
 
 
 @with_gate
