@@ -580,6 +580,23 @@ test('подпись ребёнка: из нескольких задач - ка
   assert.deepEqual(stored(w)[C], rec('Открытая свежая', false));
 }));
 
+test('подпись ребёнка: имя - всё слово, `co-x/y` и `co-x+y` - другие сессии', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, '- [ ] Чужая\n\t- Сессия co-x/y\n- [ ] Тоже чужая\n\t- Сессия co-x+y\n');
+  await labelled(w);
+  assert.equal(existsSync(storeOf(w)), false);
+  tasksMd(w, '- [ ] Своя\n\t- Сессия `co-x`; #12\n');
+  await labelled(w);
+  assert.deepEqual(stored(w), { [C]: rec('Своя', false) });
+}));
+
+test('подпись ребёнка: заметка между задачей и подпунктом не подписывает; пункт без чекбокса - сам', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, '- [x] Задача\n\t- заметка\n\t\t- Сессия co-x\n- Пункт\n\t- Сессия .x-impl\n');
+  await labelled(w);
+  assert.deepEqual(stored(w), { [C]: rec('Задача', true), [E]: rec('Пункт', false) });
+}));
+
 // --- до main: merged / closed ---
 
 const T0 = Date.parse('2026-12-10T10:00:00Z');

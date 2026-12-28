@@ -400,31 +400,36 @@ export function vaultLabels(vaults) {
   logs.sort((a, b) => b.rel.localeCompare(a.rel));
   const isDone = (l) => /^\s*[-*]\s*\[x\]/i.test(l);
   const added = (l) => l.match(/➕\s*(\d{4}-\d{2}-\d{2})/u)?.[1] ?? '';
-  // Строка, дающая подпись: у подпункта `- Сессия` вне Log/ - пункт-родитель, иначе сама.
-  const owner = (doc, i) => {
+  // Строка, дающая подпись: у подпункта `- Сессия` вне Log/ - пункт-родитель, иначе сама. Ребёнку - ближайший предок
+  // с чекбоксом (как в parse_vault_tasks: заметка между задачей и подпунктом не в счёт), без такого - тот же родитель.
+  const owner = (doc, i, child) => {
     const line = doc.lines[i];
-    const indent = line.match(/^\s*/)[0].length;
-    if (!doc.rel.startsWith('Log') && /^\s*[-*]\s*Сессия\s/u.test(line)) {
-      for (let j = i - 1; j >= 0; j--) {
-        const l = doc.lines[j];
-        if (l.trim() && l.match(/^\s*/)[0].length < indent) return l;
-      }
+    if (doc.rel.startsWith('Log') || !/^\s*[-*]\s*Сессия\s/u.test(line)) return line;
+    let parent;
+    let indent = line.match(/^\s*/)[0].length;
+    for (let j = i - 1; j >= 0; j--) {
+      const l = doc.lines[j];
+      const width = l.match(/^\s*/)[0].length;
+      if (!l.trim() || width >= indent) continue;
+      if (!child || /^\s*[-*]\s*\[.\]/.test(l)) return l;
+      parent ??= l;
+      indent = width;
     }
-    return line;
+    return parent ?? line;
   };
   const row = (doc, l) => ({ label: cleanLabel(l).slice(0, 160), source: doc.rel, vault: doc.vault, done: isDone(l) });
-  // Корню - первая строка с именем. Ребёнку - как в --state (vault_session_name, pick_task): мусор перед именем
-  // (`└имя`) и точка после не мешают, из нескольких задач берётся открытая, затем свежая по ➕.
+  // Корню - первая строка с именем. Ребёнку - как в --state (vault_session_name, pick_task): имя - всё слово без
+  // мусора перед ним (`└имя`) и знаков после, из нескольких задач берётся открытая, затем свежая по ➕.
   const find = (list, names, child) => {
     for (const name of names) {
       if (!name) continue;
       const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(child ? `Сессия\\s+[^\\s\\p{L}\\p{N}._]*${esc}(?!\\.*[\\p{L}\\p{N}_-])` : `Сессия\\s+\`?${esc}\`?(?![\\p{L}\\p{N}_.-])`, 'u');
+      const re = new RegExp(child ? `Сессия\\s+[^\\s\\p{L}\\p{N}._]*${esc}(?=[\`;,.:)]*(?:\\s|$))` : `Сессия\\s+\`?${esc}\`?(?![\\p{L}\\p{N}_.-])`, 'u');
       const hits = [];
       for (const doc of list) {
         for (const i of doc.at) {
           if (!re.test(doc.lines[i])) continue;
-          const l = owner(doc, i);
+          const l = owner(doc, i, child);
           if (!child) return row(doc, l);
           hits.push([doc, l]);
         }
