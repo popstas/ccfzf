@@ -182,7 +182,8 @@ async function trackerTargets(bus, dir, sessionId, deadline, found, onUrl) {
       found.complete = false;
       continue;
     }
-    if (!Object.hasOwn(tracker.windows, sessionId)) continue;
+    // openSession: false - это мак: маршрута bell-mail у него нет (404), а пропуск набор не портит.
+    if (!Object.hasOwn(tracker.windows, sessionId) || tracker.openSession === false) continue;
     const host = tracker.host ?? file.slice(0, -5);
     const address = tracker.http?.host || host;
     const port = tracker.http?.port;

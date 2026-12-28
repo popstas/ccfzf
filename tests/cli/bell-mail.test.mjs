@@ -319,3 +319,29 @@ test('bell-mail: параллельные HTTP цели укладываются
   assert.equal(b.requests.length, 1);
   assert.deepEqual(w.readQueue().map((a) => a.at(-1)), [original()]);
 });
+
+// Мак окна держит и http отдаёт, но в трекере `openSession: false` и маршрута bell-mail у него нет - ответ 404.
+const mac = { openSession: false };
+const notFound = () => ({ status: 404, body: { error: 'not found' } });
+
+for (const [kind, generated, extra] of [
+  ['свежий', now(), mac],
+  ['устаревший', now() - 901, mac],
+  ['без http', now(), { ...mac, http: undefined }],
+]) {
+  test(`bell-mail: ${kind} трекер мака не получает запросов и не отменяет тихий режим`, async (t) => {
+    const w = world();
+    const a = await manager(t);
+    const m = await manager(t, notFound);
+    w.tracker('a', a.port);
+    w.tracker('mac', m.port, undefined, generated, extra);
+    assert.deepEqual(await w.deliver(), { ok: true });
+    const [text] = w.readQueue().map((args) => args.at(-1));
+    assert.match(text.split('\n')[1], /^\[claude-wt bell-mail /);
+    assert.deepEqual(await w.hook({ operation: 'activate', sessionId: SID, turnId: TURN, letterId: LETTER.id,
+      attemptId: a.requests[0].body.attemptId, promptHash: hash(text) }), { ok: true });
+    assert.deepEqual(await w.hook({ operation: 'human', sessionId: SID, turnId: TURN }), { ok: true });
+    assert.deepEqual(a.requests.map((r) => r.body.operation), ['prepare', 'activateV2', 'human']);
+    assert.deepEqual(m.requests, []);
+  });
+}

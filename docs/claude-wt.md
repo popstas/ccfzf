@@ -2413,7 +2413,9 @@ its header.
 On Linux x64, the sender can prepare an ordinary letter for quiet handling.
 It looks up the recipient's Codex thread in fresh window trackers and
 adds an attempt marker on the second line only when every target manager
-acknowledges preparation within one second. Missing targets, invalid
+acknowledges preparation within one second. A tracker with `openSession:
+false` (the Mac manager, which has no `bell-mail` route) is not a target:
+it gets no request and does not stop the others from muting. Missing targets, invalid
 responses and prompts outside the safe argument size use the original
 delivery text. Bus notices use their original delivery text. The sender
 makes at most one `codex queue` call per delivery attempt. If the recipient
