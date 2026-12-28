@@ -135,13 +135,24 @@ that name both `` `vault` `` and `` `tasks` ``. The sub-item belongs to the
 nearest line above with a checkbox and a smaller indent, so one under a nested
 `- [ ]` belongs to that task. The name is the first word after `Сессия `,
 leading junk such as `└` dropped (a leading `.` or `_` stays: child sessions of a head are named `.child`), and is matched exactly against the session's
-`title` — a session renamed after it was recorded gets no task. With several
+`title` — a session renamed after it was recorded gets no task from the vault (a
+saved link, below, still applies). With several
 tasks under one name an open one wins over a done one, then the freshest by its
 `➕` date; the rest are counted in `more`, present only when non-zero. `text` is
 cleaned of Tasks plugin marks (`➕ 📅 ✅ ⏳ 🛫` with their dates, priority marks)
 and link markup (`[[a|b]]` → `b`, `[t](u)` → `t`) and cut to 120 characters;
 `vault` is the vault directory's name. The files are read whole on every
 answer, about 2 ms for two vaults of 70 and 100 KB.
+
+When the vaults have no task for the session — the weekly report removed it, or
+the session was renamed — `task` is the link saved by `claude-wt stats durations`
+in `~/.ccfzf/stats/task-labels.json` (see [claude-wt.md](claude-wt.md)), looked
+up by `sessionId`: `{text, done, vault, saved: true}`. `saved` is absent on a
+task read from a vault, and a vault task always wins. A record written without
+`done` reads as done (the report removes only closed tasks), without `vault` as
+`""`. An ancestor's task is never substituted. A missing or unreadable file gives
+no key. Only Claude rows; codex and agy rows are as before. The sessions dump
+never carries a saved task.
 
 `deploy` is the list of deploy targets a live session holds through
 `claude-wt deploy claim` ([ADR 0002](adr/0002-deploy-claim.md)):
