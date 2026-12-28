@@ -20,6 +20,15 @@ Commands:
                                          Claude Code clears on a human prompt or your head's message. In Codex, use wait clear.
   wait clear [<session>]                 drop the declared wait
   wait show [<session>]                  the declared wait, if any
+  steps set "<percent> <name>"... [--session <s>]
+                                         execution steps of your session, a new list: shares are scaled to 100,
+                                         up to 12 steps, names up to 40 characters
+  steps add "<percent> <name>"... [--session <s>]
+                                         append steps: their shares stay, earlier ones shrink to the rest
+  steps done N... [--session <s>]        mark steps by number
+  steps undo N... [--session <s>]        unmark
+  steps show [--session <s>]             the list, or "no steps"
+  steps clear [--session <s>]            drop the list
   mark important                         keep this turn's longest text in the Answer window, end the turn loud
   window focus <session>                 raise the existing window of your session (never opens one)
   window layout <head>                   lay out the windows of your head's group
@@ -325,7 +334,7 @@ telegram-resender service; codex and agy are refused):
                                          letters (letters already in the mailbox still arrive)
   telegram status                        chat, topic and delay of this session
 
-<session> is a sessionId, a unique prefix of it (6+ chars) or a name; wait set/clear/show default to this session.
+<session> is a sessionId, a unique prefix of it (6+ chars) or a name; wait set/clear/show and steps default to this session.
 Only your own sessions can be acted on: this session and its descendants. Exception: msg send writes to any
 member of the bus.
 
@@ -407,6 +416,7 @@ const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
   telegram: { value: ['--topic', '--delay'], list: [], bool: [] },
+  steps: { value: ['--session'], list: [], bool: [] },
   stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra', '--cap-wait'], list: [], bool: [] },
   decision: { value: ['--self', '--up', '--veto', '--consultant', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },
@@ -472,6 +482,12 @@ const COMMANDS = {
   'wait set': cmd('wait', 'set'),
   'wait clear': cmd('wait', 'clear'),
   'wait show': cmd('wait', 'show'),
+  'steps set': cmd('steps', 'set'),
+  'steps add': cmd('steps', 'add'),
+  'steps done': cmd('steps', 'done'),
+  'steps undo': cmd('steps', 'undo'),
+  'steps show': cmd('steps', 'show'),
+  'steps clear': cmd('steps', 'clear'),
   'mark important': cmd('mark', 'important'),
   'window focus': cmd('window-focus'),
   'window layout': cmd('window-layout'),
