@@ -57,9 +57,9 @@ export function world({ exit = 0 } = {}) {
   journal([{ id: SID }]);
   return {
     env, calls, registry, member, journal,
-    tracker(name, port, windows = { [SID]: { pid: 42, title: 'same title' } }, generated = now()) {
+    tracker(name, port, windows = { [SID]: { pid: 42, title: 'same title' } }, generated = now(), extra = {}) {
       writeFileSync(join(env.CCFZF_WINDOWS_DIR, name + '.json'), JSON.stringify({
-        host: name, generated, http: { host: '127.0.0.1', port }, windows,
+        host: name, generated, http: { host: '127.0.0.1', port }, windows, ...extra,
       }));
     },
     readQueue() {

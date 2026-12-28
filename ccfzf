@@ -2172,6 +2172,7 @@ def messages_open(path):
         "create table if not exists letters(id text primary key, src text, dst text,"
         " sent real, at real, name text, body text)",
         "create table if not exists kin(a text, b text, primary key(a, b))",
+        # Задачи, сохранённые до общего хранилища (task_labels): только читаются.
         "create table if not exists tasks(sid text primary key, task text)",
         "create table if not exists titles(path text primary key, mtime real, title text)")
 
@@ -2187,13 +2188,12 @@ def transcript_stats(projects_dir):
     return out
 
 
-def messages_sync(db, files, related, task_of, now, chain=lambda sid: [sid]):
+def messages_sync(db, files, related, now):
     """Дочитать письма из транскриптов и сохранить то, что потом не восстановить.
 
     Письмо собирается по msg_id из двух записей: отправителя и получателя; пока
-    сторона одна, `src` или `dst` пуст. Родство пар (`related`) и задачи сессий
-    и их предков (`chain`, `task_of`) только накапливаются: ребёнка отпускают, а
-    закрытую задачу недельный отчёт убирает из `tasks.md`.
+    сторона одна, `src` или `dst` пуст. Родство пар (`related`) только
+    накапливается: ребёнка отпускают.
     """
     cut = now - MESSAGES_DAYS * 86400
     with search_lock(db.execute("pragma database_list").fetchone()[2]):
@@ -2242,10 +2242,6 @@ def messages_sync(db, files, related, task_of, now, chain=lambda sid: [sid]):
         for a, b in pairs:
             if related(a, b):
                 db.execute("insert or ignore into kin values (?,?)", (a, b))
-        for sid in {x for pair in pairs for end in pair for x in chain(end)}:
-            task = task_of(sid)
-            if task:
-                db.execute("insert or replace into tasks values (?,?)", (sid, task))
         db.commit()
 
 
@@ -2350,10 +2346,8 @@ def messages_run(db, request, projects_dir, children_dir, vaults_config, pattern
     def own_task(sid):
         return (pick_task(vault.get(name(sid))) or {}).get("text")
 
-    messages_sync(db, files, lambda a, b: b in chain(a) or a in chain(b),
-                  own_task, time.time(), chain)
-    names.clear()  # имя по письму: при синхронизации прочитаны были не все
-    saved, labels = dict(db.execute("select sid, task from tasks")), task_labels()
+    messages_sync(db, files, lambda a, b: b in chain(a) or a in chain(b), time.time())
+    older, labels = dict(db.execute("select sid, task from tasks")), task_labels()
     kin = set(db.execute("select a, b from kin"))
     words, recent = request["words"], request["recent"]
     since = time.time() - recent if recent else 0
@@ -2365,7 +2359,7 @@ def messages_run(db, request, projects_dir, children_dir, vaults_config, pattern
     def side(sid):
         task = None
         for node in chain(sid):
-            task = own_task(node) or saved.get(node) or clean_task_text(labels.get(node, {}).get("label", "")) or None
+            task = own_task(node) or (saved_task(labels.get(node)) or {}).get("text") or older.get(node)
             if task:
                 break
         return {"id": sid, "name": name(sid), "live": sid in live, "task": task}

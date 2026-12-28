@@ -61,10 +61,12 @@ seen as related, it stays so, even when the record changes later.
 ## Task
 
 `task` is the session's task in the vaults' `tasks.md` (the `Сессия <name>`
-subitem, as in `--state`), else the one saved earlier — the weekly report
-removes closed tasks from the file — else the label `claude-wt stats durations`
-saved in `~/.ccfzf/stats/task-labels.json`. A session with none takes its
-nearest ancestor's. `null` when nobody has one.
+subitem, as in `--state`), else — the weekly report removes closed tasks from
+the file — the label `claude-wt stats durations` saved in
+`~/.ccfzf/stats/task-labels.json` (the store `--state` reads too, see
+[claude-wt.md](claude-wt.md)), else the one an earlier version saved in
+`messages.db`; that table is only read. A session with none takes its nearest
+ancestor's. `null` when nobody has one.
 
 ## Search
 
@@ -87,4 +89,4 @@ There is no daemon: every call first reads what was appended to
 14 days is not opened, and letters older than that are deleted. The first call
 reads every recent transcript and takes about ten seconds; later ones take under
 half a second. Deleting the file (with its `-wal` and `-shm`) rebuilds it, but
-loses the saved tasks and relations.
+loses the saved relations and the tasks of earlier versions.
