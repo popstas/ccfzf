@@ -23,7 +23,8 @@ Commands:
   steps set "<percent> <name>"... [--forecast <min>] [--session <s>]
                                          execution steps of your session, a new list: shares are scaled to 100,
                                          up to 12 steps, names up to 40 characters; the clock starts, over an
-                                         unfinished list it keeps the start and the forecast
+                                         unfinished list it keeps the start and the forecast (another task:
+                                         steps clear first)
   steps add "<percent> <name>"... [--forecast <min>] [--session <s>]
                                          append steps: their shares stay, earlier ones shrink to the rest
   steps done N... [--session <s>]        mark steps by number

@@ -190,7 +190,9 @@ agent sessions.
   (Unix seconds, whole; the forecast is minutes for the whole task from its
   start, 1 to 6000, not what is left). `set` stamps `startedAt`; over an
   unfinished list it keeps the start, and the forecast unless `--forecast`
-  gives a new one; over a finished list or none both start over. `add` keeps the
+  gives a new one; over a finished list or none both start over. So before the
+  steps of another task, when the old list was left unfinished, `steps clear`
+  first, or the clock goes on from the old start. `add` keeps the
   start, takes the new forecast if given and drops `finishedAt` (without a list
   it is `set`). `forecast 55` changes the forecast alone, and starts the clock
   of a list that has no `startedAt`; so does `add --forecast` on such a list.

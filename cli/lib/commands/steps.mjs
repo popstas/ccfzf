@@ -1,6 +1,6 @@
 // claude-wt steps set|add|done|undo|forecast|show|clear: шаги выполнения задачи у сессии.
 // Запись — `<id>.steps.json` рядом с `<id>.wait.json` в каталоге состояний хуков:
-// оттуда её отдаёт `ccfzf --state` полем `steps`. Цель — своя сессия, другая —
+// оттуда `ccfzf --state` отдаёт список полем `steps`, а его время — `stepsTime`. Цель — своя сессия, другая —
 // через --session: позиционные слова заняты шагами.
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
