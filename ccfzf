@@ -1961,8 +1961,8 @@ def search_lock(path):
         os.close(fd)
 
 
-def search_open(path):
-    """Открыть индекс, создав при отсутствии. В нём реплики — права только владельцу."""
+def private_db(path, *schema):
+    """Открыть базу с текстами разговоров, создав при отсутствии, — права только владельцу."""
     import sqlite3
     path = os.path.abspath(os.path.expanduser(path))
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1974,10 +1974,17 @@ def search_open(path):
         # под нагрузкой первая сборка стояла на них треть времени.
         db.execute("pragma journal_mode=wal")
         db.execute("pragma synchronous=normal")
-        db.execute("create table if not exists files(path text primary key, sid text, offset integer)")
-        db.execute("create virtual table if not exists msgs using fts5("
-                   "text, sid unindexed, role unindexed, at unindexed, tokenize='unicode61')")
+        for statement in schema:
+            db.execute(statement)
     return db
+
+
+def search_open(path):
+    """Открыть индекс поиска."""
+    return private_db(
+        path, "create table if not exists files(path text primary key, sid text, offset integer)",
+        "create virtual table if not exists msgs using fts5("
+        "text, sid unindexed, role unindexed, at unindexed, tokenize='unicode61')")
 
 
 def search_sync(db, projects_dir):
@@ -2114,6 +2121,110 @@ def search_run(db, expr, patterns, limit=50):
             results.append({"id": sid, "title": title, "cwd": cwd, "at": at, "role": row[1],
                             "snippet": row[0], **({"missing": True} if dir_gone(cwd) else {})})
     return {"results": results, "more": more}
+
+
+# Переписка сессий между собой (`--messages`, docs/messages.md).
+MESSAGES_DAYS = 14  # сколько дней писем хранится в messages.db
+
+
+def utf8(v):
+    """Строка, которую примет sqlite (одинокий суррогат из JSON он не берёт), или ""."""
+    return v.encode("utf-8", "replace").decode("utf-8") if isinstance(v, str) else ""
+
+
+def message_side(o):
+    """Сторона письма в записи транскрипта.
+
+    `("out", msg_id, at)` — у отправителя, результат SendMessage;
+    `("in", msg_id, at, from_name, body)` — у получателя, `origin.kind: "peer"`
+    (поглощённое посреди хода письмо несёт его в `attachment`). Без msg_id это
+    не письмо: так приходят отчёты субагентов.
+    """
+    if not isinstance(o, dict):
+        return []
+    result = o.get("toolUseResult")
+    if isinstance(result, dict) and result.get("success") is True and utf8(result.get("msg_id")):
+        return [("out", utf8(result["msg_id"]), stamp_of(o))]
+    origin = o.get("origin")
+    if not origin and isinstance(o.get("attachment"), dict):
+        origin = o["attachment"].get("origin")
+    if not (isinstance(origin, dict) and origin.get("kind") == "peer" and utf8(origin.get("msg_id"))):
+        return []
+    return [("in", utf8(origin["msg_id"]), stamp_of(o),
+             utf8(origin.get("name")), utf8(origin.get("body")))]
+
+
+def messages_open(path):
+    return private_db(
+        path, "create table if not exists files(path text primary key, offset integer)",
+        "create table if not exists letters(id text primary key, src text, dst text,"
+        " sent real, at real, name text, body text)",
+        "create table if not exists kin(a text, b text, primary key(a, b))",
+        "create table if not exists tasks(sid text primary key, task text)",
+        "create table if not exists titles(path text primary key, mtime real, title text)")
+
+
+def messages_sync(db, projects_dir, related, task_of, now, chain=lambda sid: [sid]):
+    """Дочитать письма из транскриптов и сохранить то, что потом не восстановить.
+
+    Письмо собирается по msg_id из двух записей: отправителя и получателя; пока
+    сторона одна, `src` или `dst` пуст. Родство пар (`related`) и задачи сессий
+    и их предков (`chain`, `task_of`) только накапливаются: ребёнка отпускают, а
+    закрытую задачу недельный отчёт убирает из `tasks.md`.
+    """
+    cut = now - MESSAGES_DAYS * 86400
+    with search_lock(db.execute("pragma database_list").fetchone()[2]):
+        seen = dict(db.execute("select path, offset from files"))
+        for path in glob.glob(os.path.join(glob.escape(projects_dir), "*", "*.jsonl")):
+            offset = seen.get(path, 0)
+            try:
+                info = os.stat(path)
+                if info.st_mtime < cut or info.st_size == offset:
+                    continue
+                if info.st_size < offset:
+                    offset = 0  # переписан короче: письма лягут на те же msg_id
+                sid = sid_of(path)
+                with open(path, "rb") as fh:
+                    fh.seek(offset)
+                    for line in fh:
+                        if not line.endswith(b"\n"):
+                            break   # дописывается прямо сейчас — в следующий раз
+                        offset += len(line)
+                        if b'"msg_id"' not in line:
+                            continue
+                        try:
+                            o = json.loads(line)
+                        except (ValueError, RecursionError):
+                            continue
+                        for side, mid, at, *letter in message_side(o):
+                            if side == "out":
+                                db.execute(
+                                    "insert into letters(id, src, sent) values (?,?,?) on conflict(id)"
+                                    " do update set src = excluded.src, sent = excluded.sent"
+                                    " where src is null", (mid, sid, at))
+                            else:
+                                # Повтор у получателя — одно письмо, время — самое раннее.
+                                db.execute(
+                                    "insert into letters(id, dst, at, name, body) values (?,?,?,?,?)"
+                                    " on conflict(id) do update set dst = excluded.dst, at = excluded.at,"
+                                    " name = excluded.name, body = excluded.body"
+                                    " where at is null or excluded.at < at", (mid, sid, at, *letter))
+            except OSError:
+                db.rollback()
+                continue
+            db.execute("insert or replace into files values (?,?)", (path, offset))
+            db.commit()
+        db.execute("delete from letters where coalesce(at, sent) < ?", (cut,))
+        pairs = db.execute("select distinct min(src, dst), max(src, dst) from letters"
+                           " where src is not null and dst is not null").fetchall()
+        for a, b in pairs:
+            if related(a, b):
+                db.execute("insert or ignore into kin values (?,?)", (a, b))
+        for sid in {x for pair in pairs for end in pair for x in chain(end)}:
+            task = task_of(sid)
+            if task:
+                db.execute("insert or replace into tasks values (?,?)", (sid, task))
+        db.commit()
 
 
 def cache_stamp(o):
