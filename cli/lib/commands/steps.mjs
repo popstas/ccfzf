@@ -13,6 +13,12 @@ import { refuse, withTarget } from '../own-session.mjs';
 const STEPS_MAX = 12;
 const NAME_MAX = 40;
 const FORECAST_MAX = 6000;
+// План-факт: расхождение - больше чем в OFF_RATIO раз в любую сторону и от OFF_SEC секунд;
+// отметки ближе PIECE_SEC друг к другу - один кусок.
+const OFF_RATIO = 2;
+const OFF_SEC = 300;
+const PIECE_SEC = 60;
+const ASK = 'off by more than 2x: add a line to estimate_errors.md';
 
 const fileOf = (env, id) => join(paths(env).stateDir, `${id}.steps.json`);
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -58,27 +64,34 @@ const isStep = (s) => typeof s?.name === 'string' && s.name.trim() !== ''
 export function readSteps(env, id) {
   const list = readJson(fileOf(env, id))?.steps;
   if (!Array.isArray(list) || !list.length || !list.every(isStep)) return null;
-  return list.map(({ name, percent, done }) => ({ name, percent, done }));
+  return list.map(({ name, percent, done, doneAt }) => ({ name, percent, done, ...(done && isTime(doneAt) && { doneAt }) }));
 }
 
 const isTime = (v) => Number.isInteger(v) && v > 0;
 
-// Время записи в том виде, в каком его отдаёт ccfzf полем stepsTime: без начала его нет вовсе.
+// Время записи: без начала его нет вовсе. firstForecastMin - первый прогноз этого отсчёта, ни в ccfzf,
+// ни в `time` не идёт; у записи без него первым считается сам forecastMin.
 function readTime(env, id) {
-  const { startedAt, forecastMin, finishedAt } = readJson(fileOf(env, id)) ?? {};
+  const { startedAt, forecastMin, firstForecastMin, finishedAt } = readJson(fileOf(env, id)) ?? {};
   if (!isTime(startedAt)) return null;
-  return { startedAt, ...(isTime(forecastMin) && { forecastMin }), ...(isTime(finishedAt) && { finishedAt }) };
+  const first = isTime(firstForecastMin) ? firstForecastMin : forecastMin;
+  return {
+    startedAt,
+    ...(isTime(forecastMin) && { forecastMin }),
+    ...(isTime(first) && { firstForecastMin: first }),
+    ...(isTime(finishedAt) && { finishedAt }),
+  };
 }
 
 // Пишет всю запись. finishedAt считается здесь: все сделаны - прежний или «сейчас», не все - снят.
-function write(env, id, steps, callerId, { startedAt, forecastMin, finishedAt } = {}) {
+function write(env, id, steps, callerId, { startedAt, forecastMin, firstForecastMin, finishedAt } = {}) {
   const file = fileOf(env, id);
   const now = nowSec();
   const record = {
     sessionId: id,
     steps,
     ...(startedAt && { startedAt }),
-    ...(forecastMin && { forecastMin }),
+    ...(forecastMin && { forecastMin, firstForecastMin: firstForecastMin ?? forecastMin }),
     ...(startedAt && steps.every((s) => s.done) && { finishedAt: finishedAt ?? now }),
     updatedAt: now,
     setBy: callerId,
@@ -140,7 +153,7 @@ export function set(args, opts, env) {
     // Незаконченный список заменяют посреди задачи: начало и прогноз остаются.
     const kept = readSteps(env, id)?.some((s) => !s.done) ? readTime(env, id) : null;
     return write(env, id, scaleTo(steps, 100), callerId,
-      { startedAt: kept?.startedAt ?? nowSec(), forecastMin: min ?? kept?.forecastMin });
+      { startedAt: kept?.startedAt ?? nowSec(), forecastMin: min ?? kept?.forecastMin, firstForecastMin: kept?.firstForecastMin });
   }));
 }
 
@@ -161,8 +174,82 @@ export function add(args, opts, env) {
     const time = readTime(env, id);
     // Списку без начала (записан до stepsTime) его даёт только прогноз: без начала он не виден.
     return write(env, id, [...scaleTo(old, 100 - taken), ...steps], callerId,
-      { startedAt: time?.startedAt ?? (min && nowSec()), forecastMin: min ?? time?.forecastMin });
+      { startedAt: time?.startedAt ?? (min && nowSec()), forecastMin: min ?? time?.forecastMin, firstForecastMin: time?.firstForecastMin });
   }));
+}
+
+const ratio = (a, b) => Math.max(a, b) / Math.max(60, Math.min(a, b));
+const isOff = (a, b) => ratio(a, b) > OFF_RATIO && Math.abs(a - b) >= OFF_SEC;
+const percentOf = (list) => list.reduce((n, s) => n + s.percent, 0);
+
+// Кусок: отмеченные этим вызовом и сделанные прямо перед ним. Без doneAt у любого сделанного вне
+// куска его начало неизвестно.
+function pieceOf(steps, { startedAt, forecastMin }, fresh, now) {
+  const picked = new Set(fresh);
+  const earlier = steps.map((s, i) => ({ ...s, n: i + 1 })).filter((s) => s.done && !picked.has(s.n));
+  if (earlier.some((s) => !s.doneAt)) return null;
+  let from = now;
+  let start = startedAt;
+  for (const s of earlier.sort((a, b) => b.doneAt - a.doneAt)) {
+    if (from - s.doneAt >= PIECE_SEC) { start = s.doneAt; break; }
+    picked.add(s.n);
+    from = s.doneAt;
+  }
+  const numbers = [...picked].sort((a, b) => a - b);
+  const sec = Math.max(0, now - start);
+  const plan = forecastMin && (percentOf(numbers.map((n) => steps[n - 1])) * forecastMin) / 100;
+  return { steps: numbers, factMin: sec / 60, ...(plan && { planMin: plan }), off: plan ? isOff(plan * 60, sec) : false };
+}
+
+// Всё выполнение. Пока есть несделанные, прогноз сверяется с темпом, после последнего - первый прогноз с фактом.
+function totalOf(steps, { startedAt, forecastMin, firstForecastMin }, now) {
+  if (!forecastMin) return null;
+  const donePercent = percentOf(steps.filter((s) => s.done));
+  const sec = Math.max(0, now - startedAt);
+  const open = steps.some((s) => !s.done);
+  const min = open ? forecastMin : firstForecastMin ?? forecastMin;
+  const pace = (sec * 100) / donePercent;
+  const off = isOff(min * 60, open ? pace : sec);
+  const paceMin = Math.min(FORECAST_MAX, Math.max(1, Math.round(pace / 60)));
+  return { donePercent, factMin: sec / 60, forecastMin: min, off, ...(open && off && { paceMin }) };
+}
+
+// fresh - номера (с 1) шагов, отмеченных этим вызовом.
+export function planFact(steps, time, fresh, now) {
+  if (!fresh.length || !time?.startedAt) return { piece: null, total: null };
+  return { piece: pieceOf(steps, time, fresh, now), total: totalOf(steps, time, now) };
+}
+
+const faster = (planMin, factMin) => `${ratio(planMin * 60, factMin * 60).toFixed(1)}x ${factMin < planMin ? 'faster' : 'slower'}`;
+
+function factLines(steps, time, { piece, total }) {
+  const open = steps.some((s) => !s.done);
+  // Расхождение итога в конце: просьба записать одна на вызов и идёт последней.
+  const last = Boolean(total?.off) && !open;
+  const lines = [];
+  if (piece) {
+    const { steps: numbers, factMin, planMin, off } = piece;
+    const run = numbers.at(-1) - numbers[0] === numbers.length - 1;
+    const label = numbers.length === 1 ? `step ${numbers[0]}`
+      : `steps ${run ? `${numbers[0]}-${numbers.at(-1)}` : numbers.join(', ')}`;
+    const fact = `fact ${Math.round(factMin)} min`;
+    lines.push(`${label} ${numbers.map((n) => steps[n - 1].name).join(', ')}: ${planMin
+      ? `plan ${Math.round(planMin)} min, ${fact}${off ? `, ${faster(planMin, factMin)}` : ''}` : fact}`);
+    if (off && !last) lines.push(ASK);
+  }
+  if (!total) return lines;
+  const { donePercent, factMin, forecastMin, off, paceMin } = total;
+  const fact = Math.round(factMin);
+  if (open) {
+    const spent = Math.round((factMin * 100) / forecastMin);
+    lines.push(`total: ${donePercent}% done in ${spent}% of the forecast (${fact} of ${forecastMin} min)`);
+    if (off) lines.push(`the forecast looks wrong: about ${paceMin} min at this pace - claude-wt steps forecast ${paceMin}`);
+  } else {
+    const first = forecastMin === time.forecastMin ? '' : 'first ';
+    lines.push(`total: ${fact} min, ${first}forecast ${forecastMin} min${off ? `, ${faster(forecastMin, factMin)}` : ''}`);
+    if (last) lines.push(ASK);
+  }
+  return lines;
 }
 
 const mark = (action, done) => (args, opts, env) => {
@@ -174,8 +261,19 @@ const mark = (action, done) => (args, opts, env) => {
     if (!steps) return refuse(`no steps for ${id.slice(0, 8)}`);
     const bad = args.find((a) => !/^\d+$/.test(a) || !steps[a - 1]);
     if (bad !== undefined) return refuse(`no step ${bad}: the list has ${steps.length}`);
-    for (const a of args) steps[a - 1].done = done;
-    return write(env, id, steps, callerId, readTime(env, id) ?? {});
+    const now = nowSec();
+    const fresh = [];
+    for (const a of args) {
+      const step = steps[a - 1];
+      if (!done) delete step.doneAt;
+      else if (!step.done) { step.doneAt = now; fresh.push(Number(a)); }
+      step.done = done;
+    }
+    const time = readTime(env, id);
+    const written = write(env, id, steps, callerId, time ?? {});
+    if (!done || written.code !== EXIT.OK) return written;
+    const fact = planFact(steps, time, fresh, now);
+    return { ...written, ...fact, text: [written.text, ...factLines(steps, time, fact)].join('\n') };
   }));
 };
 
@@ -207,9 +305,11 @@ export function show(args, opts, env) {
   if (args.length) return refuse('steps show takes no arguments; another session is --session <s>');
   return onTarget(opts, env, (id) => {
     const steps = readSteps(env, id);
-    const time = steps && readTime(env, id);
-    const text = [steps ? describe(steps) : 'no steps', ...(time ? [elapsed(time)] : [])].join('\n');
-    return { code: EXIT.OK, id, steps, time, text };
+    const record = steps && readTime(env, id);
+    // Наружу - три ключа stepsTime, первый прогноз остаётся внутри.
+    const { firstForecastMin, ...time } = record ?? {};
+    const text = [steps ? describe(steps) : 'no steps', ...(record ? [elapsed(record)] : [])].join('\n');
+    return { code: EXIT.OK, id, steps, time: record && time, text };
   });
 }
 
