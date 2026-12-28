@@ -369,6 +369,23 @@ def test_limit_and_more(box):
     assert box.ask(limit=999999)["more"] is False
 
 
+def test_recent_keeps_only_pairs_with_a_fresh_last_letter(box):
+    box.send(1, 2, at=NOW - 7200)
+    box.send(3, 4, at=NOW - 7200)
+    box.send(4, 3, at=NOW - 30)     # пара свежая по последнему письму
+    assert ends(box.ask()) == [("gamma", "delta"), ("alpha", "beta")]
+    answer = box.ask(recent=3600, limit=1)
+    assert ends(answer) == [("gamma", "delta")] and answer["more"] is False
+    assert answer["pairs"][0]["count"] == 2
+
+
+@pytest.mark.parametrize("recent", ["60", 0, True, 1209601])
+def test_recent_must_be_an_integer_in_range(box, recent):
+    p = box.run(json.dumps({"recent": recent}))
+    assert (p.returncode, p.stdout) == (2, ""), p.stderr
+    assert "recent" in p.stderr
+
+
 def test_renamed_session_is_one_pair_with_the_new_name(box):
     box.send(1, 2)
     assert ends(box.ask()) == [("alpha", "beta")]
