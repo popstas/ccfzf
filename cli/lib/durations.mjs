@@ -372,11 +372,12 @@ export const cleanLabel = (s) => s.replace(/^\s*[-*]\s*(\[.\]\s*)?/, '').replace
 
 // Подписи задач из вольтов: строка `Сессия <имя>`. Порядок: tasks.md и projects.md всех вольтов → saved (подпись,
 // сохранённая прошлым прогоном) → Log/ всех вольтов (новые дни первыми). В tasks.md и projects.md подпункт
-// `- Сессия <имя>` подписывается текстом пункта-родителя; в Log/ - своей строкой.
+// `- Сессия <имя>` подписывается текстом пункта-родителя; в Log/ - своей строкой. vault и done - имя каталога вольта
+// и `[x]` у той же строки, что дала подпись. `.docs(names)` - только tasks.md и projects.md.
 export function vaultLabels(vaults) {
   const docs = [];
   const logs = [];
-  const read = (list, vault, rel) => { try { list.push({ rel, lines: readFileSync(join(vault, rel), 'utf8').split('\n') }); } catch { /* нет файла */ } };
+  const read = (list, vault, rel) => { try { list.push({ rel, vault: basename(vault), lines: readFileSync(join(vault, rel), 'utf8').split('\n') }); } catch { /* нет файла */ } };
   for (const { vault, tasks } of vaults) {
     read(docs, vault, relative(vault, resolve(vault, tasks)));
     read(docs, vault, 'projects.md');
@@ -400,22 +401,23 @@ export function vaultLabels(vaults) {
         if (i < 0) continue;
         const line = doc.lines[i];
         const indent = line.match(/^\s*/)[0].length;
+        const from = (l) => ({ label: cleanLabel(l).slice(0, 160), source: doc.rel, vault: doc.vault, done: /^\s*[-*]\s*\[x\]/i.test(l) });
         if (!doc.rel.startsWith('Log') && /^\s*[-*]\s*Сессия\s/u.test(line)) {
           for (let j = i - 1; j >= 0; j--) {
             const l = doc.lines[j];
-            if (l.trim() && l.match(/^\s*/)[0].length < indent) return { label: cleanLabel(l).slice(0, 160), source: doc.rel };
+            if (l.trim() && l.match(/^\s*/)[0].length < indent) return from(l);
           }
         }
-        return { label: cleanLabel(line).slice(0, 160), source: doc.rel };
+        return from(line);
       }
     }
     return null;
   };
-  return (names, saved) => find(docs, names) ?? saved ?? find(logs, names);
+  return Object.assign((names, saved) => find(docs, names) ?? saved ?? find(logs, names), { docs: (names) => find(docs, names) });
 }
 
-// Сохранённые подписи {sessionId корня: {label, source}}: weekly-report удаляет закрытую задачу из tasks.md вместе
-// с подписью. Не cache/: восстановить файл не из чего, поэтому неразобранный не перезаписывается.
+// Сохранённые подписи {sessionId: {label, source, vault, done}} корней и детей со своей строкой `Сессия`:
+// weekly-report удаляет закрытую задачу из tasks.md вместе с подписью. Не cache/: восстановить файл не из чего, поэтому неразобранный не перезаписывается.
 function loadLabels(file, warnings) {
   try {
     const v = JSON.parse(readFileSync(file, 'utf8'));
@@ -614,8 +616,14 @@ export async function durationsReport(args, opts, env, deps = {}) {
     const type = stateTypes.get(root) ?? typeOfCwd(cwd, typedProjects);
     const isLive = live ? live.has(root) : null;
     const done = now - r.lastTurn >= DONE_QUIET_MS || isLive === false;
+    // Дети без ходов (не прочитаны, agy) связки не получают и тёзкам не мешают.
+    const kids = sessions.slice(1).flatMap((x) => {
+      const names = namesOf.get(x.id);
+      const start = Math.min(...x.sources.filter((src) => !src.sub).flatMap((src) => src.turns.map((turn) => turn.s)));
+      return Number.isFinite(start) ? [{ id: x.id, name: names.at(-1) ?? null, names, start }] : [];
+    });
     tasks.push({
-      id: root, name: namesOf.get(root)?.at(-1) ?? null, names: namesOf.get(root) ?? [], tree, sessions: nodes.length,
+      kids, id: root, name: namesOf.get(root)?.at(-1) ?? null, names: namesOf.get(root) ?? [], tree, sessions: nodes.length,
       cwd, project: spawnRec.get(root)?.project ?? (cwd ? projectOf(cwd) : '?'), type, done, endMs: r.end, ...r,
     });
   }
@@ -636,6 +644,13 @@ export async function durationsReport(args, opts, env, deps = {}) {
   for (const [sid, title] of stateTitles) hold(title, sid);
   for (const t of tasks) hold(t.name, t.id);
   const ownName = (t) => (n) => n === t.name || ![...(holders.get(n) ?? [])].some((sid) => sid !== t.id);
+  // Запоминается только подпись из tasks.md и projects.md, не из Log/; запись меняется, когда изменилось любое поле.
+  const keep = (sid, found) => {
+    if (!stored || !found?.label || found.source.startsWith('Log')) return;
+    if (['label', 'source', 'vault', 'done'].every((k) => found[k] === stored[sid]?.[k])) return;
+    stored[sid] = { label: found.label, source: found.source, vault: found.vault, done: found.done };
+    relabelled = true;
+  };
   const taskRows = tasks.map((t) => {
     const s = slice(t, fromMs, toMs);
     const kept = stored?.[t.id];
@@ -643,11 +658,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
     // Имя взяла более новая задача: строка вольта теперь про неё, у этой остаётся сохранённая.
     const taken = saved && tasks.some((o) => o.name === t.name && o.start > t.start);
     const found = taken ? saved : labels ? labels([...t.names].reverse().filter(ownName(t)), saved) : null;
-    // Запоминается только подпись из tasks.md и projects.md, не из Log/.
-    if (stored && found?.label && !found.source.startsWith('Log') && (found.label !== saved?.label || found.source !== saved.source)) {
-      stored[t.id] = { label: found.label, source: found.source };
-      relabelled = true;
-    }
+    keep(t.id, found);
     return {
       id: t.id, name: t.name, label: found?.label ?? null, labelSource: found?.source ?? null, type: t.type, project: t.project,
       tree: t.tree, sessions: t.sessions, start: new Date(t.start).toISOString(), end: new Date(t.end).toISOString(), done: t.done,
@@ -659,6 +670,17 @@ export async function durationsReport(args, opts, env, deps = {}) {
       ...(by === 'task' ? { waits: t.waits.groups.map((g) => ({ from: new Date(g.from).toISOString(), to: new Date(g.to).toISOString(), kinds: g.kinds, counted_s: sec(g.counted) })) } : {}),
     };
   }).sort((a, b) => a.start.localeCompare(b.start));
+  // Дети со своей строкой `Сессия`: Log/ не читается, связка предка не приписывается. Тёзки - среди всех сессий
+  // отчёта; в holders дети попадают после строк корней, чтобы подписи отчёта не менялись.
+  if (stored) {
+    const kids = tasks.flatMap((t) => t.kids);
+    for (const k of kids) hold(k.name, k.id);
+    const all = [...tasks, ...kids];
+    for (const k of kids) {
+      if (all.some((o) => o.id !== k.id && o.name === k.name && o.start > k.start)) continue;
+      keep(k.id, labels.docs([...k.names].reverse().filter(ownName(k))));
+    }
+  }
   if (relabelled) saveLabels(labelsFile, stored, warnings);
   const rowOf = new Map(taskRows.map((t) => [t.id, t]));
   const labelOf = by === 'task' ? (g) => {

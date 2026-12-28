@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { runCli } from './helpers.mjs';
 import { TEST_TMP } from './tmp.mjs';
 import { parseTranscript } from '../../cli/lib/durations-parse.mjs';
@@ -377,7 +377,7 @@ test('подпись из вольта: подпункт tasks.md - текст �
     mkdirSync(join(dir, 'Log', '2026', '12'), { recursive: true });
     writeFileSync(join(dir, 'Log', '2026', '12', '2026-12-10.md'), '- Сессия b-head сделала B\n- Сессия a-head-2 другое\n');
     const label = vaultLabels([{ vault: dir, tasks: 'tasks.md' }]);
-    assert.deepEqual(label(['a-head']), { label: 'Задача A', source: 'tasks.md' });
+    assert.deepEqual(label(['a-head']), { label: 'Задача A', source: 'tasks.md', vault: basename(dir), done: true });
     assert.equal(label(['b-head']).label, 'Сессия b-head сделала B');
     assert.equal(label(['a-head-2']).source, join('Log', '2026', '12', '2026-12-10.md'));
     assert.equal(label(['c-head']), null);
@@ -395,6 +395,8 @@ const labelled = async (w, sid = H) => {
   return { label: t.label, source: t.labelSource, warnings: r.warnings, code: r.code };
 };
 const BLOCK = '- [x] Задача H\n\t- Сессия x-head\n';
+const stored = (w) => JSON.parse(readFileSync(storeOf(w), 'utf8'));
+const rec = (label, done) => ({ label, source: 'tasks.md', vault: 'vault', done });
 
 test('подпись: вольты из CCFZF_VAULTS_CONFIG, секция без tasks пропущена; нет конфига - домашний вольт', () => inWorld(async (w) => {
   scene(w);
@@ -416,7 +418,7 @@ test('подпись сохраняется: удалённый из tasks.md б
   scene(w);
   tasksMd(w, BLOCK);
   assert.equal((await labelled(w)).label, 'Задача H');
-  assert.deepEqual(JSON.parse(readFileSync(storeOf(w), 'utf8')), { [H]: { label: 'Задача H', source: 'tasks.md' } });
+  assert.deepEqual(stored(w), { [H]: { label: 'Задача H', source: 'tasks.md', vault: 'vault', done: true } });
   assert.equal(statSync(storeOf(w)).mode & 0o777, 0o600);
   const ino = statSync(storeOf(w)).ino;
   await labelled(w);
@@ -502,6 +504,65 @@ test('подпись: битый task-labels.json - предупреждение
     assert.deepEqual([r.code, r.label], [0, 'Задача H']);
     assert.ok(r.warnings.some((x) => x.includes('task labels not saved')));
   } finally { chmodSync(dirname(storeOf(w)), 0o700); }
+}));
+
+test('подпись ребёнка со своей строкой сохраняется и переживает удаление блока', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, '- [ ] Задача ребёнка\n\t- Сессия co-x\n');
+  await labelled(w);
+  assert.deepEqual(stored(w), { [C]: rec('Задача ребёнка', false) });
+  tasksMd(w, '- [ ] Другое\n');
+  await labelled(w);
+  assert.deepEqual(stored(w), { [C]: rec('Задача ребёнка', false) });
+}));
+
+test('подпись: ребёнок без своей строки не получает подпись корня', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, BLOCK);
+  await labelled(w);
+  assert.deepEqual(Object.keys(stored(w)), [H]);
+}));
+
+test('подпись: ребёнок, упомянутый только в Log/, не сохраняется', () => inWorld(async (w) => {
+  scene(w);
+  mkdirSync(join(w.vault, 'Log'), { recursive: true });
+  writeFileSync(join(w.vault, 'Log', '2026-12-10.md'), '- Сессия co-x: строка лога\n');
+  await labelled(w);
+  assert.equal(existsSync(storeOf(w)), false);
+}));
+
+test('подпись: два ребёнка разных head с одним именем: строка вольта - про нового, у старого остаётся сохранённая', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, '- [x] Задача старого\n\t- Сессия .x-impl\n');
+  await labelled(w);
+  const twin = id(7);
+  w.session(S, [title('s-head'), { ...human('15:00'), cwd: '/work/job' }, say('15:10'), turnEnd('15:10')], '-work-job');
+  w.session(twin, [peer('15:01', 'задание'), say('15:05', 'готово'), turnEnd('15:05')], '-work-job');
+  w.child({ sessionId: twin, name: '.x-impl', headId: S, createdAt: 2 });
+  tasksMd(w, '- [ ] Задача нового\n\t- Сессия .x-impl\n');
+  await labelled(w);
+  assert.deepEqual(stored(w), { [E]: rec('Задача старого', true), [twin]: rec('Задача нового', false) });
+}));
+
+test('подпись: закрытие задачи меняет done на true при том же тексте', () => inWorld(async (w) => {
+  scene(w);
+  for (const [line, done] of [['- [ ] Задача H', false], ['- [x] Задача H', true], ['- Задача H', false]]) {
+    tasksMd(w, `${line}\n\t- Сессия x-head\n`);
+    await labelled(w);
+    assert.deepEqual(stored(w)[H], rec('Задача H', done), line);
+  }
+}));
+
+test('подпись: старая запись без vault и done дополняется, пока строка в вольте есть, и остаётся как была, когда её нет', () => inWorld(async (w) => {
+  scene(w);
+  const old = JSON.stringify({ [H]: { label: 'Задача H', source: 'tasks.md' } });
+  writeFileSync(storeOf(w), old);
+  tasksMd(w, '- [ ] Другое\n');
+  assert.equal((await labelled(w)).label, 'Задача H');
+  assert.equal(readFileSync(storeOf(w), 'utf8'), old);
+  tasksMd(w, BLOCK);
+  await labelled(w);
+  assert.deepEqual(stored(w)[H], rec('Задача H', true));
 }));
 
 // --- до main: merged / closed ---
