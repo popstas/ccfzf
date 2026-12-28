@@ -2634,6 +2634,9 @@ never a failed registration.
 
 `ccfzf --skills` (the `/` suggestions of the picker's ask window) reads only
 Claude Code's `.claude` directories: skills of codex and agy are not in it.
+Its `mentions` (names the picker suggests for `@` after a command,
+`CCFZF_SUGGEST_CONFIG`, README) is the same whatever the agent; the picker
+shows a list after one of these `skills`.
 `ccfzf --session-name` (README, Machine-readable output) names a session from
 its task text alone, so it is the same for any agent; the ask window uses it
 for Claude only.
