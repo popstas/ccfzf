@@ -251,3 +251,86 @@ def test_the_python_block_finds_the_default_config_itself():
         write(os.path.join(tmp, ".claude", "vaults-config.md"), config_text(("x", vault)))
         task = run_block(tmp, "", "--state")["sessions"][0]["task"]
         assert task == {"text": "Закрытая", "done": True, "vault": "vault"}, task
+
+
+# --- сохранённые связки (`claude-wt stats durations`) -----------------------
+
+def build_saved(tmp, labels, tasks_md=""):
+    """Сессии t0 и t1, вольт `vault` и task-labels.json (строка - как есть)."""
+    build_home(tmp, [A, B])
+    vault = os.path.join(tmp, "vault")
+    write(os.path.join(vault, "tasks.md"), tasks_md)
+    write(os.path.join(tmp, ".claude", "vaults-config.md"), config_text(("x", vault)))
+    write(os.path.join(tmp, ".ccfzf", "stats", "task-labels.json"),
+          labels if isinstance(labels, str) else json.dumps(labels))
+
+
+def state_rows(tmp, dump=""):
+    return {s["id"]: s for s in run_state(tmp, dump)["sessions"]}
+
+
+def saved_record(label, **extra):
+    return dict({"label": label, "source": "tasks.md", "vault": "work", "done": True}, **extra)
+
+
+def test_state_takes_the_saved_task_when_the_vault_has_none():
+    with tempfile.TemporaryDirectory() as tmp:
+        build_saved(tmp, {A: saved_record("Старая задача")})
+        got = state_rows(tmp)
+        assert got[A]["task"] == {"text": "Старая задача", "done": True,
+                                  "vault": "work", "saved": True}, got[A]
+        assert "task" not in got[B], got[B]
+
+
+def test_the_vault_task_wins_over_the_saved_one():
+    with tempfile.TemporaryDirectory() as tmp:
+        build_saved(tmp, {A: saved_record("Старая задача")},
+                    "- [ ] Открытая задача\n\t- Сессия t0\n")
+        assert state_rows(tmp)[A]["task"] == {"text": "Открытая задача", "done": False,
+                                              "vault": "vault"}
+
+
+def test_a_renamed_session_keeps_the_saved_task():
+    with tempfile.TemporaryDirectory() as tmp:
+        build_saved(tmp, {A: saved_record("Старая задача", done=False)},
+                    "- [ ] Задача\n\t- Сессия old-name\n")
+        assert state_rows(tmp)[A]["task"] == {"text": "Старая задача", "done": False,
+                                              "vault": "work", "saved": True}
+
+
+def test_an_old_label_without_done_reads_closed():
+    with tempfile.TemporaryDirectory() as tmp:
+        build_saved(tmp, {A: {"label": "Старая [[Note|задача]]", "source": "tasks.md"}})
+        assert state_rows(tmp)[A]["task"] == {"text": "Старая задача", "done": True,
+                                              "vault": "", "saved": True}
+
+
+def test_the_dump_never_carries_a_saved_task():
+    """По `task` доска прячет кнопку sess2task, а дамп пишут оба режима."""
+    with tempfile.TemporaryDirectory() as tmp:
+        build_saved(tmp, {A: saved_record("Старая задача")})
+        for dump, run in (("by-dump.json", run_dump), ("by-state.json", state_rows)):
+            path = os.path.join(tmp, dump)
+            run(tmp, path)
+            with open(path, encoding="utf-8") as fh:
+                got = {s["id"]: s for s in json.load(fh)["sessions"]}
+            assert "task" not in got[A], (dump, got[A])
+        # Ответ самого --state связку при этом несёт.
+        assert state_rows(tmp)[A]["task"]["saved"] is True
+
+
+def test_a_broken_labels_file_reads_as_none():
+    for labels in ("{битый", "[1]", {A: {"label": 5}}, {A: "строка"},
+                   {A: saved_record("➕ 2026-01-01")}):
+        with tempfile.TemporaryDirectory() as tmp:
+            build_saved(tmp, labels)
+            got = state_rows(tmp)
+            assert "task" not in got[A] and "task" not in got[B], (labels, got[A])
+
+
+def test_a_half_of_an_emoji_in_a_label_does_not_break_the_answer():
+    """`durations` режет подпись по UTF-16 и может оставить одинокий суррогат."""
+    with tempfile.TemporaryDirectory() as tmp:
+        build_saved(tmp, '{"%s": {"label": "Задача \\ud83d", "vault": 7}}' % A)
+        assert state_rows(tmp)[A]["task"] == {"text": "Задача ?", "done": True,
+                                              "vault": "", "saved": True}
