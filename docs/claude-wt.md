@@ -16,8 +16,9 @@ claude-wt waiting [--tree] [--json]      live sessions waiting for something, an
 claude-wt wait set --kind decision|review|external --ask "..." [--clear-by "..."] [<session>]
 claude-wt wait clear [<session>]         drop the declared wait
 claude-wt wait show [<session>]          the declared wait, if any
-claude-wt steps set|add "<percent> <name>"... [--session <s>]   execution steps of your session, shown by the picker
+claude-wt steps set|add "<percent> <name>"... [--forecast <min>] [--session <s>]   execution steps of your session, shown by the picker
 claude-wt steps done|undo N... [--session <s>]                  mark or unmark steps by number
+claude-wt steps forecast <min> [--session <s>]                  change the forecast, minutes for the whole task
 claude-wt steps show|clear [--session <s>]                      the list; drop it
 claude-wt mark important                 keep this turn's longest text in the Answer window, end the turn loud
 claude-wt window focus <session>         raise the existing window of your session (never opens one)
@@ -173,7 +174,7 @@ agent sessions.
   mid-turn does not start a prompt and clears nothing; neither does the end
   of a session: the file of a closed session is ignored by `waiting` and
   pruned with its state after a week.
-- **`steps set|add|done|undo|show|clear [--session <s>]`** — the execution
+- **`steps set|add|done|undo|forecast|show|clear [--session <s>]`** — the execution
   steps of a task, so the picker can show where it is and how much is left. The
   session defaults to the caller; `--session` names another of your own (the
   positional words are the steps). `set '30 Parser' '70% Deploy'` writes a new
@@ -183,14 +184,35 @@ agent sessions.
   their `done`; without a list it is `set`. `done 2 3` and `undo 2` mark by
   number (from 1), repeating is safe. `show` prints `[x] 1. Parser - 30%`, or
   `no steps` (exit 0); with `--json` `steps` is then `null`. `clear` removes
-  the list (`cleared: false` when there was none). Refused with exit 1, the
+  the list and its times (`cleared: false` when there was none).
+
+  **Time.** The list also carries `startedAt`, `forecastMin` and `finishedAt`
+  (Unix seconds, whole; the forecast is minutes for the whole task from its
+  start, 1 to 6000, not what is left). `set` stamps `startedAt`; over an
+  unfinished list it keeps the start, and the forecast unless `--forecast`
+  gives a new one; over a finished list or none both start over. So before the
+  steps of another task, when the old list was left unfinished, `steps clear`
+  first, or the clock goes on from the old start. `add` keeps the
+  start, takes the new forecast if given and drops `finishedAt` (without a list
+  it is `set`). `forecast 55` changes the forecast alone, and starts the clock
+  of a list that has no `startedAt`; so does `add --forecast` on such a list.
+  `done` that leaves nothing open sets `finishedAt` once (a repeated `done` does
+  not move it); `undo` and `add` drop it. A list written without these keys
+  works as before. `show` adds `time: 12 of 40 min` after the list (`time: 12
+  min` without a forecast, no line without `startedAt`); the count stops at
+  `finishedAt`. With `--json` the same three keys are `time`, or `null`.
+
+  Refused with exit 1, the
   file untouched: a word without a share or a name, a share of 0, a name over
   40 characters, more than 12 steps, an `add` that leaves an earlier step
-  under 1%, a number that is not in the list, `done` or `undo` without a list.
+  under 1%, a number that is not in the list, `done`, `undo` or `forecast`
+  without a list, a forecast that is not a whole number from 1 to 6000,
+  `--forecast` on any command but `set` and `add`.
   The record is `~/.claude/claude-wt/<id>.steps.json` (`CLAUDE_WT_STATE_DIR`):
-  `{sessionId, steps: [{name, percent, done}], updatedAt, setBy}`, and `ccfzf
-  --state` passes the list on as the session's [`steps`](state.md) (not into
-  the dump). It outlives compaction and resume, and is pruned with the rest of
+  `{sessionId, steps: [{name, percent, done}], startedAt?, forecastMin?,
+  finishedAt?, updatedAt, setBy}`, and `ccfzf --state` passes the list on as the
+  session's [`steps`](state.md) and the times as `stepsTime` (neither into the
+  dump). It outlives compaction and resume, and is pruned with the rest of
   the session's state files after a week of silence. Claude Code, Codex and agy
   use it the same way as `wait`. Writing calls take one lock
   (`~/.ccfzf/locks/steps.lock`), so parallel marks are not lost.

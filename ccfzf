@@ -6172,17 +6172,26 @@ def is_step(s):
 
 
 def steps_all(path=None):
-    """{id сессии: шаги выполнения} из `<id>.steps.json` хукового каталога.
+    """{id сессии: поля строки `steps` и `stepsTime`} из `<id>.steps.json`.
 
     Пишет файл `claude-wt steps` — см. docs/claude-wt.md. Один негодный шаг
-    отбрасывает весь список: доли без него врали бы. Наружу уходят только
+    отбрасывает весь список: доли без него врали бы. Наружу у шага уходят только
     `name`, `percent` и `done`.
+
+    `stepsTime` — `startedAt` и, когда заданы, `forecastMin` и `finishedAt`:
+    целые больше нуля. Без `startedAt` поля нет, негодные два других
+    отбрасывают только себя; шаги от времени не зависят.
     """
     out = {}
     for sid, o in _sid_json(path or STATUS_DIR, ".steps.json").items():
         steps = o.get("steps")
         if isinstance(steps, list) and steps and all(map(is_step, steps)):
-            out[sid] = [{"name": s["name"], "percent": s["percent"], "done": s["done"]} for s in steps]
+            row = out[sid] = {"steps": [{"name": s["name"], "percent": s["percent"], "done": s["done"]}
+                                        for s in steps]}
+            times = {k: o[k] for k in ("startedAt", "forecastMin", "finishedAt")
+                     if type(o.get(k)) is int and o[k] > 0}
+            if "startedAt" in times:
+                row["stepsTime"] = times
     return out
 
 
@@ -8917,9 +8926,9 @@ elif mode == "state":
             # Ожидание, объявленное агентом (`claude-wt wait set`): чего он
             # ждёт и чем снять. Ключа нет, когда не объявлено; в дамп не едет.
             **({"wait": waits[sid]} if sid in waits else {}),
-            # Шаги выполнения (`claude-wt steps`): пикер рисует их полосой.
-            # Ключа нет без списка; в дамп не едет.
-            **({"steps": steps[sid]} if sid in steps else {}),
+            # Шаги выполнения и их время (`claude-wt steps`): пикер рисует их
+            # полосой и строкой. Ключей нет без списка; в дамп не едут.
+            **steps.get(sid, {}),
             # Задача вольта, под которой сессию записал sess2task: по имени,
             # точно. Ключа нет, когда задачи нет.
             **({"task": task} if task else {}),
@@ -9004,8 +9013,7 @@ elif mode == "state":
             r["comment"] = comments[r["id"]]["text"]
         if r["id"] in waits:
             r["wait"] = waits[r["id"]]
-        if r["id"] in steps:
-            r["steps"] = steps[r["id"]]
+        r.update(steps.get(r["id"], {}))
     sessions += extra_rows
     # Статус задачи по последнему ответу; в дамп не едет (DUMP_KEEP).
     put_task_status(sessions)

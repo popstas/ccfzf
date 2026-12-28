@@ -48,8 +48,8 @@ test('set пишет файл своей сессии и заменяет пре
   assert.equal(o.id, ME);
   assert.deepEqual(o.steps, steps);
   const file = JSON.parse(readFileSync(fileOf(stateDir), 'utf8'));
-  assert.deepEqual({ ...file, updatedAt: 0 }, { sessionId: ME, steps, updatedAt: 0, setBy: ME });
-  assert.ok(file.updatedAt > 0);
+  assert.deepEqual({ ...file, updatedAt: 0, startedAt: 0 }, { sessionId: ME, steps, startedAt: 0, updatedAt: 0, setBy: ME });
+  assert.ok(file.updatedAt > 0 && file.startedAt > 0);
   assert.deepEqual(readdirSync(stateDir), [`${ME}.steps.json`], 'временных файлов не осталось');
 });
 
@@ -98,7 +98,7 @@ test('show и вывод без --json, clear', (t) => {
   assert.equal(ok(e, 'show').steps, null);
   ok(e, 'set', '40 A', '60 B');
   ok(e, 'done', '1');
-  assert.equal(text('show'), '[x] 1. A - 40%\n[ ] 2. B - 60%');
+  assert.equal(text('show'), '[x] 1. A - 40%\n[ ] 2. B - 60%\ntime: 0 min');
   assert.equal(ok(e, 'clear').cleared, true);
   assert.equal(existsSync(fileOf(stateDir)), false);
   assert.equal(ok(e, 'clear').cleared, false, 'повтор — не ошибка');
@@ -128,6 +128,15 @@ const refused = [
   [['undo', '1.5'], /no step 1\.5/],
   [['show', 'A'], /takes no arguments/],
   [['clear', '1'], /takes no arguments/],
+  ...['0', '6001', '-5', '1.5', 'abc', '', '1e3'].map((v) => [['set', '10 A', '--forecast', v], /1 to 6000/]),
+  [['add', '10 E', '--forecast', '0'], /1 to 6000/],
+  [['set', '10 A', '--forecast='], /1 to 6000/],
+  [['forecast'], /one number of minutes/],
+  [['forecast', '10', '20'], /one number of minutes/],
+  [['forecast', '0'], /1 to 6000/],
+  [['forecast', 'soon'], /1 to 6000/],
+  [['forecast', '10', '--forecast', '20'], /--forecast goes with/],
+  ...[['done', '1'], ['undo', '2'], ['show'], ['clear']].map((a) => [[...a, '--forecast', '10'], /--forecast goes with/]),
 ];
 
 test('отказы оставляют файл нетронутым', (t) => {
@@ -173,7 +182,7 @@ test('--session: ребёнок можно, чужая и пустая — от�
   assert.equal(ok(e, 'done', '1', `--session=${KID}`).steps[0].done, true);
   assert.equal(ok(e, 'show', '--session', KID).steps.length, 1);
   for (const [session, error] of [[STRANGER, /not your session/], ['', /--session is empty/]]) {
-    for (const args of [['set', '10 A'], ['add', '10 A'], ['done', '1'], ['undo', '1'], ['show'], ['clear']]) {
+    for (const args of [['set', '10 A'], ['add', '10 A'], ['done', '1'], ['undo', '1'], ['forecast', '5'], ['show'], ['clear']]) {
       const r = run(e, ...args, '--session', session);
       assert.equal(r.status, 1, r.stdout);
       assert.match(JSON.parse(r.stdout).error, error);
@@ -235,13 +244,169 @@ test('пока список пишет другой вызов, запись ж�
   const release = tryLock({ dir: join(e.HOME, '.ccfzf'), env: e }, 'steps');
   t.after(release);
   const busy = { ...e, CCFZF_BUS_LOCK_WAIT_MS: '200' };
-  for (const args of [['set', '10 B'], ['add', '10 B'], ['done', '1'], ['undo', '1'], ['clear']]) {
+  for (const args of [['set', '10 B'], ['add', '10 B'], ['done', '1'], ['undo', '1'], ['forecast', '5'], ['clear']]) {
     const r = run(busy, ...args);
     assert.equal(r.status, 1, r.stdout);
     assert.match(JSON.parse(r.stdout).error, /another steps call/);
     assert.equal(readFileSync(fileOf(stateDir), 'utf8'), before, args[0]);
   }
   assert.equal(ok(busy, 'show').steps.length, 1, 'чтению блокировка не нужна');
+});
+
+const recordOf = (dir) => JSON.parse(readFileSync(fileOf(dir), 'utf8'));
+const timesOf = (dir) => {
+  const { startedAt, forecastMin, finishedAt } = recordOf(dir);
+  return { startedAt, forecastMin, finishedAt };
+};
+const nowSec = () => Math.floor(Date.now() / 1000);
+// Задним числом, чтобы «прежнее» отличалось от «сейчас».
+const backdate = (dir, patch) => writeFileSync(fileOf(dir), JSON.stringify({ ...recordOf(dir), ...patch }));
+const recent = (v, since) => assert.ok(Number.isInteger(v) && v >= since && v <= nowSec(), `${v} не «сейчас»`);
+
+test('set ставит начало заново без списка и поверх сделанного, поверх незаконченного хранит', (t) => {
+  const { stateDir, e } = env(t);
+  let since = nowSec();
+  ok(e, 'set', '10 A', '10 B');
+  recent(recordOf(stateDir).startedAt, since);
+  assert.equal(timesOf(stateDir).forecastMin, undefined);
+
+  backdate(stateDir, { startedAt: 1000, forecastMin: 30 });
+  ok(e, 'set', '10 C', '10 D');
+  assert.deepEqual(timesOf(stateDir), { startedAt: 1000, forecastMin: 30, finishedAt: undefined });
+  ok(e, 'set', '10 C', '10 D', '--forecast', '45');
+  assert.deepEqual(timesOf(stateDir), { startedAt: 1000, forecastMin: 45, finishedAt: undefined });
+
+  ok(e, 'done', '1', '2');
+  since = nowSec();
+  ok(e, 'set', '10 E');
+  recent(recordOf(stateDir).startedAt, since);
+  assert.deepEqual({ ...timesOf(stateDir), startedAt: 0 }, { startedAt: 0, forecastMin: undefined, finishedAt: undefined });
+  ok(e, 'done', '1');
+  ok(e, 'set', '10 F', '--forecast=6000');
+  assert.equal(timesOf(stateDir).forecastMin, 6000);
+});
+
+test('add хранит начало, меняет прогноз по флагу и снимает finishedAt', (t) => {
+  const { stateDir, e } = env(t);
+  const since = nowSec();
+  ok(e, 'add', '10 A', '--forecast', '1');
+  recent(recordOf(stateDir).startedAt, since);
+  assert.equal(timesOf(stateDir).forecastMin, 1);
+
+  ok(e, 'done', '1');
+  backdate(stateDir, { startedAt: 1000, finishedAt: 2000 });
+  ok(e, 'add', '10 B');
+  assert.deepEqual(timesOf(stateDir), { startedAt: 1000, forecastMin: 1, finishedAt: undefined });
+  ok(e, 'add', '10 C', '--forecast', '90');
+  assert.deepEqual(timesOf(stateDir), { startedAt: 1000, forecastMin: 90, finishedAt: undefined });
+});
+
+test('forecast меняет только прогноз, списку без начала ставит начало', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '10 A', '10 B');
+  backdate(stateDir, { startedAt: 1000 });
+  const before = recordOf(stateDir);
+  ok(e, 'forecast', '55');
+  assert.deepEqual({ ...recordOf(stateDir), updatedAt: 0 }, { ...before, forecastMin: 55, updatedAt: 0 });
+  ok(e, 'done', '1', '2');
+  backdate(stateDir, { finishedAt: 2000 });
+  ok(e, 'forecast', '20');
+  assert.deepEqual(timesOf(stateDir), { startedAt: 1000, forecastMin: 20, finishedAt: 2000 });
+
+  writeFileSync(fileOf(stateDir), JSON.stringify({ sessionId: ME, steps: [step('A', 100)] }));
+  const since = nowSec();
+  ok(e, 'forecast', '15');
+  recent(recordOf(stateDir).startedAt, since);
+  assert.equal(recordOf(stateDir).forecastMin, 15);
+});
+
+test('forecast без списка — отказ, файл не появляется', (t) => {
+  const { stateDir, e } = env(t);
+  const r = run(e, 'forecast', '10');
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(JSON.parse(r.stdout).error, /no steps/);
+  assert.equal(existsSync(stateDir), false);
+});
+
+test('finishedAt: ставится, когда сделано всё, не двигается на повторе, снимается', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '10 A', '10 B');
+  ok(e, 'done', '1');
+  assert.equal(timesOf(stateDir).finishedAt, undefined);
+  const since = nowSec();
+  ok(e, 'done', '2');
+  recent(recordOf(stateDir).finishedAt, since);
+  backdate(stateDir, { startedAt: 1000, finishedAt: 2000 });
+  ok(e, 'done', '2');
+  ok(e, 'done', '1', '2');
+  assert.equal(recordOf(stateDir).finishedAt, 2000);
+  ok(e, 'undo', '1');
+  assert.deepEqual(timesOf(stateDir), { startedAt: 1000, forecastMin: undefined, finishedAt: undefined });
+});
+
+test('список без времени: done и undo не падают и начало не придумывают', (t) => {
+  const { stateDir, e } = env(t);
+  mkdirSync(stateDir);
+  writeFileSync(fileOf(stateDir), JSON.stringify({ sessionId: ME, steps: [step('A', 50), step('B', 50)] }));
+  for (const args of [['done', '1', '2'], ['undo', '1']]) {
+    ok(e, ...args);
+    assert.deepEqual(Object.keys(recordOf(stateDir)).sort(), ['sessionId', 'setBy', 'steps', 'updatedAt'], args.join(' '));
+  }
+  ok(e, 'add', '10 C');
+  assert.equal(recordOf(stateDir).startedAt, undefined);
+  // set поверх такого незаконченного списка начинает отсчёт.
+  const since = nowSec();
+  ok(e, 'set', '10 D');
+  recent(recordOf(stateDir).startedAt, since);
+});
+
+test('add --forecast списку без начала начинает отсчёт, а не теряет прогноз', (t) => {
+  const { stateDir, e } = env(t);
+  mkdirSync(stateDir);
+  writeFileSync(fileOf(stateDir), JSON.stringify({ sessionId: ME, steps: [step('A', 100)] }));
+  const since = nowSec();
+  ok(e, 'add', '10 B', '--forecast', '25');
+  recent(recordOf(stateDir).startedAt, since);
+  assert.equal(recordOf(stateDir).forecastMin, 25);
+});
+
+test('show печатает прошедшее время и прогноз', (t) => {
+  const { stateDir, e } = env(t);
+  const text = () => runCli(['steps', 'show'], e).stdout.trimEnd();
+  ok(e, 'set', '10 A');
+  backdate(stateDir, { startedAt: nowSec() - 12 * 60 - 5 });
+  assert.equal(text(), '[ ] 1. A - 100%\ntime: 12 min');
+  assert.deepEqual(ok(e, 'show').time, { startedAt: recordOf(stateDir).startedAt });
+
+  ok(e, 'forecast', '40');
+  assert.equal(text(), '[ ] 1. A - 100%\ntime: 12 of 40 min');
+  backdate(stateDir, { startedAt: 1000, finishedAt: 1000 + 7 * 60 + 59 });
+  assert.equal(text(), '[ ] 1. A - 100%\ntime: 7 of 40 min', 'после конца счёт стоит');
+  assert.deepEqual(ok(e, 'show').time, { startedAt: 1000, forecastMin: 40, finishedAt: 1479 });
+
+  // Часы ушли назад - не отрицательное.
+  backdate(stateDir, { startedAt: nowSec() + 600, finishedAt: undefined });
+  assert.equal(text(), '[ ] 1. A - 100%\ntime: 0 of 40 min');
+
+  for (const startedAt of [undefined, 0, '1000', true, 1.5]) {
+    backdate(stateDir, { startedAt });
+    assert.equal(text(), '[ ] 1. A - 100%', String(startedAt));
+    assert.equal(ok(e, 'show').time, null, String(startedAt));
+  }
+  ok(e, 'clear');
+  assert.equal(ok(e, 'show').time, null);
+});
+
+test('параллельные done и forecast ничего не теряют', async (t) => {
+  const { stateDir, e } = env(t);
+  const numbers = Array.from({ length: 6 }, (_, i) => String(i + 1));
+  ok(e, 'set', ...numbers.map((n) => `1 s${n}`));
+  const results = await Promise.all([...numbers.map((n) => ['done', n]), ['forecast', '33']]
+    .map((a) => runCliAsync(['steps', ...a, '--json'], e)));
+  for (const r of results) assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(stepsOf(stateDir).map((s) => s.done), numbers.map(() => true));
+  assert.equal(recordOf(stateDir).forecastMin, 33);
+  assert.ok(recordOf(stateDir).finishedAt >= recordOf(stateDir).startedAt);
 });
 
 test('parseStep и scaleTo', () => {
