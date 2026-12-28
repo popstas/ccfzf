@@ -506,6 +506,23 @@ def test_the_answer_with_and_without_the_service_is_the_same(world):
     assert world.run("--state")[1] == "service"
 
 
+def test_the_service_gives_steps_written_after_its_pass(world):
+    world.serve()
+
+    def steps():
+        out, by = world.run("--state")
+        assert by == "service"
+        return next(s.get("steps") for s in json.loads(out)["sessions"] if s["id"] == E)
+
+    assert steps() is None
+    hooks = world.home / ".claude" / "claude-wt"
+    hooks.mkdir(parents=True, exist_ok=True)
+    for done in (False, True):
+        want = [{"name": "A", "percent": 100, "done": done}]
+        (hooks / (E + ".steps.json")).write_text(json.dumps({"steps": want}))
+        wait_for(lambda: steps() == want, 30)
+
+
 def test_dump_goes_through_the_service(world):
     world.serve()
     for name in ("dump.json", "projects.json"):

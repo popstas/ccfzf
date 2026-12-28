@@ -17,7 +17,7 @@ The sessions are the same set as in [the dump](dumps.md). Each record carries
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
 `todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `createdAt`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
-`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), `autopilot` (see below), and the `head`/`headId` of a session started by
+`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `steps` (execution steps set by `claude-wt steps`, read from `<id>.steps.json` in the hook state directory: `[{name, percent, done}]`, numbered by place from 1, integer percents that the command keeps at a total of 100; no key without a list, one bad entry drops the whole list; Claude, Codex and agy rows alike; `--state` only, not the dumps), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), `autopilot` (see below), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
 empty value — `""`, `0`, `false`, `null`, `[]` — is left out rather than sent;
 the reader treats a missing key exactly as it treated the empty one. Two
