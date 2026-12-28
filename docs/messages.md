@@ -22,6 +22,7 @@ echo '{"related":false,"query":"","pair":["<id>","<id>"],"limit":200}' | ccfzf -
 | `query` | `""` | search, see below |
 | `pair` | none | two session ids, in any order: `messages` are theirs |
 | `limit` | `200` | how many pairs at most, 1–2000 |
+| `recent` | none | whole seconds, 1–1209600 (14 days): only pairs whose last letter is not older, each with its `letters` |
 
 ```json
 {"pairs":[{"a":{"id":"<uuid>","name":"alpha-head","live":true,"task":"Fix the price import"},
@@ -38,6 +39,11 @@ fzf is not needed.
   `limit`. `a` and `b` are ordered by id, so their order does not jump between
   calls. `at` is the time of the last letter, `snippet` its first 160
   characters with whitespace collapsed, `related` as above.
+* `letters` — only with `recent`, without it the key is absent: up to the
+  three last letters of the pair, the oldest first,
+  `{"at":1797000000,"from":"<uuid>","text":"…"}`, `text` collapsed like
+  `snippet` and cut to 200 characters. `recent` chooses the pairs, not their
+  letters: the second and third may be older. `query` does not narrow them.
 * `messages` — the last 500 letters of `pair`, the oldest first; empty without
   `pair`. They come even when the pair itself is not in `pairs` (related, or
   beyond `limit`).

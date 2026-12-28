@@ -369,6 +369,45 @@ def test_limit_and_more(box):
     assert box.ask(limit=999999)["more"] is False
 
 
+def test_recent_keeps_only_pairs_with_a_fresh_last_letter(box):
+    box.send(1, 2, at=NOW - 7200)
+    box.send(3, 4, at=NOW - 7200)
+    box.send(4, 3, at=NOW - 30)     # пара свежая по последнему письму
+    assert ends(box.ask()) == [("gamma", "delta"), ("alpha", "beta")]
+    answer = box.ask(recent=3600, limit=1)
+    assert ends(answer) == [("gamma", "delta")] and answer["more"] is False
+    assert answer["pairs"][0]["count"] == 2
+
+
+def test_recent_adds_the_last_three_letters_oldest_first(box):
+    box.send(1, 2, "самое старое", at=NOW - 9000)
+    box.send(2, 1, "за сроком, но в тройке", at=NOW - 8000)
+    box.send(1, 2, "второе", at=NOW - 20)
+    box.send(2, 1, "третье", at=NOW - 10)
+    letters = box.ask(recent=60)["pairs"][0]["letters"]
+    assert letters == [{"at": NOW - 8000, "from": sid(2), "text": "за сроком, но в тройке"},
+                       {"at": NOW - 20, "from": sid(1), "text": "второе"},
+                       {"at": NOW - 10, "from": sid(2), "text": "третье"}]
+
+
+def test_letters_text_is_collapsed_and_cut_to_200(box):
+    box.send(1, 2, "  раз\n\n\tдва  " + "х" * 300)
+    text = box.ask(recent=3600)["pairs"][0]["letters"][0]["text"]
+    assert text == ("раз два " + "х" * 300)[:200]
+
+
+def test_without_recent_the_answer_has_no_letters(box):
+    box.send(1, 2)
+    assert "letters" not in box.ask()["pairs"][0]
+
+
+@pytest.mark.parametrize("recent", ["60", 0, True, 1209601])
+def test_recent_must_be_an_integer_in_range(box, recent):
+    p = box.run(json.dumps({"recent": recent}))
+    assert (p.returncode, p.stdout) == (2, ""), p.stderr
+    assert "recent" in p.stderr
+
+
 def test_renamed_session_is_one_pair_with_the_new_name(box):
     box.send(1, 2)
     assert ends(box.ask()) == [("alpha", "beta")]
