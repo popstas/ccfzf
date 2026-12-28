@@ -623,6 +623,15 @@ test('подпись: тёзка вне периода отчёта тоже с�
   assert.equal(existsSync(storeOf(w)), false);
 }));
 
+test('подпись ребёнка: подпункт без пункта-родителя не подписывает, сохранённую не затирает', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, '- [ ] Задача\n\t- Сессия co-x\n');
+  await labelled(w);
+  tasksMd(w, '- Сессия co-x\n- [ ] Другая\n## Раздел\n\t- Сессия co-x\n');
+  await labelled(w);
+  assert.deepEqual(stored(w)[C], rec('Задача', false));
+}));
+
 // --- до main: merged / closed ---
 
 const T0 = Date.parse('2026-12-10T10:00:00Z');

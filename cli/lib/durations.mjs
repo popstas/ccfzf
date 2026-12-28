@@ -401,7 +401,8 @@ export function vaultLabels(vaults) {
   const isDone = (l) => /^\s*[-*]\s*\[x\]/i.test(l);
   const added = (l) => l.match(/➕\s*(\d{4}-\d{2}-\d{2})/u)?.[1] ?? '';
   // Строка, дающая подпись: у подпункта `- Сессия` вне Log/ - пункт-родитель, иначе сама. Ребёнку - ближайший предок
-  // с чекбоксом (как в parse_vault_tasks: заметка между задачей и подпунктом не в счёт), без такого - тот же родитель.
+  // с чекбоксом (как в parse_vault_tasks: заметка между задачей и подпунктом не в счёт), без такого - пункт-родитель;
+  // заголовок или абзац закрывает блок, без пункта над подпунктом строки нет (null).
   const owner = (doc, i, child) => {
     const line = doc.lines[i];
     if (doc.rel.startsWith('Log') || !/^\s*[-*]\s*Сессия\s/u.test(line)) return line;
@@ -414,10 +415,11 @@ export function vaultLabels(vaults) {
       const width = widthOf(l);
       if (!l.trim() || width >= indent) continue;
       if (!child || /^\s*[-*]\s*\[.\]/.test(l)) return l;
+      if (!/^\s*[-*]\s/.test(l)) break;
       parent ??= l;
       indent = width;
     }
-    return parent ?? line;
+    return parent ?? (child ? null : line);
   };
   const row = (doc, l) => ({ label: cleanLabel(l).slice(0, 160), source: doc.rel, vault: doc.vault, done: isDone(l) });
   // Корню - первая строка с именем. Ребёнку - как в --state (parse_vault_tasks, pick_task): только подпункт
@@ -433,7 +435,7 @@ export function vaultLabels(vaults) {
           if (!re.test(doc.lines[i])) continue;
           const l = owner(doc, i, child);
           if (!child) return row(doc, l);
-          hits.push([doc, l]);
+          if (l) hits.push([doc, l]);
         }
       }
       if (hits.length) return row(...hits.sort(([, a], [, b]) => isDone(a) - isDone(b) || added(b).localeCompare(added(a)))[0]);
