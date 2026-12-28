@@ -61,6 +61,8 @@ def test_question_past_the_consultant_returns_the_turn(g):
     got = g.stop(ASK)
     assert set(got) == {"decision", "reason"} and got["decision"] == "block", got
     assert "вопрос 1 " in got["reason"] and "Консультант:" in got["reason"], got
+    # Строка - только о консультанте, который запускался: иначе человек читает её как его ответ.
+    assert "Не запускался" in got["reason"] and "без этой строки" in got["reason"], got
     assert not g.recorded()
     assert not (g.state_dir / (SID + ".asked.json")).exists()
     [row] = g.rows()
