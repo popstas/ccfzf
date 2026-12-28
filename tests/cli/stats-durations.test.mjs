@@ -632,6 +632,13 @@ test('подпись ребёнка: подпункт без пункта-род
   assert.deepEqual(stored(w)[C], rec('Задача', false));
 }));
 
+test('подпись ребёнка: абзац с отступом внутри блока задачи её не закрывает', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, '- [x] Задача\n  абзац\n    - Сессия co-x\n');
+  await labelled(w);
+  assert.deepEqual(stored(w)[C], rec('Задача', true));
+}));
+
 // --- до main: merged / closed ---
 
 const T0 = Date.parse('2026-12-10T10:00:00Z');
