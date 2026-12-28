@@ -237,7 +237,7 @@ ccfzf/hooks/install.sh   # symlinks into ~/.claude/hooks/ and ~/bin/claude-wt, p
 
 The installer never edits `~/.claude/settings.json` or `~/.codex/config.toml`; merge the printed fragments by hand. The hooks are Linux-only: on Windows and macOS there is no `~/.claude/claude-wt/`, and `ccfzf` reads the agent's state from the transcript tail instead (`tail_facts`), without cost and context.
 
-The `Stop` hook also returns a turn once when a session that talks to you names a scratchpad screenshot or report as the thing to look at ([docs/hooks.md](docs/hooks.md#scratchpad-files)).
+The `Stop` hook also returns a turn once when a session that talks to you names a scratchpad screenshot or report as the thing to look at ([docs/hooks.md](docs/hooks.md#scratchpad-files)). The same goes for a head on autopilot that asks you a question its consultant has not seen; by default this is only logged ([docs/hooks.md](docs/hooks.md#consultant-gate)).
 
 → What each hook writes, install details, requirements: [docs/hooks.md](docs/hooks.md).
 

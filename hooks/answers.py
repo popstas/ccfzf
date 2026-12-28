@@ -30,6 +30,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I его не добавляет
 import choices  # noqa: E402
+import consult  # noqa: E402
 
 KEEP = 10
 # shortcut: читается не больше 8 МБ с конца; у хода длиннее тексты из начала
@@ -286,6 +287,9 @@ def stop(args, last):
         texts, start = read_turn(args.transcript, args.turn_at)
     except OSError:
         texts, start = [], None
+    # Ответ, который вернул хук consult.py, адресован консультанту, а не человеку.
+    skip = consult.returned(args.dir, args.session)
+    texts = [t for t in texts if consult.digest(t[0]) not in skip]
     if last:
         now = time.time()
         if texts and texts[-1][0] == last:

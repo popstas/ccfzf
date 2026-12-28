@@ -1931,6 +1931,20 @@ scratchpad_block() {
   printf '%s\n' "$out"
 }
 
+# Head верхнего уровня на автопилоте спросил человека мимо консультанта - вернуть ход один раз.
+# Режим, журнал и один возврат на ход - в consult.py. Любой сбой - ход кончается как обычно.
+consult_block() {
+  local out
+  [ -z "$in_agent_id" ] && [ -n "$in_session_id" ] || return 1
+  jq -e --arg id "$in_session_id" '.autopilot == true and .sessionId == $id' "$heads_dir/$in_session_id.json" \
+    >/dev/null 2>&1 || return 1
+  [ -z "$(head_of "$in_session_id")" ] || return 1
+  out="$(printf '%s' "$in_answer" | timeout 2 python3 -I "$(hook_dir)/consult.py" "$in_session_id" "$state_dir" \
+    "$in_stop_again" 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
+
 # Поля stdin - одним запуском jq на всё событие (jq_fields). Запрос человека и
 # вопрос AskUserQuestion приводятся (normalize_prompt) тем же запуском; где
 # поле читалось прежним одиночным вызовом, приводятся отдельно, как раньше.
@@ -2186,6 +2200,7 @@ case "$event" in
   stop)
     # Возвращённый ход не кончился: ни записи, ни бара, ни звонка.
     scratchpad_block && exit 0
+    consult_block && exit 0
     # Работа закончена, результат ещё никто не смотрел. Тихий ли это конец
     # (quiet), решается до записи: менеджер звонит и мигает по первой же
     # версии review, переправлять её поздно.
