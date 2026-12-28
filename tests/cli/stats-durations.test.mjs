@@ -565,6 +565,21 @@ test('подпись: старая запись без vault и done допол�
   assert.deepEqual(stored(w)[H], rec('Задача H', true));
 }));
 
+test('подпись ребёнка: имя читается как в --state - `└имя` и точка после не мешают', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, '- [ ] Задача coord\n\t- Сессия └co-x\n- [ ] Задача исполнителя\n\t- Сессия .x-impl.\n');
+  await labelled(w);
+  assert.deepEqual(stored(w), { [C]: rec('Задача coord', false), [E]: rec('Задача исполнителя', false) });
+}));
+
+test('подпись ребёнка: из нескольких задач - как в --state: открытая, затем свежая по ➕', () => inWorld(async (w) => {
+  scene(w);
+  const block = (line) => `${line}\n\t- Сессия co-x\n`;
+  tasksMd(w, ['- [x] Первая ➕ 2026-12-01', '- [ ] Открытая ➕ 2026-12-02', '- [ ] Открытая свежая ➕ 2026-12-05', '- [x] Закрытая свежая ➕ 2026-12-09'].map(block).join(''));
+  await labelled(w);
+  assert.deepEqual(stored(w)[C], rec('Открытая свежая', false));
+}));
+
 // --- до main: merged / closed ---
 
 const T0 = Date.parse('2026-12-10T10:00:00Z');

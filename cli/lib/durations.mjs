@@ -373,11 +373,17 @@ export const cleanLabel = (s) => s.replace(/^\s*[-*]\s*(\[.\]\s*)?/, '').replace
 // Подписи задач из вольтов: строка `Сессия <имя>`. Порядок: tasks.md и projects.md всех вольтов → saved (подпись,
 // сохранённая прошлым прогоном) → Log/ всех вольтов (новые дни первыми). В tasks.md и projects.md подпункт
 // `- Сессия <имя>` подписывается текстом пункта-родителя; в Log/ - своей строкой. vault и done - имя каталога вольта
-// и `[x]` у той же строки, что дала подпись. `.docs(names)` - только tasks.md и projects.md.
+// и `[x]` у той же строки, что дала подпись. `.docs(names)` - для ребёнка: только tasks.md и projects.md.
 export function vaultLabels(vaults) {
   const docs = [];
   const logs = [];
-  const read = (list, vault, rel) => { try { list.push({ rel, vault: basename(vault), lines: readFileSync(join(vault, rel), 'utf8').split('\n') }); } catch { /* нет файла */ } };
+  // at - номера строк со словом «Сессия»: имён в отчёте тысячи, остальные строки на каждое не перебираются.
+  const read = (list, vault, rel) => {
+    try {
+      const lines = readFileSync(join(vault, rel), 'utf8').split('\n');
+      list.push({ rel, vault: basename(vault), lines, at: lines.flatMap((l, i) => (l.includes('Сессия') ? [i] : [])) });
+    } catch { /* нет файла */ }
+  };
   for (const { vault, tasks } of vaults) {
     read(docs, vault, relative(vault, resolve(vault, tasks)));
     read(docs, vault, 'projects.md');
@@ -392,28 +398,42 @@ export function vaultLabels(vaults) {
     for (const rel of days) read(logs, vault, rel);
   }
   logs.sort((a, b) => b.rel.localeCompare(a.rel));
-  const find = (list, names) => {
+  const isDone = (l) => /^\s*[-*]\s*\[x\]/i.test(l);
+  const added = (l) => l.match(/➕\s*(\d{4}-\d{2}-\d{2})/u)?.[1] ?? '';
+  // Строка, дающая подпись: у подпункта `- Сессия` вне Log/ - пункт-родитель, иначе сама.
+  const owner = (doc, i) => {
+    const line = doc.lines[i];
+    const indent = line.match(/^\s*/)[0].length;
+    if (!doc.rel.startsWith('Log') && /^\s*[-*]\s*Сессия\s/u.test(line)) {
+      for (let j = i - 1; j >= 0; j--) {
+        const l = doc.lines[j];
+        if (l.trim() && l.match(/^\s*/)[0].length < indent) return l;
+      }
+    }
+    return line;
+  };
+  const row = (doc, l) => ({ label: cleanLabel(l).slice(0, 160), source: doc.rel, vault: doc.vault, done: isDone(l) });
+  // Корню - первая строка с именем. Ребёнку - как в --state (vault_session_name, pick_task): мусор перед именем
+  // (`└имя`) и точка после не мешают, из нескольких задач берётся открытая, затем свежая по ➕.
+  const find = (list, names, child) => {
     for (const name of names) {
       if (!name) continue;
-      const re = new RegExp(`Сессия\\s+\`?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`?(?![\\p{L}\\p{N}_.-])`, 'u');
+      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(child ? `Сессия\\s+[^\\s\\p{L}\\p{N}._]*${esc}(?!\\.*[\\p{L}\\p{N}_-])` : `Сессия\\s+\`?${esc}\`?(?![\\p{L}\\p{N}_.-])`, 'u');
+      const hits = [];
       for (const doc of list) {
-        const i = doc.lines.findIndex((l) => re.test(l));
-        if (i < 0) continue;
-        const line = doc.lines[i];
-        const indent = line.match(/^\s*/)[0].length;
-        const from = (l) => ({ label: cleanLabel(l).slice(0, 160), source: doc.rel, vault: doc.vault, done: /^\s*[-*]\s*\[x\]/i.test(l) });
-        if (!doc.rel.startsWith('Log') && /^\s*[-*]\s*Сессия\s/u.test(line)) {
-          for (let j = i - 1; j >= 0; j--) {
-            const l = doc.lines[j];
-            if (l.trim() && l.match(/^\s*/)[0].length < indent) return from(l);
-          }
+        for (const i of doc.at) {
+          if (!re.test(doc.lines[i])) continue;
+          const l = owner(doc, i);
+          if (!child) return row(doc, l);
+          hits.push([doc, l]);
         }
-        return from(line);
       }
+      if (hits.length) return row(...hits.sort(([, a], [, b]) => isDone(a) - isDone(b) || added(b).localeCompare(added(a)))[0]);
     }
     return null;
   };
-  return Object.assign((names, saved) => find(docs, names) ?? saved ?? find(logs, names), { docs: (names) => find(docs, names) });
+  return Object.assign((names, saved) => find(docs, names) ?? saved ?? find(logs, names), { docs: (names) => find(docs, names, true) });
 }
 
 // Сохранённые подписи {sessionId: {label, source, vault, done}} корней и детей со своей строкой `Сессия`:
