@@ -1,0 +1,411 @@
+"""Переписка сессий: письма из транскриптов (messages.db) и `ccfzf --messages`."""
+import datetime
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness
+
+CC = harness.load()
+SRC = str(harness.SRC)
+NOW = int(time.time())
+DAY = 86400
+
+
+def sid(n):
+    return "aaaaaaaa-1111-2222-3333-%012d" % n
+
+
+def stamp(at):
+    return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()
+
+
+def sent(mid, at=NOW):
+    """Запись отправителя: результат SendMessage."""
+    return {"type": "user", "timestamp": stamp(at),
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t-" + mid}]},
+            "toolUseResult": {"success": True, "message": "delivered", "msg_id": mid}}
+
+
+def origin(mid, body, name):
+    return {"kind": "peer", "from": "uds:/tmp/x.sock", "name": name, "body": body, "msg_id": mid}
+
+
+def got(mid, body="hello", at=NOW, name="sender"):
+    """Запись получателя: письмо стало ходом."""
+    return {"type": "user", "timestamp": stamp(at), "isMeta": True,
+            "origin": origin(mid, body, name), "message": {"role": "user", "content": body}}
+
+
+def absorbed(mid, body="hello", at=NOW, name="sender"):
+    """Письмо, поглощённое посреди хода."""
+    return {"type": "attachment", "timestamp": stamp(at),
+            "attachment": {"type": "queued_command", "origin": origin(mid, body, name)}}
+
+
+def title(name):
+    return {"type": "custom-title", "customTitle": name}
+
+
+def line(record):
+    # Claude Code пишет JSON без пробелов, и отсев строк по байтам на это опирается.
+    return json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def write(projects, session, *records, raw=""):
+    d = os.path.join(str(projects), "-p")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, session + ".jsonl")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("".join(line(r) for r in records) + raw)
+    return path
+
+
+# --- сборка писем ---
+
+class Store:
+    def __init__(self, tmp_path):
+        self.projects = tmp_path / "projects"
+        self.path = str(tmp_path / "idx" / "messages.db")
+        self.db = CC["messages_open"](self.path)
+
+    def sync(self, related=lambda a, b: False, task_of=lambda s: None, now=NOW):
+        CC["messages_sync"](self.db, CC["transcript_stats"](str(self.projects)), related, task_of, now)
+
+    def letters(self):
+        return self.db.execute("select id, src, dst, at, body from letters "
+                               "where src is not null and dst is not null order by at, id").fetchall()
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(tmp_path)
+
+
+def test_letter_is_joined_from_both_sides(store):
+    write(store.projects, sid(1), sent("m1", NOW - 10))
+    write(store.projects, sid(2), got("m1", "раз два", NOW - 5))
+    store.sync()
+    assert store.letters() == [("m1", sid(1), sid(2), NOW - 5, "раз два")]
+
+
+def test_letter_absorbed_mid_turn_is_read_from_attachment(store):
+    write(store.projects, sid(1), sent("m1"))
+    write(store.projects, sid(2), absorbed("m1", "посреди хода"))
+    store.sync()
+    assert store.letters() == [("m1", sid(1), sid(2), NOW, "посреди хода")]
+
+
+def test_same_msg_id_twice_is_one_letter(store):
+    write(store.projects, sid(1), sent("m1", NOW - 20))
+    write(store.projects, sid(2), got("m1", at=NOW - 5), absorbed("m1", at=NOW - 10))
+    store.sync()
+    assert store.letters() == [("m1", sid(1), sid(2), NOW - 10, "hello")]
+
+
+def test_subagent_handback_without_msg_id_is_not_a_letter(store):
+    handback = got("m1")
+    del handback["origin"]["msg_id"]
+    write(store.projects, sid(2), handback)
+    store.sync()
+    assert store.db.execute("select count(*) from letters").fetchone() == (0,)
+    assert CC["message_side"](handback) == []
+
+
+def test_other_records_are_not_letters():
+    side = CC["message_side"]
+    failed = sent("m1")
+    failed["toolUseResult"]["success"] = False
+    for record in (None, [], failed, {"type": "user", "origin": {"kind": "human", "msg_id": "m"}},
+                   {"type": "attachment", "attachment": "x"}, {"toolUseResult": "msg_id"}):
+        assert side(record) == []
+
+
+def test_one_side_only_is_hidden_until_the_other_is_read(store):
+    write(store.projects, sid(1), sent("m1"))
+    store.sync()
+    assert store.letters() == []
+    write(store.projects, sid(2), got("m1"))
+    store.sync()
+    assert [r[:3] for r in store.letters()] == [("m1", sid(1), sid(2))]
+
+
+def test_unfinished_last_line_waits_for_the_next_read(store):
+    write(store.projects, sid(1), sent("m1"))
+    whole = line(got("m1"))
+    write(store.projects, sid(2), raw=whole[:40])
+    store.sync()
+    assert store.letters() == []
+    write(store.projects, sid(2), raw=whole[40:])
+    store.sync()
+    assert len(store.letters()) == 1
+
+
+def test_second_sync_reads_only_appended_bytes(store):
+    path = write(store.projects, sid(1), sent("m1"))
+    store.sync()
+    offset = lambda: store.db.execute("select offset from files where path = ?", (path,)).fetchone()[0]
+    assert offset() == os.path.getsize(path)
+    # Начало переписано тем же числом байт: прочитанное второй раз не читается.
+    with open(path, "r+b") as fh:
+        data = fh.read().replace(b'"m1"', b'"m9"')
+        fh.seek(0)
+        fh.write(data)
+    write(store.projects, sid(1), sent("m2"))
+    store.sync()
+    assert offset() == os.path.getsize(path)
+    assert sorted(r[0] for r in store.db.execute("select id from letters")) == ["m1", "m2"]
+
+
+def test_letters_older_than_14_days_are_dropped(store):
+    write(store.projects, sid(1), sent("old", NOW - 15 * DAY), sent("new"), sent("half", NOW - 15 * DAY))
+    write(store.projects, sid(2), got("old", at=NOW - 15 * DAY), got("new"))
+    store.sync()
+    assert [r[0] for r in store.db.execute("select id from letters")] == ["new"]
+
+
+def test_files_untouched_for_14_days_are_not_opened(store):
+    path = write(store.projects, sid(1), sent("m1"))
+    os.utime(path, (NOW - 15 * DAY, NOW - 15 * DAY))
+    store.sync()
+    assert store.db.execute("select count(*) from files").fetchone() == (0,)
+
+
+def test_shortened_transcript_does_not_duplicate_letters(store):
+    path = write(store.projects, sid(1), sent("m1"), sent("m2"))
+    write(store.projects, sid(2), got("m1"), got("m2"))
+    store.sync()
+    os.unlink(path)
+    write(store.projects, sid(1), sent("m1"))
+    store.sync()
+    assert [r[0] for r in store.letters()] == ["m1", "m2"]
+
+
+def test_related_and_task_are_kept_when_they_disappear(store):
+    write(store.projects, sid(1), sent("m1"))
+    write(store.projects, sid(2), got("m1"))
+    store.sync(related=lambda a, b: True, task_of=lambda s: "задача " + s[-1])
+    store.sync()
+    assert store.db.execute("select a, b from kin").fetchall() == [(sid(1), sid(2))]
+    assert sorted(store.db.execute("select sid, task from tasks")) == [
+        (sid(1), "задача 1"), (sid(2), "задача 2")]
+
+
+def test_task_found_later_is_filled_in(store):
+    write(store.projects, sid(1), sent("m1"))
+    write(store.projects, sid(2), got("m1"))
+    store.sync()
+    assert store.db.execute("select count(*) from tasks").fetchone() == (0,)
+    store.sync(task_of=lambda s: "позже" if s == sid(2) else None)
+    assert store.db.execute("select sid, task from tasks").fetchall() == [(sid(2), "позже")]
+
+
+def test_db_file_is_private(store):
+    assert stat.S_IMODE(os.stat(store.path).st_mode) == 0o600
+
+
+# --- команда ---
+
+class Box:
+    """Выдуманная домашняя папка: транскрипты, дети, вольт, метки."""
+
+    def __init__(self, tmp_path):
+        self.home = tmp_path
+        self.projects = tmp_path / ".claude" / "projects"
+        self.projects.mkdir(parents=True)
+        self.db = tmp_path / "idx" / "messages.db"
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CCFZF_", "CLAUDE_WT_"))}
+        self.env.update(HOME=str(tmp_path), CCFZF_MESSAGES_DB=str(self.db),
+                        CCFZF_FACTS_FILE=str(tmp_path / "facts.json"))
+        self.letters = 0
+
+    def put(self, path, data):
+        path = self.home / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+
+    def session(self, n, name):
+        write(self.projects, sid(n), title(name))
+
+    def send(self, a, b, body="hello", at=None):
+        self.letters += 1
+        mid = "m%04d" % self.letters
+        at = NOW - 1000 + self.letters if at is None else at
+        write(self.projects, sid(a), sent(mid, at))
+        write(self.projects, sid(b), got(mid, body, at, name="from-%d" % a))
+        return mid
+
+    def child(self, n, head, **extra):
+        self.put(".ccfzf/children/%s.json" % sid(n), {"sessionId": sid(n), "headId": sid(head), **extra})
+
+    def vault(self, text):
+        self.put("vault/tasks.md", text)
+        self.put(".claude/vaults-config.md", "## tasks\n- `vault`: `%s`\n- `tasks`: `tasks.md`\n"
+                 % (self.home / "vault"))
+
+    def run(self, stdin="", *args):
+        return subprocess.run(["bash", SRC, "--messages", *args], env=self.env, input=stdin,
+                              capture_output=True, encoding="utf-8", timeout=60)
+
+    def ask(self, **request):
+        p = self.run(json.dumps(request) if request else "")
+        assert p.returncode == 0, p.stderr
+        return json.loads(p.stdout)
+
+
+@pytest.fixture
+def box(tmp_path):
+    box = Box(tmp_path)
+    for n, name in enumerate(("alpha", "beta", "gamma", "delta"), 1):
+        box.session(n, name)
+    return box
+
+
+def ends(answer):
+    return [(p["a"]["name"], p["b"]["name"]) for p in answer["pairs"]]
+
+
+def test_pairs_newest_first_with_count_and_snippet(box):
+    box.send(1, 2, "первое")
+    box.send(3, 4, "в другой паре")
+    box.send(2, 1, "второе\n\n  с   пробелами " + "х" * 200)
+    box.put(".ccfzf.sessions.claude-wt.json", {"generated": NOW, "host": "pc", "windows": {sid(2): {}}})
+    answer = box.ask()
+    assert ends(answer) == [("alpha", "beta"), ("gamma", "delta")]
+    first = answer["pairs"][0]
+    assert (first["a"]["id"], first["a"]["live"], first["b"]["live"]) == (sid(1), False, True)
+    assert (first["count"], first["at"], first["related"]) == (2, NOW - 997, False)
+    assert first["snippet"] == ("второе с пробелами " + "х" * 200)[:160]
+    assert first["a"]["task"] is None
+    assert answer["messages"] == [] and answer["more"] is False
+
+
+def test_related_pairs_are_hidden_by_default(box):
+    box.child(2, 1)
+    box.child(3, 2)
+    box.send(1, 2)
+    box.send(3, 1)          # дед и внук
+    box.send(1, 4)
+    assert ends(box.ask()) == [("alpha", "delta")]
+    everything = box.ask(related=True)
+    assert [p["related"] for p in everything["pairs"]] == [False, True, True]
+
+
+def test_siblings_are_shown(box):
+    box.child(2, 1)
+    box.child(3, 1)
+    box.send(2, 3)
+    assert ends(box.ask()) == [("beta", "gamma")]
+
+
+def test_adopted_child_stays_related_to_its_previous_head(box):
+    box.child(2, 3, prevHeadId=sid(1))
+    box.child(1, 2)         # и цикл в записях не вешает обход
+    box.send(2, 1)
+    assert ends(box.ask()) == []
+
+
+def test_task_falls_back_to_ancestor_then_saved_then_labels(box):
+    box.child(2, 1)
+    box.send(2, 3)
+    box.send(2, 4)
+    box.put(".ccfzf/stats/task-labels.json", {sid(4): {"label": "из меток", "source": "tasks"}})
+    box.vault("- [ ] задача головы\n\t- Сессия alpha\n- [ ] своя задача\n\t- Сессия gamma\n")
+    tasks = lambda: {p[k]["name"]: p[k]["task"] for p in box.ask()["pairs"] for k in "ab"}
+    assert tasks() == {"beta": "задача головы", "gamma": "своя задача", "delta": "из меток"}
+    box.vault("")           # недельный отчёт убрал задачи
+    assert tasks() == {"beta": "задача головы", "gamma": "своя задача", "delta": "из меток"}
+    box.put(".ccfzf/stats/task-labels.json", "{битый")
+    assert tasks()["delta"] is None
+
+
+def test_messages_of_a_pair_oldest_first_last_500(box):
+    path_a, path_b, out, back = sid(1), sid(2), [], []
+    for i in range(502):
+        out.append(sent("p%03d" % i, NOW - 600 + i))
+        back.append(got("p%03d" % i, "письмо %d" % i, NOW - 600 + i))
+    write(box.projects, path_a, *out)
+    write(box.projects, path_b, *back)
+    box.send(1, 3, "чужая пара")
+    messages = box.ask(pair=[sid(2), sid(1)])["messages"]
+    assert len(messages) == 500
+    assert messages[0] == {"id": "p002", "at": NOW - 598, "from": sid(1), "text": "письмо 2", "hit": False}
+    assert messages[-1]["id"] == "p501"
+
+
+def test_messages_of_a_hidden_related_pair_still_come(box):
+    box.child(2, 1)
+    box.send(1, 2, "от головы")
+    answer = box.ask(pair=[sid(1), sid(2)])
+    assert answer["pairs"] == [] and [m["text"] for m in answer["messages"]] == ["от головы"]
+
+
+def test_query_matches_text_or_names_and_marks_hits(box):
+    box.send(1, 2, "Отчёт готов, смотри парсер")
+    box.send(2, 1, "принято")
+    box.send(3, 4, "ничего про это")
+    found = box.ask(query="ОТЧЕТ парсер", pair=[sid(1), sid(2)])
+    assert ends(found) == [("alpha", "beta")]
+    assert (found["pairs"][0]["count"], found["pairs"][0]["snippet"]) == (1, "Отчёт готов, смотри парсер")
+    assert [m["hit"] for m in found["messages"]] == [True, False]
+    # Слова из разных писем пару не находят, из имён — находят, не сужая count.
+    assert ends(box.ask(query="отчет принято")) == []
+    by_name = box.ask(query="gamma delta")
+    assert ends(by_name) == [("gamma", "delta")] and by_name["pairs"][0]["count"] == 1
+
+
+def test_limit_and_more(box):
+    box.send(1, 2)
+    box.send(3, 4)
+    answer = box.ask(limit=1)
+    assert ends(answer) == [("gamma", "delta")] and answer["more"] is True
+    assert box.ask(limit=0)["more"] is True          # границы 1-2000
+    assert box.ask(limit=999999)["more"] is False
+
+
+def test_renamed_session_is_one_pair_with_the_new_name(box):
+    box.send(1, 2)
+    assert ends(box.ask()) == [("alpha", "beta")]
+    box.session(1, "omega")
+    box.send(2, 1)
+    answer = box.ask()
+    assert ends(answer) == [("omega", "beta")] and answer["pairs"][0]["count"] == 2
+
+
+def test_a_session_without_a_title_is_named_by_its_letter(box):
+    box.send(7, 1)
+    assert ends(box.ask()) == [("alpha", "from-7")]
+
+
+def test_hidden_sessions_are_left_out(box):
+    box.put(".ccfzf/hide-config.json", {"names": ["beta"]})
+    box.send(1, 2)
+    box.send(3, 4)
+    assert ends(box.ask()) == [("gamma", "delta")]
+
+
+@pytest.mark.parametrize("request_text", [
+    "{", "[]", '{"related": 1}', '{"query": 5}', '{"pair": ["x"]}', '{"limit": "5"}'])
+def test_bad_json_exits_2(box, request_text):
+    p = box.run(request_text)
+    assert (p.returncode, p.stdout) == (2, ""), p.stderr
+    assert p.stderr.startswith("ccfzf: --messages:")
+
+
+def test_a_broken_database_exits_1(box):
+    box.put("idx/messages.db", "это не sqlite, а просто текст подлиннее заголовка базы данных " * 9)
+    p = box.run()
+    assert (p.returncode, p.stdout) == (1, ""), p.stderr
+    assert "messages failed" in p.stderr
+
+
+@pytest.mark.parametrize("flag", ["--state", "--dump", "--search", "--print"])
+def test_messages_takes_no_other_mode(box, flag):
+    p = box.run("", flag)
+    assert p.returncode == 2 and "other mode flags" in p.stderr, (p.stdout, p.stderr)

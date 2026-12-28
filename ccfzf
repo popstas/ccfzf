@@ -39,6 +39,9 @@
 #                               line 1 of stdin, line 2 (optional) is the same
 #                               in the other keyboard layout; json on stdout
 #                               (docs/search.md)
+#   ccfzf --messages            letters Claude sessions sent each other: the
+#                               request is a json object on stdin (may be
+#                               empty); json on stdout (docs/messages.md)
 #   ccfzf --answers <sessionId> past answers of a Claude session as json, from its
 #                               transcript and <id>.answers.json (docs/hooks.md)
 #   ccfzf --skills              the skills and commands of a project and of
@@ -81,6 +84,8 @@
 #                                    ~/.ccfzf/hide-config.json, empty: hide none)
 #   CCFZF_SEARCH_DB                  the index of --search
 #                                    (default ~/.ccfzf/search.db)
+#   CCFZF_MESSAGES_DB                the letters of --messages
+#                                    (default ~/.ccfzf/messages.db)
 #   CCFZF_CHILDREN_DIR               records written by claude-wt-new; --state
 #                                    puts head/headId on those sessions' rows,
 #                                    the sessions dump gets headId
@@ -187,6 +192,7 @@ state_only=0
 serve_only=0
 follow_only=0
 search_only=0
+messages_only=0
 dock_skills=""
 comment_id=""
 comment_host=""
@@ -242,6 +248,7 @@ while (($#)); do
       [[ $interval =~ ^[1-9][0-9]{0,3}$ ]] || { echo "ccfzf: --interval requires 1-9999 seconds" >&2; exit 2; }
       shift 2 ;;
     --search) search_only=1; shift ;;
+    --messages) messages_only=1; shift ;;
     --skills) skills_only=1; shift ;;
     --answers) answers_only=1; answers_id="${2-}"; shift; if (($#)); then shift; fi ;;
     --session-name) name_only=1; shift; if [[ ${1-} == head ]]; then name_head=head; shift; fi ;;
@@ -285,6 +292,11 @@ done
 ((kiosk && print_mode)) && { echo "ccfzf: --kiosk and --print are mutually exclusive" >&2; exit 2; }
 # Режимы запуска: новый флаг запуска добавляется сюда, а не в каждую проверку.
 other=$((kiosk + print_mode + ${#session_id} + ${#project} + ${#codex_new} + ${#agy_new}))
+((messages_only && (other || dump_only || state_only || serve_only || follow_only || search_only || skills_only
+  || name_only || answers_only || hidden_only || ${#comment_id} || ${#autocompact_id} || ${#tree_cost_id}
+  || ${#dock_skills}))) && {
+  echo "ccfzf: --messages takes no other mode flags" >&2; exit 2;
+}
 ((dump_only && (other || search_only))) && {
   echo "ccfzf: --dump takes no other mode flags" >&2; exit 2;
 }
@@ -416,7 +428,7 @@ claude_tail=${claude_tail% }
 # читал это как отсутствие самого ccfzf. Временный каталог заводит та же
 # интерактивная ветка, и это верно: комментарий выходит из скрипта раньше,
 # чем `$tmp` кому-то понадобится.
-if ((dump_only || state_only || serve_only || follow_only || hidden_only || search_only || skills_only || name_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
+if ((dump_only || state_only || serve_only || follow_only || hidden_only || search_only || messages_only || skills_only || name_only)) || [[ -n $comment_id || -n $autocompact_id || -n $tree_cost_id ]]; then
   command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
 else
   for dep in fzf python3; do
@@ -1961,8 +1973,8 @@ def search_lock(path):
         os.close(fd)
 
 
-def search_open(path):
-    """Открыть индекс, создав при отсутствии. В нём реплики — права только владельцу."""
+def private_db(path, *schema):
+    """Открыть базу с текстами разговоров, создав при отсутствии, — права только владельцу."""
     import sqlite3
     path = os.path.abspath(os.path.expanduser(path))
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1974,10 +1986,17 @@ def search_open(path):
         # под нагрузкой первая сборка стояла на них треть времени.
         db.execute("pragma journal_mode=wal")
         db.execute("pragma synchronous=normal")
-        db.execute("create table if not exists files(path text primary key, sid text, offset integer)")
-        db.execute("create virtual table if not exists msgs using fts5("
-                   "text, sid unindexed, role unindexed, at unindexed, tokenize='unicode61')")
+        for statement in schema:
+            db.execute(statement)
     return db
+
+
+def search_open(path):
+    """Открыть индекс поиска."""
+    return private_db(
+        path, "create table if not exists files(path text primary key, sid text, offset integer)",
+        "create virtual table if not exists msgs using fts5("
+        "text, sid unindexed, role unindexed, at unindexed, tokenize='unicode61')")
 
 
 def search_sync(db, projects_dir):
@@ -2114,6 +2133,264 @@ def search_run(db, expr, patterns, limit=50):
             results.append({"id": sid, "title": title, "cwd": cwd, "at": at, "role": row[1],
                             "snippet": row[0], **({"missing": True} if dir_gone(cwd) else {})})
     return {"results": results, "more": more}
+
+
+# Переписка сессий между собой (`--messages`, docs/messages.md).
+MESSAGES_DAYS = 14  # сколько дней писем хранится в messages.db
+
+
+def utf8(v):
+    """Строка, которую примет sqlite (одинокий суррогат из JSON он не берёт), или ""."""
+    return v.encode("utf-8", "replace").decode("utf-8") if isinstance(v, str) else ""
+
+
+def message_side(o):
+    """Сторона письма в записи транскрипта.
+
+    `("out", msg_id, at)` — у отправителя, результат SendMessage;
+    `("in", msg_id, at, from_name, body)` — у получателя, `origin.kind: "peer"`
+    (поглощённое посреди хода письмо несёт его в `attachment`). Без msg_id это
+    не письмо: так приходят отчёты субагентов.
+    """
+    if not isinstance(o, dict):
+        return []
+    result = o.get("toolUseResult")
+    if isinstance(result, dict) and result.get("success") is True and utf8(result.get("msg_id")):
+        return [("out", utf8(result["msg_id"]), stamp_of(o))]
+    origin = o.get("origin")
+    if not origin and isinstance(o.get("attachment"), dict):
+        origin = o["attachment"].get("origin")
+    if not (isinstance(origin, dict) and origin.get("kind") == "peer" and utf8(origin.get("msg_id"))):
+        return []
+    return [("in", utf8(origin["msg_id"]), stamp_of(o),
+             utf8(origin.get("name")), utf8(origin.get("body")))]
+
+
+def messages_open(path):
+    return private_db(
+        path, "create table if not exists files(path text primary key, offset integer)",
+        "create table if not exists letters(id text primary key, src text, dst text,"
+        " sent real, at real, name text, body text)",
+        "create table if not exists kin(a text, b text, primary key(a, b))",
+        "create table if not exists tasks(sid text primary key, task text)",
+        "create table if not exists titles(path text primary key, mtime real, title text)")
+
+
+def transcript_stats(projects_dir):
+    """[(путь, stat)] транскриптов сессий; субагенты лежат глубже и сюда не входят."""
+    out = []
+    for path in glob.glob(os.path.join(glob.escape(projects_dir), "*", "*.jsonl")):
+        try:
+            out.append((path, os.stat(path)))
+        except OSError:
+            continue
+    return out
+
+
+def messages_sync(db, files, related, task_of, now, chain=lambda sid: [sid]):
+    """Дочитать письма из транскриптов и сохранить то, что потом не восстановить.
+
+    Письмо собирается по msg_id из двух записей: отправителя и получателя; пока
+    сторона одна, `src` или `dst` пуст. Родство пар (`related`) и задачи сессий
+    и их предков (`chain`, `task_of`) только накапливаются: ребёнка отпускают, а
+    закрытую задачу недельный отчёт убирает из `tasks.md`.
+    """
+    cut = now - MESSAGES_DAYS * 86400
+    with search_lock(db.execute("pragma database_list").fetchone()[2]):
+        seen = dict(db.execute("select path, offset from files"))
+        for path, info in files:
+            offset = seen.get(path, 0)
+            if info.st_mtime < cut or info.st_size == offset:
+                continue
+            if info.st_size < offset:
+                offset = 0  # переписан короче: письма лягут на те же msg_id
+            sid = sid_of(path)
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(offset)
+                    for line in fh:
+                        if not line.endswith(b"\n"):
+                            break   # дописывается прямо сейчас — в следующий раз
+                        offset += len(line)
+                        if b'"msg_id"' not in line:
+                            continue
+                        try:
+                            o = json.loads(line)
+                        except (ValueError, RecursionError):
+                            continue
+                        for side, mid, at, *letter in message_side(o):
+                            if side == "out":
+                                db.execute(
+                                    "insert into letters(id, src, sent) values (?,?,?) on conflict(id)"
+                                    " do update set src = excluded.src, sent = excluded.sent"
+                                    " where src is null", (mid, sid, at))
+                            else:
+                                # Повтор у получателя — одно письмо, время — самое раннее.
+                                db.execute(
+                                    "insert into letters(id, dst, at, name, body) values (?,?,?,?,?)"
+                                    " on conflict(id) do update set dst = excluded.dst, at = excluded.at,"
+                                    " name = excluded.name, body = excluded.body"
+                                    " where at is null or excluded.at < at", (mid, sid, at, *letter))
+            except OSError:
+                db.rollback()
+                continue
+            db.execute("insert or replace into files values (?,?)", (path, offset))
+            db.commit()
+        db.execute("delete from letters where coalesce(at, sent) < ?", (cut,))
+        pairs = db.execute("select distinct min(src, dst), max(src, dst) from letters"
+                           " where src is not null and dst is not null").fetchall()
+        for a, b in pairs:
+            if related(a, b):
+                db.execute("insert or ignore into kin values (?,?)", (a, b))
+        for sid in {x for pair in pairs for end in pair for x in chain(end)}:
+            task = task_of(sid)
+            if task:
+                db.execute("insert or replace into tasks values (?,?)", (sid, task))
+        db.commit()
+
+
+def messages_fold(text):
+    return text.lower().replace("ё", "е")
+
+
+def messages_request(raw):
+    """Запрос `--messages` со stdin, пустой равен `{}`; ValueError — не он."""
+    o = json.loads(raw) if raw.strip() else {}
+    if not isinstance(o, dict):
+        raise ValueError("not a JSON object")
+    related, query = o.get("related", False), o.get("query", "")
+    pair, limit = o.get("pair"), o.get("limit", 200)
+    if not isinstance(related, bool):
+        raise ValueError("related must be true or false")
+    if not isinstance(query, str):
+        raise ValueError("query must be a string")
+    if pair is not None and not (isinstance(pair, list) and len(pair) == 2
+                                 and all(isinstance(x, str) for x in pair)):
+        raise ValueError("pair must be two session ids")
+    if type(limit) is not int:
+        raise ValueError("limit must be an integer")
+    return {"related": related, "words": messages_fold(query).split(),
+            "pair": tuple(sorted(pair)) if pair else None, "limit": min(max(limit, 1), 2000)}
+
+
+def session_parents(children_dir):
+    """(родители, имена) по записям детей: id → [headId, prevHeadId] и id → имя."""
+    parents, names = {}, {}
+    for sid, rec in child_records(os.path.expanduser(children_dir or "")):
+        parents[sid] = [up for up in (rec.get("headId"), rec.get("prevHeadId"))
+                        if isinstance(up, str) and UUID_RE.match(up) and up != sid]
+        head = child_head(rec)
+        if "head" in head and "headId" in head:
+            names.setdefault(head["headId"], head["head"])
+        if isinstance(rec.get("name"), str) and rec["name"]:
+            names[sid] = rec["name"]
+    return parents, names
+
+
+def ancestors_of(sid, parents):
+    """`sid` и его предки, ближние раньше; петля в записях обход не вешает."""
+    chain = [sid]
+    for node in chain:  # список растёт по ходу обхода
+        chain += [up for up in parents.get(node, ()) if up not in chain]
+    return chain
+
+
+def task_labels():
+    """Подписи задач, сохранённые `claude-wt stats durations`; только чтение."""
+    try:
+        with open(os.path.expanduser("~/.ccfzf/stats/task-labels.json"), encoding="utf-8") as fh:
+            return {sid: v["label"] for sid, v in json.load(fh).items()
+                    if isinstance(v, dict) and isinstance(v.get("label"), str)}
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return {}
+
+
+def messages_run(db, request, projects_dir, children_dir, vaults_config, patterns, live):
+    """Ответ `--messages`: дочитать письма и собрать пары и переписку пары."""
+    parents, record_names = session_parents(children_dir)
+    vault, facts = vault_task_index(vaults_config), load_facts(FACTS_FILE)
+    files, paths, names = transcript_stats(projects_dir), {}, {}
+    for path, info in files:
+        sid = sid_of(path)
+        paths[sid] = max(paths.get(sid, (0, "")), (info.st_mtime, path))
+    # Памятка заголовков в базе: сессий за две недели около тысячи, и хвост
+    # каждой на каждом опросе окна не читается.
+    titles = {path: (mtime, t) for path, mtime, t in db.execute("select * from titles")}
+
+    def title(sid):
+        mtime, path = paths.get(sid, (0, ""))
+        if not path:
+            return ""
+        if titles.get(path, (None,))[0] == mtime:
+            return titles[path][1]
+        try:
+            got = utf8(search_title(path, facts))
+        except OSError:
+            return ""
+        db.execute("insert or replace into titles values (?,?,?)", (path, mtime, got))
+        titles[path] = (mtime, got)
+        return got
+
+    def name(sid):
+        if sid not in names:
+            got = title(sid) or record_names.get(sid)
+            if not got:  # у сессии без заголовка — как она подписала письмо
+                row = db.execute("select name from letters where src = ? and name != ''"
+                                 " order by at desc", (sid,)).fetchone()
+                got = row[0] if row else ""
+            names[sid] = got or sid[:8]
+        return names[sid]
+
+    def chain(sid):
+        return ancestors_of(sid, parents)
+
+    def own_task(sid):
+        return (pick_task(vault.get(name(sid))) or {}).get("text")
+
+    messages_sync(db, files, lambda a, b: b in chain(a) or a in chain(b),
+                  own_task, time.time(), chain)
+    names.clear()  # имя по письму: при синхронизации прочитаны были не все
+    saved, labels = dict(db.execute("select sid, task from tasks")), task_labels()
+    kin = set(db.execute("select a, b from kin"))
+    words = request["words"]
+
+    def found(text):
+        text = messages_fold(text) if words else ""
+        return all(w in text for w in words)
+
+    def side(sid):
+        task = None
+        for node in chain(sid):
+            task = own_task(node) or saved.get(node) or clean_task_text(labels.get(node, "")) or None
+            if task:
+                break
+        return {"id": sid, "name": name(sid), "live": sid in live, "task": task}
+
+    pairs = {}  # (a, b) → письма пары, старые раньше
+    for row in db.execute("select id, src, dst, at, body from letters where src is not null"
+                          " and dst is not null order by at, id"):
+        pairs.setdefault(tuple(sorted(row[1:3])), []).append(row)
+    listed = []
+    for key, letters in sorted(pairs.items(), key=lambda kv: -kv[1][-1][3]):
+        if key in kin and not request["related"]:
+            continue
+        if any(is_hidden(name(sid), patterns) for sid in key):
+            continue
+        hits = [r for r in letters if found(r[4])] or (
+            letters if found(" ".join(map(name, key))) else [])
+        if hits:
+            listed.append((key, letters[-1][3], hits))
+    answer = {
+        "pairs": [{"a": side(key[0]), "b": side(key[1]), "count": len(hits), "at": int(at),
+                   "snippet": " ".join(hits[-1][4].split())[:160], "related": key in kin}
+                  for key, at, hits in listed[:request["limit"]]],
+        "more": len(listed) > request["limit"],
+        "messages": [{"id": mid, "at": int(at), "from": src, "text": body,
+                      "hit": bool(words) and found(body)}
+                     for mid, src, _, at, body in pairs.get(request["pair"], [])[-500:]],
+    }
+    db.commit()
+    return answer
 
 
 def cache_stamp(o):
@@ -8797,6 +9074,24 @@ elif mode == "search":
     # Суррогат в заголовке или пути не должен стоить всего ответа.
     print(json.dumps(answer, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"))
 
+elif mode == "messages":
+    import sqlite3
+    try:
+        request = messages_request(os.environ.get("CCFZF_MESSAGES_REQUEST", ""))
+    except (ValueError, RecursionError) as e:
+        sys.stderr.write("ccfzf: --messages: bad request: %s\n" % e)
+        sys.exit(2)
+    path = os.environ.get("CCFZF_MESSAGES_DB") or "~/.ccfzf/messages.db"
+    try:
+        db = messages_open(path)
+        # Живые — как в `--state`: процессы и окна трекера.
+        live = running_sessions()[0] | set(read_window_sources(sys.argv[2], sys.argv[3], time.time())[0])
+        answer = messages_run(db, request, PROJECTS_DIR, sys.argv[4], sys.argv[5], hide_patterns(), live)
+    except (sqlite3.Error, OSError) as e:
+        sys.stderr.write("ccfzf: messages failed: %s: %s\n" % (os.path.expanduser(path), e))
+        sys.exit(1)
+    print(json.dumps(answer, ensure_ascii=False).encode("utf-8", "replace").decode("utf-8"))
+
 elif mode == "tree-cost":
     # Стоимость дерева head с разбивкой — для `claude-wt stats cost`: id корня,
     # `since` (unix-секунды или пусто), каталог детей. Тот же tree_cost, что
@@ -8993,6 +9288,11 @@ fi
 # путём уходит в python.
 if ((search_only)); then
   CCFZF_SEARCH_QUERY=$(cat) py search
+  exit $?
+fi
+
+if ((messages_only)); then
+  CCFZF_MESSAGES_REQUEST=$(cat) py messages "$WINDOWS_FILE" "$WINDOWS_DIR" "$CHILDREN_DIR" "$VAULTS_CONFIG"
   exit $?
 fi
 
