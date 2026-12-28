@@ -88,7 +88,9 @@ see whose descendants are working. The head's name (`head`) stays in `--state`.
 same `{text, done, vault, more?}` as in [`--state`](state.md), and likewise
 present only when there is one. Both modes write it; `--dump` reads the vaults
 from `CCFZF_VAULTS_CONFIG` (default `~/.claude/vaults-config.md`) the same way.
-windows11-manager hides the board's sess2task key by it.
+windows11-manager hides the board's sess2task key by it. So a task `--state`
+took from the saved links (`saved: true`) is in neither mode's dump: the session
+may still need `/sess2task`.
 
 `deploy` is the list of deploy targets a live session holds
 (`[{target, branch, pr, since}]`, by `target`), the same value as in

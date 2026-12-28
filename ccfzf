@@ -2299,10 +2299,10 @@ def ancestors_of(sid, parents):
 
 
 def task_labels():
-    """Подписи задач, сохранённые `claude-wt stats durations`; только чтение."""
+    """Связки задач, сохранённые `claude-wt stats durations`: {sid: запись}; только чтение."""
     try:
         with open(os.path.expanduser("~/.ccfzf/stats/task-labels.json"), encoding="utf-8") as fh:
-            return {sid: v["label"] for sid, v in json.load(fh).items()
+            return {sid: v for sid, v in json.load(fh).items()
                     if isinstance(v, dict) and isinstance(v.get("label"), str)}
     except (OSError, ValueError, AttributeError, RecursionError):
         return {}
@@ -2365,7 +2365,7 @@ def messages_run(db, request, projects_dir, children_dir, vaults_config, pattern
     def side(sid):
         task = None
         for node in chain(sid):
-            task = own_task(node) or saved.get(node) or clean_task_text(labels.get(node, "")) or None
+            task = own_task(node) or saved.get(node) or clean_task_text(labels.get(node, {}).get("label", "")) or None
             if task:
                 break
         return {"id": sid, "name": name(sid), "live": sid in live, "task": task}
@@ -4968,6 +4968,19 @@ def pick_task(entries):
     return got
 
 
+def saved_task(record):
+    """Поле `task` из сохранённой связки (task_labels) или None — когда в вольтах задачи нет.
+
+    Без `done` — закрыта: недельный отчёт убирает только закрытые. `utf8`:
+    подпись режется по UTF-16, и половина эмодзи уронила бы вывод всего ответа.
+    """
+    text = clean_task_text(utf8((record or {}).get("label")))
+    if not text:
+        return None
+    return {"text": text, "done": bool(record.get("done", True)),
+            "vault": utf8(record.get("vault")), "saved": True}
+
+
 def count_prompts(path, start, prev):
     """Сколько раз человек писал в этой сессии — досчитывая, а не пересчитывая.
 
@@ -7233,6 +7246,10 @@ def dump_record(s):
     for k in DUMP_OPTIONAL:
         if s.get(k):
             out[k] = s[k]
+    # Сохранённую связку менеджер не получает: по `task` доска прячет кнопку
+    # sess2task, а сессия могла взять новую задачу.
+    if (out.get("task") or {}).get("saved"):
+        del out["task"]
     # `full` - codex, agy и незнакомый агент: vendor копируется как есть.
     if agent_rec(s.get("vendor"))["dump_agent"] == "full":
         out["vendor"] = s["vendor"]
@@ -8661,6 +8678,8 @@ elif mode == "state":
     # Задачи вольтов — один раз на ответ, ключом по имени сессии (sess2task
     # пишет имя, а не id).
     vault_tasks = vault_task_index(sys.argv[10] if len(sys.argv) > 10 else "")
+    # Связки, пережившие удаление задачи из вольта, — по sessionId.
+    saved_tasks = task_labels()
     # Выключенный автокомпакт пикера — тем же порядком, что комментарии.
     autocompact_off = read_autocompact(sys.argv[11] if len(sys.argv) > 11 else "")
     # Одна память на весь ответ: счёт спрашивают и строки проектов, и строки
@@ -8774,7 +8793,7 @@ elif mode == "state":
             subagents = subagents_of(path, anchor, (hook or {}).get("model", ""), cache, facts)
         shell, shell_cmd = background_shell(procs.get(sid) if sid in live else None,
                                             (hook or {}).get("state", ""))
-        task = pick_task(vault_tasks.get(f.get("title") or ""))
+        task = pick_task(vault_tasks.get(f.get("title") or "")) or saved_task(saved_tasks.get(sid))
         owner = owner_at(cwd)
         sessions.append({
             "id": sid, "cwd": cwd, "file": path,
