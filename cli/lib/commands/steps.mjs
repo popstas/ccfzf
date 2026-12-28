@@ -1,4 +1,4 @@
-// claude-wt steps set|add|done|undo|show|clear: шаги выполнения задачи у сессии.
+// claude-wt steps set|add|done|undo|forecast|show|clear: шаги выполнения задачи у сессии.
 // Запись — `<id>.steps.json` рядом с `<id>.wait.json` в каталоге состояний хуков:
 // оттуда её отдаёт `ccfzf --state` полем `steps`. Цель — своя сессия, другая —
 // через --session: позиционные слова заняты шагами.
@@ -12,8 +12,10 @@ import { refuse, withTarget } from '../own-session.mjs';
 
 const STEPS_MAX = 12;
 const NAME_MAX = 40;
+const FORECAST_MAX = 6000;
 
 const fileOf = (env, id) => join(paths(env).stateDir, `${id}.steps.json`);
+const nowSec = () => Math.floor(Date.now() / 1000);
 const describe = (steps) => steps.map((s, i) => `[${s.done ? 'x' : ' '}] ${i + 1}. ${s.name} - ${s.percent}%`).join('\n');
 
 export function parseStep(text) {
@@ -59,12 +61,32 @@ export function readSteps(env, id) {
   return list.map(({ name, percent, done }) => ({ name, percent, done }));
 }
 
-function write(env, id, steps, callerId) {
+const isTime = (v) => Number.isInteger(v) && v > 0;
+
+// Время записи в том виде, в каком его отдаёт ccfzf полем stepsTime: без начала его нет вовсе.
+function readTime(env, id) {
+  const { startedAt, forecastMin, finishedAt } = readJson(fileOf(env, id)) ?? {};
+  if (!isTime(startedAt)) return null;
+  return { startedAt, ...(isTime(forecastMin) && { forecastMin }), ...(isTime(finishedAt) && { finishedAt }) };
+}
+
+// Пишет всю запись. finishedAt считается здесь: все сделаны - прежний или «сейчас», не все - снят.
+function write(env, id, steps, callerId, { startedAt, forecastMin, finishedAt } = {}) {
   const file = fileOf(env, id);
+  const now = nowSec();
+  const record = {
+    sessionId: id,
+    steps,
+    ...(startedAt && { startedAt }),
+    ...(forecastMin && { forecastMin }),
+    ...(startedAt && steps.every((s) => s.done) && { finishedAt: finishedAt ?? now }),
+    updatedAt: now,
+    setBy: callerId,
+  };
   try {
     mkdirSync(paths(env).stateDir, { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify({ sessionId: id, steps, updatedAt: Math.floor(Date.now() / 1000), setBy: callerId })}\n`);
+    writeFileSync(tmp, `${JSON.stringify(record)}\n`);
     renameSync(tmp, file);
   } catch (e) {
     return refuse(`cannot write ${file}: ${e.message}`);
@@ -90,6 +112,16 @@ async function locked(env, run) {
   }
 }
 
+// --forecast: минуты на всё выполнение от начала; без флага - undefined.
+function minutes(text) {
+  if (text === undefined) return {};
+  const min = /^\d+$/.test(text) ? Number(text) : 0;
+  if (min < 1 || min > FORECAST_MAX) return { error: `the forecast is whole minutes from 1 to ${FORECAST_MAX}, not "${text}"` };
+  return { min };
+}
+
+const noForecast = (opts) => (opts.forecast === undefined ? null : refuse('--forecast goes with steps set and add'));
+
 const tooMany = (n) => (n > STEPS_MAX ? refuse(`more than ${STEPS_MAX} steps: ${n}`) : null);
 
 function parseAll(action, args) {
@@ -102,27 +134,40 @@ function parseAll(action, args) {
 export function set(args, opts, env) {
   const { steps, ...refused } = parseAll('set', args);
   if (!steps) return refused;
-  return tooMany(steps.length)
-    ?? locked(env, () => onTarget(opts, env, (id, callerId) => write(env, id, scaleTo(steps, 100), callerId)));
+  const { min, error } = minutes(opts.forecast);
+  if (error) return refuse(error);
+  return tooMany(steps.length) ?? locked(env, () => onTarget(opts, env, (id, callerId) => {
+    // Незаконченный список заменяют посреди задачи: начало и прогноз остаются.
+    const kept = readSteps(env, id)?.some((s) => !s.done) ? readTime(env, id) : null;
+    return write(env, id, scaleTo(steps, 100), callerId,
+      { startedAt: kept?.startedAt ?? nowSec(), forecastMin: min ?? kept?.forecastMin });
+  }));
 }
 
 export function add(args, opts, env) {
   const { steps, ...refused } = parseAll('add', args);
   if (!steps) return refused;
+  const { min, error } = minutes(opts.forecast);
+  if (error) return refuse(error);
   return locked(env, () => onTarget(opts, env, (id, callerId) => {
     const old = readSteps(env, id);
     const many = tooMany((old?.length ?? 0) + steps.length);
     if (many) return many;
-    if (!old) return write(env, id, scaleTo(steps, 100), callerId);
+    if (!old) return write(env, id, scaleTo(steps, 100), callerId, { startedAt: nowSec(), forecastMin: min });
     // Доли новых остаются как есть, прежние ужимаются до остатка.
     const taken = steps.reduce((n, s) => n + s.percent, 0);
     if (taken > 99) return refuse(`shares of added steps must add up to 1 to 99, not ${taken}`);
     if (100 - taken < old.length) return refuse(`no room: ${old.length} earlier steps need at least 1% each, the added ones take ${taken}%`);
-    return write(env, id, [...scaleTo(old, 100 - taken), ...steps], callerId);
+    const time = readTime(env, id);
+    // Списку без начала (записан до stepsTime) его даёт только прогноз: без начала он не виден.
+    return write(env, id, [...scaleTo(old, 100 - taken), ...steps], callerId,
+      { startedAt: time?.startedAt ?? (min && nowSec()), forecastMin: min ?? time?.forecastMin });
   }));
 }
 
 const mark = (action, done) => (args, opts, env) => {
+  const flag = noForecast(opts);
+  if (flag) return flag;
   if (!args.length) return refuse(`steps ${action} needs step numbers`);
   return locked(env, () => onTarget(opts, env, (id, callerId) => {
     const steps = readSteps(env, id);
@@ -130,22 +175,47 @@ const mark = (action, done) => (args, opts, env) => {
     const bad = args.find((a) => !/^\d+$/.test(a) || !steps[a - 1]);
     if (bad !== undefined) return refuse(`no step ${bad}: the list has ${steps.length}`);
     for (const a of args) steps[a - 1].done = done;
-    return write(env, id, steps, callerId);
+    return write(env, id, steps, callerId, readTime(env, id) ?? {});
   }));
 };
 
 export const done = mark('done', true);
 export const undo = mark('undo', false);
 
+export function forecast(args, opts, env) {
+  const flag = noForecast(opts);
+  if (flag) return flag;
+  if (args.length !== 1) return refuse('steps forecast needs one number of minutes');
+  const { min, error } = minutes(args[0]);
+  if (error) return refuse(error);
+  return locked(env, () => onTarget(opts, env, (id, callerId) => {
+    const steps = readSteps(env, id);
+    if (!steps) return refuse(`no steps for ${id.slice(0, 8)}`);
+    const time = readTime(env, id);
+    return write(env, id, steps, callerId, { ...time, startedAt: time?.startedAt ?? nowSec(), forecastMin: min });
+  }));
+}
+
+function elapsed({ startedAt, forecastMin, finishedAt }) {
+  const min = Math.max(0, Math.floor(((finishedAt ?? nowSec()) - startedAt) / 60));
+  return `time: ${min}${forecastMin ? ` of ${forecastMin}` : ''} min`;
+}
+
 export function show(args, opts, env) {
+  const flag = noForecast(opts);
+  if (flag) return flag;
   if (args.length) return refuse('steps show takes no arguments; another session is --session <s>');
   return onTarget(opts, env, (id) => {
     const steps = readSteps(env, id);
-    return { code: EXIT.OK, id, steps, text: steps ? describe(steps) : 'no steps' };
+    const time = steps && readTime(env, id);
+    const text = [steps ? describe(steps) : 'no steps', ...(time ? [elapsed(time)] : [])].join('\n');
+    return { code: EXIT.OK, id, steps, time, text };
   });
 }
 
 export function clear(args, opts, env) {
+  const flag = noForecast(opts);
+  if (flag) return flag;
   if (args.length) return refuse('steps clear takes no arguments; another session is --session <s>');
   return locked(env, () => onTarget(opts, env, (id) => {
     const file = fileOf(env, id);

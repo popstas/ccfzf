@@ -20,14 +20,16 @@ Commands:
                                          Claude Code clears on a human prompt or your head's message. In Codex, use wait clear.
   wait clear [<session>]                 drop the declared wait
   wait show [<session>]                  the declared wait, if any
-  steps set "<percent> <name>"... [--session <s>]
+  steps set "<percent> <name>"... [--forecast <min>] [--session <s>]
                                          execution steps of your session, a new list: shares are scaled to 100,
-                                         up to 12 steps, names up to 40 characters
-  steps add "<percent> <name>"... [--session <s>]
+                                         up to 12 steps, names up to 40 characters; the clock starts, over an
+                                         unfinished list it keeps the start and the forecast
+  steps add "<percent> <name>"... [--forecast <min>] [--session <s>]
                                          append steps: their shares stay, earlier ones shrink to the rest
   steps done N... [--session <s>]        mark steps by number
   steps undo N... [--session <s>]        unmark
-  steps show [--session <s>]             the list, or "no steps"
+  steps forecast <min> [--session <s>]   minutes for the whole task from its start, 1 to 6000
+  steps show [--session <s>]             the list and the time spent, or "no steps"
   steps clear [--session <s>]            drop the list
   mark important                         keep this turn's longest text in the Answer window, end the turn loud
   window focus <session>                 raise the existing window of your session (never opens one)
@@ -416,7 +418,7 @@ const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
   telegram: { value: ['--topic', '--delay'], list: [], bool: [] },
-  steps: { value: ['--session'], list: [], bool: [] },
+  steps: { value: ['--session', '--forecast'], list: [], bool: [] },
   stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra', '--cap-wait'], list: [], bool: [] },
   decision: { value: ['--self', '--up', '--veto', '--consultant', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },
@@ -486,6 +488,7 @@ const COMMANDS = {
   'steps add': cmd('steps', 'add'),
   'steps done': cmd('steps', 'done'),
   'steps undo': cmd('steps', 'undo'),
+  'steps forecast': cmd('steps', 'forecast'),
   'steps show': cmd('steps', 'show'),
   'steps clear': cmd('steps', 'clear'),
   'mark important': cmd('mark', 'important'),
