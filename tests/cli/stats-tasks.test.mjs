@@ -63,6 +63,16 @@ test('closed tasks: open, nested and dateless lines are not tasks', () => withWo
   assert.deepEqual([...closedTasks([a], [])], [['2026-12-19', 2]]);
 }));
 
+test('closed tasks: text after the date tells tasks apart', () => withWorld((w) => {
+  const a = vault(w.dir, 'a', '- [x] выкатить ✅ 2026-12-19 прод\n- [x] выкатить ✅ 2026-12-19 стенд\n',
+    { 'r.md': '- выкатить ➕ 2026-12-01 ✅ 2026-12-19 прод\n' });
+  assert.deepEqual([...closedTasks([a], [])], [['2026-12-19', 2]]);
+}));
+
+test('closed tasks: a longer number is not a date', () => withWorld((w) => {
+  assert.deepEqual([...closedTasks([vault(w.dir, 'a', '- [x] кривая ✅ 2026-12-190\n')], [])], []);
+}));
+
 test('per task is a ratio of sums', () => withWorld(async (w) => {
   const deps = fakes({
     '2026-12-19': { stas: 10, ok: 4, work: 3600, wait: [600, 0, 0], usd: 0.1 },

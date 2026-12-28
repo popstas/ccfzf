@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { decisions, durations, spend } from './commands/stats.mjs';
-import { cleanLabel, vaultList } from './durations.mjs';
+import { vaultList } from './durations.mjs';
 import { nextDayKey, shiftDay } from './loki.mjs';
 import { EXIT } from './out.mjs';
 import { alignTable } from './report-table.mjs';
@@ -13,7 +13,9 @@ import { localDate, parsePeriod, periodLabel } from './stats.mjs';
 import { usd } from './tree-cost.mjs';
 
 // Пункт без отступа: закрытый чекбокс или без чекбокса. Дата - у последней ✅.
-const TASK = /^- (?:\[[xX]\] |(?!\[.\](?: |$))).*✅\s*(\d{4}-\d{2}-\d{2})/;
+const TASK = /^- (?:\[[xX]\] |(?!\[.\](?: |$))).*✅\s*(\d{4}-\d{2}-\d{2})(?!\d)/;
+// Для ключа: без маркера, чекбокса и дат Obsidian Tasks. Не cleanLabel - тот режет и текст после даты.
+const textOf = (line) => line.replace(/^- (\[[xX]\] )?/, '').replace(/\s*[➕✅📅⏳🛫]\s*\d{4}-\d{2}-\d{2}/gu, '').trim().toLowerCase();
 
 // Закрытые задачи вольтов: день → число. weekly-report переносит задачу из tasks.md в Log/Reports, поэтому
 // одна и та же (вольт, текст, дата) считается один раз.
@@ -30,7 +32,7 @@ export function closedTasks(vaults, warnings) {
       for (const line of (read(file, (f) => readFileSync(f, 'utf8')) ?? '').split(/\r?\n/)) {
         const day = TASK.exec(line)?.[1];
         if (!day) continue;
-        const key = [vault, cleanLabel(line).toLowerCase(), day].join('\n');
+        const key = [vault, textOf(line), day].join('\n');
         if (seen.has(key)) continue;
         seen.add(key);
         days.set(day, (days.get(day) ?? 0) + 1);
