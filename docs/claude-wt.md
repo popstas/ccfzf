@@ -651,7 +651,7 @@ Success, exit 0:
 
 ### The period of the reports
 
-`stats models`, `stats decisions`, `stats codex`, `stats review`, `stats outcomes`, `stats advisor` and `stats durations` take
+`stats models`, `stats decisions`, `stats codex`, `stats review`, `stats outcomes`, `stats advisor`, `stats durations` and `stats tasks` take
 `--since YYYY-MM-DD` and `--until YYYY-MM-DD`: the period is the half-open `[since, until)`, so two neighbouring weeks never
 overlap (a closed last week is `--since 2026-11-30 --until 2026-12-07`, not a difference of two
 totals). A day is a calendar day of **Europe/Belgrade**, whatever the time zone of the process:
@@ -836,8 +836,10 @@ is in neither of those two.
 `--since` keeps lines from that day on, `--until` before that day
 ([the period](#the-period-of-the-reports)). `--by` prints a table by day,
 by project (a worktree counts as its main repo; Stas's lines get it from the
-`cwd` of the divergence log when read) or by tree (the root head's name, by
-`~/.ccfzf/children`, `~/.ccfzf/heads` or `~/.claude/sessions`
+`cwd` of the divergence log when read) or by tree (a session's head is the
+`headId` of its `~/.ccfzf/children` record, and with no record — a closed
+child — of its last line in `~/.ccfzf/stats/spawn-models.jsonl`; the root
+head's name, by `~/.ccfzf/children`, `~/.ccfzf/heads` or `~/.claude/sessions`
 (`CLAUDE_WT_SESSIONS_DIR`), else its first 8 characters; roots are told apart
 by the full id, so two roots with one name are two rows, `name (<8 chars>)`,
 and a tree group has `rootHead`), with a `total` row. An ADR whose OP_ID is in
@@ -1202,6 +1204,41 @@ counted on the day it ended: up to 7 days back, and later still if `gh` reports 
 export that rewrites the last N days loses `tasks_done`, `span_median_s` and the `lead_*` fields of tasks that turn done more than
 N days after their end, so N must be at least 8; rewrite 14 days to also catch late merges and a root left open.
 The other fields of a past day change only when a late merge stretches a span or a late prompt ends a wait.
+
+### `stats tasks`: decisions, time and money per closed task
+
+```
+claude-wt stats tasks [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day] [--json]
+```
+
+divides what `stats decisions`, `stats durations` and `stats spend` count for
+the period by the number of tasks closed in it. Without `--since` it is the
+last 7 days, today included; `--until` alone takes the 7 days before it.
+
+A closed task is a line of a vault's tasks file or of its `Log/Reports/*.md`
+(the vaults of `CCFZF_VAULT_DIR` or `CCFZF_VAULTS_CONFIG`, as for
+`stats durations`) with no indent, `- [x] …` or `- …` without a checkbox, and
+`✅ YYYY-MM-DD`; the date after `✅` is its day. Sub-items, open and cancelled
+checkboxes and lines without a full date are not tasks. One (vault, text, date)
+counts once, so a task that the weekly report moved from `tasks.md` to
+`Log/Reports` stays one. The texts never leave the command: the output is
+numbers.
+
+Per day and for the period: `tasks_closed`; `stas` and `stas_ok` — Stas's
+decisions and oks of `stats decisions`; `work_sum_s` — agents' time (Σ) of
+`stats durations`, all project types; `wait_s` — its waiting for Stas, the
+three kinds together; `usd` — `stats spend`, `null` with Loki down. `per_task`
+is each of these divided by `tasks_closed`, for the period the ratio of the
+sums (not the mean of the days), `null` — `-` in the text — with no closed task.
+
+The text is one line, with `--by day` also a table by day. `--json` gives
+`{since, until, by, total, days}`: `days` has a row (with `day`) for every day
+of the period, `total` and a row are
+`{tasks_closed, stas, stas_ok, work_sum_s, wait_s, usd, per_task: {stas, stas_ok, work_sum_s, wait_s, usd}}`.
+The warnings of the three reports are its warnings; a tasks file or a
+`Log/Reports` folder that cannot be read is a warning that starts with
+`vault unreadable`, and the count is partial. `--file`, `--cap-wait`,
+`--spawns-extra` and an argument are refused.
 
 ### `decision count`: decisions with no event
 

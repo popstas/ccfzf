@@ -6,7 +6,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { paths, jsonFiles, readJson } from './sources.mjs';
-import { projectOf } from './stats.mjs';
+import { projectOf, readStats, statsFile } from './stats.mjs';
 
 const home = (env) => env.HOME || homedir();
 // Пустая переменная - журнал выключен (как у хука: ${CCFZF_DECISIONS_LOG-…}).
@@ -24,7 +24,7 @@ export function adrOfOp(op) {
 
 const DEPTH = 16;
 
-// Дерево сессий по ~/.ccfzf/children (+ метки head ~/.ccfzf/heads): headId, корень, роль, имя.
+// Дерево сессий по ~/.ccfzf/children, журналу запусков и меткам head ~/.ccfzf/heads: headId, корень, роль, имя.
 export function readTree(env) {
   const p = paths(env);
   const records = new Map();
@@ -40,9 +40,12 @@ export function readTree(env) {
     const m = readJson(join(p.headsDir, `${sid}.json`));
     return m?.sessionId === sid ? m : null;
   };
+  // У закрытого ребёнка записи уже нет - родитель из журнала запусков, последняя строка (как stats durations).
+  const spawnHead = new Map(readStats(statsFile(home(env))).rows.map((r) => [r.sessionId, r.headId]));
   const headOf = (sid) => {
-    const h = records.get(sid)?.headId;
-    return typeof h === 'string' && h ? h : null;
+    const r = records.get(sid);
+    const h = r ? r.headId : spawnHead.get(sid);
+    return typeof h === 'string' && h && h !== sid ? h : null;
   };
   const rootOf = (sid) => {
     let cur = sid;
