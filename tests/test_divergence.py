@@ -95,11 +95,11 @@ def test_broken_asked_writes_nothing(tmp_path):
 
 
 def test_parse_answer():
-    assert parse_answer("1a 2c+") == ([(1, "a", False, None), (2, "c", True, None)], None)
-    assert parse_answer("1a, 2B") == ([(1, "a", False, None), (2, "b", False, None)], None)
-    assert parse_answer(" 1a\n\nещё") == ([(1, "a", False, None)], "ещё")
+    assert parse_answer("1a 2c+") == ([(1, "a", False, None, False), (2, "c", True, None, False)], None)
+    assert parse_answer("1a, 2B") == ([(1, "a", False, None, False), (2, "b", False, None, False)], None)
+    assert parse_answer(" 1a\n\nещё") == ([(1, "a", False, None, False)], "ещё")
     assert parse_answer("1a 2 — своё\n3b ок") == (
-        [(1, "a", False, None), (2, None, False, "своё"), (3, "b", False, None)], "ок")
+        [(1, "a", False, None, False), (2, None, False, "своё", False), (3, "b", False, None, False)], "ок")
     assert parse_answer("1. сделай X") == ([], None)
     assert parse_answer("1 сделай") == ([], None)
     assert parse_answer("1a" + " x" * 400)[1] == ("x " * 250)[:500].strip()
@@ -122,3 +122,48 @@ def test_three_digit_numbers(tmp_path):
         (101, "match", "a"), (102, "diverge", "b")], lines
     lines = run(tmp_path, "102 - своё", asked)
     assert (lines[-1]["n"], lines[-1]["kind"]) == (102, "free"), lines
+
+
+def test_auto_mark(tmp_path):
+    """`1a!` - «этот вопрос агент должен был решить сам»: `auto` только у помеченных."""
+    lines = run(tmp_path, "1a! 2c\n\nтак и делай")
+    assert [(l["n"], l["chosen"], l["plus"], l.get("auto")) for l in lines] == [
+        (1, "a", False, True), (2, "c", False, None)], lines
+    assert "auto" not in lines[1]
+    assert all(l["comment"] == "так и делай" for l in lines)
+
+
+def test_auto_mark_and_plus_in_any_order():
+    for token in ("1a!+", "1a+!"):
+        answers, comment = parse_answer(token + " 2b!, 3c.")
+        assert answers == [(1, "a", True, None, True), (2, "b", False, None, True),
+                           (3, "c", False, None, False)], token
+        assert comment == ".", token
+
+
+def test_doubled_mark_is_not_answer():
+    for token in ("1a!!", "1a++", "1a!+!", "1!", "1!a"):
+        assert parse_answer(token) == ([], None), token
+
+
+def test_auto_mark_kept_with_own_text(tmp_path):
+    lines = run(tmp_path, "1a!\n1 - но без кеша")
+    assert [(l["chosen"], l["plus"], l["auto"], l["comment"]) for l in lines] == [
+        ("a", True, True, "но без кеша")], lines
+
+
+def test_auto_mark_dropped_by_last_answer(tmp_path):
+    lines = run(tmp_path, "1a! 1b")
+    assert [(l["chosen"], "auto" in l) for l in lines] == [("b", False)], lines
+
+
+def test_own_answer_has_no_auto_mark(tmp_path):
+    lines = run(tmp_path, "1 - сам! решай")
+    assert [(l["kind"], "auto" in l) for l in lines] == [("free", False)], lines
+
+
+def test_marked_line_ends_own_text(tmp_path):
+    """`2b!` кончает свой текст первого вопроса, как `2b`."""
+    lines = run(tmp_path, "1 - своё\nв две строки\n2b!")
+    assert [(l["n"], l["chosen"], l.get("auto"), l["comment"]) for l in lines] == [
+        (1, None, None, "своё\nв две строки"), (2, "b", True, None)], lines

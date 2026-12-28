@@ -101,3 +101,10 @@ def test_project_matches_node(tmp_path):
     for cwd in (main, wt / "sub", plain, tmp_path / "gone"):
         assert project_of(str(cwd)) == node_project(cwd), cwd
     assert project_of(str(wt / "sub")) == "repo"
+
+
+def test_auto_mark_does_not_hide_answer():
+    """Метка Стаса `!` в пересланном ответе: буква читается, как без неё."""
+    assert find_answers("head: 1a!, 2c!+ и 3b+!", QS) == {1: ("a", False), 2: ("c", False), 3: ("b", False)}
+    assert find_answers("Решение Стаса: 1a! 2b", QS) == {1: ("a", True), 2: ("b", True)}
+    assert find_answers("вопрос 2 - c!, а по 1: b!", QS) == {2: ("c", False), 1: ("b", False)}

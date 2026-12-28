@@ -238,8 +238,9 @@ block further down is a quote, not an answer.
  "comment": "<the question's own text, else the prompt text after the answers, up to 500 characters, or null>"}
 ```
 
-The answer is read from the start of the prompt: tokens `1a`, `2c+` (number,
-letter, optional `+` kept as `plus`) separated by spaces or commas, and
+The answer is read from the start of the prompt: tokens `1a`, `2c+`, `1a!`
+(number, letter, then the optional marks `+` and `!`, each at most once, in
+either order) separated by spaces or commas, and
 `1 - text` / `1: text` — a number without a letter followed by a dash or
 colon and a space, an answer past the options. `1. сделай X` is not an answer.
 
@@ -249,6 +250,14 @@ that starts with a letter answer to an asked question (`2a 3b`, `2a - why`).
 `N - ` with a number that was not asked stays part of the text. `1b` and, below it, `1 - text` for
 the same question (the picker's Answer window) are one line: `chosen` is `b`,
 `plus` is true and `comment` is that text, `kind` follows the letter.
+
+`+` is kept as `plus`. `!` is the human's mark "the agent should have decided
+this one itself" (Shift on a variant in the picker's Answer window): the line
+gets `"auto": true`, unmarked lines have no `auto` key. The mark stays when
+`1 - text` follows `1a!` for the same question; in `1a! 1b` the last answer
+wins, without the mark; a `free` answer never has it.
+[`stats decisions`](claude-wt.md#stats-decisions-who-decided-how-much) does not
+read `auto`: a marked line still counts as the human's decision.
 
 What follows the answers is `comment`. One line per question, matches
 included, so the share of divergences has a denominator:
