@@ -192,6 +192,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_DOCK_SKILLS_CONFIG` | `~/.ccfzf/dock-skills-config.json` | `{"ignore": [...], "inbox": [...]}`, command names that override the defaults per key |
 | `CCFZF_HIDE_CONFIG` | `~/.ccfzf/hide-config.json` | `{"names": [...]}`, glob patterns of session names left out of `--state`, the sessions dump and the stats ([hidden sessions](docs/state.md#hidden-sessions)); empty hides nothing |
 | `CCFZF_SEARCH_DB` | `~/.ccfzf/search.db` | the index of `ccfzf --search` ([search](docs/search.md)) |
+| `CCFZF_MESSAGES_DB` | `~/.ccfzf/messages.db` | the letters of `ccfzf --messages` ([messages](docs/messages.md)) |
 | `FZF_MARKS_FILE` | `~/.fzf-marks` | where the marks live |
 
 An empty command drops both its list entry and its hotkey. A command may carry arguments (`CCFZF_PROJECT_COMMAND2="codex --yolo"`). Every command value is a shell fragment, so quoting works as usual (`CCFZF_CLAUDE_COMMAND='"/opt/my tools/claude"'`).
@@ -211,6 +212,8 @@ With the service running, `ccfzf --follow [--interval <sec>]` streams the same a
 A picker polling once a second passes back the answer's `fingerprint` with `--if-changed <fp>`, and while nothing it shows has changed it gets a one-line `{"unchanged":true,...}` instead of the whole answer.
 
 `ccfzf --search` finds a session by the words of its conversation, across all Claude transcripts of the machine: the query goes on stdin, the answer is JSON. → [docs/search.md](docs/search.md).
+
+`ccfzf --messages` returns the letters Claude sessions sent each other with `SendMessage` in the last 14 days, grouped by pairs of sessions: who wrote to whom, when, and the text. The request is a JSON object on stdin. → [docs/messages.md](docs/messages.md).
 
 `ccfzf --answers <sessionId>` returns up to 50 past answers of a Claude Code session, read from its transcript, so a picker can page back through them. → [docs/hooks.md](docs/hooks.md#past-answers-from-the-transcript-ccfzf---answers).
 
@@ -351,6 +354,7 @@ For `--state` a session also names one owning project, `projectCwd` (sent only w
 - [docs/dumps.md](docs/dumps.md) — the sessions and projects dumps, and the facts memo
 - [docs/state.md](docs/state.md) — the `--state` answer and the windows file it reads
 - [docs/search.md](docs/search.md) — `--search`: sessions by the text of their replies
+- [docs/messages.md](docs/messages.md) — `--messages`: letters between sessions
 - [docs/live-detection.md](docs/live-detection.md) — how a running session is recognised
 - [docs/hooks.md](docs/hooks.md) — the session state hooks in `hooks/` and how to install them
 - [docs/children.md](docs/children.md) — `claude-wt-new`: a session started with a fixed id and name, and the `head` it reports in `--state`
