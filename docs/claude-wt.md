@@ -1175,8 +1175,9 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   any of the four updates the record, a `Log/` line is never saved. When a newer task of the report bears the same
   name, the older one keeps its saved label: the vault line is now about the newer one. A child session of a tree is
   saved too when it has its own `Сессия` line: `Log/` is not read for it, an ancestor's label is not copied to it,
-  and of the sessions of the report sharing its name only the newest gets the line. Its line is read as `--state`
-  reads it: `└name` and a full stop after the name still match, and of several tasks an open one wins, then the
+  and of the sessions sharing its name (the report's and every one with a turn since the period began, after `--until`
+  too) only the newest gets the line. Its line is read as
+  `--state` reads it: a `- Сессия` sub-item only, `└name` and a full stop after the name still match, and of several tasks an open one wins, then the
   freshest by `➕`. Claude and Codex sessions only:
   `agy` turns are not read, so an `agy` child is not saved. Only a report that shows labels (`--by task` or `--json`)
   writes the file. A file that does not parse is left as is, with a warning.

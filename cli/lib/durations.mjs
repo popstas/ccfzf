@@ -406,10 +406,12 @@ export function vaultLabels(vaults) {
     const line = doc.lines[i];
     if (doc.rel.startsWith('Log') || !/^\s*[-*]\s*Сессия\s/u.test(line)) return line;
     let parent;
-    let indent = line.match(/^\s*/)[0].length;
+    // Ребёнку таб - до кратной четырём колонки (expandtabs(4)); корню - символ, как было.
+    const widthOf = (l) => { const lead = l.match(/^\s*/)[0]; return (child ? lead.replace(/[^\t]{4}|[^\t]{0,3}\t/g, '    ') : lead).length; };
+    let indent = widthOf(line);
     for (let j = i - 1; j >= 0; j--) {
       const l = doc.lines[j];
-      const width = l.match(/^\s*/)[0].length;
+      const width = widthOf(l);
       if (!l.trim() || width >= indent) continue;
       if (!child || /^\s*[-*]\s*\[.\]/.test(l)) return l;
       parent ??= l;
@@ -418,13 +420,13 @@ export function vaultLabels(vaults) {
     return parent ?? line;
   };
   const row = (doc, l) => ({ label: cleanLabel(l).slice(0, 160), source: doc.rel, vault: doc.vault, done: isDone(l) });
-  // Корню - первая строка с именем. Ребёнку - как в --state (vault_session_name, pick_task): имя - всё слово без
-  // мусора перед ним (`└имя`) и знаков после, из нескольких задач берётся открытая, затем свежая по ➕.
+  // Корню - первая строка с именем. Ребёнку - как в --state (parse_vault_tasks, pick_task): только подпункт
+  // `- Сессия`, имя - всё слово без мусора перед ним (`└имя`) и знаков после, из задач - открытая, затем свежая по ➕.
   const find = (list, names, child) => {
     for (const name of names) {
       if (!name) continue;
       const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(child ? `Сессия\\s+[^\\s\\p{L}\\p{N}._]*${esc}(?=[\`;,.:)]*(?:\\s|$))` : `Сессия\\s+\`?${esc}\`?(?![\\p{L}\\p{N}_.-])`, 'u');
+      const re = new RegExp(child ? `^\\s*- Сессия\\s+[^\\s\\p{L}\\p{N}._]*${esc}(?=[\`;,.:)]*(?:\\s|$))` : `Сессия\\s+\`?${esc}\`?(?![\\p{L}\\p{N}_.-])`, 'u');
       const hits = [];
       for (const doc of list) {
         for (const i of doc.at) {
@@ -550,9 +552,11 @@ export async function durationsReport(args, opts, env, deps = {}) {
   const parse = (f) => parsedFile(f, cache, parseTranscript, stats);
   // Активные в периоде сессии: файл менялся после начала периода, ход пересекает период.
   const active = new Set();
+  const recent = []; // все сессии с ходами, и после --until: тёзки для связок детей
   for (const f of all) {
     if (f.mtime < fromMs) continue;
     const d = parse(f);
+    if (!f.sub && d?.turns.length) recent.push({ id: f.sid, renames: d.names, start: Math.min(...d.turns.map((t) => t.s)) });
     if (d?.turns.some((t) => t.e >= fromMs && t.s < toMs)) active.add(f.sid);
   }
   const roots = new Set([...active].map(rootOf));
@@ -695,14 +699,17 @@ export async function durationsReport(args, opts, env, deps = {}) {
       ...(by === 'task' ? { waits: t.waits.groups.map((g) => ({ from: new Date(g.from).toISOString(), to: new Date(g.to).toISOString(), kinds: g.kinds, counted_s: sec(g.counted) })) } : {}),
     };
   }).sort((a, b) => a.start.localeCompare(b.start));
-  // Дети со своей строкой `Сессия`: Log/ не читается, связка предка не приписывается. Тёзки - среди всех сессий
-  // отчёта; в holders дети попадают после строк корней, чтобы подписи отчёта не менялись.
+  // Дети со своей строкой `Сессия`: Log/ не читается, связка предка не приписывается. Тёзки - все сессии отчёта и
+  // все с ходами с начала периода (прогон за старый период не отдаст ребёнку строку новой). В holders они попадают
+  // после строк корней, чтобы подписи отчёта не менялись.
   if (stored) {
     const kids = tasks.flatMap((t) => t.kids);
-    for (const k of kids) hold(k.name, k.id);
-    const all = [...tasks, ...kids];
+    const everyone = [...tasks, ...kids, ...recent.map((x) => ({
+      ...x, name: strs(spawnRec.get(x.id)?.name, childRec.get(x.id)?.name, x.renames, stateTitles.get(x.id)).at(-1) ?? null,
+    }))];
+    for (const o of everyone) hold(o.name, o.id);
     for (const k of kids) {
-      if (all.some((o) => o.id !== k.id && o.name === k.name && o.start > k.start)) continue;
+      if (everyone.some((o) => o.id !== k.id && o.name === k.name && o.start > k.start)) continue;
       keep(k.id, labels.docs([...k.names].reverse().filter(ownName(k))));
     }
   }

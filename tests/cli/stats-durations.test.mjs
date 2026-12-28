@@ -597,6 +597,32 @@ test('подпись ребёнка: заметка между задачей и
   assert.deepEqual(stored(w), { [C]: rec('Задача', true), [E]: rec('Пункт', false) });
 }));
 
+test('подпись ребёнка: только подпункт `- Сессия`, упоминание в тексте не в счёт', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, '- [ ] Проверить, что Сессия co-x закрыта\n- [x] Задача\n\t- см. Сессия .x-impl\n');
+  await labelled(w);
+  assert.equal(existsSync(storeOf(w)), false);
+}));
+
+test('подпись ребёнка: отступ табуляцией - четыре колонки, как в --state', () => inWorld(async (w) => {
+  scene(w);
+  tasksMd(w, '- [ ] Верхняя\n  - [x] Вложенная\n\t- Сессия co-x\n');
+  await labelled(w);
+  assert.deepEqual(stored(w)[C], rec('Вложенная', true));
+}));
+
+test('подпись: тёзка вне периода отчёта тоже считается - старый ребёнок не берёт строку нового', () => inWorld(async (w) => {
+  scene(w);
+  const twin = id(7);
+  const later = (row) => ({ ...row, timestamp: at('15:00', '2026-12-15') });
+  w.session(S, [title('s-head'), later({ ...human('15:00'), cwd: '/work/job' }), later(turnEnd('15:00'))], '-work-job');
+  w.session(twin, [later(peer('15:00', 'задание')), later(say('15:00', 'готово')), later(turnEnd('15:00'))], '-work-job');
+  w.child({ sessionId: twin, name: '.x-impl', headId: S, createdAt: 2 });
+  tasksMd(w, '- [ ] Задача нового\n\t- Сессия .x-impl\n');
+  await labelled(w); // период теста кончается 12.12: дерево нового вне его
+  assert.equal(existsSync(storeOf(w)), false);
+}));
+
 // --- до main: merged / closed ---
 
 const T0 = Date.parse('2026-12-10T10:00:00Z');
