@@ -17,7 +17,7 @@ import { legacyPaths } from './legacy.mjs';
 import {
   alive, dropSide, dropVendorSide, leaveBus, markClosed, pidMatches, registry, stop,
 } from './session-signal.mjs';
-import { noteSelfClosed } from './self-closed.mjs';
+import { forgetSelfClosed, noteSelfClosed } from './self-closed.mjs';
 import { openBus } from './bus/adapters/index.mjs';
 import { currentMember } from './bus/members.mjs';
 import { processState, procOf } from './bus/proc.mjs';
@@ -54,9 +54,12 @@ const HANDLERS = perAgent({
       return { activeId: ctx.sessionId, state, status, ready: TURN_OVER.has(state) && STATUS_OK.has(status) };
     },
     cleanup: async (ctx) => {
+      // Пользователь написал после команды --silent - закрытие уже не тихое: иначе пропал бы ответ на новое сообщение.
+      const humanAt = Number(readJson(join(ctx.stateDir, `${ctx.sessionId}.state.json`))?.humanAt) || 0;
       dropSide(ctx.p, ctx.sessionId);
       markClosed(ctx.env, ctx.p, ctx.sessionId, ctx.sessionId);
-      await noteSelfClosed(ctx.env, ctx.p, ctx.sessionId, ctx.name);
+      if (ctx.silent && !(humanAt > ctx.scheduledAt)) await forgetSelfClosed(ctx.env, ctx.sessionId);
+      else await noteSelfClosed(ctx.env, ctx.p, ctx.sessionId, ctx.name);
       await leaveBus(ctx.env, ctx.sessionId);
     },
   },
@@ -86,6 +89,7 @@ const HANDLERS = perAgent({
 
 export async function watch({
   agent = AGENTS.claude.key, sessionId, targetId = sessionId, pid, pidStarted, boot, waitIdle, wait,
+  silent = false, scheduledAt,
 }, env) {
   const kind = agentOf(agent);
   if (kind.key === 'unknown') return log({ result: 'error', error: `unknown agent: ${kind.word}` });
@@ -98,6 +102,8 @@ export async function watch({
     pid,
     pidStarted,
     boot,
+    silent,
+    scheduledAt,
     env,
     p: legacyPaths(env),
     stateDir: paths(env).stateDir,
@@ -115,6 +121,7 @@ export async function watch({
     ...(targetId !== sessionId && { targetId }),
     pid,
     waitIdle,
+    ...(silent && { silent }),
     watcherPid: process.pid,
   });
   let since = null;
