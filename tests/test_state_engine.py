@@ -160,6 +160,20 @@ def test_files_that_did_not_exist_are_watched(home):
     assert row(same(eng, home), B)["headId"] == A
 
 
+def test_a_letter_mark_alone_is_noticed(home):
+    """Удержанное письмо не даёт ни одного события хука: меняется только `<id>.mail.json` шины."""
+    set_state(home, A, state="review")
+    eng = engine(home)
+    assert "mailAt" not in row(same(eng, home), A)["agent"]
+    mark = home / ".claude" / "claude-wt" / (A + ".mail.json")
+    for at in (1_700_000_100, 1_700_000_200):  # файла не было; переписан поверх
+        same(eng, home)
+        tmp = mark.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"at": at}))
+        os.replace(tmp, mark)
+        assert row(json.loads(eng.state()), A)["agent"]["mailAt"] == at
+
+
 def test_an_edited_head_mark_is_noticed(home):
     heads = home / ".ccfzf" / "heads"
     heads.mkdir(parents=True)
@@ -483,6 +497,28 @@ def test_a_directory_becomes_an_input_when_its_mtime_is_asked(tmp_path):
     (tmp_path / "b").write_text("")
     files.refresh()
     assert files.version > before
+
+
+def test_a_changed_step_types_file_reaches_a_running_engine(home):
+    default = str(harness.SRC.parent / "cli" / "lib" / "step-types.json")
+    (home / ".claude" / "claude-wt" / (A + ".steps.json")).write_text(
+        json.dumps({"steps": [{"name": "Стенд", "percent": 100, "done": False}]}))
+    eng = engine(home)
+    eng.argv["state"].append(default)
+
+    def shown():
+        rows = plain(eng.state())["sessions"]
+        return next((s.get("type"), s.get("color")) for r in rows for s in r.get("steps", []))
+
+    assert shown() == ("check", "amber")
+    conf = home / ".config" / "claude-wt-step-types.json"
+    conf.parent.mkdir(exist_ok=True)  # файла и каталога при первом проходе не было
+    conf.write_text('{"types":[{"id":"other","name":"-","color":"red"}]}')
+    assert shown() == ("other", "red")
+    conf.write_text("{broken")
+    assert shown() == (None, None)
+    conf.unlink()
+    assert shown() == ("check", "amber")
 
 
 def test_if_changed_gives_the_same_short_line(home):

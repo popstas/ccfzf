@@ -20,6 +20,7 @@ claude-wt steps set|add "<percent> <name>"... [--forecast <min>] [--session <s>]
 claude-wt steps done|undo N... [--session <s>]                  mark or unmark steps; done prints plan vs fact
 claude-wt steps forecast <min> [--session <s>]                  change the forecast, minutes for the whole task
 claude-wt steps show|clear [--session <s>]                      the list; drop it
+claude-wt steps types [--save | --reset]                        step types and their colours (picker settings)
 claude-wt mark important                 keep this turn's longest text in the Answer window, end the turn loud
 claude-wt window focus <session>         raise the existing window of your session (never opens one)
 claude-wt window layout <head>           lay out the windows of your head's group
@@ -240,7 +241,7 @@ agent sessions.
   without a list, a forecast that is not a whole number from 1 to 6000,
   `--forecast` on any command but `set` and `add`.
   The record is `~/.claude/claude-wt/<id>.steps.json` (`CLAUDE_WT_STATE_DIR`):
-  `{sessionId, steps: [{name, percent, done, doneAt?, planMin?, added?}], startedAt?, forecastMin?,
+  `{sessionId, steps: [{name, percent, done, type?, doneAt?, planMin?, added?}], startedAt?, forecastMin?,
   firstForecastMin?, finishedAt?, updatedAt, setBy}`, and `ccfzf --state` passes
   the list on as the session's [`steps`](state.md) and the times as `stepsTime`
   (neither into the dump; `doneAt`, `planMin`, `added` and `firstForecastMin` stay in the record). It outlives compaction and resume, and is pruned with the rest of
@@ -252,6 +253,33 @@ agent sessions.
   `add`. A step added to a list already started (`add`, or a new name in a `set` over an unfinished list) has
   `added: true`; a step that keeps its name through `set` keeps its `planMin`. A list written before `planMin` gets
   it from its shares while its forecast has never changed.
+
+  **Types.** Each step has a type, and the type a colour, so the picker shows at a
+  glance whether a session writes code, checks or deploys. `set '45 code: Picker'
+  '15 Stand'` (and `add`) names it: the prefix before the colon is a type only when
+  it is an `id` from the list (any case), then it leaves the name and is stored as
+  `type`; `ccfzf: commands` stays a name. Without it nothing is stored and `ccfzf
+  --state` guesses on every read, so new words recolour old lists: a word of a type
+  matches the start of a word of the name (any case, `ё` = `е`; a word of up to 3
+  letters, like `pr`, only as a whole word), the earliest match in the name wins,
+  at one place the type higher in the list; no match, or a stored type that is no
+  longer in the list, gives the words, then `other`. `set` over an unfinished list
+  keeps the `type` of a step that keeps its name, unless it is named again. `show`
+  prints the stored type only (`[ ] 1. code: Picker - 45%`). Claude Code, Codex and
+  agy steps get types the same way.
+
+  `steps types` prints `{ok, types: [{id, name, color, words}], custom}`; the order
+  is the order in the settings and the precedence. `--save` takes `{types}` from
+  stdin and replaces the list, `--reset` drops it. The list lives in
+  `~/.config/claude-wt-step-types.json`; with no file it is the built-in
+  [`step-types.json`](../cli/lib/step-types.json) (`custom: false`): research, code,
+  review, check, deploy, text, other. `--save` refuses (exit 1, `{ok: false,
+  error: "invalid", why}`) an empty name, an `id` that is not `a-z0-9-` up to 40 or
+  repeats, a `color` outside the palette (the one of [`task
+  statuses`](#task-statuses-task-jev-key-the-task-status-settings)), `words` of
+  `other` and a list without `other`. A broken file is an error here and for a step
+  with a colon in its name, and `ccfzf --state` then sends steps without `type` and
+  `color`.
   A list whose every step is done also goes to `~/.ccfzf/stats/steps.jsonl`, `{at, sessionId, startedAt,
   finishedAt, forecastMin, count, steps: [{name, planMin?, doneAt?, added?}]}` (`forecastMin` is the first
   forecast; lines written before `steps` are read too): the record above is pruned after a week.
@@ -741,7 +769,7 @@ Success, exit 0:
 
 `task statuses` prints the list of task statuses as JSON: `{ok, owner, statuses, turns, settings, custom, keyTail, orphans}`. A status is `{id, name, turn, when, detail, date}`: `turn` is whose move it is (the `id` of one of `turns`, or `done`), `when` is the description sent to the model (`{owner}` is replaced by `owner`), `detail` is what agents write after the dash, `date` is where the date goes (`name`, `detail` or null). The order is the priority. The list lives in `~/.config/claude-wt-statuses.json`; with no file it is built in (`custom: false`); a broken file is an error, never silently the built-in list. `orphans` are the names found in `Статус:` lines of open tasks that are not in the list (`{name, count}`): renaming a status does not rewrite old lines.
 
-`turns` are the responsibles, kept in the same file: `[{id, name, color}]`, `color` being one of `project`, `grey`, `amber`, `orange`, `red`, `green`, `cyan`, `blue`, `purple` (keys of the picker's palette). The defaults, also for a file without them: `you` You `amber`, `agent` Agent `project`, `other` Other `purple`, `nobody` Nobody `cyan`, `unclear` Unclear `grey`. `done` is not in the list, its colour is always `green`.
+`turns` are the responsibles, kept in the same file: `[{id, name, color}]`, `color` being one of `project`, `grey`, `amber`, `orange`, `red`, `crimson`, `green`, `cyan`, `blue`, `purple` (keys of the picker's palette). The defaults, also for a file without them: `you` You `amber`, `agent` Agent `project`, `other` Other `purple`, `nobody` Nobody `cyan`, `unclear` Unclear `grey`. `done` is not in the list, its colour is always `green`.
 
 - `--table` - a markdown table `Чей ход | Название | Что писать после тире` without the `done` status, for agents; a responsible with its default name is written in Russian (`you` - the `owner`), a renamed one as named;
 `settings` are the settings of the automatic determination, kept in the same file: `{atTurnEnd: false, onlyLinked: false, skipQuestions: true, autoWrite: false, minConfidence: 0.6}` (the defaults, also for a file without them). `atTurnEnd` turns on the call of the stop hook; the other four apply to every `task status --detect --auto`.
@@ -764,7 +792,7 @@ called. The output is one JSON line:
  "steps":{"count":4,"seconds":2072,"forecastMin":60,
           "pieces":[{"names":["Код","Стенд"],"planMin":42,"factSec":1701,"added":false},
                     {"names":["Выкатка","Скиллы"],"planMin":18,"factSec":371,"added":false}]},
- "time":{"span_s":2665,"work_s":1527,"wait_s":292,"idle_s":846},
+ "time":{"span_s":2665,"work_s":1527,"wait_s":292,"idle_s":846,"queue_s":540},
  "cost":{"totalUsd":12.76,"headUsd":5.19,"childrenUsd":7.57,"lowerBound":false},
  "prs":[{"repo":"popstas/ccfzf","number":235,"url":"https://github.com/popstas/ccfzf/pull/235"}],
  "decisions":{"by":"autopilot","agents":3,"stas":2},
@@ -786,7 +814,8 @@ The task is the session and its descendants (`~/.ccfzf/children`, `spawn-models.
   every step of the piece was added after the start. `null` when any step of any list has no plan or no mark: a list
   with no forecast, or one older than `planMin` whose forecast was changed.
 * **`time`** — the calculation of [`stats durations`](#stats-durations-time-per-task) for this one tree, whole, with
-  the default 60-minute cap; `wait_s` is `decision` + `ok` + `read`. The merge time of a PR comes only from the `gh`
+  the default 60-minute cap; `wait_s` is `decision` + `ok` + `read`; `queue_s` is the task's time lost in deploy
+  queues (always a number, it overlaps the other three: don't add it to them). The merge time of a PR comes only from the `gh`
   cache that `stats durations` and `stats outcomes` fill. A session that has a head counts waits only if Stas typed
   into its own window.
 * **`cost`** — `ccfzf --tree-cost`, the sum behind `treeCostUsd` in `--state`; `headUsd` is the session's own,
@@ -815,7 +844,7 @@ megabytes, answers within a second; a week-long head with a gigabyte of unparsed
 
 ### The period of the reports
 
-`stats models`, `stats decisions`, `stats codex`, `stats review`, `stats outcomes`, `stats advisor`, `stats durations` and `stats tasks` take
+`stats models`, `stats decisions`, `stats codex`, `stats review`, `stats outcomes`, `stats advisor`, `stats durations`, `stats deploy` and `stats tasks` take
 `--since YYYY-MM-DD` and `--until YYYY-MM-DD`: the period is the half-open `[since, until)`, so two neighbouring weeks never
 overlap (a closed last week is `--since 2026-11-30 --until 2026-12-07`, not a difference of two
 totals). A day is a calendar day of **Europe/Belgrade**, whatever the time zone of the process:
@@ -1330,6 +1359,20 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   within 25% K (P%)`.
 * **Done:** a task is done when its root session is closed (not in `claude agents`) or has had no turn for
   7 days. Its span and count go to the day it ended (the end of its span).
+* **Lost in deploy queues** (`queue_s`) — the union of the queues of all the task's sessions (from `queued` to
+  `left` of the [deploy journal](#deploy-who-holds-a-deploy-target); a wait still open lasts until now, a killed
+  one until its last `renewed`), minus the work of any session of the task, minus the waits for Stas of kind
+  `decision` and `ok`, within the span. So one session waiting for two targets counts once, and a queue while a
+  neighbour of the same task writes code is no loss. A `read` wait doesn't reduce it: the queue holds the task,
+  not Stas. A `claim --wait` not run in the background holds the turn; for `queue_s` that call is not work
+  (Claude transcripts only: a codex turn counts as work, so its loss is understated; `agy` has no turns and no
+  `queue_s`). `pc-virt:rust` is a cargo queue, not a deploy, and doesn't count. Sleep is not cut. It is a
+  number on top of the others: `work_*`, `wait_*` and `idle_s` don't change, it overlaps `idle_s`, `wait_read_s`
+  and work, don't add them up.
+  **A task with a wait** is one that lost 60 s or more in a day. `queue_s` of `days`, `groups` and `total` is
+  the sum over such task-days only, `tasks_queued` the number of such tasks, so `queue_s / tasks_queued` is the
+  average per task that waited; both are always numbers. In `tasks`, `queue_s` is all the task lost in the
+  period and `tasks_queued` is 0 or 1 by the same 60 s.
 * **Days** are cut at midnight Europe/Belgrade: a turn from 23:30 to 00:30 gives 30 minutes to each day. A task's
   `work ∪` of a day is its own ∪ cut to the day; the rows add up tasks.
 * **Type** is `work`/`home` of the root session's project: `projectType` of the session in `ccfzf --state`, else
@@ -1356,10 +1399,10 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   `agy` turns are not read, so an `agy` child is not saved. Only a report that shows labels (`--by task` or `--json`)
   writes the file. A file that does not parse is left as is, with a warning.
 
-The parse of each transcript and rollout is cached in `~/.ccfzf/stats/cache/durations-v4.json` by path, size
+The parse of each transcript and rollout is cached in `~/.ccfzf/stats/cache/durations-v5.json` by path, size
 and mtime: a second run reads only the files that changed (`cache` in `--json`: hits and misses).
 
-Columns: `tasks` (with a span in the row), `work ∪`, `Σ`, `par`, `wait dec`, `ok`, `read`, `idle`, `span` (the
+Columns: `tasks` (with a span in the row), `work ∪`, `Σ`, `par`, `wait dec`, `ok`, `read`, `idle`, `queue` (`queue_s`), `span` (the
 part of the spans in the row), `done` and `span med` (tasks that ended in the row, the median of their whole
 spans), `steps med` (`steps_median_s`), `fact/fc` (`steps_ratio_median`), `n m`, `lead m`, `m p90` (done tasks of kind `merged` that ended in the row: count, median and p90 of
 `lead_s`) and `n c`, `lead c`, `c p90` (the same for `closed`). The first lines also say `to main: merged N, median
@@ -1370,14 +1413,14 @@ the median is the same function at 0.5. `--by role` is a table of work Σ by rol
 
 `--json`: `{since, until, by, capWaitMin, total, groups, days, tasks, cache}`. `days` is the contract of the
 export to InfluxDB (claude-otel): a row per day and type, `{day, type, tasks, work_union_s, work_sum_s,
-wait_decision_s, wait_ok_s, wait_read_s, idle_s, span_s, tasks_done, span_median_s, span_p90_s, tasks_merged, tasks_closed, lead_merged_median_s, lead_merged_p90_s,
+wait_decision_s, wait_ok_s, wait_read_s, idle_s, span_s, queue_s, tasks_queued, tasks_done, span_median_s, span_p90_s, tasks_merged, tasks_closed, lead_merged_median_s, lead_merged_p90_s,
 lead_closed_median_s, lead_closed_p90_s, parallel, work_head_s,
 work_coord_s, work_executor_s, work_consultant_s, work_subagent_s, work_other_s, steps_median_s,
 steps_ratio_median, steps_ratio_n, steps_within_25}`; seconds are whole, `parallel`
 is Σ/∪ with two decimals (`null` without work), `span_median_s`, `span_p90_s` and the `lead_*` fields are `null` with no task of the kind; the `work_<role>_s`
 add up to `work_sum_s` within rounding (each field is rounded to a second on its own, so the sum may differ by a few seconds). `total` and `groups` have the same fields (`groups` of `--by role`: `{key, work_sum_s,
 share}`). `tasks` lists the tasks of the period: `{id, name, label, labelSource, type, project, tree, sessions,
-start, end, done, span_total_s, mergedAt, closedAt, endKind, lead_s, steps_s, steps_forecast_min, steps_ratio, work_union_s, work_sum_s, wait_*_s, idle_s, work_<role>_s}`, times cut to the
+start, end, done, span_total_s, mergedAt, closedAt, endKind, lead_s, steps_s, steps_forecast_min, steps_ratio, work_union_s, work_sum_s, wait_*_s, idle_s, queue_s, tasks_queued, work_<role>_s}`, times cut to the
 period except `span_total_s` and `steps_s`; with `--by task` each also has `waits`, every wait whole (`{from, to, kinds,
 counted_s}`: until Stas's prompt, and what of it counted after sleep, work and the cap).
 
@@ -1386,6 +1429,37 @@ counted on the day it ended: up to 7 days back, and later still if `gh` reports 
 export that rewrites the last N days loses `tasks_done`, `span_median_s` and the `lead_*` fields of tasks that turn done more than
 N days after their end, so N must be at least 8; rewrite 14 days to also catch late merges and a root left open.
 The other fields of a past day change only when a late merge stretches a span or a late prompt ends a wait.
+
+### `stats deploy`: waits and holders of deploy targets
+
+```
+claude-wt stats deploy [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by target|holder|task|day] [--json]
+```
+
+Where the deploy queues are, from the [journal of `deploy`](#deploy-who-holds-a-deploy-target). By default the
+targets, the last 7 days.
+
+* `waits` — stays in a queue (longer ones and second-long ones alike), `refused` — claims turned down without
+  `--wait`, `queue` — all the time in queues (two sessions waiting at once count twice), `median` and `max` of one
+  wait, cut to the period.
+* `lost` — [`queue_s`](#stats-durations-time-per-task) of the tasks, counted for each target on its own, so the
+  rows may add up to more than the total; the total has no double counting. A session outside any task of the
+  report (`manual`, `agy`, no transcript) has a queue and no loss.
+* `busy` — how long the target was claimed: a `released` line gives the start and the end; a claim without one
+  lasts until now, for a closed session until its last turn.
+* `top holders` — how long others stood in the queue while this session held the target: the queues crossed with
+  the claims, not the `holder` seen on joining (holders change during one wait).
+* Before the first live line of the journal `busy` and the holders are unknown (`-`, `null`): past claims are not
+  restored, only the waits.
+* `pc-virt:rust` is a line of its own, not in the total.
+
+`--by holder` — a row per session that others waited for: `waits`, `blocked`, `busy`, its targets. `--by task` —
+a row per task (the head's name), with `queue` and `lost`. `--by day` — a row per day that had a wait, a refusal
+or a claim. `--json`: `{since, until, by, journalSince, total, groups, rust}`; a row is `{key, waits, refused,
+queue_s, lost_s, median_s, max_s, busy_s, holders: [{sessionId, name, blocked_s}]}` (`--by holder`: `{key,
+sessionId, waits, queue_s, busy_s, targets}`; `--by task` has `sessionId` and no `busy_s`).
+
+The command reads the files of `claude-wt` only, the same for Claude, codex and `agy` callers.
 
 ### `stats tasks`: decisions, time and money per closed task
 
@@ -1421,6 +1495,43 @@ The warnings of the three reports are its warnings; a tasks file or a
 `Log/Reports` folder that cannot be read is a warning that starts with
 `vault unreadable`, and the count is partial. `--file`, `--cap-wait`,
 `--spawns-extra` and an argument are refused.
+
+### `stats calls`: which commands are used
+
+```
+claude-wt stats calls [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|caller] [--json]
+```
+
+Every call of claude-wt is one line of `~/.ccfzf/stats/calls.jsonl` (0600):
+`{at, cmd, caller}`. `cmd` is the command name (`tree`, `session spawn`);
+arguments and texts never get there. `caller` is `agent` (the environment has
+the session id of Claude Code, Codex or agy, or `CLAUDE_WT_AGENT`), `terminal`
+(no such sign and a tty: a person) or `script` (the rest: the picker over ssh,
+cron, the bot). A window opened for `agent codex|agy` or `inbox open` has a tty
+and no session yet, so those two are `terminal` even when `session spawn` or
+windows11-manager started them.
+
+The line is written before the command runs: a refusal, a bad flag of a known
+command, an exception or a killed wait is still a call. A write that fails is
+silent and changes neither the output nor the exit code. A Codex session in the
+`workspace-write` sandbox cannot write there, so what it runs inside the sandbox
+is not counted; Claude Code, agy and Codex outside the sandbox are.
+
+Not written: `--help`, `-h`, `help`, unknown commands, and the calls hooks make
+by themselves — `msg hook` (all three agents, the codex retry too),
+`neighbors --hook`, `task status --auto` (the Claude Code stop hook) and the
+`msg deliver` the codex hook starts (marked with `CLAUDE_WT_AUTO_CALL=1`, which
+the command removes from its environment). The same commands by hand are
+counted. There is no backfill: the journal starts on the day of the rollout.
+
+The report is a table command × day (only days with calls) or, with
+`--by caller`, command × caller, with totals, then `no calls (N): …` — every
+command with none in the period, `msg hook` aside. Without `--since` it is the
+last 7 days, today included; `--until` alone takes the 7 days before it; days
+are Europe/Belgrade ones and `--until` is excluded. `--json` gives
+`{since, until, by, total, callers, commands, unused, file}`, a command being
+`{command, total, days, callers}`. `--file`, `--cap-wait`, `--spawns-extra` and
+an argument are refused.
 
 ### `decision count`: decisions with no event
 
@@ -1805,6 +1916,22 @@ TARGET_HOST=minipc.popstas.pro BRANCH=feat/x ./data/scripts/deploy-win.sh
   when its file doesn't exist. A broken queue file (an entry without its process
   identity or lease is broken too) makes `claim` exit 1 and is left as is;
   `status` shows it as the target's `error`; `release` and `check` don't read it.
+- **The journal** — `~/.ccfzf/stats/deploy-queue.jsonl` (`CCFZF_DEPLOY_LOG`; empty turns it off), one line per
+  event, `{at, event, target, sessionId, name}` and: `queued` (joined a queue) `{branch, pr, holder}`; `left`
+  `{queuedAt, outcome}`, the outcome `claimed` (also when the session meanwhile took the target itself with a plain
+  `claim`), `timeout`, `interrupted`, `gone` (the waiter's own session died)
+  or `dead` (a killed waiter: written by whoever drops its entry, `at` is its last `renewed`); `refused` (a
+  `claim` without `--wait` turned down) `{holder}` (`claim --stand`: a stand skipped on the way to a free one
+  is no refusal; with no free stand it is one line for the command, on the target the answer says to queue for,
+  and none when no stand answers); `claimed` (a new claim, not an update of your own)
+  `{branch, pr}`; `released` `{since, how}`, `how` is `released`, `taken` (by an ancestor), `replaced` (a dead
+  holder's claim taken over, at that moment) or `forced`. A `claim --wait` of a free target writes `claimed`
+  only. A journal that can't be written doesn't stop the deploy: the answer has it in `warnings`. Read by
+  [`stats deploy`](#stats-deploy-waits-and-holders-of-deploy-targets), [`stats
+  durations`](#stats-durations-time-per-task) and `task summary`. The waits from before the journal are
+  restored once by `node cli/scripts/deploy-queue-backfill.mjs [--dry-run]`. It reads the
+  answers of past `claim --wait` calls (background output files, redirect targets); with the output file gone only a
+  timeout is restored, a long successful call is counted as skipped.
 
 #### The deploy stamp: `nb:streamdock-http-button`
 
@@ -2607,7 +2734,10 @@ review between agents uses 30 minutes.
   `decision` or `review` wait, and when there is no readable `state.json` (a
   blind turn is worse than a delay). An `external` wait holds nothing. The
   reason is read again every time. A turn interrupted with Esc gets no Stop,
-  so letters wait for the end of the next turn.
+  so letters wait for the end of the next turn. A held letter from outside the
+  head tree still sets `mailAt` of the session, so a snoozed one wakes up, and
+  the turn that gets the letter ends loud ([hooks.md](hooks.md#wake-marks);
+  Claude only, Codex and `agy` have neither).
 - **codex: push.** The sender delivers itself: `codex queue --thread <id>
   --message <text>`, one letter at a time, oldest first, with the same codex
   binary as the live window. A busy codex thread queues it. Exit code 0 means
@@ -3429,7 +3559,8 @@ live machine: `CCFZF_BIN` (default `ccfzf`), `CLAUDE_BIN` (`claude`),
 (`~/.ccfzf/children`), `CCFZF_HEADS_DIR` (`~/.ccfzf/heads`), and for
 `waiting` `GH_BIN` (`gh`), `CLAUDE_WT_CACHE_DIR` (`$XDG_CACHE_HOME/claude-wt`)
 and `CLAUDE_WT_GH_TIMEOUT_MS` (8000), for `wait` `CLAUDE_WT_STATE_DIR`
-(`~/.claude/claude-wt`), for `deploy` `CCFZF_DEPLOY_DIR` (`~/.ccfzf/deploy`),
+(`~/.claude/claude-wt`), for `deploy` `CCFZF_DEPLOY_DIR` (`~/.ccfzf/deploy`) and `CCFZF_DEPLOY_LOG`
+(`~/.ccfzf/stats/deploy-queue.jsonl`, the journal; empty turns it off),
 `CCFZF_DEPLOY_POLL_MS` (5000, how often `claim --wait` polls; whole milliseconds above 0) and
 `CLAUDE_WT_SSH` (`ssh`, for `deploy check`), for the Codex bell mail `CLAUDE_WT_BELL_MAIL_BUDGET_MS`
 (1000; tests only: stretches the budget and the waits inside it, but not the hook's own second), for `stats cost` and `stats spend` `CCFZF_LOKI_URL` (`http://127.0.0.1:33100`), for `stats decisions`, `decision count`

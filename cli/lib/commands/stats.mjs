@@ -245,8 +245,20 @@ export async function durations(args, opts, env, deps) {
   return (await import('../durations.mjs')).durationsReport(args, opts, env, deps);
 }
 
+// claude-wt stats deploy [--since] [--until] [--by target|holder|task|day] [--json]: очереди и занятость целей
+// выкатки (cli/lib/deploy-stats.mjs).
+export async function deploy(args, opts, env, deps) {
+  return (await import('../deploy-stats.mjs')).deployReport(args, opts, env, deps);
+}
+
 // claude-wt stats tasks [--since] [--until] [--by day] [--json]: решения, время и деньги на закрытую задачу
 // (cli/lib/tasks-stats.mjs).
 export async function tasks(args, opts, env, deps) {
   return (await import('../tasks-stats.mjs')).tasksReport(args, opts, env, deps);
+}
+
+// claude-wt stats calls [--since] [--until] [--by day|caller] [--json]: вызовы команд claude-wt
+// (cli/lib/calls-stats.mjs).
+export async function calls(args, opts, env, deps) {
+  return (await import('../calls-stats.mjs')).callsReport(args, opts, env, deps);
 }

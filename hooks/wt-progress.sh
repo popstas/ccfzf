@@ -635,7 +635,7 @@ save_state() {
   # остаются при своих начальных значениях, как и раньше без файла.
   local snap="" s_summary_at s_last_summary s_prompt s_question s_turn_at s_branch
   local s_pr_url s_turn_from s_quiet s_state s_choices s_turn_asked s_loud_at
-  local s_free_question s_api_error s_fresh s_turn_command s_cb_command s_model
+  local s_free_question s_api_error s_fresh s_turn_command s_cb_command s_model s_asked_at
   local s_choices_fast=0
   load_snap() {
     [ -z "$snap" ] || return 0
@@ -657,6 +657,7 @@ save_state() {
       s_choices c '.choices // empty' '' \
       s_turn_asked r 'if .turnAsked == true then "true" else "false" end' false \
       s_loud_at r '.loudAt // 0' 0 \
+      s_asked_at r '.askedAt // 0' 0 \
       s_free_question r 'if .freeQuestion == true then "true" else "false" end' false \
       s_api_error r 'if .apiError == true then "true" else "false" end' false \
       s_fresh r 'if .fresh == true then "true" else "false" end' false \
@@ -1122,6 +1123,25 @@ save_state() {
     stop:* | fail:* | attention:idle) [ "$quiet" = "true" ] || loud_at="$stamp" ;;
   esac
 
+  # `askedAt` — последний НОВЫЙ вопрос к человеку: запрос разрешения или вопрос (переход в `question`; за
+  # открытым AskUserQuestion уведомление того же вопроса), вызов AskUserQuestion, конец хода с разобранными в
+  # этом ответе choices или freeQuestion. Перенос старого вопроса, idle-уведомление и compact не двигают.
+  local asked_at=0
+  if [ "$snap" = 1 ]; then
+    asked_at="$s_asked_at"
+    case "$asked_at" in '' | *[!0-9]*) asked_at=0 ;; esac
+  fi
+  case "$event" in
+    attention) [ "$state" = question ] && [ "$prev_state" != question ] && [ -z "${s_question:-}" ] && asked_at="$now" ;;
+    tool-start) [ "$tool_name" = AskUserQuestion ] && asked_at="$now" ;;
+    stop) { [ "$new_free" = true ] || { [ "$from_parse" = true ] && [ "$choices" != null ]; }; } && asked_at="$now" ;;
+  esac
+
+  # `mailAt` — приход последнего письма извне, отметка шины `<id>.mail.json` (claude.mjs, mail).
+  local mail_at=0 mail_line=""
+  { read -r mail_line <"$state_dir/$session_id.mail.json"; } 2>/dev/null || true
+  [[ $mail_line =~ \"at\":[[:space:]]*([0-9]+) ]] && mail_at="${BASH_REMATCH[1]}"
+
   # `codeBlocks` — блоки кода ответа, которым кончился ход (codeblocks.py):
   # клавиша доски «копир.» и «compact →» берут последний.
   #
@@ -1204,6 +1224,8 @@ save_state() {
       --arg turn_from "$turn_from" \
       --argjson quiet "$quiet" \
       --argjson loud_at "$loud_at" \
+      --argjson asked_at "$asked_at" \
+      --argjson mail_at "$mail_at" \
       --argjson turn_asked "$turn_asked" \
       --argjson choices "$choices" \
       --argjson free_question "$free_question" \
@@ -1220,7 +1242,7 @@ save_state() {
        | {sessionId: $id, state: $state, event: $event, message: $message,
         summary: $summary, lastSummary: $last_summary, summaryAt: $summary_at,
         turnAt: $turn_at, humanAt: $human_at, turnFrom: $turn_from, quiet: $quiet,
-        loudAt: $loud_at, turnAsked: $turn_asked,
+        loudAt: $loud_at, turnAsked: $turn_asked, askedAt: $asked_at, mailAt: $mail_at,
         prompt: $prompt, question: $question, choices: $choices,
         freeQuestion: $free_question, apiError: $api_error, fresh: $fresh,
         codeBlocks: $code_blocks, codeBlocksCommand: $cb_command,
@@ -1247,6 +1269,9 @@ save_state() {
     rm -f "$tmp" 2>/dev/null || true
   fi
   [ "$event" = stop ] && rm -f "$target.cb.$$" 2>/dev/null || true
+  # Отметку «ход с письмом», забранную stop-ом, гасит записанный конец хода.
+  [ "$event" = stop ] && [ -e "$state_dir/$session_id.mailturn" ] &&
+    { rm -f -- "$state_dir/$session_id.mailturn" 2>/dev/null || true; }
   return 0
 }
 
@@ -1285,7 +1310,8 @@ prune_state() {
     printf '%s\n' "$alive" | grep -qxF -- "$sid" || rm -f -- "$f" 2>/dev/null || true
   done
   # Метки убитых сессий: снять их было уже некому.
-  find "$state_dir" -maxdepth 1 -name '*.toolpending' -mtime +7 -delete 2>/dev/null || true
+  find "$state_dir" -maxdepth 1 \( -name '*.toolpending' -o -name '*.mailin' -o -name '*.mailturn' \) \
+       -mtime +7 -delete 2>/dev/null || true
   # Временные `<цель>.json.<pid>` хуков, убитых до `mv`.
   find "$state_dir" -maxdepth 1 -name '*.json.[0-9]*' -mtime +7 -delete 2>/dev/null || true
   return 0
@@ -1733,7 +1759,8 @@ quiet_verdict() {
   local marked="$state_dir/$sid.marked"
   if [ "$end_state" = review ]; then
     # Второй stop того же хода (Stop-хук вернул его в работу) пометки уже не находит.
-    if turn_marked || { [ -n "$in_stop_again" ] && [ -e "$marked" ]; }; then
+    # Ход с письмом извне громкий так же, как помеченный (решение Стаса 29.12): и при своём external.
+    if turn_marked || [ -e "$state_dir/$sid.mailturn" ] || { [ -n "$in_stop_again" ] && [ -e "$marked" ]; }; then
       : >"$marked" 2>/dev/null || true
       echo false; return 0
     fi
@@ -2198,6 +2225,10 @@ case "$event" in
     ;;
 
   stop)
+    # Письмо, с которым шёл этот ход (шина, `<id>.mailin`), забираем сразу: пришедшее, пока хук работает, -
+    # уже следующему ходу. Возвращённый ход отметку не гасит.
+    [ -n "$in_session_id" ] && [ -f "$state_dir/$in_session_id.mailin" ] &&
+      { mv -f -- "$state_dir/$in_session_id.mailin" "$state_dir/$in_session_id.mailturn" 2>/dev/null || true; }
     # Возвращённый ход не кончился: ни записи, ни бара, ни звонка.
     scratchpad_block && exit 0
     consult_block && exit 0

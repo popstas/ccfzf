@@ -108,7 +108,7 @@ test('дерево: все поля карточки по контракту', (
     steps: { count: 6, seconds: 2172, forecastMin: 70, pieces: null },
     // Срок 10:00 → мерж 10:40; работа 10:00-10:05, 10:06-10:08, 10:15-10:30; ожидание 8 мин до ответа
     // и 10:30 → 10:40 без 4 мин сна.
-    time: { span_s: 2400, work_s: 1320, wait_s: 840, idle_s: 240 },
+    time: { span_s: 2400, work_s: 1320, wait_s: 840, idle_s: 240, queue_s: 0 },
     cost: { totalUsd: 11.16, headUsd: 5.19, childrenUsd: 5.97, lowerBound: false },
     prs: [
       { repo: 'me/x', number: 1, url: 'https://github.com/me/x/pull/1' },
@@ -151,7 +151,7 @@ test('одиночная сессия без данных: null и пустые 
   const w = world(t);
   w.session(H, [human('10:00'), say('10:02'), turnEnd('10:02')]);
   assert.deepEqual(w.summary(H), {
-    ok: true, session: H.slice(0, 8), steps: null, time: { span_s: 120, work_s: 120, wait_s: 0, idle_s: 0 },
+    ok: true, session: H.slice(0, 8), steps: null, time: { span_s: 120, work_s: 120, wait_s: 0, idle_s: 0, queue_s: 0 },
     cost: null, prs: [], decisions: null, reviews: null, models: null,
   });
 });
@@ -173,7 +173,7 @@ test('codex: ожидание и простой неизвестны, модел
   w.lines(`.codex/sessions/2026/12/10/rollout-2026-12-10T10-00-00-${T}.jsonl`, [ev('10:00', 'task_started'), ev('10:03', 'task_complete')]);
   w.journal('codex-sessions.jsonl', [{ id: T, name: 'stand-codex', cwd: '/w' }]);
   assert.deepEqual(w.summary(T), {
-    ok: true, session: 'stand-codex', steps: null, time: { span_s: 180, work_s: 180, wait_s: null, idle_s: null },
+    ok: true, session: 'stand-codex', steps: null, time: { span_s: 180, work_s: 180, wait_s: null, idle_s: null, queue_s: 0 },
     cost: null, prs: [], decisions: null, reviews: null, models: { head: 'codex', children: [] },
   });
 });

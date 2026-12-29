@@ -1,9 +1,10 @@
 // steps set|add|done|undo|show|clear: шаги выполнения своей сессии в <id>.steps.json.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { runCli, runCliAsync, world } from './helpers.mjs';
+import { dirname, join } from 'node:path';
+import { CLI, runCli, runCliAsync, world } from './helpers.mjs';
 import { procRoot, tail } from './bus-proc-world.mjs';
 import { codexHead, legacyWorld } from './legacy-world.mjs';
 import { tryLock } from '../../cli/lib/bus/store.mjs';
@@ -420,6 +421,91 @@ test('parseStep и scaleTo', () => {
   assert.deepEqual(parseStep('  3  3D модель'), { name: '3D модель', percent: 3 });
   assert.ok(parseStep('3D модель').error);
   assert.deepEqual(scaleTo([step('A', 40, true), step('B', 40)], 3), [step('A', 2, true), step('B', 1)]);
+});
+
+test('приставка - тип, только если это id из списка', () => {
+  const ids = ['code', 'check'];
+  assert.deepEqual(parseStep('45 Code: Пикер', ids), { name: 'Пикер', percent: 45, type: 'code' });
+  assert.deepEqual(parseStep('45% check:Стенд', ids), { name: 'Стенд', percent: 45, type: 'check' });
+  assert.deepEqual(parseStep('45 ccfzf: команды', ids), { name: 'ccfzf: команды', percent: 45 });
+  assert.deepEqual(parseStep('45 code : x', ids), { name: 'code : x', percent: 45 });
+  assert.equal(parseStep(`45 code: ${'я'.repeat(40)}`, ids).type, 'code', 'приставка в длину названия не входит');
+  assert.ok(parseStep('45 code:', ids).error);
+});
+
+const typesFile = (e) => join(e.HOME, '.config', 'claude-wt-step-types.json');
+const typesOf = (dir) => stepsOf(dir).map((s) => [s.name, s.type]);
+
+test('set и add пишут явный тип, отметки и повторный set его не теряют', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '45 code: Пикер', '15 Стенд', '10 ccfzf: команды');
+  assert.deepEqual(typesOf(stateDir), [['Пикер', 'code'], ['Стенд', undefined], ['ccfzf: команды', undefined]]);
+  ok(e, 'done', '1');
+  ok(e, 'add', '10 deploy: Мерж');
+  assert.equal(recordOf(stateDir).steps[0].type, 'code');
+  assert.match(out(e, 'show')[0], /^\[x\] 1\. code: Пикер - /);
+  // Прежнее название сохраняет тип, названный заново - главнее.
+  ok(e, 'set', '50 Пикер', '30 review: Стенд', '20 check: Мерж');
+  assert.deepEqual(typesOf(stateDir), [['Пикер', 'code'], ['Стенд', 'review'], ['Мерж', 'check']]);
+});
+
+test('битый список типов мешает только названию с двоеточием', (t) => {
+  const { stateDir, e } = env(t);
+  mkdirSync(dirname(typesFile(e)), { recursive: true });
+  writeFileSync(typesFile(e), '{broken');
+  const r = run(e, 'set', '10 code: A');
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /claude-wt-step-types\.json/);
+  assert.equal(existsSync(fileOf(stateDir)), false);
+  assert.equal(run(e, 'set', '10 A').status, 0);
+});
+
+// steps types: вывод - всегда JSON, --json не принимает.
+function types(e, args = [], input = '') {
+  const r = spawnSync(process.execPath, [CLI, 'steps', 'types', ...args], { env: e, input, encoding: 'utf8', timeout: 20000 });
+  return { code: r.status, json: JSON.parse(r.stdout) };
+}
+const OTHER = { id: 'other', name: 'Прочее', color: 'project', words: [] };
+
+test('steps types: исходный список, save, reset', (t) => {
+  const { e } = env(t);
+  const first = types(e).json;
+  assert.equal(first.custom, false);
+  assert.deepEqual(first.types.map((x) => [x.id, x.color]), [
+    ['research', 'cyan'], ['code', 'blue'], ['review', 'purple'], ['check', 'amber'],
+    ['deploy', 'crimson'], ['text', 'green'], ['other', 'project'],
+  ]);
+  assert.equal(existsSync(typesFile(e)), false);
+  const mine = { id: 'type-1', name: ' Мои ', color: 'red', words: [' мо ', ''] };
+  const saved = types(e, ['--save'], JSON.stringify({ types: [mine, OTHER] }));
+  assert.equal(saved.code, 0);
+  assert.deepEqual(saved.json, { ok: true, types: [{ ...mine, name: 'Мои', words: ['мо'] }, OTHER], custom: true });
+  // Приставка берётся из сохранённого списка.
+  assert.deepEqual(ok(e, 'set', '10 type-1: A', '10 code: B').steps.map((s) => [s.name, s.type]),
+    [['A', 'type-1'], ['code: B', undefined]]);
+  assert.deepEqual(types(e, ['--reset']).json, first);
+  assert.equal(existsSync(typesFile(e)), false);
+});
+
+test('steps types --save отказывает и не трогает файл', (t) => {
+  const { e } = env(t);
+  types(e, ['--save'], JSON.stringify({ types: [OTHER] }));
+  const before = readFileSync(typesFile(e), 'utf8');
+  const a = { id: 'a', name: 'A', color: 'red', words: [] };
+  for (const [list, why] of [
+    [[a], /"other" cannot be removed/], [[], /non-empty/], [[{ ...a, name: ' ' }, OTHER], /empty name/],
+    [[a, a, OTHER], /duplicate id a/], [[{ ...a, id: 'A b' }, OTHER], /id is/], [[{ ...a, color: 'pink' }, OTHER], /unknown color/],
+    [[{ ...a, words: 'x' }, OTHER], /words/], [[{ ...OTHER, words: ['x'] }], /takes no words/],
+  ]) {
+    const r = types(e, ['--save'], JSON.stringify({ types: list }));
+    assert.equal(r.code, 1, JSON.stringify(list));
+    assert.equal(r.json.error, 'invalid');
+    assert.match(r.json.why, why);
+  }
+  assert.equal(types(e, ['--save'], 'nope').json.error, 'invalid');
+  assert.equal(types(e, ['--save', '--reset']).json.error, 'usage');
+  assert.equal(types(e, ['--table']).json.ok, false);
+  assert.equal(readFileSync(typesFile(e), 'utf8'), before);
 });
 
 // План-факт в `steps done`.

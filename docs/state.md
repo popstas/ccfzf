@@ -17,7 +17,7 @@ The sessions are the same set as in [the dump](dumps.md). Each record carries
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
 `todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `createdAt`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
-`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `steps` (execution steps set by `claude-wt steps`, read from `<id>.steps.json` in the hook state directory: `[{name, percent, done}]`, numbered by place from 1, integer percents that the command keeps at a total of 100; no key without a list, one bad entry drops the whole list; Claude, Codex and agy rows alike; `--state` only, not the dumps), `stepsTime` (the clock of that list, from the same file: `{startedAt, forecastMin?, finishedAt?}` — Unix seconds, the forecast in minutes for the whole task from its start; whole numbers above 0; `startedAt` is always there, the other two only when set; no key without `steps` or without a valid `startedAt`, a bad `forecastMin` or `finishedAt` drops only itself; `--state` only, not the dumps), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), `autopilot` (see below), `telegram` (see below), and the `head`/`headId` of a session started by
+`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `steps` (execution steps set by `claude-wt steps`, read from `<id>.steps.json` in the hook state directory: `[{name, percent, done, type, color}]`, numbered by place from 1, integer percents that the command keeps at a total of 100; `type` is the id of the step type — the one stored by `claude-wt steps set 'N code: …'`, else guessed from the words of `name`, else `other` — and `color` its palette key, both from `claude-wt steps types` (`~/.config/claude-wt-step-types.json`, else [`cli/lib/step-types.json`](../cli/lib/step-types.json)) as it is at this read; neither key when the list cannot be read: a broken file, or, without a file of the user's own, the python block run on its own (the picker's local mode on Windows), which has no built-in list next to it; no key without a list, one bad entry drops the whole list; Claude, Codex and agy rows alike; `--state` only, not the dumps), `stepsTime` (the clock of that list, from the same file: `{startedAt, forecastMin?, finishedAt?}` — Unix seconds, the forecast in minutes for the whole task from its start; whole numbers above 0; `startedAt` is always there, the other two only when set; no key without `steps` or without a valid `startedAt`, a bad `forecastMin` or `finishedAt` drops only itself; `--state` only, not the dumps), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), `autopilot` (see below), `telegram` (see below), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
 empty value — `""`, `0`, `false`, `null`, `[]` — is left out rather than sent;
 the reader treats a missing key exactly as it treated the empty one. Two
@@ -244,6 +244,13 @@ own head (hook field `humanAt`, [hooks.md](hooks.md#turn-origin-and-quiet));
 unlike `agent.turnAt`, a subagent hand-back or a wrapper does not move it. It is
 the start of the current turn for `subagents` below. Hook only: absent = 0 =
 unknown.
+
+`agent.askedAt` is the time of the last new question to the human (permission,
+question, `AskUserQuestion`, new numbered or free questions at a turn end), and
+`agent.mailAt` the arrival of the last letter from outside (`telegram-connect`,
+`claude-wt msg` from outside the session's head tree), held letters included
+([hooks.md](hooks.md#wake-marks)). Both are epoch seconds, Claude only; absent =
+0 = never. The picker wakes a snoozed session by them.
 
 `agent.model` is the raw `model.id` from the status line input
 (`claude-sonnet-5-5`, `claude-opus-5-5[1m]`), and `agent.modelFamily` the word

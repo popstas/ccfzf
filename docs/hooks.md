@@ -9,12 +9,12 @@ context fill. Most of that is written by Claude Code hooks into
 
 | Hook | Events | Writes |
 |---|---|---|
-| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, the last prompt from the human or the head (`humanAt`, [below](#turn-origin-and-quiet)), who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)); `prs.json` — PR per `<cwd>#<branch>`, not for `main` and `master`: every session of the repository shares them, so the map is neither read nor written there and a session keeps the PR it named itself in its own state; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); `<id>.subs.json` — the idle subscriptions of the session; `<id>.notice` after a gated idle notice, which writes nothing else but a line in `~/.ccfzf/stats/notices.jsonl` ([below](#idle-notice-gate)); `<id>.autoextend` through the turn of the picker's cache-extension dot ([below](#auto-extend)); `<id>.toolpending` while a tool call of the main thread is open ([below](#permission-requests-and-subagents)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer and the rest of its text (`message`), kept together with `choices` ([below](#divergence-log)). `<id>.dialog.json` — the questions with options and the text of the turn of an open `AskUserQuestion` ([below](#dialog-file)). `<id>.answer.json` — the full text of the last answer, for any turn ([below](#answer-file)). `<id>.attention.json` — with `atTurnEnd`, what Jev says the human has to do with that answer, or why it was not asked ([below](#quiet-label)); the label itself is written by `claude-wt task status`. `<id>.answers.json` — the last significant answers: questions and marked reports ([below](#answers-history)). `<id>.marked` — the last turn end was marked important ([below](#turn-origin-and-quiet)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends each PR the session creates with `gh pr create` to `~/.ccfzf/stats/prs.jsonl` and each `SendMessage` between a head and its child to `~/.ccfzf/stats/messages.jsonl` ([below](#outcomes-journals)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). On Stop, returns a turn whose answer names a scratchpad file meant for a person ([below](#scratchpad-files)) and a turn of an autopilot head that asks the human past its consultant, with a line in `~/.ccfzf/stats/consult-gate.jsonl` ([below](#consultant-gate)); `<id>.consult.json` keeps what it returned. Also sets the terminal progress bar (OSC 9;4); with `settings.atTurnEnd`, `<id>.task-status.json` through the CLI ([below](#task-status-at-the-end-of-a-turn)) |
+| [`wt-progress.sh`](../hooks/wt-progress.sh) | UserPromptSubmit, Pre/PostToolUse, Notification, Stop, StopFailure, Pre/PostCompact; SessionStart through `claude-wt-agent-state.sh` | `<id>.state.json` — state, summary, prompt, question, the numbered questions of the last answer (`choices`, [below](#choices)), the board flags `freeQuestion`, `apiError` and `fresh` and the code blocks of the last answer with their command (`codeBlocks`, `codeBlocksCommand`) ([below](#board-fields)), branch, PR, turn start, the last prompt from the human or the head (`humanAt`, [below](#turn-origin-and-quiet)), who started the turn (`turnFrom`) and whether its end is quiet (`quiet`, [below](#turn-origin-and-quiet)), the last new question to the human and the last letter from outside (`askedAt`, `mailAt`, [below](#wake-marks)); `prs.json` — PR per `<cwd>#<branch>`, not for `main` and `master`: every session of the repository shares them, so the map is neither read nor written there and a session keeps the PR it named itself in its own state; `<id>.precompact` across a compaction (the picker's auto-compact is quiet, [below](#auto-compact)); `<id>.subs.json` — the idle subscriptions of the session; `<id>.notice` after a gated idle notice, which writes nothing else but a line in `~/.ccfzf/stats/notices.jsonl` ([below](#idle-notice-gate)); `<id>.autoextend` through the turn of the picker's cache-extension dot ([below](#auto-extend)); `<id>.toolpending` while a tool call of the main thread is open ([below](#permission-requests-and-subagents)); removes `<id>.wait.json` when a prompt answers it ([below](#declared-wait)); `<id>.asked.json` — the full questions of the last answer and the rest of its text (`message`), kept together with `choices` ([below](#divergence-log)). `<id>.dialog.json` — the questions with options and the text of the turn of an open `AskUserQuestion` ([below](#dialog-file)). `<id>.answer.json` — the full text of the last answer, for any turn ([below](#answer-file)). `<id>.attention.json` — with `atTurnEnd`, what Jev says the human has to do with that answer, or why it was not asked ([below](#quiet-label)); the label itself is written by `claude-wt task status`. `<id>.answers.json` — the last significant answers: questions and marked reports ([below](#answers-history)). `<id>.marked` — the last turn end was marked important ([below](#turn-origin-and-quiet)). Appends the human's answers like `1a 2c+` checked against the recommended option to `~/.ccfzf/decisions/divergence.jsonl` ([below](#divergence-log)). Appends questions sent up to the session's head, the head's answers to them and the human's vetoes to `~/.ccfzf/decisions/decisions.jsonl`, keeping the questions that wait for the head's answer in `~/.ccfzf/decisions/up/<id>.json` ([below](#decisions-journal)). Appends each PR the session creates with `gh pr create` to `~/.ccfzf/stats/prs.jsonl` and each `SendMessage` between a head and its child to `~/.ccfzf/stats/messages.jsonl` ([below](#outcomes-journals)). Appends the slash commands of a human prompt to `~/.ccfzf/dock-skills.jsonl` and starts the recount of the board's skill lists ([below](#learned-skill-lists)). On Stop, returns a turn whose answer names a scratchpad file meant for a person ([below](#scratchpad-files)) and a turn of an autopilot head that asks the human past its consultant, with a line in `~/.ccfzf/stats/consult-gate.jsonl` ([below](#consultant-gate)); `<id>.consult.json` keeps what it returned. Also sets the terminal progress bar (OSC 9;4); with `settings.atTurnEnd`, `<id>.task-status.json` through the CLI ([below](#task-status-at-the-end-of-a-turn)) |
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost (`costUsd` in whole dollars; `costUsdExact` with cents, for the tree cost of `ccfzf --tree-cost` and `treeCostUsd`, never copied to `state.json`), context % (`contextPct`), tokens in context (`contextTokens`) and the share to auto-compact (`compactPct`, 0 = unknown; recomputed from the previous record when the status line sends no `used_percentage`, and by `--compact` after `/compact`), and the model (`model`, the raw `model.id`, no key without one). Hooks get none of them; the status line gets all, together with the context window size. A fresh file (under 5 s) is not rewritten, except when the model changed: `/model` redraws the line once. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
 | [`claude-wt-neighbors.sh`](../hooks/claude-wt-neighbors.sh) | SessionStart, UserPromptSubmit, PostToolUse | Claude Code head sessions only: `additionalContext` with the [neighbors note](#neighbors-note); `~/.ccfzf/neighbors/<id>.json` (the list sent last) and `<id>.checked` (when) |
-| `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes only under `~/.ccfzf/bus/`, never the files above ([below](#bus-mail-hooks)) |
+| `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes under `~/.ccfzf/bus/`, and next to the files above only `<id>.mail.json` and `<id>.mailin` ([below](#wake-marks)), never `state.json` ([below](#bus-mail-hooks)) |
 | [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records, which can update `bell-mail-down.json` there. |
 | [`agy-progress.py`](../hooks/agy-progress.py) | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | Antigravity CLI (`agy`) lifecycle hook (`source: "agy"`): `<id>.state.json` with state, summary, `turnAt`, `turnId`, `turnFrom`, `quiet`, `loudAt`, `choices`, `freeQuestion`, context tokens/pct; `<id>.asked.json` for numbered `1a` questions and `<id>.answer.json` for the full last answer (reading `transcript_full.jsonl` when `transcript.jsonl` truncates `content`). Publishes data files before `state.json` and clears them on `SessionStart`, human `PreInvocation`, error/empty `Stop`, or quiet external `Stop` (unless `wait.ask == "-"`) |
 
@@ -852,6 +852,9 @@ turn in the transcript. `stop` consumes the mark file, so it leaves
 `<id>.marked` for the label, the idle notification and a second `stop` of the
 same turn (`stop_hook_active`); the next `start` or unmarked `stop` removes it.
 
+**A turn that got a letter from outside is loud** the same way: it beats an
+`external` wait declared in that turn and the label of Jev ([below](#wake-marks)).
+
 Otherwise it is `true` only on
 positive evidence (or on the [label of Jev](#quiet-label), below the list):
 
@@ -888,6 +891,47 @@ turns, and sessions without live descendants, never wait.
 they write, everything else (a quiet end, `start`, tool events, compaction)
 carries it. A reader silences a quiet session only if its window was seen after
 `loudAt`, so an unread final is not hidden by the next quiet turn.
+
+<a id="wake-marks"></a>**Marks that wake a snoozed session.** The picker
+compares two more times (epoch seconds, `0` = never) with the moment a session
+was snoozed.
+
+`askedAt` is the last **new** question to the human: a permission request or
+question notification that moves the session into `question` (the notification
+of an `AskUserQuestion` that is already open is not new), an `AskUserQuestion`
+call, or a turn end whose answer has its own `choices` or `freeQuestion`, also
+in a quiet turn. A question carried over from an earlier turn, the idle
+notification and compaction do not move it.
+
+`mailAt` is the arrival of the last letter **from outside**: a `telegram-connect`
+chat or a `claude-wt msg` letter from a session that is neither an ancestor nor a
+descendant of this one (reports of children and words of the head do not wake).
+Only a Claude recipient has it. The bus receiver
+([below](#bus-mail-hooks)) writes `<id>.mail.json` `{"at"}` as soon as it sees
+the letter, so a letter it holds back (open questions, a declared wait) counts
+too; the value is the time the letter reached the mailbox, so seeing it again
+does not move it. A letter that comes while no receiver runs (closed window,
+a turn going on after the last delivery) is marked when a receiver next sees it,
+with that same arrival time. `wt-progress.sh` copies it into `state.json` on its
+next event; `--state` reads the file, so a held letter shows at once.
+
+A letter **handed** to the session also leaves `<id>.mailin`. `stop` takes it
+(renaming it to `<id>.mailturn` until the turn end is written, so a `stop` that
+returns the turn keeps it) and ends the turn loud, whether the letter started
+the turn or came in the middle of it. A wake by mail fires no
+`UserPromptSubmit`, so `turnFrom`, `turnAt` and `humanAt` do not change.
+`SendMessage` between Claude sessions is not mail here: its turn is judged by
+the rules below.
+
+**Codex and `agy`** get no `askedAt`, `mailAt` or `humanAt`, and their mail does
+not make a turn loud:
+
+| In the `--state` row | Codex | `agy` |
+|---|---|---|
+| a human prompt | only `turnAt` (from the rollout) and `state: active`; no `humanAt`, `turnFrom` | `turnFrom: human` (`bus` for a mail wake); no `humanAt` |
+| a letter | nothing | nothing but `turnFrom: bus` when the letter woke it |
+| a question | nothing: `state` is only `active`, `review`, `idle` | `state: question` on a tool confirmation, `asks` for numbered choices; no `askedAt` |
+| a loud turn end | no `quiet`, `loudAt`; only `state: review` and `updated` | `quiet`, `loudAt` |
 
 `CLAUDE_WT_STATE_DIR` and `CCFZF_CHILDREN_DIR` override the state and children
 directories, the same variables the CLI reads. `ccfzf --state` passes the three
@@ -1159,7 +1203,8 @@ window's receiver and waits while the session is idle, hence the large
 timeout. When letters can be handed over it prints them on stderr and exits
 with code 2, and `asyncRewake` wakes Claude into a turn with them. On
 SessionStart it also registers the new id of a member after `/clear`,
-compaction or `/resume`. A session that never joined the bus gets no receiver
+compaction or `/resume`. It marks letters from outside for the picker
+([above](#wake-marks)). A session that never joined the bus gets no receiver
 process and leaves no trace; without a bus directory the hook creates nothing.
 
 **codex: SessionStart**, in `~/.codex/config.toml` rather than `hooks.json`

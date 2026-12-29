@@ -876,6 +876,68 @@ test('Stop участника: приёмник с записью, прочит�
   assert.equal(calls[0].registeredAt, x.registeredAt);
 });
 
+// --- отметки писем извне (unsnooze): <id>.mail.json {at} - пришло, <id>.mailin - отдано ---
+
+const mailMark = (w) => {
+  const file = join(w.stateDir, `${X}.mail.json`);
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+};
+const mailIn = (w) => existsSync(join(w.stateDir, `${X}.mailin`));
+const child = (w, id, headId) => {
+  const dir = join(w.home, '.ccfzf', 'children');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${id}.json`), JSON.stringify({ sessionId: id, headId }));
+};
+const letterSec = (w, id) => {
+  const name = ls(join(w.bus.dir, 'mail', id)).find((n) => /^\d+-/.test(n));
+  return Math.floor(Number(name.split('-')[0]) / 1000);
+};
+
+test('письмо соседа: mail.json - приход в ящик, mailin - отдано', async (t) => {
+  const w = await world(t);
+  await w.enrol(X);
+  await w.put(mid(1), X);
+  const at = letterSec(w, X);
+  assert.equal((await done(w.hook(stopEv(X)))).code, 2);
+  assert.deepEqual([mailMark(w), mailIn(w)], [{ at }, true]);
+});
+
+test('удержанное письмо: mail.json есть, mailin нет, повторная проверка отметку не двигает', async (t) => {
+  const w = await world(t);
+  await w.enrol(X);
+  await w.put(mid(1), X);
+  const at = letterSec(w, X);
+  w.state(X, { state: 'question', choices: null });
+  assert.equal((await done(w.hook(stopEv(X)))).code, 0);
+  assert.deepEqual([mailMark(w), mailIn(w), w.writes], [{ at }, false, []]);
+  w.bus.now = () => T0 + 3_600_000;
+  assert.equal((await done(w.hook(stopEv(X)))).code, 0);
+  assert.deepEqual(mailMark(w), { at });
+});
+
+test('письмо своего по дереву head (head, потомок) не отмечается', async (t) => {
+  for (const [what, records] of [['потомок', [[A, 'mid'], ['mid', X]]], ['head', [[X, A]]]]) {
+    const w = await world(t);
+    for (const [id, head] of records) child(w, id, head);
+    await w.enrol(X);
+    await w.put(mid(1), X);
+    assert.equal((await done(w.hook(stopEv(X)))).code, 2, what);
+    assert.deepEqual([mailMark(w), mailIn(w)], [null, false], what);
+  }
+});
+
+test('notice шины: чат Telegram отмечается, служебное - нет', async (t) => {
+  for (const [body, marked] of [['[telegram-connect] Чат «x»: 1 сообщение', true], ['служебное', false]]) {
+    const w = await world(t);
+    await w.enrol(X);
+    await putLetter(w.bus, {
+      id: mid(1), from: null, to: X, ts: 0, notice: true, body,
+    });
+    assert.equal((await done(w.hook(stopEv(X)))).code, 2, body);
+    assert.deepEqual([mailMark(w) !== null, mailIn(w)], [marked, marked], body);
+  }
+});
+
 test('Stop: id не меняется, register и arrive не вызываются - процесс записан за другим id, код 0 без блокировок', async (t) => {
   const w = await world(t);
   const y = await w.enrol(Y);
