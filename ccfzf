@@ -6302,7 +6302,9 @@ def steps_all(path=None, default_types=""):
 
     `stepsTime` — `startedAt` и, когда заданы, `forecastMin` и `finishedAt`:
     целые больше нуля. Без `startedAt` поля нет, негодные два других
-    отбрасывают только себя; шаги от времени не зависят.
+    отбрасывают только себя; шаги от времени не зависят. Там же `nowStartedAt` —
+    начало идущего шага: самая поздняя отметка `doneAt` сделанных, без сделанных
+    `startedAt`; нет идущего или хоть у одного сделанного нет отметки — нет поля.
     """
     out = {}
     types = None
@@ -6320,6 +6322,9 @@ def steps_all(path=None, default_types=""):
                      if type(o.get(k)) is int and o[k] > 0}
             if "startedAt" in times:
                 row["stepsTime"] = times
+                marks = [s.get("doneAt") for s in steps if s["done"]]
+                if len(marks) < len(steps) and all(type(at) is int and at > 0 for at in marks):
+                    times["nowStartedAt"] = max(marks, default=times["startedAt"])
     return out
 
 

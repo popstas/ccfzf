@@ -249,7 +249,8 @@ agent sessions.
   `{sessionId, steps: [{name, percent, done, type?, doneAt?, planMin?, added?}], startedAt?, forecastMin?,
   firstForecastMin?, finishedAt?, updatedAt, setBy}`, and `ccfzf --state` passes
   the list on as the session's [`steps`](state.md) and the times as `stepsTime`
-  (neither into the dump; `doneAt`, `planMin`, `added` and `firstForecastMin` stay in the record). It outlives compaction and resume, and is pruned with the rest of
+  (neither into the dump; `doneAt`, `planMin`, `added` and `firstForecastMin` stay in the record, and `stepsTime`
+  gets `nowStartedAt`, the start of the current step counted from `doneAt`). It outlives compaction and resume, and is pruned with the rest of
   the session's state files after a week of silence. Claude Code, Codex and agy
   use it the same way as `wait`. Writing calls take one lock
   (`~/.ccfzf/locks/steps.lock`), so parallel marks are not lost.
