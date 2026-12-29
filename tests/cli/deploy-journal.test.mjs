@@ -203,8 +203,10 @@ test('CCFZF_DEPLOY_LOG: свой путь; пустой - журнал выкл�
 
 // --- claim --stand: отказ - один на команду, а не на каждый пропущенный стенд ---
 const MINI = 'minipc:ccfzf-picker';
+const PC = 'popstas-pc:ccfzf-picker';
 const NB = 'nb:ccfzf-picker';
 const MINI_MGR = 'minipc:windows11-manager';
+const PC_MGR = 'popstas-pc:windows11-manager';
 const NB_MGR = 'nb:windows11-manager';
 const stand = (x, id, extra = {}) => dep(['claim', '--stand', 'ccfzf-picker', '--branch', 'feat/x'], x.as(id, extra));
 const rec = (sessionId, name) => ({ sessionId, name, branch: 'feat/held', pr: null, since: OLD, updated: OLD });
@@ -215,7 +217,7 @@ test('--stand: взял стенд после пропуска - claimed, отк
   try {
     x.put(rec(B, 'beta'), MINI);
     assert.equal(stand(x, A).status, 0);
-    assert.deepEqual(brief(x), [['claimed', NB, A, null]]);
+    assert.deepEqual(brief(x), [['claimed', PC, A, null]]);
     assert.equal(stand(x, A).status, 0);
     assert.equal(events(x).length, 1);
   } finally { x.w.cleanup(); }
@@ -225,6 +227,7 @@ test('--stand: все стенды заняты - один refused на перв
   const x = env();
   try {
     x.put(rec(B, 'beta'), MINI);
+    x.put(rec(HEAD, 'coord'), PC);
     x.put(rec(HEAD, 'coord'), NB);
     assert.equal(stand(x, A).status, 1);
     assert.deepEqual(brief(x), [['refused', MINI, A, B]]);
@@ -235,6 +238,7 @@ test('--stand: занят экран - refused на цель соседа, её 
   const x = env();
   try {
     x.put(rec(B, 'beta'), MINI_MGR);
+    x.put(rec(HEAD, 'coord'), PC_MGR);
     x.put(rec(HEAD, 'coord'), NB_MGR);
     assert.equal(stand(x, A).status, 1);
     assert.deepEqual(brief(x), [['refused', MINI_MGR, A, B]]);
