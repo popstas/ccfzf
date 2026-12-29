@@ -1740,6 +1740,8 @@ Targets are `<machine>:<repo>`, a table in `cli/lib/commands/deploy.mjs`:
 | `nb:ccfzf-picker` | `nb.popstas.pro`, `C:\projects\js\ccfzf-picker` |
 | `minipc:windows11-manager` | `minipc.popstas.pro`, `C:\projects\js\windows11-manager` (test stand) |
 | `minipc:ccfzf-picker` | `minipc.popstas.pro`, `C:\projects\js\ccfzf-picker` (test stand) |
+| `popstas-pc:windows11-manager` | `popstas-pc`, `D:\stand\windows11-manager` (test stand on Stas's desktop) |
+| `popstas-pc:ccfzf-picker` | `popstas-pc`, `D:\stand\ccfzf-picker` (test stand on Stas's desktop) |
 | `mac:ccfzf-picker` | `mac.popstas.pro`, `~/projects/ccfzf-picker` |
 | `mac:macos-windows-manager` | `mac.popstas.pro`, `~/projects/js/macos-windows-manager` |
 | `nb:streamdock-http-button` | `nb.popstas.pro`, `%APPDATA%\opendeck\plugins\<uuid>.sdPlugin`, a build, no git ([a stamp, not a branch](#the-deploy-stamp-nbstreamdock-http-button)) |
@@ -1750,20 +1752,27 @@ An unknown target is exit 2 with the list in `targets`.
 **Test stands, `claim --stand <repo>`.** For `ccfzf-picker` and `windows11-manager`,
 where a branch is tried before the merge: claims the first free stand instead of a
 named target. The stands, in order of preference, are the `STANDS` list next to the
-target table: `minipc`, then `nb` (the laptop Stas works on). A third stand is its
-targets in the table and its machine in the list.
+target table: `minipc`, `popstas-pc` (Stas's desktop), `nb` (the laptop Stas works on).
+One more stand is its targets in the table and its machine in the list.
 
 - A stand is free when the target has no live holder and no live waiter, the machine
   answers ssh, and no other session holds the other stand app on the same machine
   (they share one screen). A descendant's claim counts as someone else's: `--stand`
   does not take it over.
+- `popstas-pc` is also busy while a person is in a session there: `qwinsta` shows a
+  user on a named session (`rdp-tcp#N` or `console`); a disconnected session has no
+  name. If `qwinsta` cannot be read, the stand is passed over.
 - A claim you already hold on any stand of that repo is taken again (the branch is
   updated) even when a preferred one has become free: your branch is already there.
+  On `popstas-pc` with a person connected the answer also carries `connected`
+  (`user`, `session`, or `error` when the sessions cannot be read): the stand is
+  stopped there, do not deploy to it.
 - Exit 0 is the usual `claim` answer plus `host` (the `TARGET_HOST` of the deploy
   script) and, when some were passed over, `skipped`: `target`, `reason` (`held`,
-  `screen`, `queue`, `unreachable`, `error`) and the `holder`. Exit 1 - no stand is
+  `screen`, `queue`, `unreachable`, `connected`, `error`) and the `holder` (with
+  `connected` - `user` and `session`). Exit 1 - no stand is
   free: the same `skipped`, and `error` ends with the `claim --target ... --wait` for
-  the first stand that answers. When that stand's screen is taken, its own target is
+  the first stand that answers and has nobody connected. When that stand's screen is taken, its own target is
   free and a `--wait` on it would claim at once, over the other session's clicks: the
   command names the holder's target (also in `skipped[].screen`); once you have it,
   run `claim --stand` again and release that second target. There is no queue for
