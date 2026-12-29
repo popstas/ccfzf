@@ -291,7 +291,8 @@ export const claude = {
   // (<id>.state.json и <id>.wait.json; запись через rename, поэтому каталог, а не файл), и ответ resender с ownAt.
   holdWatch(member, env = process.env) {
     const prefix = `${checkId(member?.id)}.`;
-    return [{ dir: paths(env).stateDir, prefix }, { dir: join(connectDir(env), 'state'), prefix }];
+    const tg = connectDir(env);
+    return [{ dir: paths(env).stateDir, prefix }, ...(tg ? [{ dir: join(tg, 'state'), prefix }] : [])];
   },
 
   // Хук SessionStart и Stop (claude-wt msg hook claude). proc - ответ findProc: процесс окна Claude, PROC_UNKNOWN

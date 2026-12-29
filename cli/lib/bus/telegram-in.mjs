@@ -12,7 +12,7 @@ import {
   ensureDir, isObject, journal, journalOnce, readJson,
 } from './store.mjs';
 import { cleanName, cutName, errorCode } from './render.mjs';
-import { paths } from '../sources.mjs';
+import { telegramDir } from '../telegram-config.mjs';
 
 // Другое имя обе стороны пропускают: ни пути, ни обращения к папке.
 export const SID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -24,11 +24,16 @@ const BOX_MAX = 8;
 // Файл пачки; .fromN - части до N уже в ящике (следующая не влезла). Имя с точкой - недописанный.
 const BATCH = /^([^.][^.]*)(?:\.from(\d+))?\.json$/;
 
-export const connectDir = (env = process.env) => paths(env).telegramDir;
+export const connectDir = (env = process.env) => telegramDir(env);
 
-export const subFile = (env, id) => join(connectDir(env), 'subs', `${id}.json`);
-export const stateFile = (env, id) => join(connectDir(env), 'state', `${id}.json`);
-export const batchDir = (env, id) => (SID.test(id) ? join(connectDir(env), 'out', id) : null);
+// Папка не настроена - путей нет (null), и всё ниже ведёт себя как без подписки.
+const inConnect = (env, ...parts) => {
+  const dir = connectDir(env);
+  return dir ? join(dir, ...parts) : null;
+};
+export const subFile = (env, id) => inConnect(env, 'subs', `${id}.json`);
+export const stateFile = (env, id) => inConnect(env, 'state', `${id}.json`);
+export const batchDir = (env, id) => (SID.test(id) ? inConnect(env, 'out', id) : null);
 
 export function hasSub(env, id) {
   if (!SID.test(id)) return false;
@@ -194,7 +199,7 @@ export async function importBatches(bus, id) {
 
 // Конец подключения: подписка и ответ resender; batches - ещё и несданные пачки.
 export function dropConnect(env, id, { batches = false } = {}) {
-  if (!SID.test(id)) return;
+  if (!SID.test(id) || !connectDir(env)) return;
   rmSync(subFile(env, id), { force: true });
   rmSync(stateFile(env, id), { force: true });
   if (batches) rmSync(batchDir(env, id), { recursive: true, force: true, maxRetries: 3 });

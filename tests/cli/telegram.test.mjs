@@ -12,7 +12,10 @@ import { put, ackLetters, peek } from '../../cli/lib/bus/mailbox.mjs';
 import { register, getMember, removeMember } from '../../cli/lib/bus/members.mjs';
 import { ADAPTERS } from '../../cli/lib/bus/adapters/index.mjs';
 import { tryLock } from '../../cli/lib/bus/store.mjs';
-import { importBatches, renderTelegram } from '../../cli/lib/bus/telegram-in.mjs';
+import {
+  dropConnect, hasBatches, hasSub, importBatches, ownWriteAt, renderTelegram,
+} from '../../cli/lib/bus/telegram-in.mjs';
+import { telegramDir } from '../../cli/lib/telegram-config.mjs';
 import * as telegram from '../../cli/lib/commands/telegram.mjs';
 import { tempDir } from './bus-guard.mjs';
 import {
@@ -404,6 +407,44 @@ test('connect: отказ codex, плохие аргументы и нет па�
   assert.match((await telegram.connect(['a'], {}, env, w.ctx)).error, /no telegram-resender data folder/);
   assert.equal(getMember(w.bus, A), null);
   assert.equal(existsSync(w.root), false);
+});
+
+test('telegramDir: из файла настройки; env главнее; ~/ раскрыт; без настройки - null', () => {
+  const home = tempDir('telegram-conf-');
+  const conf = join(home, '.config', 'claude-wt-telegram.env');
+  const env = { HOME: home };
+  assert.equal(telegramDir(env), null);
+  mkdirSync(join(home, '.config'));
+  writeFileSync(conf, '# пример\nexport CLAUDE_WT_TELEGRAM_DIR="/srv/tg/connect"\n');
+  assert.equal(telegramDir(env), '/srv/tg/connect');
+  assert.equal(telegramDir({ ...env, CLAUDE_WT_TELEGRAM_DIR: '' }), '/srv/tg/connect');
+  assert.equal(telegramDir({ ...env, CLAUDE_WT_TELEGRAM_DIR: '/other' }), '/other');
+  assert.equal(telegramDir({ ...env, CLAUDE_WT_TELEGRAM_DIR: '~/other' }), join(home, 'other'));
+  writeFileSync(conf, 'CLAUDE_WT_TELEGRAM_DIR=~/tg/connect # своя\n');
+  assert.equal(telegramDir(env), join(home, 'tg', 'connect'));
+  const own = join(home, 'own.env');
+  writeFileSync(own, 'CLAUDE_WT_TELEGRAM_DIR=/own');
+  assert.equal(telegramDir({ ...env, CLAUDE_WT_TELEGRAM_CONFIG: own }), '/own');
+  assert.equal(telegramDir({ ...env, CLAUDE_WT_TELEGRAM_CONFIG: home }), null);
+  writeFileSync(conf, 'CLAUDE_WT_TELEGRAM_DIR=\n');
+  assert.equal(telegramDir(env), null);
+});
+
+test('без настройки всё как без подписки и не бросает; connect отказывает', async (t) => {
+  const w = session(t);
+  const env = { ...w.bus.env, HOME: tempDir('telegram-none-') };
+  delete env.CLAUDE_WT_TELEGRAM_DIR;
+  delete env.CLAUDE_WT_TELEGRAM_CONFIG;
+  w.bus.env = env;
+  assert.deepEqual([hasSub(env, A), hasBatches(env, A), ownWriteAt(env, A)], [false, false, null]);
+  dropConnect(env, A, { batches: true });
+  assert.equal(await importBatches(w.bus, A), 0);
+  const r = await telegram.connect(['@chat'], {}, env, w.ctx);
+  assert.equal(r.code, 1);
+  assert.match(r.error, /CLAUDE_WT_TELEGRAM_DIR=<folder>.*claude-wt-telegram\.env/);
+  assert.equal(getMember(w.bus, A), null);
+  assert.equal((await telegram.status([], {}, env, w.ctx)).text, 'не подключено');
+  assert.equal((await telegram.disconnect([], {}, env, w.ctx)).disconnected, false);
 });
 
 // SessionStart настоящего адаптера после session close/end: участника нет, окно - новый процесс 30.

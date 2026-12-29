@@ -17,7 +17,7 @@ The sessions are the same set as in [the dump](dumps.md). Each record carries
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
 `todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `createdAt`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
-`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `steps` (execution steps set by `claude-wt steps`, read from `<id>.steps.json` in the hook state directory: `[{name, percent, done}]`, numbered by place from 1, integer percents that the command keeps at a total of 100; no key without a list, one bad entry drops the whole list; Claude, Codex and agy rows alike; `--state` only, not the dumps), `stepsTime` (the clock of that list, from the same file: `{startedAt, forecastMin?, finishedAt?}` — Unix seconds, the forecast in minutes for the whole task from its start; whole numbers above 0; `startedAt` is always there, the other two only when set; no key without `steps` or without a valid `startedAt`, a bad `forecastMin` or `finishedAt` drops only itself; `--state` only, not the dumps), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), `autopilot` (see below), and the `head`/`headId` of a session started by
+`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `steps` (execution steps set by `claude-wt steps`, read from `<id>.steps.json` in the hook state directory: `[{name, percent, done}]`, numbered by place from 1, integer percents that the command keeps at a total of 100; no key without a list, one bad entry drops the whole list; Claude, Codex and agy rows alike; `--state` only, not the dumps), `stepsTime` (the clock of that list, from the same file: `{startedAt, forecastMin?, finishedAt?}` — Unix seconds, the forecast in minutes for the whole task from its start; whole numbers above 0; `startedAt` is always there, the other two only when set; no key without `steps` or without a valid `startedAt`, a bad `forecastMin` or `finishedAt` drops only itself; `--state` only, not the dumps), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), `autopilot` (see below), `telegram` (see below), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
 empty value — `""`, `0`, `false`, `null`, `[]` — is left out rather than sent;
 the reader treats a missing key exactly as it treated the empty one. Two
@@ -126,6 +126,20 @@ does not start with `co-` (a coordinator), so unlike the other booleans `false`
 is sent: a missing key means "no such switch here". A broken mark or a value that
 is not a boolean reads as `false`; a mark naming another `sessionId` gives no
 key. The dump does not carry it.
+
+`telegram` is the Telegram chat connected to the session by `claude-wt telegram
+connect` ([claude-wt.md](claude-wt.md#telegram-replies-into-a-session)):
+`{title, chat, topic?}`. The key is present only on a live Claude row (`connect`
+refuses codex and agy) for which
+telegram-resender has confirmed the current subscription: `subs/<id>.json` and
+`state/<id>.json` in the exchange folder carry the same `requestId` and `state`
+says `ok: true`. `chat` is what was passed to `connect`, `title` is the chat
+title (at most 120 characters, the `chat` when it is empty), `topic` is the forum
+topic, from `state`, else from `subs`, absent without one. Both strings are one
+line, a lone surrogate in them becomes `?`. The folder is
+`CLAUDE_WT_TELEGRAM_DIR`, from the environment or
+`~/.config/claude-wt-telegram.env`; without the setting there is no key. The
+dump does not carry it.
 
 `task` is the Obsidian vault task the session was recorded under:
 `{text, done, vault, more?}`. The link is a `- Сессия <name>` sub-item in a
@@ -564,7 +578,7 @@ connection in 300 ms, no complete answer in 3 s, or the service refuses:
 |---|---|
 | `refused script` | the client is another checkout of `ccfzf` |
 | `refused stale` | the code on disk (`ccfzf` or `serve/*.py`) is newer than what the service loaded; it restarts itself through `ccfzf --serve` |
-| `refused env` | different arguments (`--limit`, any path), `HOME`, or environment: every `CCFZF_*`, `XDG_CACHE_HOME`, `CODEX_HOME`, `CLAUDE_WT_TYPED_LOG`, `TZ`, `TMUX_TMPDIR` and the `tmux` found on `PATH`; `CCFZF_STATE_DUMP_MAX_AGE` other than 0 or less counts too |
+| `refused env` | different arguments (`--limit`, any path), `HOME`, or environment: every `CCFZF_*`, `XDG_CACHE_HOME`, `CODEX_HOME`, `CLAUDE_WT_TYPED_LOG`, `CLAUDE_WT_TELEGRAM_DIR`, `CLAUDE_WT_TELEGRAM_CONFIG`, `TZ`, `TMUX_TMPDIR` and the `tmux` found on `PATH`; `CCFZF_STATE_DUMP_MAX_AGE` other than 0 or less counts too |
 | `refused error` | the pass failed; the client runs it itself and shows the error |
 
 The client does not ask at all when a configured path is relative: the two processes

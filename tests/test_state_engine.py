@@ -178,6 +178,30 @@ def test_an_edited_head_mark_is_noticed(home):
         assert row(same(eng, home), A)["autopilot"] is want
 
 
+def test_a_telegram_chat_is_noticed(home, monkeypatch):
+    """Настройка и файлы папки обмена - входы прохода: служба отдаёт чат без FULL_EVERY."""
+    monkeypatch.delenv("CLAUDE_WT_TELEGRAM_CONFIG", raising=False)
+    now = time.time()
+    (home / "windows" / "host.json").write_text(json.dumps(
+        {"generated": now, "host": "host", "pid": 1, "windows": {A: {"title": "t", "lastSeen": now}}}))
+    eng = engine(home)
+    eng.state()
+
+    (home / ".config").mkdir()
+    (home / ".config" / "claude-wt-telegram.env").write_text("CLAUDE_WT_TELEGRAM_DIR=%s\n" % (home / "tg"))
+    assert eng.dirty()
+    assert "telegram" not in row(same(eng, home), A)
+    for part, body in (("subs", {"chat": "@anna_test", "requestId": "r1"}),
+                       ("state", {"requestId": "r1", "ok": True, "title": "Анна Тестова"})):
+        (home / "tg" / part).mkdir(parents=True)
+        (home / "tg" / part / (A + ".json")).write_text(json.dumps(body))
+    assert eng.dirty()
+    assert row(same(eng, home), A)["telegram"]["title"] == "Анна Тестова"
+    os.remove(home / "tg" / "subs" / (A + ".json"))
+    assert eng.dirty()
+    assert "telegram" not in row(same(eng, home), A)
+
+
 def test_a_removed_and_renamed_directory_is_noticed(home):
     eng = engine(home)
     eng.state()

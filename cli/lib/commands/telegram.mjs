@@ -15,6 +15,7 @@ import { readJson } from '../bus/store.mjs';
 import {
   SID, connectDir, dropConnect, hasSub, stateFile, subFile, writeSub,
 } from '../bus/telegram-in.mjs';
+import { telegramConfigPath } from '../telegram-config.mjs';
 
 const WAIT_MS = 15000;
 const POLL_MS = 300;
@@ -51,7 +52,9 @@ export async function connect(rest, opts, env, ctx = {}) {
   if (result) return result;
   if (!chat) return refused('give one chat: telegram connect <chat>');
   // Своя папка data/ у telegram-resender уже есть; нет её - ждать некого, и чужих папок не создаём.
-  if (!existsSync(dirname(connectDir(bus.env)))) return refused(`no telegram-resender data folder: ${dirname(connectDir(bus.env))}`);
+  const dir = connectDir(bus.env);
+  if (!dir) return refused(`telegram folder is not set: put CLAUDE_WT_TELEGRAM_DIR=<folder> into ${telegramConfigPath(bus.env)}`);
+  if (!existsSync(dirname(dir))) return refused(`no telegram-resender data folder: ${dirname(dir)}`);
   const joined = await joinSelf(bus, who);
   if (joined.error) return refused(joined.error);
   const requestId = randomUUID();

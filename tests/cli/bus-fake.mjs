@@ -57,7 +57,7 @@ export function fakeBus({ wake = 'push', dir = tempDir('bus-fake-'), ...override
   const bus = {
     dir,
     adapters: { fake: adapter },
-    env: { CCFZF_BUS_DIR: dir },
+    env: { CCFZF_BUS_DIR: dir, CLAUDE_WT_TELEGRAM_CONFIG: '/dev/null' },
     now: () => T0,
     procOf: (pid) => procs.get(pid) ?? null,
   };

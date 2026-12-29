@@ -19,7 +19,8 @@ CONNECT_TIMEOUT = 0.3
 ANSWER_TIMEOUT = 3
 SILENCE = 30  # с: --follow без единого байта в stdin - читателя нет (сон машины соединения не закрывает)
 # Не CCFZF_*, от которых зависит ответ блока: расхождение у службы и клиента - отказ.
-OUTSIDE = ("XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_WT_TYPED_LOG", "TZ", "TMUX_TMPDIR")
+OUTSIDE = ("XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_WT_TYPED_LOG", "TZ", "TMUX_TMPDIR",
+           "CLAUDE_WT_TELEGRAM_DIR", "CLAUDE_WT_TELEGRAM_CONFIG")
 # Не окружение прохода: первая для службы - только «переписать сейчас» (признак `fresh`), вторая и так
 # привела к службе.
 SKIP = ("CCFZF_STATE_DUMP_MAX_AGE", "CCFZF_STATE_SOCKET")

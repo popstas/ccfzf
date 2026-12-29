@@ -26,3 +26,8 @@ function pick() {
 }
 
 export const TEST_TMP = pick();
+
+// Настоящий ~/.config/claude-wt-telegram.env тесты не читают: с ним у них появилась бы живая папка обмена.
+// Здесь, потому что этот модуль подключают и сторож шины, и helpers.mjs.
+process.env.CLAUDE_WT_TELEGRAM_CONFIG = '/dev/null';
+delete process.env.CLAUDE_WT_TELEGRAM_DIR;
