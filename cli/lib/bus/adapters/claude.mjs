@@ -230,11 +230,16 @@ async function stop(bus, { id, proc }, opts) {
 // отправить ли ответ, а письмо из чата иначе ждало бы ответа в окне. Вопросов несколько - держим: остальные могут
 // быть о другом, а новые вопросы хода по письму заменили бы их. Время вопроса - mtime <id>.asked.json: файл кладёт
 // хук вместе с choices, ход извне без новых вопросов его не трогает. Файла нет - время неизвестно, держим.
+// Вопросы без вариантов в choices не входят: их видно по номеру «**2.**» в остальном тексте ответа (message).
+const NUMBERED = /^\s*\*\*\d+\.\*\*/m;
 function answeredInChat(env, id, choices) {
   if (choices.questions?.length !== 1) return false;
   const ownAt = ownWriteAt(env, id);
   if (ownAt === null) return false;
-  try { return ownAt > statSync(join(paths(env).stateDir, `${id}.asked.json`)).mtimeMs; } catch { return false; }
+  const file = join(paths(env).stateDir, `${id}.asked.json`);
+  try {
+    return ownAt > statSync(file).mtimeMs && !NUMBERED.test(readJson(file)?.message ?? '');
+  } catch { return false; }
 }
 
 export const claude = {

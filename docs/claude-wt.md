@@ -2894,8 +2894,10 @@ numbered question open, under a `decision` or `review` wait. One exception: a
 single open numbered question holds nothing once Stas himself has written in the
 connected chat after it was asked (`ownAt` in the resender's `state` file is
 later than the mtime of `<id>.asked.json`): such a question is mostly "send this
-reply?". With two or more questions the letter waits: the others may be about
-something else. The question itself stays in `state.json` as in any turn from
+reply?". Any message from Stas's account counts, also one that another session
+sent for him. With two or more questions, with options or without (`**2.**` in
+the rest of the answer), the letter waits: the others may be about something
+else. The question itself stays in `state.json` as in any turn from
 outside. A letter looks like this, times are local:
 
 ```

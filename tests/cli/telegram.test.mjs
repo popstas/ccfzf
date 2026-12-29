@@ -286,6 +286,14 @@ test('hold: Стас сам написал в чат после вопроса -
   state({ state: 'question' });
   assert.equal(hold(), 'question');
   state();
+  const message = (text) => {
+    writeFileSync(asked, JSON.stringify({ message: text }));
+    utimesSync(asked, ASKED, ASKED);
+  };
+  message('Нашёл.\n\n**2.** Какой e-mail у клиента?');
+  assert.equal(hold(), 'choices', 'второй вопрос без вариантов');
+  message('Нашёл.\n\n> Какой проект?');
+  assert.equal(hold(), null);
   writeFileSync(join(stateDir, `${A}.wait.json`), JSON.stringify({ kind: 'decision', ask: 'x', at: 1 }));
   assert.equal(hold(), 'wait decision');
   rmSync(join(stateDir, `${A}.wait.json`));
