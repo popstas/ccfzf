@@ -3,7 +3,7 @@
 // путём type-session.mjs до `wezterm cli` и пишет typed.jsonl.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, readdirSync, statSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, readdirSync, statSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCliAsync, world, now } from './helpers.mjs';
 import { loadState, trackers, CHILDREN, HEADS, HEAD, CHILD1 } from './fixtures.mjs';
@@ -121,6 +121,16 @@ test('конфиг читают другие — отказ с chmod 600; кри
     assert.match(r.stderr, /does not look like a bot token/);
     assert.ok(!r.stderr.includes('SECRETVALUE'));
   });
+});
+
+test('AWAY_WITHIN_SEC не целое число секунд - ошибка конфига', async () => {
+  for (const bad of ['0', '5m']) {
+    await withSetup({ config: `TELEGRAM_BOT_TOKEN=${TOKEN}\nTELEGRAM_ALLOWED_USER_ID=1\nAWAY_WITHIN_SEC=${bad}\n` }, async (s) => {
+      const r = await s.run(['bot', '--once']);
+      assert.equal(r.status, 1);
+      assert.match(r.stderr, /AWAY_WITHIN_SEC must be a whole number of seconds above 0/);
+    });
+  }
 });
 
 // --- notify ---
@@ -453,6 +463,23 @@ test('notify --when-away: запись другой сессии новый во
   assert.deepEqual(heldFiles(s).sort(), ['op-1.json', 'op-2.json']);
 }));
 
+const NOTE = 'Готово, ждите.';
+
+test('notify --when-away: уведомление без номеров ничего не снимает; новый вопрос снимает вопрос, но не уведомление', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await s.notify(Q, 'op-q1', CHILD1, AWAY);
+  await s.notify(NOTE, 'op-n', CHILD1, AWAY);
+  assert.deepEqual(heldFiles(s).sort(), ['op-n.json', 'op-q1.json']);
+  assert.equal(readOp(s, 'op-q1').state, 'held');
+  await s.notify(Q, 'op-q2', CHILD1, AWAY);
+  assert.deepEqual(heldFiles(s).sort(), ['op-n.json', 'op-q2.json']);
+  assert.equal(readOp(s, 'op-q1').reason, 'superseded');
+  assert.equal(readOp(s, 'op-n').state, 'held');
+  // Уведомление, ушедшее сразу, вопрос из очереди тоже не снимает.
+  setInput(s, 500);
+  assert.equal((await s.notify(NOTE, 'op-n2', CHILD1, AWAY)).o.result, 'sent');
+  assert.deepEqual(heldFiles(s).sort(), ['op-n.json', 'op-q2.json']);
+}));
+
 test('notify --when-away: бот не опрашивал (нет offset.json) или давно - ушло сразу и сказано, что бот не работает', async () => {
   await withSetup({ input: 10 }, async (s) => {
     const r = await s.notify(Q, 'op-h', CHILD1, AWAY);
@@ -580,11 +607,69 @@ test('bot --once: отказ Telegram - запись на месте, op сно�
   assert.deepEqual(heldFiles(s), []);
 }));
 
-test('bot --once: вопрос без номеров (questions 0) - шлётся без кнопок ответа, когда ход кончился', () => withSetup({ input: 10, polled: true }, async (s) => {
-  await queued(s, { asked: false, text: 'Готово, ждите.' });
+test('bot --once: уведомление без номеров - уходит без кнопок, не дожидаясь конца хода', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s, { turn: { state: 'active', turnAt: 100, turnFrom: 'human' }, asked: false, text: NOTE });
   await s.run(['bot', '--once']);
   const [call] = s.tg.of('sendRichMessage');
   assert.equal(call.body.reply_markup, undefined);
+}));
+
+// Запись встала в очередь `ago` секунд назад.
+const age = (s, op, ago) => {
+  const f = join(s.botDir, 'held', `${op}.json`);
+  writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), heldAt: Date.now() - ago * 1000 }));
+};
+
+test('bot --once: ввод позже окна 300 с - вопрос и уведомление сняты seen, даже если Стас снова отошёл', () => withSetup({ input: 10, polled: true }, async (s) => {
+  await queued(s, { away: false });
+  assert.equal((await s.notify(NOTE, 'op-n', CHILD1, AWAY)).o.result, 'held');
+  age(s, 'op-h', 600);
+  age(s, 'op-n', 600);
+  setInput(s, 200); // позже heldAt + 300 и давнее AWAY_AFTER_SEC
+  const r = await s.run(['bot', '--once']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual([readOp(s, 'op-h').reason, readOp(s, 'op-n').reason], ['seen', 'seen']);
+  assert.deepEqual(heldFiles(s), []);
+  assert.equal(s.tg.of('sendRichMessage').length, 0);
+}));
+
+test('bot --once: окно из AWAY_WITHIN_SEC - ввод внутри него, вопрос уходит', () => withSetup({
+  input: 10, polled: true, config: `TELEGRAM_BOT_TOKEN=${TOKEN}\nTELEGRAM_ALLOWED_USER_ID=1\nAWAY_WITHIN_SEC=1000\n`,
+}, async (s) => {
+  await queued(s);
+  age(s, 'op-h', 600);
+  setInput(s, 200);
+  await s.run(['bot', '--once']);
+  assert.equal(readOp(s, 'op-h').state, 'sent');
+}));
+
+const closeClaude = (s) => {
+  writeFileSync(join(s.dir, '.claude', 'sessions', '2.json'), JSON.stringify({ pid: 2 ** 22 + 12345, sessionId: CHILD1, name: '.child-one', status: 'idle' }));
+};
+
+test('bot --once: сессия закрыта - уведомление без номеров всё равно уходит с именем и меткой head из записи', () => withSetup({ input: 10, polled: true, registry: { cwd: '/srv/demo' } }, async (s) => {
+  headMark(s, CHILD1);
+  await queued(s, { asked: false, text: NOTE });
+  const rec = readHeld(s, 'op-h');
+  assert.deepEqual([rec.name, rec.head, rec.cwd], ['.child-one', true, '/srv/demo']);
+  closeClaude(s);
+  rmSync(join(s.env.CCFZF_HEADS_DIR, `${CHILD1}.json`));
+  await s.run(['bot', '--once']);
+  assert.equal(readOp(s, 'op-h').state, 'sent');
+  const [call] = s.tg.of('sendRichMessage');
+  assert.ok(call.body.rich_message.html.startsWith('<p><code>.child-one</code></p>'), call.body.rich_message.html);
+  const msg = readMsg(s, readOp(s, 'op-h').messageId);
+  assert.deepEqual([msg.sessionName, msg.head], ['.child-one', true]);
+}));
+
+test('bot --once: codex закрыт - уведомление уходит с именем из записи', () => withSetup({ input: 10, polled: true }, async (s) => {
+  member(s, CODEX, 'codex', 'co-codex');
+  await s.notify(NOTE, 'op-c', CODEX, AWAY);
+  member(s, CODEX, 'codex', 'co-codex', gone);
+  stepAway(s);
+  await s.run(['bot', '--once']);
+  assert.equal(readOp(s, 'op-c').state, 'sent');
+  assert.match(s.tg.of('sendRichMessage')[0].body.rich_message.html, /^<p><code>co-codex<\/code>/);
 }));
 
 test('bot --once: сессия закрыта - вопрос снят closed', () => withSetup({ input: 10, polled: true }, async (s) => {

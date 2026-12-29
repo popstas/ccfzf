@@ -253,10 +253,12 @@ Telegram bot @popstas_claude_wt_bot (docs/claude-wt.md, "Telegram bot"; config ~
                                          3 = outcome unknown: look in Telegram before sending again with a new OP_ID.
                                          --when-away: while Stas is at a computer (input in the last AWAY_AFTER_SEC,
                                          120 s) the message waits in the bot's queue: result "held", nothing is sent
-                                         yet; the bot sends it once he steps away, or drops it (answered, closed)
+                                         yet; the bot sends it if he steps away within AWAY_WITHIN_SEC (300 s),
+                                         else drops it (seen; also answered, and a numbered question closed with
+                                         its session); only a new numbered question supersedes the held ones
   bot [--once]                           the bot process (a systemd user service): types Stas's answers into the
                                          session of the message (any session, only from his Telegram user id)
-                                         also sends the questions held by notify --when-away once Stas is away
+                                         also sends the messages held by notify --when-away once Stas is away
 
 Session and head commands (moved from the skill scripts; arguments, JSON and exit
 codes are compatible with the skill scripts: one JSON line on stdout, always;

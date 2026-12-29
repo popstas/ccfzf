@@ -32,11 +32,36 @@ test('heldVerdict 3: вопросы есть, asked.json нет - ход идё�
   assert.deepEqual(verdict({ asked: false, state: { state: 'idle', turnAt: 100, turnFrom: 'human' } }), { action: 'drop', reason: 'answered' });
 });
 
-test('heldVerdict 4: вопросов без номеров нет (questions 0): тот же ход ещё идёт - ждём, кончился - решает away', () => {
+test('heldVerdict 4: уведомление без номеров конца хода не ждёт - решает away', () => {
   const r = rec({ questions: 0 });
-  assert.deepEqual(verdict({ rec: r, asked: false, state: { state: 'active', turnAt: 100, turnFrom: 'human' } }), { action: 'wait' });
-  assert.deepEqual(verdict({ rec: r, asked: false, state: { state: 'review', turnAt: 100, turnFrom: 'human' } }), { action: 'send' });
-  assert.deepEqual(verdict({ rec: r, asked: false, away: false, state: { state: 'review', turnAt: 100, turnFrom: 'human' } }), { action: 'wait' });
+  for (const state of [{ state: 'active', turnAt: 100, turnFrom: 'human' }, { state: 'review', turnAt: 100, turnFrom: 'human' }]) {
+    assert.deepEqual(verdict({ rec: r, asked: false, state }), { action: 'send' }, state.state);
+    assert.deepEqual(verdict({ rec: r, asked: false, away: false, state }), { action: 'wait' }, state.state);
+  }
+});
+
+test('heldVerdict: уведомление без номеров новый ход Стаса снимает (answered)', () => {
+  assert.deepEqual(verdict({ rec: rec({ questions: 0 }), asked: false, state: { state: 'active', turnAt: 200, turnFrom: 'human' } }), { action: 'drop', reason: 'answered' });
+});
+
+test('heldVerdict: уведомление без номеров не зависит от сессии - закрытая и неизвестная не снимают и не держат', () => {
+  for (const live of [false, 'unknown']) {
+    assert.deepEqual(verdict({ rec: rec({ questions: 0 }), asked: false, live }), { action: 'send' }, String(live));
+    assert.deepEqual(verdict({ rec: rec({ questions: 0 }), asked: false, live, away: false }), { action: 'wait' }, String(live));
+  }
+  assert.deepEqual(verdict({ live: 'unknown' }), { action: 'wait' }, 'вопрос по-прежнему ждёт');
+});
+
+test('heldVerdict seen: ввод позже heldAt + окно - drop seen, даже если Стас снова отошёл; раньше или ровно - как было', () => {
+  const at = { heldAt: 1_000_000 }; // мс; окно 300 с кончается на секунде 1300
+  for (const questions of [0, 1]) {
+    const r = rec({ ...at, questions });
+    for (const away of [true, false]) {
+      assert.deepEqual(verdict({ rec: r, away, inputAt: 1301, withinSec: 300 }), { action: 'drop', reason: 'seen' }, `${questions} ${away}`);
+      assert.deepEqual(verdict({ rec: r, away, inputAt: 1300, withinSec: 300 }), { action: away ? 'send' : 'wait' }, `${questions} ${away}`);
+    }
+    assert.deepEqual(verdict({ rec: r, inputAt: null, withinSec: 300 }), { action: 'send' }, 'нет отметки - отошёл');
+  }
 });
 
 test('heldVerdict 5: всё открыто - шлём, когда отошёл, иначе ждём', () => {
@@ -238,6 +263,15 @@ test('sweep: битый файл в held/ и чужой мусор пропус�
   writeFileSync(join(h.dir, 'held', 'note.txt'), 'x');
   await h.sweep();
   assert.equal(h.sent.length, 1);
+}));
+
+test('sweep: Стас был за компом после окна - op dropped seen, не шлём', () => withHarness({}, async (h) => {
+  h.queue(rec({ heldAt: 1_000_000 }));
+  await h.sweep({ inputAt: () => 1301, withinSec: 300 });
+  assert.equal(h.sent.length, 0);
+  assert.deepEqual(h.held(), []);
+  assert.deepEqual([h.store.getOp('op-1').state, h.store.getOp('op-1').reason], ['dropped', 'seen']);
+  assert.deepEqual(events(h), ['held-dropped:op-1:seen']);
 }));
 
 test('sweep: пустая очередь - ничего не читает (away не считается)', () => withHarness({}, async (h) => {

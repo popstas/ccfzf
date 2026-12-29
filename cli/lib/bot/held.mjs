@@ -1,6 +1,11 @@
-// Очередь придержанных вопросов (`notify --when-away`, held/<OP_ID>.json): когда
+// Очередь придержанных сообщений (`notify --when-away`, held/<OP_ID>.json): когда
 // слать, когда ждать, когда снять. Решает чистая heldVerdict; sweepHeld обходит
 // очередь, ходит по диску только через зависимости (тесты подменяют их).
+//
+// Сообщение живёт окно AWAY_WITHIN_SEC: был ввод на компе позже heldAt + окно -
+// Стас прочитает в пикере, запись снимается (`seen`), даже если он снова отошёл.
+// Вопрос (questions > 0) снимается и вместе с сессией; уведомление без номеров от
+// сессии не зависит и конца хода не ждёт: отчёт перед self-close должен дойти.
 //
 // Порядок записи при отправке: op `held` → `sending` → sendNotification пишет
 // `sent` (или `unknown`) → запись снимается. Упали на любом шаге - при следующем
@@ -20,27 +25,30 @@ const OWN = new Set(['human', 'head']);
 
 // -> { action: 'send' | 'wait' | 'drop', reason? }. asked - есть ли <id>.asked.json,
 // live - жива ли сессия ('unknown' - узнать не удалось: ждать), away - Стас отошёл. state - <id>.state.json или null.
-export function heldVerdict({ rec, state, asked, live, away }) {
-  if (!live) return { action: 'drop', reason: 'closed' };
-  if (live === 'unknown') return { action: 'wait' };
-  // Без файла состояния (нет хуков) судить о ходах нечем: решают только live и away.
+// inputAt - секунды самого позднего ввода на компах или null, withinSec - окно.
+export function heldVerdict({ rec, state, asked, live, away, inputAt = null, withinSec }) {
+  const question = rec.questions > 0;
+  if (question && !live) return { action: 'drop', reason: 'closed' };
+  if (question && live === 'unknown') return { action: 'wait' };
+  // Без файла состояния (нет хуков) о ходах судить нечем.
   if (state) {
     // У agy `question` - подтверждение инструмента посреди хода (hooks/agy-title.py), ход не кончен.
     const active = state.state === 'active' || (AGENTS[rec.tool]?.questionMidTurn && state.state === 'question');
     // Новый ход от Стаса или head - вопрос получил ответ, даже если head ещё работает над ним.
     if (state.turnAt !== rec.turnAt && OWN.has(state.turnFrom)) return { action: 'drop', reason: 'answered' };
     // notify зовут до конца хода, asked.json появляется после него.
-    if (rec.questions > 0 && !asked) return active ? { action: 'wait' } : { action: 'drop', reason: 'answered' };
-    if (rec.questions === 0 && state.turnAt === rec.turnAt && active) return { action: 'wait' };
+    if (question && !asked) return active ? { action: 'wait' } : { action: 'drop', reason: 'answered' };
   }
+  if (inputAt !== null && inputAt * 1000 > rec.heldAt + withinSec * 1000) return { action: 'drop', reason: 'seen' };
   return { action: away ? 'send' : 'wait' };
 }
 
-// Один обход. read: {state(id), asked(id), live(id, rec)}; away() - лениво, раз за обход;
+// Один обход. read: {state(id), asked(id), live(id, rec)}; away() и inputAt() - лениво, раз за обход;
 // send(rec) -> результат sendNotification; retryAt - Map op → время (мс) следующей попытки.
-export async function sweepHeld({ store, read, away, send, log, now = Date.now, retryAt = new Map(), stopping = () => false }) {
+export async function sweepHeld({ store, read, away, inputAt = () => null, withinSec, send, log, now = Date.now, retryAt = new Map(), stopping = () => false }) {
   const recs = store.listHeld();
   let isAway;
+  let lastInput;
   const drop = (rec, reason, mark = false) => {
     if (mark) store.putOp(rec.op, { state: 'dropped', reason, sessionId: rec.sessionId, at: now() });
     store.dropHeld(rec.op);
@@ -55,8 +63,10 @@ export async function sweepHeld({ store, read, away, send, log, now = Date.now, 
       continue;
     }
     isAway ??= away();
+    if (lastInput === undefined) lastInput = inputAt();
     const v = heldVerdict({
-      rec, state: read.state(rec.sessionId), asked: read.asked(rec.sessionId), live: read.live(rec.sessionId, rec), away: isAway,
+      rec, state: read.state(rec.sessionId), asked: read.asked(rec.sessionId), live: read.live(rec.sessionId, rec),
+      away: isAway, inputAt: lastInput, withinSec,
     });
     if (v.action === 'drop') { drop(rec, v.reason, true); continue; }
     if (v.action === 'wait' || (retryAt.get(rec.op) ?? 0) > now()) continue;
