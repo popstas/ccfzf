@@ -99,7 +99,7 @@ test('Task 4: session spawn из agy head (dry-run): авто --agent agy, --mod
   // dry-run с базовой --model и --effort (без --agent — подставляется agy автоматически).
   const r = run([
     'session', 'spawn', '--task', 'smoke', '--cwd', '/p/demo',
-    '--model', 'gemini-4-neon', '--effort', 'low', '--dry-run',
+    '--model', 'gemini-4-neon', '--effort', 'low', '--dry-run', '--full',
   ], [], env);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(r.json.agent, 'agy');

@@ -86,7 +86,8 @@ test('без --json — строка для человека', () => {
     mkdirSync(join(w.dir, 'claude-wt'), { recursive: true });
     const r = runCli(['wait', 'set', '--kind', 'external', '--ask', 'ждём Сашу'], e);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout.trim(), 'waiting set for dddddddd: external: ждём Сашу');
+    // Без эха: --ask только что прислал сам вызывающий.
+    assert.equal(r.stdout.trim(), 'waiting set for dddddddd: external');
     assert.equal(runCli(['wait', 'show'], e).stdout.trim(), 'external: ждём Сашу');
   } finally { w.cleanup(); }
 });

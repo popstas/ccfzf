@@ -77,6 +77,10 @@ claude-wt msg hook <tool>                for agent hooks only
 The `msg` and `agent` commands are mail between agent sessions:
 [below](#bus-mail-between-agents).
 
+`claude-wt <group> <action> --help` prints only that command: its lines of the
+help, the descriptions of their flags and, for `deploy`, the target names.
+`claude-wt <group> --help` prints the group, `claude-wt --help` everything.
+
 `<session>` is a sessionId, a unique prefix of it (6 characters or more) or a
 name: the live name from `claude agents --json`, then the `title` of a closed
 session in `ccfzf --state`. Two sessions with the same name are a refusal that
@@ -154,7 +158,8 @@ agent sessions.
   have to choose), `review` (look at a result or a PR) or `external` (someone
   else has to act); `--ask` is the question or what is awaited (one line, up
   to 500 characters); `--clear-by` says what ends it, when that is not just an
-  answer in the chat. The session defaults to the caller; another one must be
+  answer in the chat. Without `--json` `set` answers
+  `waiting set for <id8>: <kind>` and does not repeat the text. The session defaults to the caller; another one must be
   your own (itself or a descendant). For Codex, `CODEX_THREAD_ID` identifies
   the caller and supplies `setBy`. A head can set, show and clear waits for
   its Codex descendants by their current thread IDs, including after `/clear`.
@@ -857,7 +862,8 @@ it instead of ignoring it (its `--since` is a time of day, not a day).
 Every `session spawn` that opens a child (exit 0) or may have opened one (exit 3)
 appends a line to `~/.ccfzf/stats/spawn-models.jsonl` by itself, so the count does
 not depend on the head remembering to log anything. A refusal (exit 1) and
-`--dry-run` write nothing; `--dry-run` shows the line it would write as `statLine`.
+`--dry-run` write nothing; `--dry-run --full` shows the line it would write as `statLine`.
+`--dry-run` alone leaves out `statLine` and `intro`, the child's first prompt.
 A failed write (the folder can't be made, a full disk) never changes the spawn's
 exit code or answer: it adds `statWarning` and says the same on stderr.
 

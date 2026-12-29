@@ -1,7 +1,7 @@
 import { AGENTS, agentOf, perAgent, spawnableKinds } from '../agents.mjs';
 import { vendorSessions } from '../bus-sessions.mjs';
 // claude-wt session spawn: открыть дочернюю сессию Claude Code в окне claude-wt (POST /claude-wt/session-new).
-//   session spawn --task <slug> --prompt-file <path> [--cwd <dir>] [--dry-run]
+//   session spawn --task <slug> --prompt-file <path> [--cwd <dir>] [--dry-run [--full]]
 //                 [--name <full name>] [--machine <host>] [--url http://host:port]
 //                 [--permission-mode <mode>] [--terminal <t>] [--cursor <c>] [--timeout 20]
 //                 [--zone <monitor>:<position>]   зона FancyZones; без неё решает конфиг менеджера
@@ -727,7 +727,11 @@ async function spawnChild(argv, env) {
     const task = taskFile && { taskFile, taskBytes: Buffer.byteLength(promptText) };
     return {
       code: 0,
-      out: { dryRun: true, url, urlSource: target.source, nameRequested: base, sessionId, ...sideOut, ...trustOut, body, intro: introText, ...task, statLine: stat(true) },
+      // intro и statLine - 2 из 3 КБ ответа, head читает их редко: только с --full.
+      out: {
+        dryRun: true, url, urlSource: target.source, nameRequested: base, sessionId, ...sideOut, ...trustOut, body,
+        ...(args.full && { intro: introText }), ...task, ...(args.full && { statLine: stat(true) }),
+      },
     };
   }
 

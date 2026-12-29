@@ -389,8 +389,21 @@ test('кривой --url — отказ до записи и запроса', ()
   assert.deepEqual(prompts(), []);
 });
 
-test('dry-run целиком: тело, вступление, taskFile', () => {
-  const r = dry('--session-id', SID);
+test('dry-run без --full: без вступления и строки журнала, для claude и codex', () => {
+  for (const r of [
+    run(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--session-id', SID, '--dry-run'], e.env),
+    run(SPAWN, ['--task', 't', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env),
+  ]) {
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.sessionId, SID);
+    assert.equal(r.json.body.name, '.t');
+    assert.ok(!('intro' in r.json), r.stdout);
+    assert.ok(!('statLine' in r.json), r.stdout);
+  }
+});
+
+test('dry-run --full целиком: тело, вступление, taskFile', () => {
+  const r = dry('--session-id', SID, '--full');
   assert.equal(r.code, 0, r.stdout);
   assert.deepEqual(Object.keys(r.json), ['dryRun', 'url', 'urlSource', 'nameRequested', 'sessionId', 'body', 'intro', 'taskFile', 'taskBytes', 'statLine']);
   assert.equal(r.json.url, 'http://box-a.test:9722/claude-wt/session-new');

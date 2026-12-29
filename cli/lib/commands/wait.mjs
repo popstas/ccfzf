@@ -41,7 +41,7 @@ export async function set(args, opts, env) {
     } catch (e) {
       return refuse(`cannot write ${file}: ${e.message}`);
     }
-    return { code: EXIT.OK, id, wait, text: `waiting set for ${id.slice(0, 8)}: ${describe(wait)}` };
+    return { code: EXIT.OK, id, wait, text: `waiting set for ${id.slice(0, 8)}: ${kind}` };
   });
 }
 

@@ -22,7 +22,7 @@ beforeEach(() => {
 });
 afterEach(() => e.cleanup());
 
-export const dry = (...extra) => run(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--dry-run', ...extra], e.env);
+export const dry = (...extra) => run(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--dry-run', '--full', ...extra], e.env);
 export const asSide = () => {
   e.write(`.claude/sessions/${e.me.pid}.json`, { pid: e.me.pid, sessionId: e.me.sessionId, name: 'boss', cwd: '/p/side' });
 };

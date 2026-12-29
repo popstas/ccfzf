@@ -303,8 +303,9 @@ an unknown flag is refused with exit 1 before anything is done):
                                          {kind: review|choices|dialog|none, text}, one row of
                                          ~/.ccfzf/stats/false-calls.jsonl, the same text once; Claude Code, codex and
                                          agy; JSON {ok, duplicate?} or {ok:false, error: usage|failed, why}
-  session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex|agy] ...
+  session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run [--full]] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
+                                         --dry-run: without intro and statLine, --full shows them
                                          Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
                                          independently or together; launch flags are saved for resume
                                          --agent codex [--sandbox workspace-write|danger-full-access]
@@ -628,10 +629,10 @@ const LEGACY_FLAGS = {
   'task summary': 'session-id',
   'task jev-key': 'save test',
   'session spawn': 'cwd name task prompt-file url machine zone agent session-id mcp-config dev-channels fork model '
-    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run timeout',
+    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run full timeout',
 };
 // Флаги без значения: слово с дефисом после них - ещё один флаг, а не значение.
-const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run',
+const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run', '--full',
   '--table', '--save', '--reset', '--test',
   '--detect', '--write', '--set', '--undo']);
 
