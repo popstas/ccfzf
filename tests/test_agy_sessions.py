@@ -215,6 +215,22 @@ def test_state_and_dump_include_agy_sessions_and_filter_noise():
         assert dumped[SID_CLOSED]["vendor"] == "agy" and dumped[SID_CLOSED]["agent"]["state"] == "review"
 
 
+def test_an_agy_row_carries_its_vault_task(tmp_path):
+    w = setup_world(tmp_path, rows=[{"id": SID_CLOSED, "title": "agy-done"}])
+    (tmp_path / "vault").mkdir()
+    (tmp_path / "vault" / "tasks.md").write_text("- [ ] Открытая задача\n\t- Сессия agy-done\n", encoding="utf-8")
+    config = tmp_path / "vaults-config.md"
+    config.write_text(f"## x\n\n- `vault`: `{tmp_path / 'vault'}`\n- `tasks`: `tasks.md`\n", encoding="utf-8")
+    task = {"text": "Открытая задача", "done": False, "vault": "vault"}
+    r = w["run"]("--state", CCFZF_VAULTS_CONFIG=str(config))
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["sessions"][0].get("task") == task, r.stdout
+    w["dump"].unlink(missing_ok=True)
+    r = w["run"]("--dump", CCFZF_VAULTS_CONFIG=str(config))
+    assert r.returncode == 0, r.stderr
+    assert json.loads(w["dump"].read_text())["sessions"][0].get("task") == task
+
+
 def test_the_dump_written_by_state_counts_agy_rows_in_total(tmp_path):
     w = setup_world(tmp_path, rows=[{"id": SID_CLOSED, "title": "done"}])
     for mode in ("--state", "--dump"):

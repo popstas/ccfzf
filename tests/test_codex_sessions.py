@@ -427,6 +427,33 @@ def test_dump_codex_row_has_the_dump_fields_and_compact_agent(w):
             assert set(rows[sid]) <= set(CC["DUMP_KEEP"]) | set(CC["DUMP_OPTIONAL"]) | {"leaf"}, rows[sid]
 
 
+@with_world
+def test_a_codex_row_carries_its_vault_task(w):
+    """Подпись `- Сессия <имя>` видна у codex так же, как у Claude: и в --state, и в дампе обоих режимов."""
+    vault = os.path.join(w.tmp, "vault")
+    os.makedirs(vault)
+    with open(os.path.join(vault, "tasks.md"), "w", encoding="utf-8") as fh:
+        fh.write("- [ ] Открытая задача ➕ 2026-01-01\n\t- Сессия bus-smoke-codex\n")
+    with open(os.path.join(w.tmp, ".claude", "vaults-config.md"), "w", encoding="utf-8") as fh:
+        fh.write("## x\n\n- `vault`: `%s`\n- `tasks`: `tasks.md`\n" % vault)
+    labels = os.path.join(w.tmp, ".ccfzf", "stats", "task-labels.json")
+    os.makedirs(os.path.dirname(labels))
+    with open(labels, "w", encoding="utf-8") as fh:
+        json.dump({N: {"label": "Старая задача", "vault": "vault", "done": True}}, fh)
+    for sid, name in ((X, "bus-smoke-codex"), (N, "saved-codex"), (Z, "no-task-codex")):
+        w.journal(sid, name=name)
+        w.member(sid, name=name)
+    task = {"text": "Открытая задача", "done": False, "vault": "vault"}
+    state = w.state()
+    assert state[X].get("task") == task, state[X]
+    assert state[N].get("task") == {"text": "Старая задача", "done": True, "vault": "vault", "saved": True}, state[N]
+    assert "task" not in state[Z], state[Z]
+    for rows in (w.dump(), _dump_written_by_state(w)):
+        assert rows[X].get("task") == task, rows[X]
+        # Сохранённая связка в дамп не едет, как и у Claude.
+        assert "task" not in rows[N] and "task" not in rows[Z], rows
+
+
 def _dump_written_by_state(w):
     path = os.path.join(w.tmp, "dump.json")
     if os.path.exists(path):
