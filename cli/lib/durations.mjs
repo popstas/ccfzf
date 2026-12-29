@@ -679,7 +679,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
   const prs = prsPath ? journal(prsPath, 'PR journal').rows : [];
   const gh = deps.gh ?? ghRunner(env);
 
-  const deploy = readDeployQueue(env, { now });
+  const deploy = deps.deployQueue ?? readDeployQueue(env, { now });
   warnings.push(...deploy.warnings);
 
   const tasks = [];

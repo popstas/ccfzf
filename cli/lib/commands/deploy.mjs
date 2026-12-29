@@ -831,17 +831,18 @@ async function waitLoop(env, target, me, ctx0, fields, self, timeoutS, started, 
           throw e;
         }
       }
+      const polled = Date.now(); // до записи журнала: её замок не входит в waited
       await note(log);
       ctx = null; // каждый круг — свежий снимок живости
       if (r && !r.waiting) {
-        if (r.code === EXIT.OK && queuedAt !== null) r.waited = Math.round((Date.now() - queuedAt) / 1000);
+        if (r.code === EXIT.OK && queuedAt !== null) r.waited = Math.round((polled - queuedAt) / 1000);
         return done(r);
       }
       if (r) {
         last = r;
         if (r.joined) {
           w.joined = true;
-          queuedAt ??= Date.now();
+          queuedAt ??= polled;
         }
         w.deadBefore = r.deadKey; // не мёртв на этом опросе — счёт заново
         w.selfDeadBefore = Boolean(r.selfDead);

@@ -118,7 +118,7 @@ test('вывод ушёл в файл: ответ берётся оттуда, �
   assert.equal(w.rows().length, 4);
 });
 
-test('файла вывода нет: по уведомлению (срок и долгое ожидание)', (t) => {
+test('файла вывода нет: по уведомлению берётся только выход по сроку, долгий exit 0 не очередь', (t) => {
   const w = world(t);
   w.session(S, [
     call(at('10:00'), 't1'), started(at('10:00'), 't1', join(w.dir, 'gone1.output')), notice(at('10:30'), 't1', 'completed', 0),
@@ -126,8 +126,10 @@ test('файла вывода нет: по уведомлению (срок и �
     call(at('12:00'), 't3'), started(at('12:00'), 't3', join(w.dir, 'gone3.output')), notice(at('12:00'), 't3', 'completed', 0),
   ]);
   const r = w.run();
-  assert.deepEqual(pairs(w.rows()), [['queued', at('10:00'), null], ['left', at('10:30'), 'claimed'], ['queued', at('11:00'), null], ['left', at('11:40'), 'timeout']]);
-  assert.match(r.stderr, /2 wait/);
+  // exit 0 через полчаса - это и `claim --wait && выкатка`: очередь по нему не выдумываем.
+  assert.deepEqual(pairs(w.rows()), [['queued', at('11:00'), null], ['left', at('11:40'), 'timeout']]);
+  assert.match(r.stderr, /1 wait added/);
+  assert.match(r.stderr, /1 call skipped: output file is gone/);
 });
 
 test('только до первой живой строки и без двойника живой записи', (t) => {

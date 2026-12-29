@@ -108,7 +108,7 @@ export async function deployReport(args, opts, env, deps = {}) {
 
   const { rows, waits: allWaits, warnings } = readDeployQueue(env, { now });
   const live = rows.filter((r) => !r.backfill).map((r) => ms(r.at));
-  const journalFrom = live.length ? Math.min(...live) : null;
+  const journalFrom = live.length ? live.reduce((min, a) => Math.min(min, a), Infinity) : null;
   const known = (hi) => journalFrom != null && hi > journalFrom;
   const waits = within(allWaits, fromMs, toMs);
   const claims = within(claimsOf(rows, env, now), fromMs, toMs);
@@ -119,7 +119,8 @@ export async function deployReport(args, opts, env, deps = {}) {
   let tasks = [];
   if (waits.length || (by === 'task' && refused.length)) {
     const period = { since, ...(asked.until ? { until: asked.until } : {}) };
-    const r = await durationsReport([], period, env, { ...deps, onTasks: (t) => { tasks = t; } });
+    // Тот же снимок журнала и то же now: иначе left между двумя чтениями дал бы lost больше queue.
+    const r = await durationsReport([], period, env, { ...deps, now, deployQueue: { rows, waits: allWaits, warnings: [] }, onTasks: (t) => { tasks = t; } });
     if (r.code !== EXIT.OK) return r;
     warnings.push(...r.warnings.filter((w) => !warnings.includes(w)));
   }

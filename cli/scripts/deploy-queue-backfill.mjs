@@ -106,10 +106,11 @@ function waitsOf(c) {
   }
   const base = { sessionId: c.sid, name: c.name, branch: null, pr: null };
   if (text == null) {
-    // Файл вывода удалён: цель - из команды, исход и время - из уведомления.
-    if (!c.notice || !c.target) return [];
-    const outcome = c.notice.code === '4' ? 'timeout' : c.notice.code === '0' && c.notice.at - c.at >= 60000 ? 'claimed' : null;
-    return outcome ? [{ ...base, target: c.target, a: c.at, b: c.notice.at, outcome }] : [];
+    // Файл вывода удалён: цель - из команды, срок - из уведомления. Очередь доказывает только выход по сроку:
+    // долгий exit 0 бывает и у `claim --wait && выкатка`, такие вызовы считаются отдельно.
+    if (c.notice?.code === '4' && c.target) return [{ ...base, target: c.target, a: c.at, b: c.notice.at, outcome: 'timeout' }];
+    if (c.notice?.code === '0' && c.notice.at - c.at >= 60000) unsure.add(c.id);
+    return [];
   }
   const ended = c.notice?.at ?? mtime ?? c.result.at;
   const answers = answersOf(text);
@@ -125,11 +126,12 @@ function waitsOf(c) {
 }
 
 const calls = new Map();
+const unsure = new Set();
 for (const f of listTranscripts(opt.projects)) callsOf(f.file, f.sid, calls);
 
 const { rows: old } = readJsonl(opt.file, 'at');
 const live = old.filter((r) => !r.backfill);
-const firstLive = Math.min(Infinity, ...live.map((r) => ms(r.at)));
+const firstLive = live.reduce((min, r) => Math.min(min, ms(r.at)), Infinity);
 const done = new Set(old.filter((r) => r.backfill).map((r) => r.toolUseId));
 // Один ответ, прочитанный двумя вызовами (общий файл вывода), - одно ожидание, и в повторном запуске тоже.
 const keyOf = (sessionId, target, b) => `${sessionId}|${target}|${b}`;
@@ -159,6 +161,7 @@ if (opt['dry-run']) {
 const long = waits.filter((w) => w.b - w.a >= 60000);
 const hours = (list) => (list.reduce((n, w) => n + (w.b - w.a), 0) / 3600000).toFixed(1);
 console.error(`deploy-queue-backfill: ${calls.size} claim --wait calls, ${waits.length} wait${waits.length === 1 ? '' : 's'} added (${long.length} over a minute), ${hours(waits)} h in queue${opt['dry-run'] ? ' (dry run)' : ''}`);
+if (unsure.size) console.error(`  ${unsure.size} call${unsure.size === 1 ? '' : 's'} skipped: output file is gone, a long exit 0 does not show a queue`);
 for (const t of [...new Set(waits.map((w) => w.target))].sort()) {
   const own = waits.filter((w) => w.target === t);
   console.error(`  ${t}: ${own.filter((w) => w.b - w.a >= 60000).length} over a minute, ${hours(own)} h`);

@@ -1855,7 +1855,9 @@ TARGET_HOST=minipc.popstas.pro BRANCH=feat/x ./data/scripts/deploy-win.sh
   only. A journal that can't be written doesn't stop the deploy: the answer has it in `warnings`. Read by
   [`stats deploy`](#stats-deploy-waits-and-holders-of-deploy-targets), [`stats
   durations`](#stats-durations-time-per-task) and `task summary`. The waits from before the journal are
-  restored once by `node cli/scripts/deploy-queue-backfill.mjs [--dry-run]`.
+  restored once by `node cli/scripts/deploy-queue-backfill.mjs [--dry-run]`. It reads the
+  answers of past `claim --wait` calls (background output files, redirect targets); with the output file gone only a
+  timeout is restored, a long successful call is counted as skipped.
 
 #### The deploy stamp: `nb:streamdock-http-button`
 
