@@ -262,6 +262,7 @@ The `Stop` hook also returns a turn once when a session that talks to you names 
 claude-wt tree --json                   # sessions, windows, heads and children, snapshots
 claude-wt steps set '30 Parser' '70 Deploy' --forecast 40  # execution steps of your session, shown by the picker
 claude-wt steps done 1                  # mark a step, print plan vs fact; steps forecast 55 changes the whole-task minutes
+claude-wt steps types                   # step types and their colours; a step is typed by 'N code: name' or by its words
 claude-wt neighbors                     # other live sessions with their directory, branch and task; a head also gets it by hook
 claude-wt window focus <session>        # raise an existing window; never opens one
 claude-wt window layout <head>          # lay out the head's group

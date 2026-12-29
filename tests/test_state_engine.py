@@ -485,6 +485,28 @@ def test_a_directory_becomes_an_input_when_its_mtime_is_asked(tmp_path):
     assert files.version > before
 
 
+def test_a_changed_step_types_file_reaches_a_running_engine(home):
+    default = str(harness.SRC.parent / "cli" / "lib" / "step-types.json")
+    (home / ".claude" / "claude-wt" / (A + ".steps.json")).write_text(
+        json.dumps({"steps": [{"name": "Стенд", "percent": 100, "done": False}]}))
+    eng = engine(home)
+    eng.argv["state"].append(default)
+
+    def shown():
+        rows = plain(eng.state())["sessions"]
+        return next((s.get("type"), s.get("color")) for r in rows for s in r.get("steps", []))
+
+    assert shown() == ("check", "amber")
+    conf = home / ".config" / "claude-wt-step-types.json"
+    conf.parent.mkdir(exist_ok=True)  # файла и каталога при первом проходе не было
+    conf.write_text('{"types":[{"id":"other","name":"-","color":"red"}]}')
+    assert shown() == ("other", "red")
+    conf.write_text("{broken")
+    assert shown() == (None, None)
+    conf.unlink()
+    assert shown() == ("check", "amber")
+
+
 def test_if_changed_gives_the_same_short_line(home):
     eng = engine(home)
     fp = json.loads(eng.state())["fingerprint"]

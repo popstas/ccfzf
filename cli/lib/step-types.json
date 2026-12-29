@@ -1,0 +1,11 @@
+{
+  "types": [
+    { "id": "research", "name": "Разведка", "color": "cyan", "words": ["развед", "разбор", "замер", "аудит", "исслед", "research", "audit"] },
+    { "id": "code", "name": "Код", "color": "blue", "words": ["код", "pr", "правк", "фикс", "плагин", "code", "fix"] },
+    { "id": "review", "name": "Приёмка", "color": "purple", "words": ["приемк", "ревью", "review"] },
+    { "id": "check", "name": "Проверка", "color": "amber", "words": ["стенд", "проверк", "прогон", "сверк", "test", "check", "stand"] },
+    { "id": "deploy", "name": "Выкатка", "color": "crimson", "words": ["выкатк", "мерж", "включен", "заливк", "deploy", "merge", "release"] },
+    { "id": "text", "name": "Тексты", "color": "green", "words": ["скилл", "отчет", "итог", "док", "текст", "docs", "skill", "report"] },
+    { "id": "other", "name": "Прочее", "color": "project", "words": [] }
+  ]
+}

@@ -464,6 +464,9 @@ if ((state_only || dump_only || serve_only || follow_only)); then
     self=$link
   done
   serve_dir=${self%/*}/serve
+  # Исходные типы шагов (step_types) лежат у настоящего файла. pwd -P: служба и клиент обязаны назвать
+  # путь одной строкой, иначе служба откажет по argv.
+  state_argv+=("$(cd -- "${self%/*}" && pwd -P)/cli/lib/step-types.json")
 fi
 
 ((serve_only)) && exec python3 "$serve_dir/service.py" "${#wrapper_args[@]}" "${wrapper_args[@]}" \
@@ -6234,32 +6237,85 @@ def is_step(s):
     return type(s.get("percent")) is int and s["percent"] >= 1 and type(s.get("done")) is bool
 
 
-def steps_all(path=None):
+# Цвета ответственных и типов шагов. Тот же список, что COLORS в cli/lib/task-status/statuses.mjs.
+TURN_COLORS = ("project", "grey", "amber", "orange", "red", "crimson", "green", "cyan", "blue", "purple")
+
+
+def step_types(default):
+    """[(id, color, слова одним regex или None)] по порядку настроек, или None - список не прочитан.
+
+    `~/.config/claude-wt-step-types.json`, файла нет - `default` (cli/lib/step-types.json). Пишет и
+    проверяет `claude-wt steps types` (cli/lib/step-types.mjs). Негодный список не заменяется исходным.
+    """
+    try:
+        try:
+            fh = open(os.path.expanduser("~/.config/claude-wt-step-types.json"), encoding="utf-8")
+        except FileNotFoundError:
+            fh = open(default, encoding="utf-8")
+        with fh:
+            rows = json.load(fh)["types"]
+        out = []
+        for t in rows:
+            words = [fold_yo(w.strip()) for w in t.get("words", []) if w.strip()]
+            if not re.fullmatch(r"[a-z0-9-]{1,40}", t["id"]) or t["color"] not in TURN_COLORS:
+                return None
+            # Слово - начало слова названия; короткое (до 3 букв) - только целиком.
+            alts = "|".join(re.escape(w) + (r"(?!\w)" if len(w) <= 3 else "") for w in words)
+            out.append((t["id"], t["color"], re.compile(r"(?<!\w)(?:%s)" % alts) if alts else None))
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return None
+    return out if any(t[0] == "other" for t in out) else None
+
+
+def fold_yo(text):
+    return text.casefold().replace("ё", "е")
+
+
+def step_type(step, types):
+    """(id, color) шага: явный `type`, иначе по словам названия, иначе `other`.
+
+    По словам побеждает совпадение, стоящее в названии раньше; на одном месте - тип выше в списке.
+    """
+    name = fold_yo(step["name"])
+    best = None
+    for tid, color, rx in types:
+        if tid == step.get("type"):
+            return tid, color
+        hit = rx and rx.search(name)
+        if hit and (best is None or hit.start() < best[0]):
+            best = (hit.start(), tid, color)
+    return best[1:] if best else next(t[:2] for t in types if t[0] == "other")
+
+
+def steps_all(path=None, default_types=""):
     """{id сессии: поля строки `steps` и `stepsTime`} из `<id>.steps.json`.
 
     Пишет файл `claude-wt steps` — см. docs/claude-wt.md. Один негодный шаг
     отбрасывает весь список: доли без него врали бы. Наружу у шага уходят только
-    `name`, `percent` и `done`.
+    `name`, `percent`, `done` и, когда список типов прочитан, `type` и `color`
+    (step_type): тип по словам считается здесь, на чтении.
 
     `stepsTime` — `startedAt` и, когда заданы, `forecastMin` и `finishedAt`:
     целые больше нуля. Без `startedAt` поля нет, негодные два других
     отбрасывают только себя; шаги от времени не зависят.
     """
     out = {}
+    types = None
     for sid, o in _sid_json(path or STATUS_DIR, ".steps.json").items():
         steps = o.get("steps")
         if isinstance(steps, list) and steps and all(map(is_step, steps)):
+            if not out:  # список типов - один раз на ответ и только когда есть шаги
+                types = step_types(default_types)
             row = out[sid] = {"steps": [{"name": s["name"], "percent": s["percent"], "done": s["done"]}
                                         for s in steps]}
+            if types:
+                for shown, s in zip(row["steps"], steps):
+                    shown["type"], shown["color"] = step_type(s, types)
             times = {k: o[k] for k in ("startedAt", "forecastMin", "finishedAt")
                      if type(o.get(k)) is int and o[k] > 0}
             if "startedAt" in times:
                 row["stepsTime"] = times
     return out
-
-
-# Тот же список, что COLORS в cli/lib/task-status/statuses.mjs.
-TURN_COLORS = ("project", "grey", "amber", "orange", "red", "green", "cyan", "blue", "purple")
 
 
 def put_task_status(sessions):
@@ -8865,7 +8921,7 @@ elif mode == "state":
     limit = int(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] else DUMP_SESSIONS
     comments = read_comments(sys.argv[7] if len(sys.argv) > 7 else "")
     waits = waits_all()
-    steps = steps_all()
+    steps = steps_all(default_types=sys.argv[12] if len(sys.argv) > 12 else "")
     children_dir = sys.argv[8] if len(sys.argv) > 8 else ""
     if_changed = sys.argv[9] if len(sys.argv) > 9 else ""
     # Задачи вольтов — один раз на ответ, ключом по имени сессии (sess2task

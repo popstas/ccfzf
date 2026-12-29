@@ -5,8 +5,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { writeLines } from '../bus/store.mjs';
 
-// Цвета ответственных - ключи палитры пикера; тот же список в put_task_status (ccfzf).
-export const COLORS = ['project', 'grey', 'amber', 'orange', 'red', 'green', 'cyan', 'blue', 'purple'];
+// Цвета ответственных и типов шагов - ключи палитры пикера; тот же список TURN_COLORS в ccfzf.
+export const COLORS = ['project', 'grey', 'amber', 'orange', 'red', 'crimson', 'green', 'cyan', 'blue', 'purple'];
 // Настройки определения (`task status --detect --auto`); atTurnEnd читает ещё и hooks/wt-progress.sh.
 const SETTINGS = { atTurnEnd: false, onlyLinked: false, skipQuestions: true, autoWrite: false, minConfidence: 0.6 };
 

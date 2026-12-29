@@ -20,6 +20,7 @@ claude-wt steps set|add "<percent> <name>"... [--forecast <min>] [--session <s>]
 claude-wt steps done|undo N... [--session <s>]                  mark or unmark steps; done prints plan vs fact
 claude-wt steps forecast <min> [--session <s>]                  change the forecast, minutes for the whole task
 claude-wt steps show|clear [--session <s>]                      the list; drop it
+claude-wt steps types [--save | --reset]                        step types and their colours (picker settings)
 claude-wt mark important                 keep this turn's longest text in the Answer window, end the turn loud
 claude-wt window focus <session>         raise the existing window of your session (never opens one)
 claude-wt window layout <head>           lay out the windows of your head's group
@@ -240,7 +241,7 @@ agent sessions.
   without a list, a forecast that is not a whole number from 1 to 6000,
   `--forecast` on any command but `set` and `add`.
   The record is `~/.claude/claude-wt/<id>.steps.json` (`CLAUDE_WT_STATE_DIR`):
-  `{sessionId, steps: [{name, percent, done, doneAt?, planMin?, added?}], startedAt?, forecastMin?,
+  `{sessionId, steps: [{name, percent, done, type?, doneAt?, planMin?, added?}], startedAt?, forecastMin?,
   firstForecastMin?, finishedAt?, updatedAt, setBy}`, and `ccfzf --state` passes
   the list on as the session's [`steps`](state.md) and the times as `stepsTime`
   (neither into the dump; `doneAt`, `planMin`, `added` and `firstForecastMin` stay in the record). It outlives compaction and resume, and is pruned with the rest of
@@ -252,6 +253,33 @@ agent sessions.
   `add`. A step added to a list already started (`add`, or a new name in a `set` over an unfinished list) has
   `added: true`; a step that keeps its name through `set` keeps its `planMin`. A list written before `planMin` gets
   it from its shares while its forecast has never changed.
+
+  **Types.** Each step has a type, and the type a colour, so the picker shows at a
+  glance whether a session writes code, checks or deploys. `set '45 code: Picker'
+  '15 Stand'` (and `add`) names it: the prefix before the colon is a type only when
+  it is an `id` from the list (any case), then it leaves the name and is stored as
+  `type`; `ccfzf: commands` stays a name. Without it nothing is stored and `ccfzf
+  --state` guesses on every read, so new words recolour old lists: a word of a type
+  matches the start of a word of the name (any case, `ё` = `е`; a word of up to 3
+  letters, like `pr`, only as a whole word), the earliest match in the name wins,
+  at one place the type higher in the list; no match, or a stored type that is no
+  longer in the list, gives the words, then `other`. `set` over an unfinished list
+  keeps the `type` of a step that keeps its name, unless it is named again. `show`
+  prints the stored type only (`[ ] 1. code: Picker - 45%`). Claude Code, Codex and
+  agy steps get types the same way.
+
+  `steps types` prints `{ok, types: [{id, name, color, words}], custom}`; the order
+  is the order in the settings and the precedence. `--save` takes `{types}` from
+  stdin and replaces the list, `--reset` drops it. The list lives in
+  `~/.config/claude-wt-step-types.json`; with no file it is the built-in
+  [`step-types.json`](../cli/lib/step-types.json) (`custom: false`): research, code,
+  review, check, deploy, text, other. `--save` refuses (exit 1, `{ok: false,
+  error: "invalid", why}`) an empty name, an `id` that is not `a-z0-9-` up to 40 or
+  repeats, a `color` outside the palette (the one of [`task
+  statuses`](#task-statuses-task-jev-key-the-task-status-settings)), `words` of
+  `other` and a list without `other`. A broken file is an error here and for a step
+  with a colon in its name, and `ccfzf --state` then sends steps without `type` and
+  `color`.
   A list whose every step is done also goes to `~/.ccfzf/stats/steps.jsonl`, `{at, sessionId, startedAt,
   finishedAt, forecastMin, count, steps: [{name, planMin?, doneAt?, added?}]}` (`forecastMin` is the first
   forecast; lines written before `steps` are read too): the record above is pruned after a week.
@@ -741,7 +769,7 @@ Success, exit 0:
 
 `task statuses` prints the list of task statuses as JSON: `{ok, owner, statuses, turns, settings, custom, keyTail, orphans}`. A status is `{id, name, turn, when, detail, date}`: `turn` is whose move it is (the `id` of one of `turns`, or `done`), `when` is the description sent to the model (`{owner}` is replaced by `owner`), `detail` is what agents write after the dash, `date` is where the date goes (`name`, `detail` or null). The order is the priority. The list lives in `~/.config/claude-wt-statuses.json`; with no file it is built in (`custom: false`); a broken file is an error, never silently the built-in list. `orphans` are the names found in `Статус:` lines of open tasks that are not in the list (`{name, count}`): renaming a status does not rewrite old lines.
 
-`turns` are the responsibles, kept in the same file: `[{id, name, color}]`, `color` being one of `project`, `grey`, `amber`, `orange`, `red`, `green`, `cyan`, `blue`, `purple` (keys of the picker's palette). The defaults, also for a file without them: `you` You `amber`, `agent` Agent `project`, `other` Other `purple`, `nobody` Nobody `cyan`, `unclear` Unclear `grey`. `done` is not in the list, its colour is always `green`.
+`turns` are the responsibles, kept in the same file: `[{id, name, color}]`, `color` being one of `project`, `grey`, `amber`, `orange`, `red`, `crimson`, `green`, `cyan`, `blue`, `purple` (keys of the picker's palette). The defaults, also for a file without them: `you` You `amber`, `agent` Agent `project`, `other` Other `purple`, `nobody` Nobody `cyan`, `unclear` Unclear `grey`. `done` is not in the list, its colour is always `green`.
 
 - `--table` - a markdown table `Чей ход | Название | Что писать после тире` without the `done` status, for agents; a responsible with its default name is written in Russian (`you` - the `owner`), a renamed one as named;
 `settings` are the settings of the automatic determination, kept in the same file: `{atTurnEnd: false, onlyLinked: false, skipQuestions: true, autoWrite: false, minConfidence: 0.6}` (the defaults, also for a file without them). `atTurnEnd` turns on the call of the stop hook; the other four apply to every `task status --detect --auto`.
