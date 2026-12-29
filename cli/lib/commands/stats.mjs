@@ -256,3 +256,9 @@ export async function deploy(args, opts, env, deps) {
 export async function tasks(args, opts, env, deps) {
   return (await import('../tasks-stats.mjs')).tasksReport(args, opts, env, deps);
 }
+
+// claude-wt stats calls [--since] [--until] [--by day|caller] [--json]: вызовы команд claude-wt
+// (cli/lib/calls-stats.mjs).
+export async function calls(args, opts, env, deps) {
+  return (await import('../calls-stats.mjs')).callsReport(args, opts, env, deps);
+}

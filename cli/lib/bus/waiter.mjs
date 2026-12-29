@@ -234,6 +234,16 @@ async function settle(w, ev, call, failedIds) {
   }
 }
 
+// Отметка писем адаптером (для пикера и хука). letters() читает письма, только если адаптеру есть
+// дело; сбой отметки доставку не срывает.
+function markMail(w, handed, letters) {
+  try {
+    w.bus.adapters?.[w.me.tool]?.mail?.(w.id, letters(), w.bus.env, handed);
+  } catch (e) {
+    once(w, 'mail-mark', { ev: 'mail-mark-failed', to: w.id, error: errorText(e) });
+  }
+}
+
 // Подтверждение под одной members: проверка, затем письма (один захват box-<id>), затем сроки (один захват
 // expect) - даже после сбоя с письмами. w.confirmed растёт только по тому, что функции удалили на самом деле.
 async function confirm(w, { before, items }) {
@@ -260,6 +270,7 @@ async function confirm(w, { before, items }) {
     failed(w, why ?? 'nothing confirmed');
     return;
   }
+  markMail(w, true, () => letters);
   for (const letter of letters) {
     journal(w.bus, {
       ev: 'hand', ...aboutLetter(letter), to: w.id, result: 'ok',
@@ -325,6 +336,12 @@ async function serve(w, mine) {
       if (idle === 'left') return;
       pause = idle === 'again' ? null : pauseFor(w);
       continue;
+    }
+    // Письмо отмечаем, как только увидели, - до hold: удержанное тоже событие. Один раз на состав ящика.
+    const seen = `mail\n${ids.join()}`;
+    if (ids.length > 0 && !w.noted.has(seen)) {
+      w.noted.add(seen);
+      markMail(w, false, () => peek(w.bus, w.id).letters);
     }
     // Файлы hold смотрим до его чтения: смена между чтением и началом наблюдения не потеряется.
     w.watch?.arm(holdTargets(w, s.member));

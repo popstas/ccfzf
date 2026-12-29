@@ -1468,6 +1468,43 @@ The warnings of the three reports are its warnings; a tasks file or a
 `vault unreadable`, and the count is partial. `--file`, `--cap-wait`,
 `--spawns-extra` and an argument are refused.
 
+### `stats calls`: which commands are used
+
+```
+claude-wt stats calls [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|caller] [--json]
+```
+
+Every call of claude-wt is one line of `~/.ccfzf/stats/calls.jsonl` (0600):
+`{at, cmd, caller}`. `cmd` is the command name (`tree`, `session spawn`);
+arguments and texts never get there. `caller` is `agent` (the environment has
+the session id of Claude Code, Codex or agy, or `CLAUDE_WT_AGENT`), `terminal`
+(no such sign and a tty: a person) or `script` (the rest: the picker over ssh,
+cron, the bot). A window opened for `agent codex|agy` or `inbox open` has a tty
+and no session yet, so those two are `terminal` even when `session spawn` or
+windows11-manager started them.
+
+The line is written before the command runs: a refusal, a bad flag of a known
+command, an exception or a killed wait is still a call. A write that fails is
+silent and changes neither the output nor the exit code. A Codex session in the
+`workspace-write` sandbox cannot write there, so what it runs inside the sandbox
+is not counted; Claude Code, agy and Codex outside the sandbox are.
+
+Not written: `--help`, `-h`, `help`, unknown commands, and the calls hooks make
+by themselves — `msg hook` (all three agents, the codex retry too),
+`neighbors --hook`, `task status --auto` (the Claude Code stop hook) and the
+`msg deliver` the codex hook starts (marked with `CLAUDE_WT_AUTO_CALL=1`, which
+the command removes from its environment). The same commands by hand are
+counted. There is no backfill: the journal starts on the day of the rollout.
+
+The report is a table command × day (only days with calls) or, with
+`--by caller`, command × caller, with totals, then `no calls (N): …` — every
+command with none in the period, `msg hook` aside. Without `--since` it is the
+last 7 days, today included; `--until` alone takes the 7 days before it; days
+are Europe/Belgrade ones and `--until` is excluded. `--json` gives
+`{since, until, by, total, callers, commands, unused, file}`, a command being
+`{command, total, days, callers}`. `--file`, `--cap-wait`, `--spawns-extra` and
+an argument are refused.
+
 ### `decision count`: decisions with no event
 
 ```
@@ -2660,7 +2697,10 @@ review between agents uses 30 minutes.
   `decision` or `review` wait, and when there is no readable `state.json` (a
   blind turn is worse than a delay). An `external` wait holds nothing. The
   reason is read again every time. A turn interrupted with Esc gets no Stop,
-  so letters wait for the end of the next turn.
+  so letters wait for the end of the next turn. A held letter from outside the
+  head tree still sets `mailAt` of the session, so a snoozed one wakes up, and
+  the turn that gets the letter ends loud ([hooks.md](hooks.md#wake-marks);
+  Claude only, Codex and `agy` have neither).
 - **codex: push.** The sender delivers itself: `codex queue --thread <id>
   --message <text>`, one letter at a time, oldest first, with the same codex
   binary as the live window. A busy codex thread queues it. Exit code 0 means

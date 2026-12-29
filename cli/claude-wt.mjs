@@ -5,6 +5,7 @@ import { EXIT, emit } from './lib/out.mjs';
 import { runLegacy, emitLegacy } from './lib/legacy.mjs';
 import { parseLegacyArgs } from './lib/args.mjs';
 import { MSG_GROUP_FLAGS } from './lib/msg-flags.mjs';
+import { logCall } from './lib/calls.mjs';
 
 const USAGE = `usage: claude-wt <group> <action> [args] [--json] [--url URL] [--machine HOST]
 
@@ -143,6 +144,10 @@ Commands:
                                          max wait, how long the target was held and by whom others waited.
                                          pc-virt:rust (cargo queue) apart, not in the total. Default: by
                                          target, the last 7 days (docs/claude-wt.md, "stats deploy")
+  stats calls [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|caller] [--json]
+                                         calls of claude-wt commands, command × day or caller (agent, terminal,
+                                         script), and the commands with no calls; from ~/.ccfzf/stats/calls.jsonl.
+                                         Calls made by hooks and --help are not counted. Default: the last 7 days
   stats tasks [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day] [--json]
                                          per closed task (a top-level item with ✅ in the vaults): Stas's
                                          decisions and oks, agents' time (Σ), waiting for Stas, money; ratio of
@@ -378,9 +383,9 @@ Options:
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
   --min-idle MIN    session compact, extend: refuse unless idle this many minutes (since cacheAt)
-  --since DATE      stats models, decisions, codex, review, spend, outcomes, advisor, durations, deploy, tasks: only events on
-                    or after this day (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data; advisor,
-                    durations, deploy, tasks: 7 days);
+  --since DATE      stats models, decisions, codex, review, spend, outcomes, advisor, durations, deploy, tasks, calls: only
+                    events on or after this day (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data;
+                    advisor, durations, deploy, tasks, calls: 7 days);
                     stats cost: the same, or YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone, unix seconds
   --until DATE      same commands: only events before this day (YYYY-MM-DD, exclusive: the period is
                     [since, until)); stats cost: also the longer forms of --since
@@ -389,7 +394,7 @@ Options:
                     stats spend: also model, role; stats outcomes: day, project, model;
                     stats advisor: also model, role, session (default day); stats durations: day, project,
                     type (work/home), task, role (default day); stats deploy: target, holder, task, day (default
-                    target); stats tasks: day only
+                    target); stats tasks: day only; stats calls: day (default), caller
   --cap-wait MIN    stats durations: count at most MIN minutes of one wait for Stas (default 60), the rest is idle
   --spawns-extra F  stats outcomes: more spawn-models lines (spawn-models-backfill.mjs --out), merged by
                     sessionId, the live journal first
@@ -560,6 +565,7 @@ const COMMANDS = {
   'stats durations': cmd('stats', 'durations'),
   'stats deploy': cmd('stats', 'deploy'),
   'stats tasks': cmd('stats', 'tasks'),
+  'stats calls': cmd('stats', 'calls'),
   'decision count': cmd('decision', 'count'),
   notify: cmd('notify'),
   bot: cmd('bot'),
@@ -650,6 +656,7 @@ async function legacy(argv) {
     process.stdout.write(USAGE);
     return EXIT.OK;
   }
+  logCall(key, argv, process.env);
   const flag = unknownFlag(key, argv.slice(2));
   const bad = flag ?? extraWord(key, argv.slice(2));
   if (bad !== undefined) {
@@ -671,10 +678,13 @@ async function legacy(argv) {
   }
 }
 
+const commandNames = () => [...Object.keys(COMMANDS), ...Object.keys(LEGACY), 'review', 'inbox open'];
+const asksHelp = (argv) => argv.includes('--help') || argv.includes('-h');
+
 // Справка при ошибке - вырезка из USAGE, второго текста нет: блок команды (строка с отступом в два
 // пробела и всё под ней с бо́льшим), у незнакомого действия - сигнатуры группы, иначе список групп.
 function shortUsage(group, action) {
-  const names = [...Object.keys(COMMANDS), ...Object.keys(LEGACY), 'review', 'inbox open'];
+  const names = commandNames();
   const groups = new Set(names.map((k) => k.split(' ')[0]));
   const blocks = USAGE.split(/\n(?! {3})/).filter((b) => b.startsWith(`  ${group} `));
   const own = blocks.filter((b) => b.startsWith(`  ${group} ${action} `));
@@ -689,10 +699,21 @@ function shortUsage(group, action) {
 async function main(argv) {
   // review: свои коды выхода (1 - есть находки, а не отказ), разбор и вывод - в самой команде.
   // inbox open: свои коды выхода (2 - файла нет), вывод для окна терминала, не JSON.
-  if (argv[0] === 'inbox') return (await cmd('inbox-open')())(argv.slice(1), process.env, { usage: USAGE });
+  // Вызов известной команды пишется в журнал (lib/calls.mjs) до запуска; справка и незнакомое - не вызовы.
+  if (argv[0] === 'inbox') {
+    if (argv[1] === 'open' && !asksHelp(argv)) logCall('inbox open', argv, process.env);
+    return (await cmd('inbox-open')())(argv.slice(1), process.env, { usage: USAGE });
+  }
   // kb выключена (стенд сравнения): любой вызов kb - одна строка, без справки.
-  if (argv[0] === 'kb' && process.env.CLAUDE_WT_KB_OFF === '1') { process.stderr.write('claude-wt: kb выключена, читай доки\n'); return EXIT.REFUSED; }
-  if (argv[0] === 'review') return (await cmd('review')())(argv.slice(1), process.env, { usage: USAGE });
+  if (argv[0] === 'kb' && process.env.CLAUDE_WT_KB_OFF === '1') {
+    if (Object.hasOwn(COMMANDS, `kb ${argv[1]}`) && !asksHelp(argv)) logCall(`kb ${argv[1]}`, argv, process.env);
+    process.stderr.write('claude-wt: kb выключена, читай доки\n');
+    return EXIT.REFUSED;
+  }
+  if (argv[0] === 'review') {
+    if (!asksHelp(argv)) logCall('review', argv, process.env);
+    return (await cmd('review')())(argv.slice(1), process.env, { usage: USAGE });
+  }
   if (argv.length >= 2 && Object.hasOwn(LEGACY, `${argv[0]} ${argv[1]}`)) return legacy(argv);
   const parsed = parseArgs(argv);
   // Группы с JSON всегда (deploy): ошибка разбора и неизвестная подкоманда — тоже одна JSON-строка
@@ -708,21 +729,24 @@ async function main(argv) {
     process.stderr.write(help);
     return code;
   };
-  if (parsed.error) return refuse(parsed.error);
   const { pos, opts } = parsed;
+  const has = (k) => Object.hasOwn(COMMANDS, k);
+  const key = has(pos[0]) ? pos[0] : `${pos[0]} ${pos[1] ?? ''}`.trim();
+  // Плохой флаг у известной команды - тоже вызов; после ошибки разбора opts нет.
+  if (has(key) && !(opts ? opts.help : asksHelp(argv))) logCall(key, argv, process.env);
+  if (parsed.error) return refuse(parsed.error);
   if (opts.help || pos.length === 0 || (pos.length === 1 && pos[0] === 'help')) {
     process.stdout.write(USAGE);
     return EXIT.OK;
   }
-  const has = (k) => Object.hasOwn(COMMANDS, k);
-  const key = has(pos[0]) ? pos[0] : `${pos[0]} ${pos[1] ?? ''}`.trim();
   const load = has(key) ? COMMANDS[key] : null;
   if (!load) return refuse(`unknown command: ${pos.join(' ')}`);
   const rest = pos.slice(key.split(' ').length);
   const run = await load();
   let result;
   try {
-    result = await run(rest, opts, process.env);
+    // Список команд нужен только stats calls; остальным четвёртый аргумент - их подмены в тестах.
+    result = await run(rest, opts, process.env, key === 'stats calls' ? { commands: commandNames() } : undefined);
   } catch (e) {
     result = { code: EXIT.REFUSED, error: e.message };
   }
