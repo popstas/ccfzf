@@ -3,6 +3,7 @@
 Работает с `--print` и `--kiosk` (сигналы HUP/INT/TERM превращаются в код 0,
 как у `--codex-new` и `--session`).
 """
+import base64
 import json
 import os
 import subprocess
@@ -62,6 +63,21 @@ def test_agy_new_opens_agy_in_the_directory():
         r, calls = run_ccfzf(tmp, "--agy-new", sub)
         assert r.returncode == 0, r.stderr
         assert calls == [{"bin": "claude-wt", "args": ["agent", "agy"], "cwd": os.path.realpath(sub), "agy_name": "other dir"}], calls
+
+
+def test_agy_new_with_a_name_and_a_prompt_hands_them_to_claude_wt():
+    with tempfile.TemporaryDirectory() as tmp:
+        sub = os.path.join(tmp, "proj")
+        os.makedirs(sub)
+        task = '- fix "it"\nвторая строка\n\n/create-task'
+        r, calls = run_ccfzf(tmp, "--agy-new", sub, "--name", "My-task",
+                             "--prompt-b64", base64.b64encode(task.encode()).decode())
+        assert r.returncode == 0, r.stderr
+        [call] = calls
+        assert call["args"][:5] == ["agent", "agy", "--name", "My-task", "--prompt-file"], call
+        assert call["agy_name"] == "My-task", call
+        with open(call["args"][5], encoding="utf-8") as fh:
+            assert fh.read() == task
 
 
 def test_agy_new_respects_custom_command_and_print():

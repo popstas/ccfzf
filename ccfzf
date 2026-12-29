@@ -13,6 +13,8 @@
 #                               its saved launch flags
 #   ccfzf --codex-new <dir>     open a new codex (claude-wt agent codex) in <dir>
 #   ccfzf --agy-new <dir>       open a new Antigravity CLI (agy) in <dir>
+#     --name <name>             with --codex-new or --agy-new: the session name
+#     --prompt-b64 <base64>     with them: its first message, as base64 of UTF-8
 #   ccfzf --dump                rewrite the sessions/projects json dumps and exit
 #   ccfzf --dock-skills         recount the board's learned skill lists
 #                               (dock-skills.json) from the hook's journal
@@ -210,6 +212,8 @@ project=""
 session_id=""
 codex_new=""
 agy_new=""
+new_name=""
+new_prompt_b64=""
 # --answers <id>: прошлые ответы сессии из лога, для окна Answer пикера.
 answers_only=0
 answers_id=""
@@ -286,6 +290,8 @@ while (($#)); do
     --session=*) session_id="${1#*=}"; [[ -n $session_id ]] || { echo "ccfzf: --session requires a session id" >&2; exit 2; }; shift ;;
     --codex-new) codex_new="${2-}"; [[ -n $codex_new && $codex_new != -* ]] || { echo "ccfzf: --codex-new requires a directory" >&2; exit 2; }; shift 2 ;;
     --agy-new) agy_new="${2-}"; [[ -n $agy_new && $agy_new != -* ]] || { echo "ccfzf: --agy-new requires a directory" >&2; exit 2; }; shift 2 ;;
+    --name) new_name="${2-}"; [[ -n $new_name && $new_name != -* ]] || { echo "ccfzf: --name requires a value" >&2; exit 2; }; shift 2 ;;
+    --prompt-b64) new_prompt_b64="${2-}"; [[ $new_prompt_b64 =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || { echo "ccfzf: --prompt-b64 requires base64" >&2; exit 2; }; shift 2 ;;
     --limit) limit="${2-}"; [[ -n $limit ]] || { echo "ccfzf: --limit requires a positive integer" >&2; exit 2; }; shift 2 ;;
     --limit=*) limit="${1#*=}"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -335,6 +341,7 @@ other=$((kiosk + print_mode + ${#session_id} + ${#project} + ${#codex_new} + ${#
 }
 ((${#codex_new} && (${#session_id} || ${#project} || ${#agy_new}))) && { echo "ccfzf: --codex-new takes no session or project" >&2; exit 2; }
 ((${#agy_new} && (${#session_id} || ${#project} || ${#codex_new}))) && { echo "ccfzf: --agy-new takes no session or project" >&2; exit 2; }
+(((${#new_name} || ${#new_prompt_b64}) && !(${#codex_new} || ${#agy_new}))) && { echo "ccfzf: --name and --prompt-b64 go only with --codex-new or --agy-new" >&2; exit 2; }
 
 # A command is started through an *interactive* shell, and the cd into the
 # project happens inside it. `$SHELL -c` reads no rc file (zsh takes only
@@ -375,6 +382,18 @@ launch_in_dir() {
   exec "$SHELL" -ic "$(in_dir "$1" "$2")"
 }
 
+# Имя и первый промпт новой сессии (окно ask пикера) - флагами `claude-wt agent`, в $new_args. Промпт файлом:
+# его читает claude-wt, а командная строка $SHELL -ic остаётся короткой.
+new_session_args() {
+  new_args=""
+  [[ -z $new_name ]] || new_args+=" --name $(printf '%q' "$new_name")"
+  [[ -n $new_prompt_b64 ]] || return 0
+  local dir="$HOME/.ccfzf/prompts" file
+  mkdir -p "$dir" && file=$(mktemp "$dir/new-XXXXXX") && printf %s "$new_prompt_b64" | base64 --decode >"$file" ||
+    { echo "ccfzf: cannot write the prompt file" >&2; exit 1; }
+  new_args+=" --prompt-file $(printf '%q' "$file")"
+}
+
 # --- прошлые ответы сессии ---------------------------------------------------
 # Только чтение и без fzf: пикер зовёт это по ssh на первом Ctrl+Up в Answer.
 if ((answers_only)); then
@@ -400,10 +419,11 @@ fi
 if [[ -n $agy_new ]]; then
   [[ -d $agy_new ]] || { echo "ccfzf: --agy-new: no such directory: $agy_new" >&2; exit 1; }
   agy_dir=$(cd "$agy_new" && pwd -P)
-  agy_cmd="$CLAUDE_WT_CMD agent agy"
+  new_session_args
+  agy_cmd="$CLAUDE_WT_CMD agent agy$new_args"
   if ((!print_mode)); then
     # Заголовок окна `<dir>` (без управляющих символов) и имя для `agy-title.py`.
-    agy_title=$(basename -- "$agy_dir" | tr -d '\000-\037\177')
+    agy_title=$(printf %s "${new_name:-$(basename -- "$agy_dir")}" | tr -d '\000-\037\177')
     [[ -n $agy_title ]] || agy_title="agy"
     export CCFZF_AGY_NAME="$agy_title"
     set_title "$CCFZF_AGY_NAME"
@@ -414,13 +434,14 @@ fi
 # --- codex: открыть новый в каталоге -----------------------------------------
 # «Открыть в codex» пикера идёт через менеджер, как Enter через `--session`.
 # До сканирования сессий, как --agy-new: работает на машине без сессий Claude
-# и без fzf-marks. Флагов нет: права берёт конфиг codex.
+# и без fzf-marks. Флагов прав нет: их берёт конфиг codex.
 if [[ -n $codex_new ]]; then
   [[ -d $codex_new ]] || { echo "ccfzf: --codex-new: no such directory: $codex_new" >&2; exit 1; }
   # Присваиванием, а не в аргументе: иначе неудачный cd не остановит запуск и
   # codex откроется в каталоге зовущего.
   codex_dir=$(cd "$codex_new" && pwd -P)
-  launch_in_dir "$codex_dir" "$CLAUDE_WT_CMD agent codex"
+  new_session_args
+  launch_in_dir "$codex_dir" "$CLAUDE_WT_CMD agent codex$new_args"
 fi
 
 # trailing arguments belong to claude, not to the project commands
