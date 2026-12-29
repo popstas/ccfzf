@@ -697,6 +697,15 @@ function usageBlocks(group, action) {
 }
 const usageOf = (body) => `${USAGE.slice(0, USAGE.indexOf('\n'))}\n${body}\nfull help: claude-wt --help\n`;
 
+// Описание флага в «Options» начинается с команд, к которым оно относится («msg read: …; deploy claim: …»).
+// Чужое в справку команды не идёт: у review `--timeout` в минутах, а там под этим именем секунды msg read.
+function describes(entry, group, action) {
+  const text = entry.replace(/^  (?:-\w, )?--[\w-]+(?: \S+)?\s+/, '').replace(/\s+/g, ' ');
+  const scopes = text.split(';').map((c) => /^ ?([^:()]+):/.exec(c)?.[1].split(/[ ,/]+/));
+  if (!commandGroups().has(scopes[0]?.[0])) return true;
+  return scopes.some((w) => w?.includes(group) && (!action || w.length === 1 || w.includes(action)));
+}
+
 // --help команды: блоки действия (нет таких - всей группы) и описания их флагов из «Options»; без команды
 // и с незнакомой группой - весь USAGE. «Targets:» - имена целей deploy, отдельным абзацем под командами.
 function helpText(group, action) {
@@ -707,7 +716,8 @@ function helpText(group, action) {
   const section = USAGE.slice(USAGE.indexOf('\nOptions:\n'), USAGE.indexOf('\n\nExit codes:'));
   const options = blocksOf(section).filter((b) => {
     const flags = /^  (-\w, --[\w-]+|--[\w-]+)/.exec(b)?.[1].split(', ') ?? [];
-    return !flags.includes('--help') && flags.some((f) => new RegExp(`(?<![\\w-])${f}(?![\\w-])`).test(commands));
+    return !flags.includes('--help') && flags.some((f) => new RegExp(`(?<![\\w-])${f}(?![\\w-])`).test(commands))
+      && describes(b, group, own.length ? action : undefined);
   });
   return usageOf([commands, targets, ...(options.length ? ['Options:', ...options] : [])].filter(Boolean).join('\n'));
 }

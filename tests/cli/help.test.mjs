@@ -153,3 +153,18 @@ test('--help без команды и с незнакомой группой - �
     assert.equal(runCli(args).stdout, full, args.join(' '));
   }
 });
+
+test('<команда> --help не показывает описания тех же флагов от других команд', () => {
+  const help = (...args) => runCli([...args, '--help']).stdout;
+  // У review --timeout в минутах, а в Options под тем же именем секунды msg read.
+  assert.doesNotMatch(help('review'), /msg read|agent codex/);
+  assert.doesNotMatch(help('session', 'spawn'), /\n  --(dry-run|name|prompt-file) /);
+  assert.doesNotMatch(help('session', 'close'), /\n  --wait /);
+  assert.doesNotMatch(help('notify'), /msg send/);
+  assert.match(help('session', 'compact'), /\n  --min-idle [\s\S]*\n  --dry-run /);
+  assert.match(help('msg', 'read'), /\n  --wait [\s\S]*\n  --timeout S /);
+  assert.match(help('deploy', 'claim'), /\n  --wait [\s\S]*\n  --timeout S /);
+  assert.match(help('stats', 'spend'), /\n  --since [\s\S]*\n  --until /);
+  assert.match(help('say'), /\n  --stdin /);
+  assert.match(help('kb', 'index'), /\n  --scope /);
+});
