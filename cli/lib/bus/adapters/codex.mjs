@@ -10,6 +10,7 @@ import {
   checkId, isObject, journal, readJson, withLock, writeJson,
 } from '../store.mjs';
 import { paths, UUID } from '../../sources.mjs';
+import { AUTO_ENV } from '../../calls.mjs';
 import {
   FLAGS_ENV, parseFlags, recordCodexSession, validFlags,
 } from './codex-sessions.mjs';
@@ -237,7 +238,8 @@ async function afterRegister(bus, r, reason, opts, spawnId = null, flags = null)
   try { await retireMovedBellMail(r.member, from, bus.env); } catch {
     journal(bus, { ev: 'bell-mail', operation: 'retire', id: r.member.id, reason: 'unconfirmed' });
   }
-  const env = cleanEnv(bus.env);
+  // msg deliver отсюда - вызов из хука, в stats calls не считается.
+  const env = { ...cleanEnv(bus.env), [AUTO_ENV]: '1' };
   const ids = new Set([r.member.id]);
   launch(bus, ['msg', 'deliver', r.member.id], env, opts);
   if (reason !== 'clear') return;

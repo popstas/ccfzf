@@ -216,7 +216,9 @@ test('пункт 3: файла нет нигде -> код 2, причина, с
 test('кривой spec: отказ с кодом 1 и причиной, на диске ничего не тронуто, лог не создан', () => {
   put(FILE);
   put('outside.md');
-  const before = tree();
+  // Вызов и при отказе пишется в ~/.ccfzf/stats/calls.jsonl - это не часть проверяемого диска.
+  const disk = () => tree().filter((p) => !p.startsWith('/home/.ccfzf'));
+  const before = disk();
   const bad = {
     'путь с ..': { ...SPEC, file: 'files/../../etc/x.md' },
     'абсолютный путь': { ...SPEC, file: join(t.vault, FILE) },
@@ -235,7 +237,7 @@ test('кривой spec: отказ с кодом 1 и причиной, на д
     assert.match(r.stderr, /claude-wt: inbox open: /, what);
     assert.equal(r.stdout, '', what);
     assert.equal(called(), null, what);
-    assert.deepEqual(tree(), before, `${what}: диск не тронут`);
+    assert.deepEqual(disk(), before, `${what}: диск не тронут`);
   }
   assert.equal(readFileSync(join(t.vault, FILE), 'utf8'), 'date: 2026-12-05\n');
 });
