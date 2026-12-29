@@ -3161,19 +3161,25 @@ claude-wt notify --session <sessionId> --op <OP_ID> (--stdin | --file <path>) [-
   `~/.ccfzf/windows/*.json`. Input less than `AWAY_AFTER_SEC` (120 s, see
   [Config](#config)) ago means he is at a computer: nothing is sent, the text
   goes to `~/.ccfzf/bot/held/<OP_ID>.json` and the result is `held` (exit 0,
-  not an error: the question will arrive when he steps away). Otherwise, or
-  when no tracker reports input, it sends at once, like without the flag. If
-  the bot has not polled Telegram for 3 minutes (`offset.json`), nobody would
-  send the queue, so `notify` sends at once and warns `bot is not running`.
-  The record holds `{op, sessionId, text, questions, turnAt, heldAt}`:
-  `questions` is the number of numbered questions, `turnAt` the start of the
-  session's current turn from `<id>.state.json` (or `null`). The same OP_ID
-  again answers `held` and queues nothing twice; after the bot took the
-  question off the queue it answers `dropped` (exit 0, nothing sent). A new
-  OP_ID of the same session with `--when-away` takes the session's older
-  question off the queue first (`ops/<OP_ID>.json` becomes `dropped`, reason
-  `superseded`), whether the new one waits or goes at once. The bot sends or
-  drops the queue: [Held questions](#held-questions).
+  not an error). Otherwise, or when no tracker reports input, it sends at
+  once, like without the flag. If the bot has not polled Telegram for 3 minutes
+  (`offset.json`), nobody would send the queue, so `notify` sends at once and
+  warns `bot is not running`.
+  A held message lives for `AWAY_WITHIN_SEC` (300 s): it goes out if Stas
+  steps away within that time, otherwise it is dropped (`seen`: he reads it in
+  the picker), so old messages don't pile up.
+  The record holds `{op, sessionId, text, questions, turnAt, heldAt, name,
+  head, cwd}`: `questions` is the number of numbered questions, `turnAt` the
+  start of the session's current turn from `<id>.state.json` (or `null`),
+  `name`, `head` and `cwd` let the bot send after the session is closed. The
+  same OP_ID again answers `held` and queues nothing twice; after the bot took
+  the message off the queue it answers `dropped` (exit 0, nothing sent). A new
+  message with numbered questions and `--when-away` takes the session's older
+  questions off the queue first (`ops/<OP_ID>.json` becomes `dropped`, reason
+  `superseded`), whether the new one waits or goes at once. A message without
+  numbered questions (a report) takes nothing off the queue and is not taken
+  off by a newer one. The bot sends or drops the queue:
+  [Held messages](#held-messages).
 - `--session` must be a session id (UUID) with a live record in
   `~/.claude/sessions` or of a live Codex/agy bus member, otherwise the result
   is exit 2 (exit 1 if the id is not in the registry and a bus member record
@@ -3234,9 +3240,9 @@ started (tests, a manual check).
 - **Logs** are JSON lines on stderr (the journal), with no message text and
   no token.
 
-### Held questions
+### Held messages
 
-`notify --when-away` leaves a question in `~/.ccfzf/bot/held/<OP_ID>.json`
+`notify --when-away` leaves a message in `~/.ccfzf/bot/held/<OP_ID>.json`
 while Stas is at a computer. The bot goes through that queue every 10 seconds,
 apart from the `getUpdates` long poll; two passes never overlap, and a pass
 never starts while the bot is stopping. `bot --once` makes one pass after its
@@ -3244,11 +3250,13 @@ poll. For each record, in this order (`cli/lib/bot/held.mjs`):
 
 1. the op is not `held` any more (the bot died in the middle of sending, or
    `notify` took the question off) → the record is removed, nothing is sent;
-2. the session has no live record in `~/.claude/sessions` → drop, `closed`.
-   For Codex and agy (the record carries `tool`) it is the bus member instead:
-   gone or moved to another id → drop, `closed`; a record or process that
-   can't be read → wait;
-3. a turn of Stas or of the session's head started after the question (the
+2. the record has numbered questions and the session has no live record in
+   `~/.claude/sessions` → drop, `closed`. For Codex and agy (the record carries
+   `tool`) it is the bus member instead: gone or moved to another id → drop,
+   `closed`; a record or process that can't be read → wait. A record without
+   numbered questions does not depend on the session: a report sent right
+   before `session close --self` still arrives;
+3. a turn of Stas or of the session's head started after the message (the
    `turnAt` in `<id>.state.json` differs from the record's, `turnFrom` is
    `human` or `head`) → drop, `answered`. This holds even while the head is
    still working on the answer: when Stas leaves meanwhile, the old question
@@ -3257,33 +3265,36 @@ poll. For each record, in this order (`cli/lib/bot/held.mjs`):
    turn is still `active` → wait (`notify` is called before the end of the
    turn, `asked.json` appears after it); otherwise → drop, `answered`. The
    hook puts `asked.json` in place before it writes `state.json`, so a reader
-   that sees `review` finds the file;
-5. the record has no numbered questions and its turn is still `active` →
-   wait;
-6. Stas is away (no input on any computer for `AWAY_AFTER_SEC`) → send, else
-   wait.
+   that sees `review` finds the file. A record without numbered questions does
+   not wait for the end of the turn;
+5. the latest input on any computer is later than `heldAt` +
+   `AWAY_WITHIN_SEC` → drop, `seen`, even if Stas is away again by now;
+6. Stas is away (no input on any computer for `AWAY_AFTER_SEC`, or no tracker
+   reports input) → send, else wait.
 
 For agy the `question` state (a tool confirmation) counts as `active` in
-rules 4 and 5. Codex has no `active` state and no `turnFrom` (its state file
+rule 4. Codex has no `active` state and no `turnFrom` (its state file
 appears only at the end of a turn), so rule 3 never fires: a Codex question
 with numbers is dropped by rule 4 at the end of a turn that does not repeat
-it, and one without numbers is sent even if Stas has answered in the window.
+it, and a message without numbers is sent even if Stas has answered in the
+window, as long as he steps away within `AWAY_WITHIN_SEC`.
 
 A turn from outside (an idle notice, a letter from a child) after the question
-changes none of this: the question stays queued and goes out when Stas is away.
-A session without a state file is judged by rules 1, 2 and 6 only.
+changes none of this: the message stays queued and goes out when Stas is away
+within the window. A session without a state file is judged by rules 1, 2, 5
+and 6 only.
 
 Sending goes through the same code as `notify` (`cli/lib/bot/send.mjs`): the
 op goes `held` → `sending`, the message goes out, the op becomes `sent` and the
 record is removed. A crash anywhere in between leaves an op that is not `held`,
-so the next pass removes the record and sends nothing: a question may be lost
+so the next pass removes the record and sends nothing: a message may be lost
 in that window, but never sent twice. A Telegram refusal before the first part
 puts the op back to `held` and the record stays; the retry is not sooner than
 60 seconds. A reply that never came (network) leaves the op `unknown` and the
 record is removed.
 
 The log (stderr, JSON lines, never the question text): `held-sent` and
-`held-dropped` with `op` and `reason` (`closed`, `answered`, `sent`,
+`held-dropped` with `op` and `reason` (`closed`, `answered`, `seen`, `sent`,
 `interrupted`, `unknown`, `dropped`, `op-missing`), plus `held-retry` and
 `held-failed` with `op`. A dropped record turns its op into `dropped` with the
 same `reason`, so the same OP_ID in `notify` answers `dropped`.
@@ -3317,11 +3328,13 @@ STT=none
 # STT=whisper
 # STT_URL=http://home.popstas.ru:5773   (the default)
 # AWAY_AFTER_SEC=120   (the default)
+# AWAY_WITHIN_SEC=300  (the default)
 ```
 
 `AWAY_AFTER_SEC` is how many seconds without input on all computers count as
-"away" for `notify --when-away`: a whole number above 0, 120 by default;
-anything else is an error like a bad `STT`.
+"away" for `notify --when-away`, 120 by default. `AWAY_WITHIN_SEC` is how long
+a held message lives, 300 by default: input later than that drops it. Both are
+whole numbers above 0; anything else is an error like a bad `STT`.
 
 Without the file, or with a missing or malformed key, both commands stop with
 an error that names the file and the key, never the value. The token is read
@@ -3367,7 +3380,7 @@ poller backs off.
 choice, answer), `ops/<OP_ID>.json` (notify idempotency; state `sending`, `sent`, `unknown`, `held`, `dropped`), `last.json` (the
 last notification), `sessions/<sessionId>.json` (the last notification of each
 session), `offset.json` (getUpdates offset and last poll time),
-`held/<OP_ID>.json` (questions waiting for Stas to step away), `voice/` (a voice message while it is being recognized).
+`held/<OP_ID>.json` (messages waiting for Stas to step away), `voice/` (a voice message while it is being recognized).
 
 ## Environment
 
