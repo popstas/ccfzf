@@ -245,6 +245,13 @@ unlike `agent.turnAt`, a subagent hand-back or a wrapper does not move it. It is
 the start of the current turn for `subagents` below. Hook only: absent = 0 =
 unknown.
 
+`agent.askedAt` is the time of the last new question to the human (permission,
+question, `AskUserQuestion`, new numbered or free questions at a turn end), and
+`agent.mailAt` the arrival of the last letter from outside (`telegram-connect`,
+`claude-wt msg` from outside the session's head tree), held letters included
+([hooks.md](hooks.md#wake-marks)). Both are epoch seconds, Claude only; absent =
+0 = never. The picker wakes a snoozed session by them.
+
 `agent.model` is the raw `model.id` from the status line input
 (`claude-sonnet-5-5`, `claude-opus-5-5[1m]`), and `agent.modelFamily` the word
 after `claude-` in lower case: `opus`, `sonnet`, `haiku`, `fable`, or any other

@@ -1495,6 +1495,11 @@ def agent_of(sid, transcript="", turn_at=0, tail=None, mtime=0, now=None):
         "quiet": state.get("quiet") is True,
         # `updated` последнего не тихого конца хода (хук, loudAt).
         "loudAt": num(state.get("loudAt")),
+        # Последний новый вопрос к человеку (хук, askedAt) и приход последнего письма извне (шина,
+        # `<id>.mail.json`): по ним пикер будит отложенную сессию. Отметку письма берём из файла шины, а не
+        # из state.json: удержанное письмо приходит, когда у хука событий нет.
+        "askedAt": num(state.get("askedAt")),
+        "mailAt": num(load(".mail.json").get("at")),
         # Старт сессии в текущем виде: meta.json хук переписывает на каждом
         # SessionStart, а /clear, resume и сжатие — тоже старт.
         "started": num(meta.get("started")),

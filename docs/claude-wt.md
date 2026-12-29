@@ -2568,7 +2568,10 @@ review between agents uses 30 minutes.
   `decision` or `review` wait, and when there is no readable `state.json` (a
   blind turn is worse than a delay). An `external` wait holds nothing. The
   reason is read again every time. A turn interrupted with Esc gets no Stop,
-  so letters wait for the end of the next turn.
+  so letters wait for the end of the next turn. A held letter from outside the
+  head tree still sets `mailAt` of the session, so a snoozed one wakes up, and
+  the turn that gets the letter ends loud ([hooks.md](hooks.md#wake-marks);
+  Claude only, Codex and `agy` have neither).
 - **codex: push.** The sender delivers itself: `codex queue --thread <id>
   --message <text>`, one letter at a time, oldest first, with the same codex
   binary as the live window. A busy codex thread queues it. Exit code 0 means
