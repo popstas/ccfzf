@@ -106,7 +106,8 @@ export async function watch({
   // shortcut: подмена только для тестов
   const pollMs = Number(env.CLAUDE_WT_SELF_CLOSE_POLL_MS) || 1000;
   const settleMs = Number(env.CLAUDE_WT_SELF_CLOSE_SETTLE_MS) || 5000;
-  const deadline = Date.now() + waitIdle * 1000;
+  // Сроки - по performance.now(): настенные часы шагают (WSL2 - на секунду вперёд), SETTLE выходил бы раньше.
+  const deadline = performance.now() + waitIdle * 1000;
   log({
     ev: 'start',
     ...(kind.key !== AGENTS.claude.key && { agent: kind.key }),
@@ -134,9 +135,9 @@ export async function watch({
       log({ ev: 'state', ...(activeId !== sessionId && { activeId }), state, status });
     }
     if (!ready) since = null;
-    else if (since === null || activeId !== prev) since = Date.now();
-    else if (Date.now() - since >= settleMs) break;
-    if (Date.now() >= deadline) return log({ result: 'timeout', state, status, why: `the turn did not end in ${waitIdle} s: not signalling` });
+    else if (since === null || activeId !== prev) since = performance.now();
+    else if (performance.now() - since >= settleMs) break;
+    if (performance.now() >= deadline) return log({ result: 'timeout', state, status, why: `the turn did not end in ${waitIdle} s: not signalling` });
     await sleep(pollMs);
   }
   log({ ev: 'signal', signal, ...(activeId !== sessionId && { activeId }), state, status });

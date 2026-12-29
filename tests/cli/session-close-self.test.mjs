@@ -8,7 +8,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFile
 import { join } from 'node:path';
 import {
   CLOSE, e, isAlive, liveChild, selfProc, SELF, sleepMs, selfWorld, setReg, setState, logLines, result, selfClose,
-  writeVendorMember, setSelfProc,
+  writeVendorMember, setSelfProc, watched,
 } from './session-close-world.mjs';
 import { run, runAsync, liveProcess } from './legacy-world.mjs';
 import { noteSelfClosed } from '../../cli/lib/self-closed.mjs';
@@ -201,15 +201,35 @@ test('--self agy watcher: active прерывает review и сбрасывае
   e.write(`.claude/claude-wt/${id}.state.json`, { state: 'review', source: 'agy' });
   const r = await selfClose({ ...env, CLAUDE_WT_AGENT: 'agy', ANTIGRAVITY_CONVERSATION_ID: id });
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  await sleepMs(1200);
+  const exitedAt = selfProc.exited.then(() => performance.now());
+  let seen = await watched(r, 'review');
+  await sleepMs(1000); // столько review идёт до обрыва: без сброса отсчёта сигнал пришёл бы на это раньше
   e.write(`.claude/claude-wt/${id}.state.json`, { state: 'active', source: 'agy' });
-  await sleepMs(500);
+  seen = await watched(r, 'active', seen);
+  const again = performance.now();
   e.write(`.claude/claude-wt/${id}.state.json`, { state: 'review', source: 'agy' });
-  await sleepMs(1500);
-  assert.ok(isAlive(selfProc.pid), 'review не продержался SETTLE подряд');
   const last = await result(r);
   assert.equal(last.result, 'closed');
   assert.equal(last.signal, 'SIGTERM');
+  assert.ok((await exitedAt) - again >= 2500, 'review не продержался SETTLE подряд');
+});
+
+test('--self: шаг настенных часов вперёд посреди SETTLE не приближает сигнал', async () => {
+  const env = selfWorld({ state: 'review', status: 'idle' });
+  const jump = join(e.home, 'clock-jump');
+  const preload = join(e.home, 'clock-jump.mjs');
+  e.write('clock-jump.mjs', `import { existsSync } from 'node:fs';
+const now = Date.now;
+Date.now = () => now() + (existsSync(${JSON.stringify(jump)}) ? 3600000 : 0);
+`);
+  const from = performance.now();
+  const r = await selfClose({ ...env, CLAUDE_WT_SELF_CLOSE_SETTLE_MS: '2000', NODE_OPTIONS: `--import=${preload}` });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const exitedAt = selfProc.exited.then(() => performance.now());
+  await watched(r, 'review');
+  writeFileSync(jump, '');
+  assert.equal((await result(r)).result, 'closed', JSON.stringify(logLines(r)));
+  assert.ok((await exitedAt) - from >= 2000, 'сигнал раньше SETTLE');
 });
 
 test('--self agy watcher: pid-mismatch через fake /proc и gone без closed.json', async () => {

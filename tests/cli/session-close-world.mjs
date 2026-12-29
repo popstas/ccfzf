@@ -96,6 +96,16 @@ export async function result(r, ms = 8000) {
   }
   assert.fail(`no result in the watcher log: ${JSON.stringify(logLines(r))}`);
 }
+// Дождаться, что наблюдатель увидел state (записи лога с номера from); вернуть номер следующей записи.
+export async function watched(r, state, from = 0, ms = 8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const i = logLines(r).findIndex((l, n) => n >= from && l.ev === 'state' && l.state === state);
+    if (i >= 0) return i + 1;
+    await sleepMs(20);
+  }
+  assert.fail(`the watcher did not see ${state}: ${JSON.stringify(logLines(r))}`);
+}
 export async function selfClose(env, args = []) {
   const r = await runAsync(CLOSE, SELF(...args), env);
   if (r.json?.watcherPid) watchers.push(r.json.watcherPid);

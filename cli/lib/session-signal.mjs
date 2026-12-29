@@ -20,8 +20,8 @@ export function pidMatches(p, sessionId, pid) {
 
 export const alive = (x) => { try { process.kill(x, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 async function waitExit(pid, ms) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { if (!alive(pid)) return true; await sleep(300); }
+  const end = performance.now() + ms; // не Date.now(): шаг часов вперёд отдал бы «not exited» раньше срока
+  while (performance.now() < end) { if (!alive(pid)) return true; await sleep(300); }
   return !alive(pid);
 }
 // signal (умолчание SIGTERM), ждать wait секунд; SIGKILL только по kill. {closed, signal, why}.

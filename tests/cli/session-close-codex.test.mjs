@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
-  CLOSE, e, proc, codexChild, isAlive, busyState, selfProc, watchers, SELF, sleepMs, setState, setReg, selfWorld, logLines, result, selfClose, writeVendorMember,
+  CLOSE, e, proc, codexChild, isAlive, busyState, selfProc, watchers, SELF, sleepMs, setState, setReg, selfWorld, logLines, result, selfClose, writeVendorMember, watched,
 } from './session-close-world.mjs';
 import { run } from './legacy-world.mjs';
 import { runAsync, liveProcess } from './legacy-world.mjs';
@@ -83,13 +83,15 @@ test('--self: фоновая задача (status shell) после конца �
 test('--self: ход оборвался на секунду короче SETTLE - сигнала нет, отсчёт заново', async () => {
   const env = { ...selfWorld({ state: 'review', status: 'idle' }), CLAUDE_WT_SELF_CLOSE_SETTLE_MS: '3000' };
   const r = await selfClose(env);
-  await sleepMs(1400);
+  const exitedAt = selfProc.exited.then(() => performance.now());
+  let seen = await watched(r, 'review');
+  await sleepMs(1000); // столько review идёт до обрыва: без сброса отсчёта сигнал пришёл бы на это раньше
   setState('active'); // Stop-хук с block или письмо шины: ход продолжился
-  await sleepMs(600);
+  seen = await watched(r, 'active', seen);
+  const again = performance.now();
   setState('review');
-  await sleepMs(2000);
-  assert.ok(isAlive(selfProc.pid), 'review не продержался SETTLE подряд');
   assert.equal((await result(r)).result, 'closed');
+  assert.ok((await exitedAt) - again >= 3000, 'review не продержался SETTLE подряд');
 });
 
 test('--self: таймаут без конца хода - сигнала нет', async () => {
