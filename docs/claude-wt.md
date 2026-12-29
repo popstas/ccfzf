@@ -1847,7 +1847,9 @@ TARGET_HOST=minipc.popstas.pro BRANCH=feat/x ./data/scripts/deploy-win.sh
   `{queuedAt, outcome}`, the outcome `claimed` (also when the session meanwhile took the target itself with a plain
   `claim`), `timeout`, `interrupted`, `gone` (the waiter's own session died)
   or `dead` (a killed waiter: written by whoever drops its entry, `at` is its last `renewed`); `refused` (a
-  `claim` without `--wait` turned down) `{holder}`; `claimed` (a new claim, not an update of your own)
+  `claim` without `--wait` turned down) `{holder}` (`claim --stand`: a stand skipped on the way to a free one
+  is no refusal; with no free stand it is one line for the command, on the target the answer says to queue for,
+  and none when no stand answers); `claimed` (a new claim, not an update of your own)
   `{branch, pr}`; `released` `{since, how}`, `how` is `released`, `taken` (by an ancestor), `replaced` (a dead
   holder's claim taken over, at that moment) or `forced`. A `claim --wait` of a free target writes `claimed`
   only. A journal that can't be written doesn't stop the deploy: the answer has it in `warnings`. Read by

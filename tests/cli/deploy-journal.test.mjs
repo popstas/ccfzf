@@ -103,8 +103,10 @@ test('ждал и получил: queued с держателем, left claimed �
     dep(['release', '--target', T], x.as(A));
     const r = await b.done;
     assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(kinds(x), [['claimed', A, null], ['queued', B, null], ['released', A, 'released'], ['left', B, 'claimed'], ['claimed', B, null]]);
-    const [, q, , left] = events(x);
+    // Строки пишутся после замка цели: порядок release и захвата ждущего в файле не задан.
+    assert.deepEqual(kinds(x).sort(), [['claimed', A, null], ['claimed', B, null], ['left', B, 'claimed'], ['queued', B, null], ['released', A, 'released']]);
+    const q = events(x).find((e) => e.event === 'queued');
+    const left = events(x).find((e) => e.event === 'left');
     assert.deepEqual({ ...q, at: 0 }, { at: 0, event: 'queued', target: T, sessionId: B, name: 'beta', branch: 'feat/b', pr: 8, holder: { sessionId: A, name: 'alpha', branch: 'feat/a', pr: null } });
     assert.equal(left.queuedAt, q.at);
     assert.ok(left.at >= q.at);
@@ -197,4 +199,68 @@ test('CCFZF_DEPLOY_LOG: свой путь; пустой - журнал выкл�
     assert.equal(off.json.warnings, undefined);
     assert.equal(existsSync(journalFile(x)), false);
   } finally { x.w.cleanup(); }
+});
+
+// --- claim --stand: отказ - один на команду, а не на каждый пропущенный стенд ---
+const MINI = 'minipc:ccfzf-picker';
+const NB = 'nb:ccfzf-picker';
+const MINI_MGR = 'minipc:windows11-manager';
+const NB_MGR = 'nb:windows11-manager';
+const stand = (x, id, extra = {}) => dep(['claim', '--stand', 'ccfzf-picker', '--branch', 'feat/x'], x.as(id, extra));
+const rec = (sessionId, name) => ({ sessionId, name, branch: 'feat/held', pr: null, since: OLD, updated: OLD });
+const brief = (x) => events(x).map((e) => [e.event, e.target, e.sessionId, e.holder === undefined ? null : (e.holder?.sessionId ?? 'nobody')]);
+
+test('--stand: взял стенд после пропуска - claimed, отказа нет; свой захват не пишет', () => {
+  const x = env();
+  try {
+    x.put(rec(B, 'beta'), MINI);
+    assert.equal(stand(x, A).status, 0);
+    assert.deepEqual(brief(x), [['claimed', NB, A, null]]);
+    assert.equal(stand(x, A).status, 0);
+    assert.equal(events(x).length, 1);
+  } finally { x.w.cleanup(); }
+});
+
+test('--stand: все стенды заняты - один refused на первую цель с её держателем', () => {
+  const x = env();
+  try {
+    x.put(rec(B, 'beta'), MINI);
+    x.put(rec(HEAD, 'coord'), NB);
+    assert.equal(stand(x, A).status, 1);
+    assert.deepEqual(brief(x), [['refused', MINI, A, B]]);
+  } finally { x.w.cleanup(); }
+});
+
+test('--stand: занят экран - refused на цель соседа, её держит он', () => {
+  const x = env();
+  try {
+    x.put(rec(B, 'beta'), MINI_MGR);
+    x.put(rec(HEAD, 'coord'), NB_MGR);
+    assert.equal(stand(x, A).status, 1);
+    assert.deepEqual(brief(x), [['refused', MINI_MGR, A, B]]);
+  } finally { x.w.cleanup(); }
+});
+
+test('--stand: ни один стенд не отвечает - это не «занято», журнал пуст', () => {
+  const x = env();
+  try {
+    assert.equal(stand(x, A, { FAKE_SSH_FAIL: '1' }).status, 1);
+    assert.deepEqual(events(x), []);
+  } finally { x.w.cleanup(); }
+});
+
+test('--stand: мёртвый держатель - released replaced и claimed; журнал не записать - предупреждение', () => {
+  const x = env();
+  try {
+    x.put(rec(DEAD, 'gone'), MINI);
+    assert.equal(stand(x, A).status, 0);
+    assert.deepEqual(kinds(x), [['released', DEAD, 'replaced'], ['claimed', A, null]]);
+  } finally { x.w.cleanup(); }
+  const y = env();
+  try {
+    mkdirSync(journalFile(y), { recursive: true });
+    const r = stand(y, A);
+    assert.equal(r.status, 0, r.stdout);
+    assert.match(r.json.warnings.join(), /journal not written/);
+  } finally { y.w.cleanup(); }
 });

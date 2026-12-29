@@ -487,7 +487,10 @@ function trapSignals() {
 }
 
 export async function claim(args, opts, env) {
-  if (opts.stand !== undefined) return claimStand(args, opts, env);
+  if (opts.stand !== undefined) {
+    const log = [];
+    return journaled(env, await claimStand(args, opts, env, log), log);
+  }
   if (opts.wait !== true) return claimAs(args, opts, env, null);
   const stop = trapSignals();
   try {
@@ -567,7 +570,7 @@ const skipText = (s) => `${s.target} ${{
 // не у чужой сессии, машина отвечает по ssh. Свой захват на одном из стендов остаётся своим: ветка уже
 // там. Захват берёт обычный step под замком цели; замок «deploy-stand» сверху — чтобы два --stand разных
 // репо не разошлись по одному экрану. Потомков не берём: их стенд занят. Очереди нет: claim --target --wait.
-async function claimStand(args, opts, env) {
+async function claimStand(args, opts, env, log) {
   const a = argsOf('claim', args, opts);
   if (a.fail) return a.fail;
   const repo = opts.stand;
@@ -584,7 +587,13 @@ async function claimStand(args, opts, env) {
   const { me } = w;
 
   const targets = STANDS.map((m) => `${m}:${repo}`);
-  const take = (target) => locked(env, target, () => step(env, target, me, ctx, new Set(), { target, ...f }, null));
+  // Пропущенный стенд - ещё не отказ: в журнал идёт один refused на всю команду, ниже.
+  const take = (target) => locked(env, target, () => {
+    const events = [];
+    const r = step(env, target, me, ctx, new Set(), { target, ...f }, null, events);
+    log.push(...events.filter((e) => e.event !== 'refused'));
+    return r;
+  });
   const taken = (target, r) => ({ ...r, host: TARGETS[target].host });
   const own = targets.find((target) => {
     try {
@@ -618,6 +627,8 @@ async function claimStand(args, opts, env) {
   // цель соседа; после неё --stand возьмёт эту машину, а захват соседа больше не нужен.
   let hint = '';
   if (next) {
+    // Отказ «занято» записывается на ту цель, которую подсказка зовёт ждать.
+    log.push(logEvent('refused', next.screen ?? next.target, me.id, nameOf(me, ctx), new Date().toISOString(), { holder: logHolder(next.holder) }));
     hint = `; queue: deploy claim --target ${next.screen ?? next.target} --branch ${f.branch} --wait`;
     if (next.screen) hint += `, then claim --stand again and release ${next.screen}`;
   }
