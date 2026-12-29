@@ -26,7 +26,7 @@ import { loadConfig } from '../bot/config.mjs';
 import { apiBase, createApi } from '../bot/api.mjs';
 import { botDir, createStore } from '../bot/store.mjs';
 import { createBot, STALE_MS } from '../bot/core.mjs';
-import { isAway } from '../bot/away.mjs';
+import { isAway, lastInputAt } from '../bot/away.mjs';
 import { sweepHeld } from '../bot/held.mjs';
 import { sendNotification } from '../bot/send.mjs';
 import { heldPeer } from '../bot/peer.mjs';
@@ -74,20 +74,24 @@ const onClaude = (rec) => agentOf(rec?.tool).liveFrom === 'claude-agents';
 export function heldDeps(env, { api, store, config }) {
   const p = paths(env);
   const registry = (id) => { const r = registryRecord(p.sessionsDir, id); return r && alive(Number(r.pid)) ? r : null; };
+  const nowSec = () => Math.floor(Date.now() / 1000);
   return {
     read: {
       state: (id) => readJson(join(p.stateDir, `${id}.state.json`)),
       asked: (id) => existsSync(join(p.stateDir, `${id}.asked.json`)),
       live: (id, rec) => (onClaude(rec) ? registry(id) !== null : heldPeer(env, id).live),
     },
-    away: () => isAway(p.windowsDir, config.awayAfterSec, Math.floor(Date.now() / 1000)),
+    away: () => isAway(p.windowsDir, config.awayAfterSec, nowSec()),
+    inputAt: () => lastInputAt(p.windowsDir, nowSec()),
+    withinSec: config.awayWithinSec,
     // Отказ Telegram: op возвращает в `held` обход (sweepHeld), release не нужен.
+    // Уведомление уходит и после закрытия сессии: имя, cwd и метка head - тогда из записи.
     send: (rec) => {
       const r = onClaude(rec) ? registry(rec.sessionId) : heldPeer(env, rec.sessionId);
       return sendNotification({
-        api, store, config, env, op: rec.op, session: rec.sessionId, text: rec.text, cwd: r?.cwd,
-        name: r?.name || rec.sessionId.slice(0, 8),
-        head: readJson(join(p.headsDir, `${rec.sessionId}.json`))?.sessionId === rec.sessionId,
+        api, store, config, env, op: rec.op, session: rec.sessionId, text: rec.text, cwd: r?.cwd ?? rec.cwd,
+        name: r?.name || rec.name || rec.sessionId.slice(0, 8),
+        head: rec.head === true || readJson(join(p.headsDir, `${rec.sessionId}.json`))?.sessionId === rec.sessionId,
         release: () => {},
       });
     },
