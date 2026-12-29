@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { LIMITS, letterIds, put } from './mailbox.mjs';
 import {
-  ensureDir, isObject, journal, journalOnce,
+  ensureDir, isObject, journal, journalOnce, readJson,
 } from './store.mjs';
 import { cleanName, cutName, errorCode } from './render.mjs';
 import { paths } from '../sources.mjs';
@@ -45,6 +45,16 @@ export function touchSub(env, id) {
   if (!SID.test(id)) return;
   const now = new Date();
   try { utimesSync(subFile(env, id), now, now); } catch { /* подписки нет */ }
+}
+
+// Когда Стас последний раз сам писал в подключённый чат, мс. null - не писал, подписки нет или ответ resender
+// относится к прежнему подключению.
+export function ownWriteAt(env, id) {
+  if (!SID.test(id)) return null;
+  const sub = readJson(subFile(env, id));
+  const state = readJson(stateFile(env, id));
+  if (typeof sub?.requestId !== 'string' || state?.requestId !== sub.requestId) return null;
+  return Number.isFinite(state.ownAt) ? state.ownAt * 1000 : null;
 }
 
 // Временный файл с точкой в начале, затем rename; папки 700, файл 600.

@@ -4,7 +4,7 @@ import './bus-guard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  existsSync, mkdirSync, readFileSync, statSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { runWaiter, worthWaiting } from '../../cli/lib/bus/waiter.mjs';
@@ -250,6 +250,71 @@ test('приёмник: ждёт по подписке, держит при acti
   assert.equal(written.length, 1);
   assert.match(written[0], /^\[telegram-connect\] [^]*> ответ из чата$/);
   assert.deepEqual(w.letters(), []);
+});
+
+test('hold: Стас сам написал в чат после вопроса - вопрос письма не держит', (t) => {
+  const stateDir = tempDir('telegram-state-');
+  const w = world(t);
+  const env = { ...w.bus.env, CLAUDE_WT_STATE_DIR: stateDir };
+  const hold = () => ADAPTERS.claude.hold({ id: A }, env);
+  const put1 = (dir, value) => {
+    mkdirSync(join(w.root, dir), { recursive: true });
+    writeFileSync(join(w.root, dir, `${A}.json`), JSON.stringify(value));
+  };
+  const state = (over = {}) => writeFileSync(join(stateDir, `${A}.state.json`), JSON.stringify({
+    state: 'idle', choices: { id: 'x', questions: [{ n: 1, options: ['a', 'b'] }], marks: ['m'] }, ...over,
+  }));
+  const asked = join(stateDir, `${A}.asked.json`);
+  const ASKED = 1_800_000_000;
+  state();
+  writeFileSync(asked, '{}');
+  utimesSync(asked, ASKED, ASKED);
+  assert.equal(hold(), 'choices', 'чат не подключён');
+  put1('subs', { requestId: 'r1' });
+  put1('state', { requestId: 'r1', ok: true });
+  assert.equal(hold(), 'choices', 'resender без ownAt');
+  put1('state', { requestId: 'r1', ok: true, ownAt: null });
+  assert.equal(hold(), 'choices', 'Стас в чат не писал');
+  put1('state', { requestId: 'r1', ok: true, ownAt: ASKED - 5 });
+  assert.equal(hold(), 'choices', 'написал до вопроса');
+  put1('state', { requestId: 'r0', ok: true, ownAt: ASKED + 5 });
+  assert.equal(hold(), 'choices', 'ответ на прежнее подключение');
+  put1('state', { requestId: 'r1', ok: true, ownAt: ASKED + 5 });
+  assert.equal(hold(), null);
+  state({ choices: { id: 'x', questions: [{ n: 1, options: ['a'] }, { n: 2, options: ['a'] }], marks: ['m'] } });
+  assert.equal(hold(), 'choices', 'вопросов несколько: остальные могут быть о другом');
+  state({ state: 'question' });
+  assert.equal(hold(), 'question');
+  state();
+  writeFileSync(join(stateDir, `${A}.wait.json`), JSON.stringify({ kind: 'decision', ask: 'x', at: 1 }));
+  assert.equal(hold(), 'wait decision');
+  rmSync(join(stateDir, `${A}.wait.json`));
+  rmSync(asked);
+  assert.equal(hold(), 'choices', 'время вопроса неизвестно');
+});
+
+test('приёмник: вопрос открыт, своё сообщение Стаса в чате отпускает письмо по событию', async (t) => {
+  const stateDir = tempDir('telegram-state-');
+  const w = world(t, { hold: (m, env) => ADAPTERS.claude.hold(m, env), holdWatch: (m, env) => ADAPTERS.claude.holdWatch(m, env) });
+  w.bus.env.CLAUDE_WT_STATE_DIR = stateDir;
+  await w.add();
+  w.proc(W);
+  mkdirSync(join(w.root, 'state'), { recursive: true });
+  mkdirSync(join(w.root, 'subs'), { recursive: true });
+  const reply = (ownAt) => writeFileSync(join(w.root, 'state', `${A}.json`), JSON.stringify({ requestId: 'r1', ok: true, ownAt }));
+  writeFileSync(join(w.root, 'subs', `${A}.json`), JSON.stringify({ requestId: 'r1' }));
+  reply(null);
+  writeFileSync(join(stateDir, `${A}.state.json`), JSON.stringify({ state: 'idle', choices: { questions: [{ n: 1, options: ['a'] }] } }));
+  writeFileSync(join(stateDir, `${A}.asked.json`), '{}');
+  w.file('100-1.json', batch([msg(1, 'ответ из чата')]));
+  const written = [];
+  const run = runWaiter(w.bus, getMember(w.bus, A), {
+    write: (text) => { written.push(text); }, waiterPid: W, safetyMs: 600000,
+  });
+  assert.equal(await pendingFor(run, 200), true, 'держит, пока открыт вопрос');
+  reply(Math.ceil(Date.now() / 1000) + 5);
+  assert.deepEqual(await soon(run, 30000), { code: 2 });
+  assert.match(written[0], /> ответ из чата$/);
 });
 
 function session(t, adapter = {}) {
