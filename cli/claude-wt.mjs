@@ -163,10 +163,10 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          SIGTERM - exit 1, "interrupted"; either way you leave the queue
   deploy claim --stand <repo> --branch <b> [--pr N] [--session <id>]
                                          claim the first free test stand for ccfzf-picker or windows11-manager:
-                                         minipc, then nb (the answer has "target" and "host"). Free: no live
+                                         minipc, popstas-pc, nb (the answer has "target" and "host"). Free: no live
                                          holder, no queue, the machine answers ssh, and no other session holds the
-                                         other stand app there (one screen); a claim you already hold on a stand
-                                         stays. All busy - exit 1 with "skipped" (why) and the --wait to run (a
+                                         other stand app there (one screen), and nobody is connected to popstas-pc;
+                                         a claim you already hold on a stand stays. All busy - exit 1 with "skipped" (why) and the --wait to run (a
                                          taken screen: wait for the other app's target, then --stand again)
   deploy release --target <t> [--session <id>] [--force]
                                          let your claim go (after the target is back on master, main for
@@ -187,8 +187,8 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          refuses), then PR N of the target's repo must be open and from <b>,
                                          then gh pr merge --merge --match-head-commit. Exit 3 - outcome unknown
   deploy status [--target <t>]           who holds what, whether the holder is alive, and who waits ("queue")
-  Targets: pc-virt:ccfzf, nb:windows11-manager, nb:ccfzf-picker, minipc:windows11-manager, minipc:ccfzf-picker
-  (the test stand), mac:ccfzf-picker, mac:macos-windows-manager, nb:streamdock-http-button (both OpenDeck plugins of the board: one target for the repo),
+  Targets: pc-virt:ccfzf, nb:windows11-manager, nb:ccfzf-picker, minipc:windows11-manager, minipc:ccfzf-picker,
+  popstas-pc:windows11-manager, popstas-pc:ccfzf-picker (test stands), mac:ccfzf-picker, mac:macos-windows-manager, nb:streamdock-http-button (both OpenDeck plugins of the board: one target for the repo),
   pc-virt:rust (a queue for cargo on pc-virt: claim --wait, cargo, release; check and merge refuse);
   an unknown target - exit 2 with the list
 
