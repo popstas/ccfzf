@@ -69,6 +69,10 @@ export const TARGETS = {
   },
   'pc-virt:rust': { queue: true },
 };
+// Стенды для проверки ветки до мержа (claim --stand <репо>): машины в порядке предпочтения, цель —
+// <машина>:<репо> из TARGETS. Приложения стенда делят один экран машины.
+export const STANDS = ['minipc', 'nb'];
+const STAND_REPOS = ['ccfzf-picker', 'windows11-manager'];
 export const MANUAL = 'manual';
 const CODEX = 'codex';
 const AGY = 'agy';
@@ -79,7 +83,7 @@ const GIT_REPO_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT
 
 // Флаги каждого действия: чужой флаг (release --dry-run, claim --force) — отказ до любых изменений.
 const FLAGS = {
-  claim: ['target', 'branch', 'pr', 'session', 'wait', 'timeout'],
+  claim: ['target', 'stand', 'branch', 'pr', 'session', 'wait', 'timeout'],
   release: ['target', 'session', 'force'],
   check: ['target', 'branch', 'session', 'no-remote'],
   merge: ['target', 'branch', 'pr', 'session'],
@@ -446,6 +450,7 @@ function trapSignals() {
 }
 
 export async function claim(args, opts, env) {
+  if (opts.stand !== undefined) return claimStand(args, opts, env);
   if (opts.wait !== true) return claimAs(args, opts, env, null);
   const stop = trapSignals();
   try {
@@ -460,13 +465,9 @@ async function claimAs(args, opts, env, stop) {
   const p = prepare('claim', args, opts, env);
   if (p.fail) return p.fail;
   const { target, ctx } = p;
-  const branch = branchOf(opts);
-  if (!branch) return { code: EXIT.REFUSED, error: '--branch <branch> is required', target };
-  let pr = null;
-  if (opts.pr !== undefined) {
-    if (!/^[0-9]+$/.test(String(opts.pr)) || Number(opts.pr) < 1) return { code: EXIT.REFUSED, error: '--pr must be a PR number', target };
-    pr = Number(opts.pr);
-  }
+  const f = claimFields(opts);
+  if (f.error) return { code: EXIT.REFUSED, error: f.error, target };
+  const { branch, pr } = f;
   const wait = opts.wait === true;
   let timeoutS = WAIT_TIMEOUT_S;
   if (opts.timeout !== undefined) {
@@ -483,6 +484,104 @@ async function claimAs(args, opts, env, stop) {
   const self = selfProc(ctx);
   if (!self) return { code: EXIT.REFUSED, error: 'claim --wait cannot read its own process in /proc: other waiters would take its queue entry for dead; nothing changed', target };
   return waitLoop(env, target, me, ctx, fields, self, timeoutS, t0, stop);
+}
+
+// --branch и --pr у claim: {branch, pr} или {error}.
+function claimFields(opts) {
+  const branch = branchOf(opts);
+  if (!branch) return { error: '--branch <branch> is required' };
+  if (opts.pr === undefined) return { branch, pr: null };
+  if (!/^[0-9]+$/.test(String(opts.pr)) || Number(opts.pr) < 1) return { error: '--pr must be a PR number' };
+  return { branch, pr: Number(opts.pr) };
+}
+
+// Машина стенда отвечает? Спящий или выключенный стенд захват получить не должен.
+function reachable(host, env) {
+  const r = spawnSync(env.CLAUDE_WT_SSH || 'ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', host, 'exit 0'], { timeout: SSH_TIMEOUT_MS, env, stdio: 'ignore' });
+  return r.status === 0;
+}
+
+// Чужой живой держатель другого приложения на той же машине: его клики идут по тому же экрану.
+// {target, holder} занятой цели соседа или null.
+function screenHolder(env, target, me, ctx) {
+  const [machine, repo] = target.split(':');
+  for (const other of STAND_REPOS.filter((x) => x !== repo)) {
+    const t = `${machine}:${other}`;
+    const cur = readClaim(env, t);
+    if (!cur) continue;
+    const live = liveness(cur, ctx);
+    if (live.alive && !isMine(cur, me, live)) return { target: t, holder: holderOf(cur, live) };
+  }
+  return null;
+}
+
+const skipText = (s) => `${s.target} ${{
+  held: () => `is held by ${heldBy(s.holder)}`,
+  screen: () => `shares the screen with ${heldBy(s.holder)}`,
+  queue: () => 'has a queue',
+  unreachable: () => 'does not answer ssh',
+  error: () => `failed: ${s.error}`,
+}[s.reason]()}`;
+
+// claim --stand: первый свободный стенд из STANDS — без захвата живой сессии и без очереди, экран машины
+// не у чужой сессии, машина отвечает по ssh. Свой захват на одном из стендов остаётся своим: ветка уже
+// там. Захват берёт обычный step под замком цели; замок «deploy-stand» сверху — чтобы два --stand разных
+// репо не разошлись по одному экрану. Потомков не берём: их стенд занят. Очереди нет: claim --target --wait.
+async function claimStand(args, opts, env) {
+  const a = argsOf('claim', args, opts);
+  if (a.fail) return a.fail;
+  const repo = opts.stand;
+  const no = (error, code = EXIT.REFUSED) => ({ code, error: `${error}; nothing changed` });
+  if (opts.target !== undefined) return no('--stand picks the target itself and does not go with --target');
+  if (opts.wait === true || opts.timeout !== undefined) return no('--stand does not queue: --wait and --timeout go only with --target');
+  if (!STAND_REPOS.includes(repo)) return no(`unknown stand repo ${repo}; known: ${STAND_REPOS.join(', ')}`, EXIT.NOT_FOUND);
+  const f = claimFields(opts);
+  if (f.error) return no(f.error);
+  const ctx = { env, at: Date.now() };
+  snapOf(ctx);
+  const w = await whoCalls(opts, ctx, null);
+  if (w.fail) return w.fail;
+  const { me } = w;
+
+  const targets = STANDS.map((m) => `${m}:${repo}`);
+  const take = (target) => locked(env, target, () => step(env, target, me, ctx, new Set(), { target, ...f }, null));
+  const taken = (target, r) => ({ ...r, host: TARGETS[target].host });
+  const own = targets.find((target) => {
+    try {
+      const cur = readClaim(env, target);
+      return Boolean(cur) && isMine(cur, me, liveness(cur, ctx));
+    } catch (e) {
+      if (e instanceof ClaimUnreadable) return false;
+      throw e;
+    }
+  });
+  if (own) return taken(own, await take(own));
+
+  const skipped = [];
+  for (const target of targets) {
+    if (!reachable(TARGETS[target].host, env)) {
+      skipped.push({ target, reason: 'unreachable' });
+      continue;
+    }
+    const r = await locked(env, 'deploy-stand', async () => {
+      const screen = screenHolder(env, target, me, ctx);
+      return screen ? { code: EXIT.REFUSED, screen } : take(target);
+    });
+    if (r.code === EXIT.OK) return { ...taken(target, r), ...(skipped.length ? { skipped } : {}) };
+    if (r.screen) skipped.push({ target, reason: 'screen', holder: r.screen.holder, screen: r.screen.target });
+    else if (r.holder && r.holder.alive !== false) skipped.push({ target, reason: 'held', holder: r.holder });
+    else if (r.queue?.length) skipped.push({ target, reason: 'queue' });
+    else skipped.push({ target, reason: 'error', error: r.error });
+  }
+  const next = skipped.find((s) => s.reason !== 'unreachable' && s.reason !== 'error');
+  // При занятом экране своя цель свободна: claim --wait взял бы её сразу, поверх чужих кликов. Ждать
+  // цель соседа; после неё --stand возьмёт эту машину, а захват соседа больше не нужен.
+  let hint = '';
+  if (next) {
+    hint = `; queue: deploy claim --target ${next.screen ?? next.target} --branch ${f.branch} --wait`;
+    if (next.screen) hint += `, then claim --stand again and release ${next.screen}`;
+  }
+  return { code: EXIT.REFUSED, error: `no free stand for ${repo}: ${skipped.map(skipText).join('; ')}${hint}`, skipped };
 }
 
 // Запись очереди этого ждущего: его сессия и его процесс.
