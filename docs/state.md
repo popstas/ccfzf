@@ -165,8 +165,8 @@ up by `sessionId`: `{text, done, vault, saved: true}`. `saved` is absent on a
 task read from a vault, and a vault task always wins. A record written without
 `done` reads as done (the report removes only closed tasks), without `vault` as
 `""`. An ancestor's task is never substituted. A missing or unreadable file gives
-no key. Only Claude rows; codex and agy rows are as before. The sessions dump
-never carries a saved task.
+no key. Claude, codex and agy rows alike. The sessions dump never carries a
+saved task.
 
 `deploy` is the list of deploy targets a live session holds through
 `claude-wt deploy claim` ([ADR 0002](adr/0002-deploy-claim.md)):

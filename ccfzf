@@ -8903,6 +8903,8 @@ elif mode == "dump":
                              live_heads=live_heads_of(extra_rows))
         for r in rows + extra_rows:
             r["leaf"] = r["id"] not in parents
+        for r in extra_rows:
+            r["task"] = pick_task(vault_tasks.get(r["title"])) or ""
         # Скрытые уходят последними: `leaf` посчитан по всем.
         patterns = hide_patterns()
         sessions = [dump_record(r) for r in put_deploy(rows + extra_rows, deploys)
@@ -9176,7 +9178,7 @@ elif mode == "state":
         })
 
     # Codex-участники шины (codex_sessions) и интерактивные сессии agy - после Claude.
-    # Окно трекера и комментарий - как у Claude: менеджер привязывает окно по заголовку.
+    # Окно трекера, комментарий и задача вольта - как у Claude: менеджер привязывает окно по заголовку.
     codex_rows = rows_safe(codex_sessions, now, cache, facts, marks, window_projects, children_dir, limit)
     agy_rows = rows_safe(agy_sessions, now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
     extra_rows = codex_rows + agy_rows
@@ -9193,6 +9195,9 @@ elif mode == "state":
             r["comment"] = comments[r["id"]]["text"]
         if r["id"] in waits:
             r["wait"] = waits[r["id"]]
+        task = pick_task(vault_tasks.get(r["title"])) or saved_task(saved_tasks.get(r["id"]))
+        if task:
+            r["task"] = task
         r.update(steps.get(r["id"], {}))
     sessions += extra_rows
     # Статус задачи по последнему ответу; в дамп не едет (DUMP_KEEP).
