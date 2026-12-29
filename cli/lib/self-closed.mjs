@@ -24,3 +24,16 @@ export async function noteSelfClosed(env, p, sessionId, name) {
     });
   } catch {}
 }
+
+// Тихое самозакрытие (--silent): прежней записи сессии в очереди Answer тоже не должно остаться.
+// Нет файла или записи - ничего не пишет; сбой глотается, как в noteSelfClosed.
+export async function forgetSelfClosed(env, sessionId) {
+  try {
+    const file = join(paths(env).stateDir, 'self-closed.json');
+    await withLock(openBus(env), 'self-closed', () => {
+      const items = readJson(file)?.items;
+      if (!Array.isArray(items) || !items.some((i) => i?.id === sessionId)) return;
+      writeJson(file, { items: items.filter((i) => i?.id !== sessionId) });
+    });
+  } catch {}
+}

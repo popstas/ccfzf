@@ -257,11 +257,12 @@ an unknown flag is refused with exit 1 before anything is done):
                                          queue a new name; it applies on the target's next prompt
   session close --session-id <id> [--force] [--kill] [--wait s]
                                          close a child of this head (SIGTERM, wait)
-  session close --self [--wait-idle s] [--wait s] [--force]
-                                         close this Claude Code session itself after its turn ends: answers
-                                         {scheduled:true, watcherPid, log, next} at once, a detached watcher sends
-                                         SIGINT once the turn is over (up to --wait-idle, 600 s); refused with
-                                         live children unless --force; not for codex and agy yet
+  session close --self [--wait-idle s] [--wait s] [--force] [--silent]
+                                         close this Claude Code, agy or codex session itself after its turn ends:
+                                         answers {scheduled:true, watcherPid, log, next} at once, a detached watcher
+                                         sends SIGINT (agy, codex: SIGTERM) once the turn is over (up to --wait-idle,
+                                         600 s); refused with live children unless --force; --silent: the user has
+                                         read the result, keep the session out of the Answer window
   session end --session-id <id>          end a Claude Code, agy or codex session that is not working, at the human's
                                          request (picker w): no head mark or kinship check; refused if busy;
                                          SIGINT (Claude) / SIGTERM (agy, codex), wait 15 s; JSON {ok, error:
@@ -579,7 +580,7 @@ const LEGACY_FLAGS = {
   'head adopt': 'release',
   'session find': 'session-id timeout interval name list cwd',
   'session rename': 'session-id to cancel settings',
-  'session close': 'session-id force kill wait self wait-idle',
+  'session close': 'session-id force kill wait self wait-idle silent',
   'session end': 'session-id',
   'session clarify': 'session-id',
   'session false-call': 'session-id',

@@ -4,13 +4,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  CLOSE, e, isAlive, liveChild, selfProc, SELF, sleepMs, selfWorld, setReg, setState, logLines, result, selfClose,
+  CLOSE, e, isAlive, liveChild, proc, selfProc, SELF, sleepMs, selfWorld, setReg, setState, logLines, result, selfClose,
   writeVendorMember, setSelfProc, watched,
 } from './session-close-world.mjs';
 import { run, runAsync, liveProcess } from './legacy-world.mjs';
+import { mockManager } from './helpers.mjs';
+import { procRoot, tail } from './bus-proc-world.mjs';
 import { noteSelfClosed } from '../../cli/lib/self-closed.mjs';
 import { legacyPaths } from '../../cli/lib/legacy.mjs';
 import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
@@ -465,4 +467,148 @@ test('закрытие головой (--session-id) self-closed.json не тр�
   const r = await runAsync(CLOSE, ['--session-id', sid], e.env);
   assert.equal(r.json.closed, true, r.stdout + r.stderr);
   assert.equal(e.exists(SELF_CLOSED), false);
+});
+
+// --- --silent: итог пользователь уже прочёл, в очередь Answer сессия не возвращается ---
+
+// Мир тихого закрытия: заглушка ccfzf --state (окно сессии на box-a) и трекер box-a с менеджером на port.
+// Без заглушки `session seen` позвал бы живой ccfzf из PATH.
+function silentWorld({ id, port = 9, ...world } = {}) {
+  const env = selfWorld(world);
+  const sid = id ?? e.me.sessionId;
+  e.write('state.json', { sessions: [{ id: sid, title: 'boss', live: true, window: { host: 'box-a', title: 'boss' } }] });
+  e.write('bin/ccfzf', `#!/bin/sh\ncat "${join(e.home, 'state.json')}"\n`);
+  chmodSync(join(e.home, 'bin', 'ccfzf'), 0o755);
+  e.tracker('box-a', { httpHost: '127.0.0.1', port });
+  return env;
+}
+
+const markFile = (id) => `.claude/claude-wt/${id}.mark.json`;
+const waitFile = (id) => `.claude/claude-wt/${id}.wait.json`;
+
+async function silentClose(env, { humanAt } = {}) {
+  const r = await selfClose(env, ['--silent']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const state = humanAt === undefined ? {} : { humanAt };
+  e.write(`.claude/claude-wt/${e.me.sessionId}.state.json`, { state: 'review', source: 'claude', ...state });
+  setReg({ status: 'idle' });
+  assert.equal((await result(r)).result, 'closed', JSON.stringify(logLines(r)));
+}
+
+test('--self --silent: своя запись из self-closed.json убрана, чужая остаётся', async () => {
+  const env = silentWorld();
+  const id = e.me.sessionId;
+  writeHistory(id);
+  const other = { id: randomUUID(), name: 'other', at: 1, closedAt: nowSec() };
+  e.write(SELF_CLOSED, { items: [{ id, name: 'boss', at: 1, closedAt: nowSec() - 60 }, other] });
+  await silentClose(env);
+  assert.deepEqual(e.read(SELF_CLOSED).items, [other]);
+});
+
+test('--self --silent: без self-closed.json файл не появляется', async () => {
+  const env = silentWorld();
+  writeHistory(e.me.sessionId);
+  await silentClose(env);
+  assert.equal(e.exists(SELF_CLOSED), false);
+});
+
+test('--self --silent: пользователь написал после команды (humanAt новее) - запись есть, как без флага', async () => {
+  const env = silentWorld();
+  const id = e.me.sessionId;
+  writeHistory(id);
+  await silentClose(env, { humanAt: nowSec() + 30 });
+  assert.deepEqual(e.read(SELF_CLOSED).items.map((i) => i.id), [id]);
+});
+
+test('--self --silent: пометка хода убрана, конец хода тихий, сессия отмечена просмотренной', async () => {
+  const m = await mockManager(() => ({ status: 200, body: { ok: true, focusedAt: 1, unreadAt: 0 } }));
+  try {
+    const env = silentWorld({ port: m.port });
+    const id = e.me.sessionId;
+    e.write(markFile(id), { at: nowSec() });
+    const r = await selfClose(env, ['--silent']);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.json.silent, true);
+    assert.equal(r.json.warnings, undefined, JSON.stringify(r.json.warnings));
+    assert.doesNotMatch(r.json.next, /full result/);
+    assert.match(r.json.next, /end the turn now with one short line/);
+    assert.equal(e.exists(markFile(id)), false);
+    const { kind, ask } = e.read(waitFile(id));
+    assert.deepEqual({ kind, ask }, { kind: 'external', ask: '-' });
+    assert.deepEqual(m.requests.map((q) => [q.path, q.body]), [['/claude-wt/session-seen', { id }]]);
+  } finally { await m.close(); }
+});
+
+test('--self --silent: менеджер недоступен - наблюдатель запущен, причина в warnings', async () => {
+  const m = await mockManager(() => ({}));
+  await m.close(); // порт свободен: соединения не будет
+  const r = await selfClose(silentWorld({ port: m.port }), ['--silent']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(isAlive(r.json.watcherPid));
+  assert.equal(r.json.warnings.length, 1, JSON.stringify(r.json.warnings));
+  assert.match(r.json.warnings[0], /^session seen: /);
+});
+
+test('--silent без --self или со значением - отказ с usage, ничего не тронуто', async () => {
+  const sid = liveChild();
+  for (const args of [['--session-id', sid, '--silent'], ['--self', '--silent', 'yes']]) {
+    const r = await runAsync(CLOSE, args, e.env);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.json.why, /^usage: claude-wt session close --self .*--silent/, args.join(' '));
+    assert.equal(r.json.watcherPid, undefined);
+  }
+  assert.ok(isAlive(proc.pid));
+});
+
+test('--self --silent: живые дети - отказ, пометка на месте, ожидание не объявлено', async () => {
+  const env = silentWorld();
+  const id = e.me.sessionId;
+  e.write(markFile(id), { at: nowSec() });
+  const kid = liveProcess();
+  try {
+    const sid = randomUUID();
+    e.write(`.claude/sessions/${kid.pid}.json`, { pid: kid.pid, sessionId: sid, name: 'kid', procStart: kid.procStart });
+    e.write(`.ccfzf/children/${sid}.json`, { sessionId: sid, name: 'kid', headId: id });
+    const r = await selfClose(env, ['--silent']);
+    assert.equal(r.code, 1, r.stdout);
+    assert.equal(r.json.why, 'live children: close them first, or --force');
+    assert.equal(e.exists(markFile(id)), true);
+    assert.equal(e.exists(waitFile(id)), false);
+  } finally { kid.kill(); }
+});
+
+// `wait set` у codex ищет вызывающего по дереву процессов: в поддельном /proc над CLI (ребёнок этого теста) стоит
+// окно codex - настоящий sleep.
+function codexAbove(pid) {
+  const fake = procRoot();
+  fake.add(pid, { comm: 'codex' });
+  writeFileSync(fake.at(pid, 'cmdline'), ['codex', '--no-daemon', ''].join('\0'));
+  fake.add(process.pid, { comm: 'bash' });
+  writeFileSync(fake.at(process.pid, 'stat'), `${process.pid} (bash) ${tail(process.pid).replace(/^S 1 /, `S ${pid} `)}`);
+  return fake;
+}
+
+test('--self --silent agy и codex: принят, ожидание - своей сессии, а не протёкшей Claude', async () => {
+  for (const tool of ['agy', 'codex']) {
+    const id = randomUUID();
+    const env = silentWorld({ id });
+    const fake = tool === 'codex' ? codexAbove(selfProc.pid) : null;
+    const { started, boot } = fake?.of(selfProc.pid) ?? {};
+    writeVendorMember(tool, id, selfProc, fake ? { pidStarted: started, boot } : {});
+    e.write(markFile(id), { at: nowSec() });
+    // Наблюдатель не дожидается конца хода (--wait-idle 1): проверяется только команда.
+    const r = await selfClose({
+      ...env,
+      CLAUDE_WT_AGENT: tool,
+      ...(tool === 'agy' ? { ANTIGRAVITY_CONVERSATION_ID: id } : { CODEX_THREAD_ID: id, CCFZF_PROC_DIR: fake.root }),
+    }, ['--silent', '--wait-idle', '1']);
+    assert.equal(r.code, 0, `${tool}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.json.silent, true);
+    assert.equal(r.json.next, undefined);
+    assert.equal(e.exists(markFile(id)), false, tool);
+    assert.equal(e.exists(waitFile(e.me.sessionId)), false, tool);
+    assert.ok(e.exists(waitFile(id)), `${tool}: ${JSON.stringify(r.json.warnings)}`);
+    assert.equal(e.read(waitFile(id)).ask, '-', tool);
+    assert.doesNotMatch(JSON.stringify(r.json.warnings ?? []), /wait set|not inside/, tool);
+  }
 });

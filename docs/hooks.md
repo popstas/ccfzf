@@ -406,6 +406,10 @@ A session is added only when the last item of its `<id>.answers.json` is
 to new, one per session (a repeated self-close replaces it); items closed more
 than 7 days ago are dropped on the next write. Claude Code only.
 
+`session close --self --silent` does the opposite: the watcher removes the
+session's entry and adds none (the file is not created for that), unless
+`humanAt` of `state.json` is newer than the call.
+
 The turn is the records after the last record of another `promptId`. `turnAt`
 of `state.json` is not used for it (only a fallback when no `promptId` is
 read): a `<task-notification>` turn does not move it, and a message inserted
