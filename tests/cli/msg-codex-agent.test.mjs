@@ -36,6 +36,17 @@ test('agent --prompt-file: файла нет, не прочитать или о�
   assert.equal(a.stub.calls().length, 0);
 });
 
+test('agent --prompt-file: промпт из файла идёт после -- (начало с "-" и одно слово codex иначе не примет)', () => {
+  const a = agentWorld();
+  const file = join(a.dir, 'task.md');
+  for (const text of ['- fix the list\n- and the tests', 'review', 'fix the login']) {
+    writeFileSync(file, text);
+    const r = a.run(['codex', '--name', 'x', '--prompt-file', file, '--', '-a', 'never']);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', ...NO_TITLE, '-a', 'never', '--', text]);
+  }
+});
+
 // --- журнал codex-сессий: флаги запуска для продолжения закрытого codex ---
 
 const sessionsOf = (bus) => {
