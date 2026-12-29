@@ -160,6 +160,20 @@ def test_files_that_did_not_exist_are_watched(home):
     assert row(same(eng, home), B)["headId"] == A
 
 
+def test_a_letter_mark_alone_is_noticed(home):
+    """Удержанное письмо не даёт ни одного события хука: меняется только `<id>.mail.json` шины."""
+    set_state(home, A, state="review")
+    eng = engine(home)
+    assert "mailAt" not in row(same(eng, home), A)["agent"]
+    mark = home / ".claude" / "claude-wt" / (A + ".mail.json")
+    for at in (1_700_000_100, 1_700_000_200):  # файла не было; переписан поверх
+        same(eng, home)
+        tmp = mark.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"at": at}))
+        os.replace(tmp, mark)
+        assert row(json.loads(eng.state()), A)["agent"]["mailAt"] == at
+
+
 def test_an_edited_head_mark_is_noticed(home):
     heads = home / ".ccfzf" / "heads"
     heads.mkdir(parents=True)

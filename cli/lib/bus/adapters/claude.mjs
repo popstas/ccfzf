@@ -7,7 +7,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import {
-  checkId, isObject, journal, memberFile, readJson, withLock,
+  checkId, isObject, journal, memberFile, readJson, withLock, writeJson, writeText,
 } from '../store.mjs';
 import {
   arrive, getMember, joinBus, MEMBERS_UNREADABLE, sameServed,
@@ -22,7 +22,8 @@ import {
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, text,
 } from './common.mjs';
-import { jsonFiles, paths } from '../../sources.mjs';
+import { jsonFiles, paths, readChildren } from '../../sources.mjs';
+import { descendants } from '../../lineage.mjs';
 import { readWait } from '../../commands/wait.mjs';
 
 // Тесты берут паузы отсюда.
@@ -272,6 +273,24 @@ export const claude = {
   liveName(member, env = process.env) {
     const rec = sessionRecord(env, member?.pid, member?.pidStarted);
     return rec && rec.sessionId === member.id ? text(rec.name) : null;
+  },
+
+  // Отметки писем извне для хуков и пикера (unsnooze). Извне - не от своих по дереву head (отчёты детей и
+  // head будить не должны), из notice шины - только чат Telegram. <id>.mail.json {"at"} - `mailAt`, когда
+  // письмо пришло в ящик (ts, а не миг проверки: повторы отметку не двигают). <id>.mailin - письмо отдано
+  // сессии (handed), хук делает этот ход громким.
+  mail(id, letters, env = process.env, handed = false) {
+    const { childrenDir, stateDir } = paths(env);
+    let children = null;
+    const below = (root, other) => descendants(root, childrenDir, children ??= readChildren(childrenDir)).has(other);
+    const times = letters.filter(({ from, body }) => (from
+      ? !below(id, from.id) && !below(from.id, id)
+      : body.startsWith('[telegram-connect]'))).map(({ ts }) => Math.floor(ts / 1000));
+    if (times.length === 0) return;
+    const file = join(stateDir, `${checkId(id)}.mail.json`);
+    const at = Math.max(...times);
+    if (!(readJson(file)?.at >= at)) writeJson(file, { at });
+    if (handed) writeText(join(stateDir, `${id}.mailin`), '');
   },
 
   // Причина не начинать ход: состояние хуков <id>.state.json (active, question, вопросы с вариантами в последнем
