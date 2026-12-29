@@ -166,7 +166,8 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          minipc, then nb (the answer has "target" and "host"). Free: no live
                                          holder, no queue, the machine answers ssh, and no other session holds the
                                          other stand app there (one screen); a claim you already hold on a stand
-                                         stays. All busy - exit 1 with "skipped" (why) and the --wait to run
+                                         stays. All busy - exit 1 with "skipped" (why) and the --wait to run (a
+                                         taken screen: wait for the other app's target, then --stand again)
   deploy release --target <t> [--session <id>] [--force]
                                          let your claim go (after the target is back on master, main for
                                          pc-virt:ccfzf); someone else's - exit 1; a manual claim (and anyone

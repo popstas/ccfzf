@@ -1652,8 +1652,12 @@ targets in the table and its machine in the list.
   script) and, when some were passed over, `skipped`: `target`, `reason` (`held`,
   `screen`, `queue`, `unreachable`, `error`) and the `holder`. Exit 1 - no stand is
   free: the same `skipped`, and `error` ends with the `claim --target ... --wait` for
-  the first stand that answers. There is no queue for `--stand` itself; an unknown
-  repo is exit 2; `--stand` does not go with `--target`, `--wait` or `--timeout`.
+  the first stand that answers. When that stand's screen is taken, its own target is
+  free and a `--wait` on it would claim at once, over the other session's clicks: the
+  command names the holder's target (also in `skipped[].screen`); once you have it,
+  run `claim --stand` again and release that second target. There is no queue for
+  `--stand` itself; an unknown repo is exit 2; `--stand` does not go with `--target`,
+  `--wait` or `--timeout`.
 
 ```sh
 claude-wt deploy claim --stand ccfzf-picker --branch feat/x

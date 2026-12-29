@@ -62,6 +62,27 @@ test('--stand: заняты оба — отказ с держателями и �
   } finally { x.w.cleanup(); }
 });
 
+test('--stand: заняты оба, у minipc занят экран — ждать цель соседа, а не свободную свою', () => {
+  const x = env();
+  try {
+    x.put(rec(B, 'beta'), MINI_MGR);
+    x.put(rec(HEAD, 'coord'), NB);
+    const r = stand(x, A);
+    assert.equal(r.status, 1);
+    assert.deepEqual(skippedOf(r), [[MINI, 'screen'], [NB, 'held']]);
+    assert.equal(r.json.skipped[0].screen, MINI_MGR, 'какой целью занят экран');
+    assert.match(r.json.error, /queue: deploy claim --target minipc:windows11-manager --branch feat\/x --wait/);
+    assert.match(r.json.error, /then claim --stand again and release minipc:windows11-manager/);
+    assert.doesNotMatch(r.json.error, /--target minipc:ccfzf-picker/, 'свободная цель захватилась бы сразу, поверх чужого экрана');
+    assert.equal(claimed(x, MINI), false);
+
+    // Как велит подсказка: дождались соседа, взяли стенд снова.
+    assert.equal(dep(['release', '--target', MINI_MGR, '--force'], x.as(B)).status, 0);
+    assert.equal(dep(['claim', '--target', MINI_MGR, '--branch', 'feat/x'], x.as(A)).status, 0);
+    assert.equal(stand(x, A).json.target, MINI);
+  } finally { x.w.cleanup(); }
+});
+
 test('--stand: мёртвый держатель minipc не занимает стенд', () => {
   const x = env();
   try {

@@ -502,13 +502,15 @@ function reachable(host, env) {
 }
 
 // Чужой живой держатель другого приложения на той же машине: его клики идут по тому же экрану.
+// {target, holder} занятой цели соседа или null.
 function screenHolder(env, target, me, ctx) {
   const [machine, repo] = target.split(':');
   for (const other of STAND_REPOS.filter((x) => x !== repo)) {
-    const cur = readClaim(env, `${machine}:${other}`);
+    const t = `${machine}:${other}`;
+    const cur = readClaim(env, t);
     if (!cur) continue;
     const live = liveness(cur, ctx);
-    if (live.alive && !isMine(cur, me, live)) return holderOf(cur, live);
+    if (live.alive && !isMine(cur, me, live)) return { target: t, holder: holderOf(cur, live) };
   }
   return null;
 }
@@ -566,13 +568,19 @@ async function claimStand(args, opts, env) {
       return screen ? { code: EXIT.REFUSED, screen } : take(target);
     });
     if (r.code === EXIT.OK) return { ...taken(target, r), ...(skipped.length ? { skipped } : {}) };
-    if (r.screen) skipped.push({ target, reason: 'screen', holder: r.screen });
+    if (r.screen) skipped.push({ target, reason: 'screen', holder: r.screen.holder, screen: r.screen.target });
     else if (r.holder && r.holder.alive !== false) skipped.push({ target, reason: 'held', holder: r.holder });
     else if (r.queue?.length) skipped.push({ target, reason: 'queue' });
     else skipped.push({ target, reason: 'error', error: r.error });
   }
   const next = skipped.find((s) => s.reason !== 'unreachable' && s.reason !== 'error');
-  const hint = next ? `; queue: deploy claim --target ${next.target} --branch ${f.branch} --wait` : '';
+  // При занятом экране своя цель свободна: claim --wait взял бы её сразу, поверх чужих кликов. Ждать
+  // цель соседа; после неё --stand возьмёт эту машину, а захват соседа больше не нужен.
+  let hint = '';
+  if (next) {
+    hint = `; queue: deploy claim --target ${next.screen ?? next.target} --branch ${f.branch} --wait`;
+    if (next.screen) hint += `, then claim --stand again and release ${next.screen}`;
+  }
   return { code: EXIT.REFUSED, error: `no free stand for ${repo}: ${skipped.map(skipText).join('; ')}${hint}`, skipped };
 }
 
