@@ -21,7 +21,6 @@ import { put as putLetter } from '../../cli/lib/bus/mailbox.mjs';
 import { expectReply } from '../../cli/lib/bus/expect.mjs';
 import { PROC_UNKNOWN } from '../../cli/lib/bus/proc.mjs';
 import { withLock, writeJson } from '../../cli/lib/bus/store.mjs';
-import { connectDir } from '../../cli/lib/bus/telegram-in.mjs';
 import { runWaiter } from '../../cli/lib/bus/waiter.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
 import { tempDir, spawnChild } from './bus-guard.mjs';
@@ -190,9 +189,11 @@ test('hold: review или idle, choices null, без wait или с external - n
 
 test('holdWatch: каталог состояний хуков, только файлы этой сессии', (t) => {
   const h = holdEnv(t);
-  assert.deepEqual(claude.holdWatch({ id: X, tool: 'claude' }, h.env), [
-    { dir: h.env.CLAUDE_WT_STATE_DIR, prefix: `${X}.` },
-    { dir: join(connectDir(h.env), 'state'), prefix: `${X}.` },
+  const hooks = { dir: h.env.CLAUDE_WT_STATE_DIR, prefix: `${X}.` };
+  assert.deepEqual(claude.holdWatch({ id: X, tool: 'claude' }, h.env), [hooks]);
+  const env = { ...h.env, CLAUDE_WT_TELEGRAM_DIR: join(h.env.HOME, 'connect') };
+  assert.deepEqual(claude.holdWatch({ id: X, tool: 'claude' }, env), [
+    hooks, { dir: join(env.CLAUDE_WT_TELEGRAM_DIR, 'state'), prefix: `${X}.` },
   ]);
 });
 

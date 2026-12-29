@@ -160,6 +160,8 @@ def test_the_dump_age(sock, capfdbinary, monkeypatch, value, fresh, sent):
     (ARGV, {"CODEX_HOME": "codex"}),
     (ARGV, {"XDG_CACHE_HOME": "cache"}),
     (ARGV, {"CLAUDE_WT_TYPED_LOG": "typed.jsonl"}),
+    (ARGV, {"CLAUDE_WT_TELEGRAM_DIR": "connect"}),
+    (ARGV, {"CLAUDE_WT_TELEGRAM_CONFIG": "telegram.env"}),
     (ARGV[:1] + ["500"] + ARGV[2:], {}),  # числом может быть только предел
 ])
 def test_a_relative_path_is_not_asked_about(sock, capfdbinary, monkeypatch, argv, env):

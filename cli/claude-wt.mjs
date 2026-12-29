@@ -328,7 +328,8 @@ Bus mail between agent sessions (Claude Code and codex), run from inside a sessi
   agents: docs/agent-review.md
 
 Telegram chat replies into your own Claude Code session (docs/claude-wt.md, "telegram"; needs the
-telegram-resender service; codex and agy are refused):
+telegram-resender service and its exchange folder, CLAUDE_WT_TELEGRAM_DIR in
+~/.config/claude-wt-telegram.env; codex and agy are refused):
   telegram connect <chat> [--topic N] [--delay S]
                                          subscribe this session: <chat> is @login, a t.me link or a numeric id
                                          of a chat the resender's account is in; messages arrive as bus letters,

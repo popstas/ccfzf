@@ -2869,6 +2869,18 @@ the input box is not touched. Why it is built this way:
 [ADR 0009](adr/0009-telegram-connect.md). The chat is read by the separate
 telegram-resender service; `claude-wt` and it talk through files only.
 
+Where those files are is set once on the machine, there is no default: in
+`~/.config/claude-wt-telegram.env` ([example](../deploy/claude-wt-telegram.env.example))
+
+```sh
+CLAUDE_WT_TELEGRAM_DIR=/path/to/telegram-resender/data/connect
+```
+
+A non-empty environment variable of the same name beats the file, a leading `~/`
+is the home directory, `CLAUDE_WT_TELEGRAM_CONFIG` points at another file (tests).
+Without the setting `connect` refuses, the rest behaves as with no subscription,
+and `--state` has no [`telegram`](state.md) field.
+
 ```sh
 claude-wt telegram connect <chat> [--topic N] [--delay 10]
 claude-wt telegram status
@@ -2928,9 +2940,8 @@ batch is there. Letters that were already in its mailbox are deleted with it.
 `/clear` ends the connection, compact does not.
 Messages sent while the resender is down or restarting are lost.
 
-Files, in `~/projects/python/telegram-resender/data/connect/`
-(`CLAUDE_WT_TELEGRAM_DIR`), directories 0700, files 0600, written to a dot file
-and renamed; `<sid>` is a lowercase UUID:
+Files, in `CLAUDE_WT_TELEGRAM_DIR`, directories 0700, files 0600, written to a
+dot file and renamed; `<sid>` is a lowercase UUID:
 
 | File | Writer | Content |
 |---|---|---|
@@ -3285,7 +3296,8 @@ its transcript). `session type`, `session compact` and `session extend` read `CL
 (`ssh`). The bus reads `CCFZF_BUS_DIR` (`~/.ccfzf/bus`), the Claude adapter
 `CLAUDE_WT_SESSIONS_DIR` (`~/.claude/sessions`, the same as `session type`) and
 `CLAUDE_WT_STATE_DIR` for holding, `telegram` and the Claude receiver `CLAUDE_WT_TELEGRAM_DIR`
-(`~/projects/python/telegram-resender/data/connect`); the bus directory itself is `CCFZF_BUS_DIR`
+(no default; or the file `CLAUDE_WT_TELEGRAM_CONFIG`, `~/.config/claude-wt-telegram.env`, see
+[Telegram replies](#telegram-replies-into-a-session)); the bus directory itself is `CCFZF_BUS_DIR`
 or `~/.ccfzf/bus` under `HOME`, never `CLAUDE_WT_SESSIONS_DIR`. The
 codex adapter `CODEX_BIN` (`codex` from `PATH`, when the live window's binary
 can't be read). `claude-wt agent codex` sets `CLAUDE_WT_AGENT=codex` and
