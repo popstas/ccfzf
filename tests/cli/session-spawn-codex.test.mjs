@@ -30,7 +30,8 @@ function assertNoSandboxSpawn(m, existingPrompts = []) {
   assert.deepEqual(prompts(), existingPrompts);
   assert.deepEqual(readdirSync(join(e.home, '.ccfzf/children')), []);
   assert.equal(existsSync(e.env.CODEX_HOME), false);
-  assert.equal(existsSync(join(e.home, '.ccfzf/stats')), false);
+  // Сам вызов пишется в stats/calls.jsonl и при отказе; журнала запусков быть не должно.
+  assert.equal(existsSync(join(e.home, '.ccfzf/stats/spawn-models.jsonl')), false);
 }
 
 for (const sandbox of ['workspace-write', 'danger-full-access']) {
@@ -964,7 +965,7 @@ test('stats: dry-run не пишет, но отдаёт statLine', () => {
   const r = dry('--session-id', SID, '--model', 'sonnet', '--effort', 'high');
   assert.equal(r.code, 0, r.stdout);
   assert.deepEqual(statLines(), []);
-  assert.ok(!existsSync(join(e.home, '.ccfzf/stats')));
+  assert.ok(!existsSync(join(e.home, '.ccfzf/stats/spawn-models.jsonl')));
   const { at, project, cwd, ...fields } = r.json.statLine;
   assert.match(at, ISO);
   assert.deepEqual(fields, { ok: true, sessionId: SID, name: '.t', headId: e.me.sessionId,
