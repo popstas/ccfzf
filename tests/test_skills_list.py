@@ -55,6 +55,23 @@ class Stand:
         (self.home / name).write_bytes(data)
         return "~/" + name
 
+    def vault(self, root, text, tasks="tasks.md"):
+        """Вольт с задачами и секция о нём в vaults-config стенда."""
+        root.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            (root / tasks).write_bytes(text.encode() if isinstance(text, str) else text)
+        with open(self.home / "vaults.md", "a", encoding="utf-8") as fh:
+            fh.write("## %s\n- `vault`: `%s`\n- `tasks`: `%s`\n\n" % (root.name, root, tasks))
+        self.env["CCFZF_VAULTS_CONFIG"] = str(self.home / "vaults.md")
+
+    def tasks(self, cwd=None):
+        """(элементы задач из `mentions` или None без записи, stderr)."""
+        r = self.run(cwd)
+        assert r.returncode == 0, r.stderr
+        got = json.loads(r.stdout)["mentions"]
+        assert len(got) <= 1, got
+        return (got[0]["items"] if got else None), r.stderr
+
     def mentions(self):
         """(`mentions` ответа, stderr); скиллы и код выхода проверены тут же."""
         r = self.run()
@@ -249,6 +266,99 @@ def test_mentions_bad_bytes(s):
     mentions, err = s.mentions()
     assert (mentions[0]["items"], err) == (
         [{"name": "ivan_test", "description": "\ufffd\ufffd"}], "")
+
+
+TASKS_ENTRY = [{"after": ["/do-task", "close-task"], "tasks": True}]
+
+
+def item(text, section):
+    return {"name": text, "description": section, "insert": text}
+
+
+@stand
+def test_tasks(s):
+    s.config(TASKS_ENTRY)
+    s.vault(s.cwd,
+        "---\ntags: [x]\n---\n"
+        "- [ ] до первого заголовка\n"
+        "# Week:\n"
+        "- [ ] Починить [[Чайник#Крышка|крышку]] по [инструкции](https://example.com/a) и `make tea`  ➕ 2026-01-02 ⏫\n"
+        "    - [ ] подзадача\n"
+        "\t- [ ] подзадача табом\n"
+        "- [x] сделана ✅ 2026-01-03\n"
+        "- [-] отменена\n"
+        "- обычный пункт\n"
+        "## Waiting\n"
+        "- [ ] 🔼 Дождаться  доставки 📅 2026-02-01 ⏳2026-01-20\n"
+        "- [ ] ➕ 2026-01-02\n"
+        "# Week+\n"
+        "- [ ] %s\n" % ("длинная задача " * 20).strip())
+    r = s.run()
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["mentions"] == [{"after": ["do-task", "close-task"], "items": [
+        item("до первого заголовка", ""),
+        item("Починить [[Чайник#Крышка|крышку]] по [инструкции](https://example.com/a) и `make tea`", "Week:"),
+        item("Дождаться доставки", "Waiting"),
+        item(("длинная задача " * 20).strip(), "Week+"),
+    ]}]
+    assert r.stderr == ""
+
+
+@stand
+def test_tasks_vault_of_cwd(s):
+    s.config(TASKS_ENTRY)
+    outer = s.cwd / "vault"
+    s.vault(outer, "- [ ] внешняя\n")
+    s.vault(outer / "inner", "- [ ] вложенная\n")
+    s.vault(s.cwd / "vault-2", "- [ ] соседняя\n")
+    for rel, want in (("vault", "внешняя"), ("vault/Notes/deep", "внешняя"), ("vault/", "внешняя"),
+                      ("vault/inner", "вложенная"), ("vault/inner/x", "вложенная"),
+                      ("vault-2", "соседняя")):
+        (s.cwd / rel).mkdir(parents=True, exist_ok=True)
+        items, err = s.tasks("%s/%s" % (s.cwd, rel))
+        assert ([x["name"] for x in items], err) == ([want], ""), rel
+    for rel in ("", "vault-3"):
+        assert s.tasks("%s/%s" % (s.cwd, rel)) == (None, ""), rel
+
+
+@stand
+def test_tasks_symlinked_vault(s):
+    s.config(TASKS_ENTRY)
+    s.vault(s.cwd / "vault", "- [ ] задача\n")
+    (s.cwd / "vault" / "sub").mkdir()
+    link = s.cwd / "link"
+    link.symlink_to("vault")
+    assert s.tasks("%s/sub" % link)[0] == [item("задача", "")]
+    # И наоборот: в настройке вольтов — симлинк, cwd настоящий.
+    (s.home / "vaults.md").write_text("## v\n- `vault`: `%s`\n- `tasks`: `tasks.md`\n" % link)
+    assert s.tasks("%s/vault/sub" % s.cwd)[0] == [item("задача", "")]
+
+
+@stand
+def test_tasks_unreadable(s):
+    s.skill(s.home, "kb")
+    s.config(TASKS_ENTRY + [{"after": ["a"], "file": s.names_file("ivan_test")}])
+    # Без вольтов на машине — записи нет и жаловаться не на что.
+    s.env["CCFZF_VAULTS_CONFIG"] = str(s.home / "no-such.md")
+    mentions, err = s.mentions()
+    assert ([x["after"] for x in mentions], err) == ([["a"]], "")
+    s.vault(s.cwd, None)
+    mentions, err = s.mentions()
+    assert [x["after"] for x in mentions] == [["a"]]
+    assert "tasks.md" in err
+    # Пустая переменная выключает чтение вольтов.
+    (s.cwd / "tasks.md").write_text("- [ ] задача\n")
+    s.env["CCFZF_VAULTS_CONFIG"] = ""
+    assert [x["after"] for x in s.mentions()[0]] == [["a"]]
+
+
+@stand
+def test_tasks_bad_bytes(s):
+    s.config(TASKS_ENTRY)
+    # BOM, битый байт и суррогат в UTF-8: ответ остаётся разбираемым.
+    s.vault(s.cwd, b"\xef\xbb\xbf# Week:\r\n- [ ] a\xff b \xed\xa0\x80\r\n")
+    items, err = s.tasks()
+    assert (items, err) == ([item("a\ufffd b \ufffd\ufffd\ufffd", "Week:")], "")
 
 
 if __name__ == "__main__":
