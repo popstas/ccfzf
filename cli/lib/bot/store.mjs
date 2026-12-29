@@ -4,7 +4,7 @@
 //   last.json             — последнее уведомление: туда идёт текст без reply;
 //   sessions/<id>.json    — последнее уведомление сессии: новое снимает его кнопки;
 //   offset.json           — offset getUpdates и время последнего опроса;
-//   held/<OP_ID>.json     — вопрос, придержанный `notify --when-away` до ухода Стаса от компа.
+//   held/<OP_ID>.json     — сообщение, придержанное `notify --when-away` до ухода Стаса от компа.
 // notify и bot — разные процессы: каждый файл пишется атомарно (tmp + rename).
 import { mkdirSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';

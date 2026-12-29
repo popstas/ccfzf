@@ -20,10 +20,11 @@
 // bot/format.mjs). Telegram отказал (400) — та же часть уходит исходным текстом
 // через sendMessage. Саму отправку делает bot/send.mjs.
 //
-// --when-away: Стас за компом (bot/away.mjs) - вопрос не уходит, а кладётся в
+// --when-away: Стас за компом (bot/away.mjs) - сообщение не уходит, а кладётся в
 // очередь held/ (результат `held`); службу `claude-wt-bot` досылает или снимает
 // (bot/held.mjs). Отошёл или бот не работает - шлёт сразу, как без флага.
-// Новый OP_ID той же сессии снимает её прежний вопрос из очереди (`superseded`).
+// Новый пронумерованный вопрос снимает прежние вопросы сессии из очереди
+// (`superseded`); уведомление без номеров ничего не снимает, и его не снимают.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
@@ -44,7 +45,7 @@ const BOT_ALIVE_MS = 3 * 60 * 1000;
 // ставится до снятия записи: упали между ними - бот увидит запись с чужим op и снимет её сам.
 function supersede(store, session, except) {
   for (const h of store.listHeld()) {
-    if (h.sessionId !== session || h.op === except || store.getOp(h.op)?.state !== 'held') continue;
+    if (h.sessionId !== session || h.op === except || !(h.questions > 0) || store.getOp(h.op)?.state !== 'held') continue;
     store.putOp(h.op, { state: 'dropped', reason: 'superseded', sessionId: session, at: Date.now() });
     store.dropHeld(h.op);
   }
@@ -109,23 +110,29 @@ export default async function notify(args, opts, env) {
   const botUp = Number.isFinite(polledAt) && nowMs - polledAt <= BOT_ALIVE_MS;
   if (hold && !botUp) warnings.push('bot is not running (no poll for 3 minutes): sent now instead of waiting for Stas to step away');
 
-  if (opts['when-away'] === true) supersede(store, id, op);
+  // Разбор вопросов нужен только очереди: что снимать и что класть в запись.
+  const q = opts['when-away'] === true ? questionsOf(text, env) : null;
+  const questions = q?.questions?.length ?? 0;
+  if (questions > 0) supersede(store, id, op);
 
   if (hold && botUp) {
     if (!store.claimOp(op, { state: 'held', sessionId: id, at: nowMs })) {
       return refuse(`op ${op} is being sent by another call`, EXIT.UNKNOWN);
     }
-    const q = questionsOf(text, env);
     if (q.error) warnings.push(`${q.error}; the answer buttons will be missing`);
     const turnAt = readJson(join(p.stateDir, `${id}.state.json`))?.turnAt;
     try {
       // turnAt у agy дробный; tool говорит боту, что сессию искать в шине, а не в реестре Claude.
-      store.putHeld({ op, sessionId: id, text, questions: q.questions?.length ?? 0, turnAt: Number.isFinite(turnAt) ? turnAt : null, heldAt: nowMs, ...(peer ? { tool: peer.kind } : {}) });
+      // name, cwd, head - чтобы дослать уведомление и после закрытия сессии.
+      store.putHeld({
+        op, sessionId: id, text, questions, turnAt: Number.isFinite(turnAt) ? turnAt : null, heldAt: nowMs,
+        name, head, cwd: (peer ?? rec).cwd, ...(peer ? { tool: peer.kind } : {}),
+      });
     } catch (e) {
       store.dropOp(op);
       return refuse(`cannot queue the message: ${e.code || e.message}`);
     }
-    return { code: EXIT.OK, result: 'held', op, sessionId: id, name, questions: q.questions?.length ?? 0, warnings, text: `held: queued until Stas steps away (op ${op})` };
+    return { code: EXIT.OK, result: 'held', op, sessionId: id, name, questions, warnings, text: `held: queued until Stas steps away (op ${op})` };
   }
 
   if (!store.claimOp(op, { state: 'sending', sessionId: id, at: nowMs })) {

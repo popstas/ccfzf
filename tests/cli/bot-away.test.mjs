@@ -78,3 +78,8 @@ test('loadConfig: AWAY_AFTER_SEC - по умолчанию 120, число из 
     assert.ok(!r.error.includes(TOKEN));
   }
 });
+
+test('loadConfig: AWAY_WITHIN_SEC - по умолчанию 300, число из файла', () => {
+  assert.equal(cfg('').config.awayWithinSec, 300);
+  assert.equal(cfg('AWAY_WITHIN_SEC=600\n').config.awayWithinSec, 600);
+});
