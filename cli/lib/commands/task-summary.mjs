@@ -8,7 +8,8 @@ import { AGENTS, agentOf } from '../agents.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { readCodexSessions } from '../bus/adapters/codex-sessions.mjs';
 import { decisionsFile, dedupeAdr, divergenceFile, isTypo, readJsonl, summarizeDecisions } from '../decisions.mjs';
-import { computeTask, mergesOf, rolloutReader, slice, sleepFileOf, sleepWindows, transcriptSources } from '../durations.mjs';
+import { readDeployQueue } from '../deploy-queue.mjs';
+import { computeTask, measure, mergesOf, queueOf, rolloutReader, slice, sleepFileOf, sleepWindows, transcriptSources } from '../durations.mjs';
 import { listTranscripts, loadCache, parsedFile, parseTranscript } from '../durations-parse.mjs';
 import { exit } from '../legacy.mjs';
 import { prsFile, readPrs } from '../outcomes-log.mjs';
@@ -95,6 +96,7 @@ export default async function taskSummary(argv, env) {
   const rollout = rolloutReader(env, cache, stats);
   const files = new Map(groupBy(listTranscripts(join(home, '.claude', 'projects'), () => {}, ids), (f) => f.sid));
 
+  const { waits: queued } = readDeployQueue(env);
   const agents = new Map();
   const sessions = [];
   let renames = [];
@@ -108,7 +110,7 @@ export default async function taskSummary(argv, env) {
     const { sources, names } = transcriptSources(files.get(n.id) ?? [], parse);
     if (d) sources.push({ turns: d.turns, born: 0, cwd: d.cwd, codex: true });
     if (n.depth === 0) renames = names;
-    sessions.push({ id: n.id, role: 'other', speaker: false, sources });
+    sessions.push({ id: n.id, role: 'other', speaker: false, sources, queue: queueOf(queued, n.id, childRec.get(n.id)?.agentId) });
   }
 
   const known = sessions[0].sources.length || own || codexRec || spawnRec.has(sid) || mark || state('status') || state('state');
@@ -131,7 +133,7 @@ export default async function taskSummary(argv, env) {
     const work = sec(s.work);
     // Промпты Стаса в rollout codex не видны: ожидание и простой неизвестны.
     const wait = agents.get(sid) === AGENTS.codex.key ? null : sec(s.w.decision + s.w.ok + s.w.read);
-    time = { span_s: span, work_s: work, wait_s: wait, idle_s: wait == null ? null : Math.max(0, span - work - wait) };
+    time = { span_s: span, work_s: work, wait_s: wait, idle_s: wait == null ? null : Math.max(0, span - work - wait), queue_s: sec(measure(task.lost)) };
   }
 
   const { cost, models: ranModels } = costOf(ids, agents, env, sid);

@@ -8,6 +8,10 @@
 //              --kind review); wait set --kind external - не ожидание. Пауза AskUserQuestion / ExitPlanMode любой
 //              сессии - decision. Из ожидания вычитаются сон, работа ∪ и уже засчитанное; от остатка берутся
 //              первые cap минут на одно ожидание (до промпта Стаса), остальное - простой;
+//   очередь  - queue_s: потерянное в очередях выкатки (cli/lib/deploy-queue.mjs) - объединение очередей всех
+//              сессий задачи минус работа любой её сессии (claim --wait не фоном в своей очереди - не работа) минус
+//              ожидания decision и ok; в пределах срока. Отдельная цифра: остальные от неё не зависят. В строках и
+//              группах - сумма по дням задач, где за день потеряно от 60 с (tasks_queued - их число);
 //   срок     - первый ход → max(последний ход, мерж последнего PR дерева); простой = срок − работа ∪ − ожидание.
 //   до main  - lead: первый ход → последний мерж PR дерева (merged; mergedAt) или, если PR нет, последний вызов
 //              close-task (closed; closedAt); ни того ни другого - вне метрики. Медиана и p90 по законченным задачам.
@@ -19,6 +23,7 @@ import { AGENTS, agentOf } from './agents.mjs';
 import { listRollouts, rolloutsDir } from './codex-rollouts.mjs';
 import { readJsonl } from './decisions.mjs';
 import { writeJson } from './bus/store.mjs';
+import { readDeployQueue, RUST } from './deploy-queue.mjs';
 import { ghPr, ghRunner } from './gh-pr.mjs';
 import { prsFile } from './outcomes-log.mjs';
 import { dayStartMs, nextDayKey, pool, shiftDay } from './loki.mjs';
@@ -34,6 +39,7 @@ export const ROLES = ['head', 'coord', 'executor', 'consultant', 'subagent', 'ot
 export const WAIT_KINDS = ['decision', 'ok', 'read'];
 const BY = ['day', 'project', 'type', 'task', 'role'];
 const DAY_MS = 86400000;
+const QUEUED_MIN_MS = 60000;
 const DONE_QUIET_MS = 7 * DAY_MS;
 const SLEEP_MAX_MS = 16 * 3600000;
 const CONSULT = /^\.consult(-\d+)?$/;
@@ -71,6 +77,16 @@ export function subtract(a, b) {
 }
 
 export const clip = (list, lo, hi) => list.map(([a, b]) => [Math.max(a, lo), Math.min(b, hi)]).filter(([a, b]) => b > a);
+
+const intersect = (a, b) => subtract(a, subtract(a, b));
+
+// Ожидания сессии по всем её id (ребёнок codex в дереве - spawn id, в журнале - id треда).
+export const queueOf = (waits, ...ids) => waits.filter((w) => ids.includes(w.sessionId));
+
+// Потерянное в очередях задачи: task.queue (ожидания всех её сессий, подходящие под pick) без task.covered.
+export const lostQueue = (task, pick = (w) => w.target !== RUST) => subtract(
+  clip(union(task.queue.filter(pick).map((w) => [w.a, w.b])), task.start, task.end), task.covered,
+);
 
 // --- сон ---
 
@@ -193,7 +209,8 @@ export function settleWaits(groups, { sleep, work, span, capMs }) {
   return out;
 }
 
-// sessions: [{ id, role, speaker, sources: [{ turns, born }] }] - субагент своим источником с role subagent.
+// sessions: [{ id, role, speaker, sources: [{ turns, born }], queue? }] - субагент своим источником с role
+// subagent; queue - ожидания сессии в очередях выкатки (readDeployQueue).
 // Ответ: интервалы задачи; null - ходов нет.
 export function computeTask({ sessions, sleep = [], capMs, merges = [] }) {
   const sources = [];
@@ -203,13 +220,18 @@ export function computeTask({ sessions, sleep = [], capMs, merges = [] }) {
   const units = [];
   let speakerTurns = [];
   const allTurns = [];
+  const covered = []; // работа, при которой очередь - не потеря
   for (const src of sources) {
     // Пинг продления кеша и ответ на него - не работа и не промпт Стаса.
     const real = kept.get(src).filter((t) => t.src !== 'dot');
     allTurns.push(...real);
     // Промпты Стаса видны только в транскрипте Claude: у codex-корня ожидание не считается.
     if (src.session.speaker && !src.sub && !src.codex) speakerTurns = speakerTurns.concat(real);
-    units.push({ role: src.sub ? (src.role ?? 'subagent') : src.session.role, work: union(real.flatMap(workOf)) });
+    const done = union(real.flatMap(workOf));
+    units.push({ role: src.sub ? (src.role ?? 'subagent') : src.session.role, work: done });
+    // claim --wait не фоном в своей же очереди - ожидание, а не работа.
+    const own = union((src.session.queue ?? []).map((w) => [w.a, w.b]));
+    covered.push(...subtract(done, intersect(union(real.flatMap((t) => t.fg ?? [])), own)));
   }
   if (!allTurns.length) return null;
   speakerTurns.sort((a, b) => a.s - b.s);
@@ -226,13 +248,18 @@ export function computeTask({ sessions, sleep = [], capMs, merges = [] }) {
   for (const t of allTurns) for (const [a, b] of t.asks ?? []) groups.push([{ a, b, kind: 'decision' }]);
   const waits = settleWaits(groups, { sleep, work, span, capMs });
   const endKind = mergedAt != null ? 'merged' : closedAt != null ? 'closed' : null;
-  return { start: span[0], end: span[1], lastTurn, work, units, waits, mergedAt, closedAt, endKind, endAt: mergedAt ?? closedAt };
+  const task = { start: span[0], end: span[1], lastTurn, work, units, waits, mergedAt, closedAt, endKind, endAt: mergedAt ?? closedAt };
+  task.queue = sessions.flatMap((s) => s.queue ?? []);
+  task.covered = union([...covered, ...waits.decision, ...waits.ok]);
+  task.lost = lostQueue(task);
+  return task;
 }
 
 // --- сводка ---
 
 const zero = () => ({
   tasks: 0, work_union_s: 0, work_sum_s: 0, wait_decision_s: 0, wait_ok_s: 0, wait_read_s: 0, idle_s: 0, span_s: 0,
+  queue_s: 0, tasks_queued: 0,
   tasks_done: 0, span_median_s: null, span_p90_s: null, tasks_merged: 0, tasks_closed: 0, parallel: null,
   ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, 0])), spans: [], leads: { merged: [], closed: [] },
   steps_median_s: null, stepTimes: [], steps_ratio_median: null, steps_ratio_n: 0, steps_within_25: null, stepRatios: [],
@@ -249,7 +276,8 @@ export function slice(task, lo, hi) {
   const roles = Object.fromEntries(ROLES.map((r) => [r, 0]));
   for (const u of task.units) roles[u.role] += measure(clip(u.work, lo, hi));
   const sum = ROLES.reduce((n, r) => n + roles[r], 0);
-  return { span, work, sum, w, roles, idle: Math.max(0, span - work - w.decision - w.ok - w.read) };
+  const queue = measure(clip(task.lost ?? [], lo, hi));
+  return { span, work, sum, w, roles, queue, idle: Math.max(0, span - work - w.decision - w.ok - w.read) };
 }
 
 function addSlice(acc, s) {
@@ -296,7 +324,7 @@ function finish(acc) {
 }
 
 // Дни периода [fromMs, toMs) с границами по Europe/Belgrade.
-function daysOf(fromMs, toMs) {
+export function daysOf(fromMs, toMs) {
   const out = [];
   for (let day = localDate(fromMs); ; day = nextDayKey(day)) {
     const lo = dayStartMs(day);
@@ -321,6 +349,7 @@ export function aggregate(tasks, { fromMs, toMs, by }) {
   };
   for (const t of tasks) {
     let touched = false;
+    const queued = new Set(); // группы, где задача уже посчитана в tasks_queued
     for (const d of days) {
       if (t.end <= d.lo || t.start >= d.hi) continue;
       const s = slice(t, d.lo, d.hi);
@@ -330,6 +359,14 @@ export function aggregate(tasks, { fromMs, toMs, by }) {
       addSlice(total, s);
       if (by === 'day') { addSlice(group(d.day), s); group(d.day).tasks++; }
       else if (keyOf) addSlice(group(keyOf(t)), s);
+      if (s.queue >= QUEUED_MIN_MS) {
+        for (const acc of [row, total, by === 'day' ? group(d.day) : keyOf ? group(keyOf(t)) : null]) {
+          if (!acc) continue;
+          acc.queue_s += s.queue / 1000;
+          if (acc === row || !queued.has(acc)) acc.tasks_queued++;
+          queued.add(acc);
+        }
+      }
       touched = true;
     }
     if (!touched) continue;
@@ -549,9 +586,9 @@ function render(by, groups, total, labelOf) {
     return alignTable([['role', 'work Σ', '%'], ...groups.map((g) => [g.key, hours(g.work_sum_s), g.share == null ? '' : `${Math.round(g.share * 100)}%`]),
       ['total', hours(total.work_sum_s), '']]);
   }
-  const head = [by, 'tasks', 'work ∪', 'Σ', 'par', 'wait dec', 'ok', 'read', 'idle', 'span', 'done', 'span med', 'steps med', 'fact/fc', 'n m', 'lead m', 'm p90', 'n c', 'lead c', 'c p90'];
+  const head = [by, 'tasks', 'work ∪', 'Σ', 'par', 'wait dec', 'ok', 'read', 'idle', 'queue', 'span', 'done', 'span med', 'steps med', 'fact/fc', 'n m', 'lead m', 'm p90', 'n c', 'lead c', 'c p90'];
   const cells = (key, s) => [key, s.tasks, hours(s.work_union_s), hours(s.work_sum_s), s.parallel ?? '-', hours(s.wait_decision_s),
-    hours(s.wait_ok_s), hours(s.wait_read_s), hours(s.idle_s), hours(s.span_s), s.tasks_done, hours(s.span_median_s), hours(s.steps_median_s), s.steps_ratio_median ?? '-',
+    hours(s.wait_ok_s), hours(s.wait_read_s), hours(s.idle_s), hours(s.queue_s), hours(s.span_s), s.tasks_done, hours(s.span_median_s), hours(s.steps_median_s), s.steps_ratio_median ?? '-',
     s.tasks_merged, hours(s.lead_merged_median_s), hours(s.lead_merged_p90_s), s.tasks_closed, hours(s.lead_closed_median_s), hours(s.lead_closed_p90_s)];
   return alignTable([head, ...groups.map((g) => cells(labelOf ? labelOf(g) : g.key, g)), cells('total', total)]);
 }
@@ -642,6 +679,9 @@ export async function durationsReport(args, opts, env, deps = {}) {
   const prs = prsPath ? journal(prsPath, 'PR journal').rows : [];
   const gh = deps.gh ?? ghRunner(env);
 
+  const deploy = readDeployQueue(env, { now });
+  warnings.push(...deploy.warnings);
+
   const tasks = [];
   let skippedSdk = 0;
   for (const root of [...roots].sort()) {
@@ -667,7 +707,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
         const d = rollout(n.id);
         if (d) sources.push({ turns: d.turns, born: 0, cwd: d.cwd, codex: true });
       }
-      sessions.push({ id: n.id, role, speaker: n.depth === 0, sources });
+      sessions.push({ id: n.id, role, speaker: n.depth === 0, sources, queue: queueOf(deploy.waits, n.id, rec?.agentId) });
     }
     const rootSources = sessions[0].sources.filter((s) => !s.sub);
     if (!tree && rootSources.length && rootSources.every((s) => s.entrypoint && s.entrypoint !== 'cli')) { skippedSdk++; continue; }
@@ -686,12 +726,14 @@ export async function durationsReport(args, opts, env, deps = {}) {
       return Number.isFinite(start) ? [{ id: x.id, name: names.at(-1) ?? null, names, start }] : [];
     });
     tasks.push({
-      kids, id: root, name: namesOf.get(root)?.at(-1) ?? null, names: namesOf.get(root) ?? [], tree, sessions: nodes.length,
+      kids, ids: nodes.flatMap((n) => [n.id, childRec.get(n.id)?.agentId].filter(Boolean)), id: root, name: namesOf.get(root)?.at(-1) ?? null, names: namesOf.get(root) ?? [], tree, sessions: nodes.length,
       cwd, project: spawnRec.get(root)?.project ?? (cwd ? projectOf(cwd) : '?'), type, done, endMs: r.end, ...r,
     });
   }
   if (stats.dirty) { const w = saveCache(cacheDir, pruneCache(cache, all, join(home, '.claude', 'projects'))); if (w) warnings.push(w); }
   if (unreadableDirs + stats.unreadable) warnings.push(`${unreadableDirs + stats.unreadable} transcript files or folders unreadable, the times are partial`);
+
+  deps.onTasks?.(tasks); // stats deploy считает потерянное по целям из тех же задач
 
   // Шаги задачи - списки её корня: списки детей идут параллельно и дважды считали бы одно время.
   const lists = finishedSteps(env, tasks.map((x) => x.id));
@@ -733,6 +775,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
       steps_s: t.steps?.seconds ?? null, steps_forecast_min: t.steps?.forecastMin ?? null, steps_ratio: ratioOf(t.steps),
       lead_s: t.endKind ? sec(t.endAt - t.start) : null, work_union_s: sec(s.work), work_sum_s: sec(s.sum),
       wait_decision_s: sec(s.w.decision), wait_ok_s: sec(s.w.ok), wait_read_s: sec(s.w.read), idle_s: sec(s.idle),
+      queue_s: sec(s.queue), tasks_queued: daysOf(fromMs, toMs).some((d) => measure(clip(t.lost, d.lo, d.hi)) >= QUEUED_MIN_MS) ? 1 : 0,
       ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, sec(s.roles[r])])),
       // Каждое ожидание целиком (до промпта Стаса) и засчитанное из него - для проверки одной задачи.
       ...(by === 'task' ? { waits: t.waits.groups.map((g) => ({ from: new Date(g.from).toISOString(), to: new Date(g.to).toISOString(), kinds: g.kinds, counted_s: sec(g.counted) })) } : {}),
@@ -761,7 +804,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
   const t = agg.total;
   const head = `${t.tasks} task${t.tasks === 1 ? '' : 's'}${periodLabel(period)}: work ∪ ${hours(t.work_union_s)}, Σ ${hours(t.work_sum_s)}`
     + `${t.parallel == null ? '' : ` (×${t.parallel})`}, waiting for Stas ${hours(t.wait_decision_s + t.wait_ok_s + t.wait_read_s)}`
-    + `, idle ${hours(t.idle_s)}; done ${t.tasks_done}, median span ${hours(t.span_median_s)}`
+    + `, idle ${hours(t.idle_s)}${t.tasks_queued ? `, lost in deploy queue ${hours(t.queue_s)} (${t.tasks_queued} task${t.tasks_queued === 1 ? '' : 's'})` : ''}; done ${t.tasks_done}, median span ${hours(t.span_median_s)}`
     + `\nto main: merged ${t.tasks_merged}, median ${hours(t.lead_merged_median_s)}, p90 ${hours(t.lead_merged_p90_s)}`
     + `; closed ${t.tasks_closed}, median ${hours(t.lead_closed_median_s)}, p90 ${hours(t.lead_closed_p90_s)}`
     + (t.steps_ratio_n ? `\nforecast: ${t.steps_ratio_n} task${t.steps_ratio_n === 1 ? '' : 's'}, median fact/forecast ${t.steps_ratio_median}`

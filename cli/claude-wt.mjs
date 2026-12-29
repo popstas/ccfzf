@@ -134,7 +134,15 @@ Commands:
                                          default 60), idle, span; tasks done and the median span on the day they
                                          ended; the median time of the root's execution steps and their fact
                                          against the first forecast. Default: by day, the last 7 days; --json adds rows per day and
-                                         project type and per task (docs/claude-wt.md, "stats durations")
+                                         project type and per task (docs/claude-wt.md, "stats durations").
+                                         "queue" (queue_s, tasks_queued): time lost in deploy queues - the
+                                         task's queues minus its agents' work and waits for a decision or an ok
+  stats deploy [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by target|holder|task|day] [--json]
+                                         deploy targets from ~/.ccfzf/stats/deploy-queue.jsonl (claude-wt deploy
+                                         writes it): waits and refusals, time in queue and lost of it, median and
+                                         max wait, how long the target was held and by whom others waited.
+                                         pc-virt:rust (cargo queue) apart, not in the total. Default: by
+                                         target, the last 7 days (docs/claude-wt.md, "stats deploy")
   stats tasks [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day] [--json]
                                          per closed task (a top-level item with ✅ in the vaults): Stas's
                                          decisions and oks, agents' time (Σ), waiting for Stas, money; ratio of
@@ -361,8 +369,9 @@ Options:
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
   --min-idle MIN    session compact, extend: refuse unless idle this many minutes (since cacheAt)
-  --since DATE      stats models, decisions, codex, review, spend, outcomes, advisor, durations, tasks: only events on or after this day
-                    (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data; advisor, durations, tasks: 7 days);
+  --since DATE      stats models, decisions, codex, review, spend, outcomes, advisor, durations, deploy, tasks: only events on
+                    or after this day (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data; advisor,
+                    durations, deploy, tasks: 7 days);
                     stats cost: the same, or YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone, unix seconds
   --until DATE      same commands: only events before this day (YYYY-MM-DD, exclusive: the period is
                     [since, until)); stats cost: also the longer forms of --since
@@ -370,7 +379,8 @@ Options:
                     stats decisions: also tree (by the root head); stats codex: also kind;
                     stats spend: also model, role; stats outcomes: day, project, model;
                     stats advisor: also model, role, session (default day); stats durations: day, project,
-                    type (work/home), task, role (default day); stats tasks: day only
+                    type (work/home), task, role (default day); stats deploy: target, holder, task, day (default
+                    target); stats tasks: day only
   --cap-wait MIN    stats durations: count at most MIN minutes of one wait for Stas (default 60), the rest is idle
   --spawns-extra F  stats outcomes: more spawn-models lines (spawn-models-backfill.mjs --out), merged by
                     sessionId, the live journal first
@@ -539,6 +549,7 @@ const COMMANDS = {
   'stats review': cmd('stats', 'review'),
   'stats outcomes': cmd('stats', 'outcomes'),
   'stats durations': cmd('stats', 'durations'),
+  'stats deploy': cmd('stats', 'deploy'),
   'stats tasks': cmd('stats', 'tasks'),
   'decision count': cmd('decision', 'count'),
   notify: cmd('notify'),
