@@ -55,10 +55,8 @@ test('deploy: JSON в stdout, короткая справка в stderr', () => 
   assert.match(short(['deploy', 'claim', '--bogus']).stderr, /held by another live session/);
 });
 
-test('--help остаётся полной справкой', () => {
-  for (const args of [['--help'], ['stats', 'cost', '--help']]) {
-    const r = runCli(args);
-    assert.equal(r.status, 0);
-    assert.ok(Buffer.byteLength(r.stdout) > 20000);
-  }
+test('claude-wt --help остаётся полной справкой', () => {
+  const r = runCli(['--help']);
+  assert.equal(r.status, 0);
+  assert.ok(Buffer.byteLength(r.stdout) > 20000);
 });

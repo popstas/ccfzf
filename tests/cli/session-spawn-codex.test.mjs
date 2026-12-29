@@ -48,9 +48,9 @@ for (const sandbox of ['workspace-write', 'danger-full-access']) {
     const rel = `.ccfzf/prompts/${SID}.sandbox`;
     const sandboxFile = join(e.home, rel);
 
-    const baseline = run(SPAWN, [...base, '--dry-run'], env);
+    const baseline = run(SPAWN, [...base, '--dry-run', '--full'], env);
     assert.equal(baseline.code, 0, baseline.stdout + baseline.stderr);
-    const dry = run(SPAWN, [...args, '--dry-run'], env);
+    const dry = run(SPAWN, [...args, '--dry-run', '--full'], env);
     assert.equal(dry.code, 0, dry.stdout + dry.stderr);
     assert.equal(dry.json.sandbox, sandbox);
     assert.equal(dry.json.sandboxFile, sandboxFile);
@@ -81,7 +81,7 @@ test('Codex sandbox: без флага старый launcher работает б
   const m = await mockManager();
   t.after(() => m.close());
   const args = codexArgs(m.url, '--cwd', e.home);
-  const dry = run(SPAWN, [...args, '--dry-run'], e.env);
+  const dry = run(SPAWN, [...args, '--dry-run', '--full'], e.env);
   assert.equal(dry.code, 0, dry.stdout + dry.stderr);
   assert.ok(!Object.hasOwn(dry.json, 'sandbox'));
   assert.ok(!Object.hasOwn(dry.json, 'sandboxFile'));
@@ -284,7 +284,7 @@ for (const explicit of [true, false]) for (const [model, effort] of [
   const flags = [...(explicit ? ['--agent', 'codex'] : []),
     ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])];
   const args = ['--task', 'review', '--cwd', e.home, '--url', m.url, '--session-id', SID, ...flags];
-  const d = run(SPAWN, [...args, '--dry-run'], env);
+  const d = run(SPAWN, [...args, '--dry-run', '--full'], env);
   assert.equal(d.code, 0, d.stdout + d.stderr);
   assert.deepEqual([d.json.model, d.json.effort], [model, effort]);
   assert.deepEqual([d.json.statLine.model, d.json.statLine.effort], [model ?? null, effort ?? null]);
@@ -707,7 +707,7 @@ test('agent codex: <sid>.md - вступление с именем и id head, R
       `claude-wt msg send --to ${e.me.sessionId} READY`,
       'READY в окно не дублируй. При отказе команды покажи ошибку.',
     ]);
-    const d = run(SPAWN, ['--task', 't', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env);
+    const d = run(SPAWN, ['--task', 't', '--agent', 'codex', '--session-id', SID, '--dry-run', '--full'], e.env);
     assert.equal(d.json.intro, intro, 'dry-run показывает тот же текст');
   } finally { m.close(); }
 });
@@ -797,7 +797,7 @@ test('bus rule: dry-run ничего не пишет - busRuleWouldAdd или bu
 
 test('вступление codex: ответ отдельной простой командой - текстом или --file, без --stdin, pipe и heredoc', () => {
   wtNew();
-  const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run'], e.env);
+  const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run', '--full'], e.env);
   const intro = r.json.intro;
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> '<текст>'`), intro);
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> --file <файл>`), intro);
@@ -970,7 +970,7 @@ test('stats: dry-run не пишет, но отдаёт statLine', () => {
   assert.match(at, ISO);
   assert.deepEqual(fields, { ok: true, sessionId: SID, name: '.t', headId: e.me.sessionId,
     role: 'executor', model: 'sonnet', noAdvisor: false, effort: 'high', fork: false, env: null });
-  const codex = run(SPAWN, ['--task', 'review-x', '--agent', 'codex', '--session-id', SID, '--dry-run'], e.env);
+  const codex = run(SPAWN, ['--task', 'review-x', '--agent', 'codex', '--session-id', SID, '--dry-run', '--full'], e.env);
   assert.equal(codex.code, 0, codex.stdout);
   assert.equal(codex.json.statLine.role, 'codex');
 });
