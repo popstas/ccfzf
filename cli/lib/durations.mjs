@@ -235,9 +235,11 @@ const zero = () => ({
   tasks: 0, work_union_s: 0, work_sum_s: 0, wait_decision_s: 0, wait_ok_s: 0, wait_read_s: 0, idle_s: 0, span_s: 0,
   tasks_done: 0, span_median_s: null, span_p90_s: null, tasks_merged: 0, tasks_closed: 0, parallel: null,
   ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, 0])), spans: [], leads: { merged: [], closed: [] },
-  steps_median_s: null, stepTimes: [],
+  steps_median_s: null, stepTimes: [], steps_ratio_median: null, steps_ratio_n: 0, steps_within_25: null, stepRatios: [],
 });
 const sec = (x) => Math.round(x / 1000);
+// Факт шагов к первому прогнозу; без прогноза - null.
+const ratioOf = (steps) => (steps?.forecastMin ? Math.round((steps.seconds / (steps.forecastMin * 60)) * 100) / 100 : null);
 
 // Вклад задачи в окно [lo, hi): секунды по полям.
 export function slice(task, lo, hi) {
@@ -280,10 +282,16 @@ function finish(acc) {
     out[`lead_${k}_p90_s`] = qs(acc.leads[k], 0.9);
   }
   out.steps_median_s = qs(acc.stepTimes, 0.5);
+  const n = acc.stepRatios.length;
+  const median = quantile(acc.stepRatios, 0.5);
+  out.steps_ratio_n = n;
+  out.steps_ratio_median = median == null ? null : Math.round(median * 100) / 100;
+  out.steps_within_25 = n ? Math.round((acc.stepRatios.filter((r) => r >= 0.75 && r <= 1.25).length / n) * 1000) / 1000 : null;
   out.parallel = out.work_union_s ? Math.round((acc.work_sum_s / acc.work_union_s) * 100) / 100 : null;
   delete out.spans;
   delete out.leads;
   delete out.stepTimes;
+  delete out.stepRatios;
   return out;
 }
 
@@ -342,7 +350,11 @@ export function aggregate(tasks, { fromMs, toMs, by }) {
     // Время шагов - в день конца последнего списка; законченным списком задача быть не обязана.
     const stepsAt = t.steps ? t.steps.finishedAt * 1000 : null;
     if (stepsAt != null && stepsAt >= fromMs && stepsAt < toMs) {
-      for (const acc of accs(localDate(stepsAt))) acc.stepTimes.push(t.steps.seconds);
+      const ratio = ratioOf(t.steps);
+      for (const acc of accs(localDate(stepsAt))) {
+        acc.stepTimes.push(t.steps.seconds);
+        if (ratio != null) acc.stepRatios.push(ratio);
+      }
     }
   }
   const dayList = [...dayRows.values()].map(finish).sort((a, b) => a.day.localeCompare(b.day) || a.type.localeCompare(b.type));
@@ -537,9 +549,9 @@ function render(by, groups, total, labelOf) {
     return alignTable([['role', 'work Σ', '%'], ...groups.map((g) => [g.key, hours(g.work_sum_s), g.share == null ? '' : `${Math.round(g.share * 100)}%`]),
       ['total', hours(total.work_sum_s), '']]);
   }
-  const head = [by, 'tasks', 'work ∪', 'Σ', 'par', 'wait dec', 'ok', 'read', 'idle', 'span', 'done', 'span med', 'steps med', 'n m', 'lead m', 'm p90', 'n c', 'lead c', 'c p90'];
+  const head = [by, 'tasks', 'work ∪', 'Σ', 'par', 'wait dec', 'ok', 'read', 'idle', 'span', 'done', 'span med', 'steps med', 'fact/fc', 'n m', 'lead m', 'm p90', 'n c', 'lead c', 'c p90'];
   const cells = (key, s) => [key, s.tasks, hours(s.work_union_s), hours(s.work_sum_s), s.parallel ?? '-', hours(s.wait_decision_s),
-    hours(s.wait_ok_s), hours(s.wait_read_s), hours(s.idle_s), hours(s.span_s), s.tasks_done, hours(s.span_median_s), hours(s.steps_median_s),
+    hours(s.wait_ok_s), hours(s.wait_read_s), hours(s.idle_s), hours(s.span_s), s.tasks_done, hours(s.span_median_s), hours(s.steps_median_s), s.steps_ratio_median ?? '-',
     s.tasks_merged, hours(s.lead_merged_median_s), hours(s.lead_merged_p90_s), s.tasks_closed, hours(s.lead_closed_median_s), hours(s.lead_closed_p90_s)];
   return alignTable([head, ...groups.map((g) => cells(labelOf ? labelOf(g) : g.key, g)), cells('total', total)]);
 }
@@ -718,7 +730,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
       id: t.id, name: t.name, label: found?.label ?? null, labelSource: found?.source ?? null, type: t.type, project: t.project,
       tree: t.tree, sessions: t.sessions, start: new Date(t.start).toISOString(), end: new Date(t.end).toISOString(), done: t.done,
       span_total_s: sec(t.end - t.start), mergedAt: iso(t.mergedAt), closedAt: iso(t.closedAt), endKind: t.endKind,
-      steps_s: t.steps?.seconds ?? null, steps_forecast_min: t.steps?.forecastMin ?? null,
+      steps_s: t.steps?.seconds ?? null, steps_forecast_min: t.steps?.forecastMin ?? null, steps_ratio: ratioOf(t.steps),
       lead_s: t.endKind ? sec(t.endAt - t.start) : null, work_union_s: sec(s.work), work_sum_s: sec(s.sum),
       wait_decision_s: sec(s.w.decision), wait_ok_s: sec(s.w.ok), wait_read_s: sec(s.w.read), idle_s: sec(s.idle),
       ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, sec(s.roles[r])])),
@@ -752,6 +764,8 @@ export async function durationsReport(args, opts, env, deps = {}) {
     + `, idle ${hours(t.idle_s)}; done ${t.tasks_done}, median span ${hours(t.span_median_s)}`
     + `\nto main: merged ${t.tasks_merged}, median ${hours(t.lead_merged_median_s)}, p90 ${hours(t.lead_merged_p90_s)}`
     + `; closed ${t.tasks_closed}, median ${hours(t.lead_closed_median_s)}, p90 ${hours(t.lead_closed_p90_s)}`
+    + (t.steps_ratio_n ? `\nforecast: ${t.steps_ratio_n} task${t.steps_ratio_n === 1 ? '' : 's'}, median fact/forecast ${t.steps_ratio_median}`
+      + `, within 25% ${Math.round(t.steps_within_25 * t.steps_ratio_n)} (${Math.round(t.steps_within_25 * 100)}%)` : '')
     + `\nwaits are cut by sleep and to ${capRaw} min each; days by Europe/Belgrade`
     + (skippedSdk ? `; ${skippedSdk} non-interactive session${skippedSdk === 1 ? '' : 's'} (claude -p) not counted` : '');
   return {

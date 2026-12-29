@@ -26,7 +26,8 @@ Commands:
                                          unfinished list it keeps the start and the forecast (another task:
                                          steps clear first)
   steps add "<percent> <name>"... [--forecast <min>] [--session <s>]
-                                         append steps: their shares stay, earlier ones shrink to the rest
+                                         append steps: their shares stay, earlier ones shrink to the rest, their
+                                         first plan in minutes stays
   steps done N... [--session <s>]        mark steps by number and print plan vs fact: the steps just done, the
                                          whole task, and whether the forecast looks wrong (over 2x and 5 min)
   steps undo N... [--session <s>]        unmark
@@ -131,7 +132,8 @@ Commands:
                                          agents' work merged (∪) and summed (Σ), Σ/∪, waiting for Stas by kind
                                          (decision/ok/read; sleep cut out, each wait capped at --cap-wait min,
                                          default 60), idle, span; tasks done and the median span on the day they
-                                         ended; the median time of the root's execution steps. Default: by day, the last 7 days; --json adds rows per day and
+                                         ended; the median time of the root's execution steps and their fact
+                                         against the first forecast. Default: by day, the last 7 days; --json adds rows per day and
                                          project type and per task (docs/claude-wt.md, "stats durations")
   stats tasks [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day] [--json]
                                          per closed task (a top-level item with ✅ in the vaults): Stas's
@@ -292,8 +294,9 @@ an unknown flag is refused with exit 1 before anything is done):
                                          whether the human has anything to do with the answer and writes
                                          <sid>.attention.json. JSON {ok, session, task, taskWhy,
                                          detected, written, canUndo, previous, skipped?} or {ok:false, error, why}
-  task summary --session-id <id>         totals of a session and its tree for the picker's card: steps, time,
-                                         money, PRs, decisions, review rounds, models; read-only, no gh, no Loki.
+  task summary --session-id <id>         totals of a session and its tree for the picker's card: steps (with
+                                         plan against fact by pieces), time, money, PRs, decisions, review rounds,
+                                         models; read-only, no gh, no Loki.
                                          JSON {ok, session, steps, time, cost, prs, decisions, reviews, models},
                                          a field with no data is null, or {ok:false, error, why}
   task statuses [--table | --save | --reset]

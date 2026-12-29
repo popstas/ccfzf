@@ -24,14 +24,58 @@ export function logSteps(env, row) {
 
 const isTime = (v) => Number.isInteger(v) && v > 0;
 
-// Законченные списки сессий ids: Map sessionId → [{ startedAt, finishedAt, forecastMin, count }]. Живой
+// Отметки ближе PIECE_SEC друг к другу - один кусок работы.
+const PIECE_SEC = 60;
+
+// Сделанные шаги (с doneAt) → куски в порядке завершения: { start, end, steps }. Начало куска - конец
+// прошлого, у первого - начало списка.
+export function piecesOf(done, startedAt) {
+  const out = [];
+  let end = startedAt;
+  for (const step of [...done].sort((a, b) => a.doneAt - b.doneAt)) {
+    if (!out.length || step.doneAt - end >= PIECE_SEC) out.push({ start: end, steps: [] });
+    end = step.doneAt;
+    out.at(-1).steps.push(step);
+    out.at(-1).end = end;
+  }
+  return out;
+}
+
+// planMin шага - его доля прогноза в минутах на момент создания. Недостающие планы ставятся по долям, только
+// пока прогноз ни разу не меняли: после смены начальный план по долям не восстановить.
+export function withPlans(steps, { forecastMin, firstForecastMin } = {}) {
+  if (!isTime(forecastMin) || (isTime(firstForecastMin) && firstForecastMin !== forecastMin)) return steps;
+  return steps.map((s) => (s.planMin > 0 ? s : { ...s, planMin: (s.percent * forecastMin) / 100 }));
+}
+
+// План-факт по кускам законченных списков; нет плана или отметки хоть у одного шага - null.
+export function planFactPieces(lists) {
+  const out = [];
+  for (const list of [...(lists ?? [])].sort((a, b) => a.finishedAt - b.finishedAt)) {
+    if (!list.steps?.length || !list.steps.every((s) => typeof s?.name === 'string' && s.planMin > 0 && isTime(s.doneAt))) return null;
+    for (const piece of piecesOf(list.steps, list.startedAt)) {
+      out.push({
+        names: piece.steps.map((s) => s.name),
+        planMin: Math.max(1, Math.round(piece.steps.reduce((n, s) => n + s.planMin, 0))),
+        factSec: Math.max(0, piece.end - piece.start),
+        added: piece.steps.every((s) => s.added === true),
+      });
+    }
+  }
+  return out.length ? out : null;
+}
+
+// Законченные списки сессий ids: Map sessionId → [{ startedAt, finishedAt, forecastMin, count, steps }]. Живой
 // `<id>.steps.json` главнее журнала: в нём и то, что закончено до журнала, и то, что снова открыто.
 export function finishedSteps(env, ids) {
   const lists = new Map();
-  const put = (sid, { startedAt, finishedAt, forecastMin, count }) => {
+  // steps - [{name, planMin?, doneAt?, added?}]; у строк журнала без них - null.
+  const put = (sid, { startedAt, finishedAt, forecastMin, count, steps }) => {
     const key = `${sid}\0${startedAt}`;
     if (isTime(startedAt) && isTime(finishedAt) && finishedAt >= startedAt && isTime(count)) {
-      lists.set(key, { sid, startedAt, finishedAt, forecastMin: isTime(forecastMin) ? forecastMin : null, count });
+      lists.set(key, {
+        sid, startedAt, finishedAt, forecastMin: isTime(forecastMin) ? forecastMin : null, count, steps: Array.isArray(steps) ? steps : null,
+      });
     } else lists.delete(key);
   };
   const wanted = new Set(ids);
@@ -41,7 +85,7 @@ export function finishedSteps(env, ids) {
   for (const sid of wanted) {
     const file = readJson(join(paths(env).stateDir, `${sid}.steps.json`));
     if (!Array.isArray(file?.steps)) continue;
-    put(sid, { ...file, forecastMin: file.firstForecastMin ?? file.forecastMin, count: file.steps.length });
+    put(sid, { ...file, steps: withPlans(file.steps, file), forecastMin: file.firstForecastMin ?? file.forecastMin, count: file.steps.length });
   }
   const out = new Map();
   for (const { sid, ...list } of lists.values()) {

@@ -8,17 +8,15 @@ import { join } from 'node:path';
 import { withLock } from '../bus/store.mjs';
 import { EXIT } from '../out.mjs';
 import { paths, readJson } from '../sources.mjs';
-import { logSteps } from '../steps-log.mjs';
+import { logSteps, piecesOf, withPlans } from '../steps-log.mjs';
 import { refuse, withTarget } from '../own-session.mjs';
 
 const STEPS_MAX = 12;
 const NAME_MAX = 40;
 const FORECAST_MAX = 6000;
-// План-факт: расхождение - больше чем в OFF_RATIO раз в любую сторону и от OFF_SEC секунд;
-// отметки ближе PIECE_SEC друг к другу - один кусок.
+// План-факт: расхождение - больше чем в OFF_RATIO раз в любую сторону и от OFF_SEC секунд.
 const OFF_RATIO = 2;
 const OFF_SEC = 300;
-const PIECE_SEC = 60;
 const ASK = 'off by more than 2x: add a line to estimate_errors.md';
 
 const fileOf = (env, id) => join(paths(env).stateDir, `${id}.steps.json`);
@@ -65,8 +63,14 @@ const isStep = (s) => typeof s?.name === 'string' && s.name.trim() !== ''
 export function readSteps(env, id) {
   const list = readJson(fileOf(env, id))?.steps;
   if (!Array.isArray(list) || !list.length || !list.every(isStep)) return null;
-  return list.map(({ name, percent, done, doneAt }) => ({ name, percent, done, ...(done && isTime(doneAt) && { doneAt }) }));
+  const steps = list.map(({ name, percent, done, doneAt, planMin, added }) => ({
+    name, percent, done, ...(done && isTime(doneAt) && { doneAt }), ...(planMin > 0 && { planMin }), ...(added === true && { added }),
+  }));
+  // Список до planMin получает планы здесь, пока его прогноз и доли прежние.
+  return withPlans(steps, readTime(env, id) ?? {});
 }
+
+const planned = (percent, forecastMin) => (forecastMin ? { planMin: (percent * forecastMin) / 100 } : {});
 
 const isTime = (v) => Number.isInteger(v) && v > 0;
 
@@ -89,6 +93,8 @@ function write(env, id, steps, callerId, { startedAt, forecastMin, firstForecast
   const file = fileOf(env, id);
   const now = nowSec();
   const prev = readTime(env, id);
+  // Прогноз задан впервые после шагов - планы ставятся сейчас.
+  steps = withPlans(steps, { forecastMin, firstForecastMin });
   const record = {
     sessionId: id,
     steps,
@@ -111,6 +117,7 @@ function write(env, id, steps, callerId, { startedAt, forecastMin, firstForecast
   const warning = (record.finishedAt || reopened) ? logSteps(env, {
     sessionId: id, startedAt: record.startedAt, finishedAt: record.finishedAt ?? null,
     forecastMin: record.firstForecastMin ?? null, count: steps.length,
+    ...(record.finishedAt && { steps: steps.map(({ name, planMin, doneAt, added }) => ({ name, planMin, doneAt, added })) }),
   }) : undefined;
   return { code: EXIT.OK, id, steps, text: describe(steps), ...(warning && { warnings: [warning] }) };
 }
@@ -158,10 +165,19 @@ export function set(args, opts, env) {
   const { min, error } = minutes(opts.forecast);
   if (error) return refuse(error);
   return tooMany(steps.length) ?? locked(env, () => onTarget(opts, env, (id, callerId) => {
-    // Незаконченный список заменяют посреди задачи: начало и прогноз остаются.
-    const kept = readSteps(env, id)?.some((s) => !s.done) ? readTime(env, id) : null;
-    return write(env, id, scaleTo(steps, 100), callerId,
-      { startedAt: kept?.startedAt ?? nowSec(), forecastMin: min ?? kept?.forecastMin, firstForecastMin: kept?.firstForecastMin });
+    // Незаконченный список заменяют посреди задачи: начало и прогноз остаются, шаг с прежним названием
+    // сохраняет свой план, новый - added.
+    const old = readSteps(env, id);
+    const unfinished = old?.some((s) => !s.done) ? old : null;
+    const kept = unfinished ? readTime(env, id) : null;
+    const forecastMin = min ?? kept?.forecastMin;
+    const list = scaleTo(steps, 100).map((s) => {
+      const same = unfinished?.find((o) => o.name === s.name);
+      if (same) return { ...s, ...(same.planMin && { planMin: same.planMin }), ...(same.added && { added: true }) };
+      return { ...s, ...planned(s.percent, forecastMin), ...(unfinished && { added: true }) };
+    });
+    return write(env, id, list, callerId,
+      { startedAt: kept?.startedAt ?? nowSec(), forecastMin, firstForecastMin: kept?.firstForecastMin });
   }));
 }
 
@@ -181,8 +197,10 @@ export function add(args, opts, env) {
     if (100 - taken < old.length) return refuse(`no room: ${old.length} earlier steps need at least 1% each, the added ones take ${taken}%`);
     const time = readTime(env, id);
     // Списку без начала (записан до stepsTime) его даёт только прогноз: без начала он не виден.
-    return write(env, id, [...scaleTo(old, 100 - taken), ...steps], callerId,
-      { startedAt: time?.startedAt ?? (min && nowSec()), forecastMin: min ?? time?.forecastMin, firstForecastMin: time?.firstForecastMin });
+    const forecastMin = min ?? time?.forecastMin;
+    const added = steps.map((s) => ({ ...s, ...planned(s.percent, forecastMin), added: true }));
+    return write(env, id, [...scaleTo(old, 100 - taken), ...added], callerId,
+      { startedAt: time?.startedAt ?? (min && nowSec()), forecastMin, firstForecastMin: time?.firstForecastMin });
   }));
 }
 
@@ -190,21 +208,16 @@ const ratio = (a, b) => Math.max(a, b) / Math.max(60, Math.min(a, b));
 const isOff = (a, b) => ratio(a, b) > OFF_RATIO && Math.abs(a - b) >= OFF_SEC;
 const percentOf = (list) => list.reduce((n, s) => n + s.percent, 0);
 
-// Кусок: отмеченные этим вызовом и сделанные прямо перед ним. Без doneAt у любого сделанного вне
-// куска его начало неизвестно.
+// Кусок этого вызова - последний из piecesOf: отмеченные сейчас и сделанные прямо перед ними. Без doneAt у
+// любого сделанного раньше начало куска неизвестно.
 function pieceOf(steps, { startedAt, forecastMin }, fresh, now) {
   const picked = new Set(fresh);
-  const earlier = steps.map((s, i) => ({ ...s, n: i + 1 })).filter((s) => s.done && !picked.has(s.n));
-  if (earlier.some((s) => !s.doneAt)) return null;
-  let from = now;
-  let start = startedAt;
-  for (const s of earlier.sort((a, b) => b.doneAt - a.doneAt)) {
-    if (from - s.doneAt >= PIECE_SEC) { start = s.doneAt; break; }
-    picked.add(s.n);
-    from = s.doneAt;
-  }
-  const numbers = [...picked].sort((a, b) => a - b);
-  const sec = Math.max(0, now - start);
+  const done = steps.map((s, i) => ({ n: i + 1, done: s.done, doneAt: picked.has(i + 1) ? now : s.doneAt }))
+    .filter((s) => s.done || picked.has(s.n));
+  if (done.some((s) => !s.doneAt)) return null;
+  const last = piecesOf(done, startedAt).at(-1);
+  const numbers = last.steps.map((s) => s.n).sort((a, b) => a - b);
+  const sec = Math.max(0, now - last.start);
   const plan = forecastMin && (percentOf(numbers.map((n) => steps[n - 1])) * forecastMin) / 100;
   return { steps: numbers, factMin: sec / 60, ...(plan && { planMin: plan }), off: plan ? isOff(plan * 60, sec) : false };
 }

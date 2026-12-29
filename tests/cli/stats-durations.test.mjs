@@ -743,5 +743,26 @@ test('время шагов: steps_s и прогноз у задачи, меди
   assert.deepEqual(r.groups.map((g) => g.steps_median_s), [1200]);
   assert.equal(r.days.find((d) => d.type === 'home').steps_median_s, 1200);
   assert.ok(!('stepTimes' in r.total) && !('stepTimes' in r.days[0]));
-  assert.match((await w.run({}, { gh: merged })).text, /span med +steps med/);
+  // 1200 с против первого прогноза 20 мин.
+  assert.deepEqual([t.steps_ratio, s.steps_ratio], [1, null]);
+  const ratios = (x) => [x.steps_ratio_median, x.steps_ratio_n, x.steps_within_25];
+  assert.deepEqual(ratios(r.total), [1, 1, 1]);
+  assert.deepEqual(r.groups.map(ratios), [[1, 1, 1]]);
+  assert.deepEqual(ratios(r.days.find((d) => d.type === 'home')), [1, 1, 1]);
+  const text = (await w.run({}, { gh: merged })).text;
+  assert.match(text, /span med +steps med +fact\/fc/);
+  assert.match(text, /^forecast: 1 task, median fact\/forecast 1, within 25% 1 \(100%\)$/m);
 }));
+
+test('точность прогноза: медиана, границы 0.75 и 1.25 включительно; без прогноза в счёт не идёт', () => {
+  const at0 = Date.parse(at('10:00'));
+  const task = (id, seconds, forecastMin) => ({
+    id, type: 'home', project: 'x', start: at0, end: at0 + 60000, endMs: at0 + 60000, done: false, work: [], units: [],
+    waits: { decision: [], ok: [], read: [] }, steps: { seconds, forecastMin, finishedAt: at0 / 1000 + 60 },
+  });
+  const tasks = [task('a', 450, 10), task('b', 750, 10), task('c', 762, 10), task('d', 444, 10), task('e', 60, null)];
+  const { total } = aggregate(tasks, { fromMs: at0 - 1, toMs: at0 + 3600000, by: 'day' });
+  assert.deepEqual([total.steps_ratio_n, total.steps_ratio_median, total.steps_within_25], [4, 1, 0.5]);
+  const none = aggregate([task('e', 60, null)], { fromMs: at0 - 1, toMs: at0 + 3600000, by: 'day' }).total;
+  assert.deepEqual([none.steps_ratio_n, none.steps_ratio_median, none.steps_within_25], [0, null, null]);
+});

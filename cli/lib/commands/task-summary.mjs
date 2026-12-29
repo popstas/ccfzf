@@ -17,7 +17,7 @@ import { isCompleted, readReviews, reviewsFile } from '../review-log.mjs';
 import { OWN_CCFZF, paths, readChildren, readJson, UUID } from '../sources.mjs';
 import { buildTree } from '../spend.mjs';
 import { readStats, statsFile } from '../stats.mjs';
-import { finishedSteps, sumSteps } from '../steps-log.mjs';
+import { finishedSteps, planFactPieces, sumSteps } from '../steps-log.mjs';
 import { readTreeCost } from '../tree-cost.mjs';
 
 const USAGE = 'usage: claude-wt task summary --session-id <uuid>';
@@ -135,7 +135,8 @@ export default async function taskSummary(argv, env) {
   }
 
   const { cost, models: ranModels } = costOf(ids, agents, env, sid);
-  const steps = sumSteps(finishedSteps(env, [sid]).get(sid));
+  const lists = finishedSteps(env, [sid]).get(sid);
+  const steps = sumSteps(lists);
   const reviews = readReviews(reviewsFile(env) || '').rows.filter((r) => journalIds.has(r.sessionId) && isCompleted(r)).length;
 
   const vendor = (id) => ([AGENTS.codex.key, AGENTS.agy.key].includes(agents.get(id)) ? agents.get(id) : null);
@@ -153,7 +154,7 @@ export default async function taskSummary(argv, env) {
     out: {
       ok: true,
       session: renames.at(-1) ?? codexRec?.name ?? own?.name ?? spawnRec.get(sid)?.name ?? mark?.name ?? sid.slice(0, 8),
-      steps: steps && { count: steps.count, seconds: steps.seconds, forecastMin: steps.forecastMin },
+      steps: steps && { count: steps.count, seconds: steps.seconds, forecastMin: steps.forecastMin, pieces: planFactPieces(lists) },
       time,
       cost,
       prs,

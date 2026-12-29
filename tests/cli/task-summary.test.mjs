@@ -105,7 +105,7 @@ test('дерево: все поля карточки по контракту', (
   assert.deepEqual(w.summary(H), {
     ok: true,
     session: 'x-head',
-    steps: { count: 6, seconds: 2172, forecastMin: 70 },
+    steps: { count: 6, seconds: 2172, forecastMin: 70, pieces: null },
     // Срок 10:00 → мерж 10:40; работа 10:00-10:05, 10:06-10:08, 10:15-10:30; ожидание 8 мин до ответа
     // и 10:30 → 10:40 без 4 мин сна.
     time: { span_s: 2400, work_s: 1320, wait_s: 840, idle_s: 240 },
@@ -120,6 +120,20 @@ test('дерево: все поля карточки по контракту', (
   });
   assert.equal(existsSync(join(w.dir, 'gh-called')), false, 'gh не вызывался');
   assert.equal(existsSync(join(w.dir, '.ccfzf', 'stats', 'cache', 'durations-v4.json')), false, 'только чтение');
+});
+
+test('план-факт по кускам: старый список с прежним прогнозом - из долей, со сменённым - null', (t) => {
+  const w = world(t);
+  w.session(H, [human('10:00'), say('10:02'), turnEnd('10:02')]);
+  const steps = [['Код', 45, 2700], ['Стенд', 25, 2701], ['Выкатка', 30, 3072]].map(([name, percent, doneAt]) => ({ name, percent, done: true, doneAt }));
+  const file = { sessionId: H, steps, startedAt: 1000, forecastMin: 60, firstForecastMin: 60, finishedAt: 3072 };
+  w.write(`.claude/claude-wt/${H}.steps.json`, file);
+  assert.deepEqual(w.summary(H).steps, {
+    count: 3, seconds: 2072, forecastMin: 60,
+    pieces: [{ names: ['Код', 'Стенд'], planMin: 42, factSec: 1701, added: false }, { names: ['Выкатка'], planMin: 18, factSec: 371, added: false }],
+  });
+  w.write(`.claude/claude-wt/${H}.steps.json`, { ...file, forecastMin: 300 });
+  assert.deepEqual(w.summary(H).steps, { count: 3, seconds: 2072, forecastMin: 60, pieces: null });
 });
 
 test('ребёнок без промптов Стаса: отчёты head - не ожидание', (t) => {

@@ -237,15 +237,21 @@ agent sessions.
   without a list, a forecast that is not a whole number from 1 to 6000,
   `--forecast` on any command but `set` and `add`.
   The record is `~/.claude/claude-wt/<id>.steps.json` (`CLAUDE_WT_STATE_DIR`):
-  `{sessionId, steps: [{name, percent, done, doneAt?}], startedAt?, forecastMin?,
+  `{sessionId, steps: [{name, percent, done, doneAt?, planMin?, added?}], startedAt?, forecastMin?,
   firstForecastMin?, finishedAt?, updatedAt, setBy}`, and `ccfzf --state` passes
   the list on as the session's [`steps`](state.md) and the times as `stepsTime`
-  (neither into the dump; `doneAt` and `firstForecastMin` stay in the record). It outlives compaction and resume, and is pruned with the rest of
+  (neither into the dump; `doneAt`, `planMin`, `added` and `firstForecastMin` stay in the record). It outlives compaction and resume, and is pruned with the rest of
   the session's state files after a week of silence. Claude Code, Codex and agy
   use it the same way as `wait`. Writing calls take one lock
   (`~/.ccfzf/locks/steps.lock`), so parallel marks are not lost.
+  `planMin` is the step's first plan in minutes: its share of the forecast when the step was created, or when the
+  forecast was first given, if later; a new forecast does not change it, and neither does the shrinking of shares on
+  `add`. A step added to a list already started (`add`, or a new name in a `set` over an unfinished list) has
+  `added: true`; a step that keeps its name through `set` keeps its `planMin`. A list written before `planMin` gets
+  it from its shares while its forecast has never changed.
   A list whose every step is done also goes to `~/.ccfzf/stats/steps.jsonl`, `{at, sessionId, startedAt,
-  finishedAt, forecastMin, count}` (`forecastMin` is the first forecast): the record above is pruned after a week.
+  finishedAt, forecastMin, count, steps: [{name, planMin?, doneAt?, added?}]}` (`forecastMin` is the first
+  forecast; lines written before `steps` are read too): the record above is pruned after a week.
   A list is `sessionId` + `startedAt` and its last line wins, so marking again does not count twice; `undo` or
   `add` on a finished list writes a line with `finishedAt: null`; `clear` and a new `set` keep what was finished.
   Read by [`task summary`](#task-summary-the-totals-of-a-sessions-task) and [`stats
@@ -752,7 +758,9 @@ called. The output is one JSON line:
 
 ```json
 {"ok":true,"session":"<name>",
- "steps":{"count":4,"seconds":2072,"forecastMin":60},
+ "steps":{"count":4,"seconds":2072,"forecastMin":60,
+          "pieces":[{"names":["Код","Стенд"],"planMin":42,"factSec":1701,"added":false},
+                    {"names":["Выкатка","Скиллы"],"planMin":18,"factSec":371,"added":false}]},
  "time":{"span_s":2665,"work_s":1527,"wait_s":292,"idle_s":846},
  "cost":{"totalUsd":12.76,"headUsd":5.19,"childrenUsd":7.57,"lowerBound":false},
  "prs":[{"repo":"popstas/ccfzf","number":235,"url":"https://github.com/popstas/ccfzf/pull/235"}],
@@ -769,6 +777,11 @@ The task is the session and its descendants (`~/.ccfzf/children`, `spawn-models.
   run in parallel): steps, seconds from start to finish, the first forecast. Several lists are summed;
   `forecastMin` is `null` unless every list had a forecast. From `~/.ccfzf/stats/steps.jsonl` and the live
   `<id>.steps.json`.
+  `pieces` is plan against fact, in the order of finishing: steps marked within a minute of each other are one
+  piece, as in the lines of `steps done`; `planMin` is the sum of their first plans (whole minutes, at least 1),
+  `factSec` the time from the end of the previous piece (the start of the list for the first), `added` true when
+  every step of the piece was added after the start. `null` when any step of any list has no plan or no mark: a list
+  with no forecast, or one older than `planMin` whose forecast was changed.
 * **`time`** — the calculation of [`stats durations`](#stats-durations-time-per-task) for this one tree, whole, with
   the default 60-minute cap; `wait_s` is `decision` + `ok` + `read`. The merge time of a PR comes only from the `gh`
   cache that `stats durations` and `stats outcomes` fill. A session that has a head counts waits only if Stas typed
@@ -1307,6 +1320,11 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   had one. The lists of children are not added: they run in parallel. `steps_median_s` of a row and of a group is
   the median of the tasks whose last list finished in it, done or not. From `~/.ccfzf/stats/steps.jsonl` and the
   live `<id>.steps.json`.
+* **Forecast accuracy** — `steps_ratio` of a task is `steps_s` over its first forecast, two decimals (`1` — on
+  time, below — faster), `null` without a forecast. Rows and groups have `steps_ratio_n` (tasks with a ratio),
+  `steps_ratio_median` and `steps_within_25`, the share of them from 0.75 to 1.25 inclusive (both `null` with none),
+  by the same day as `steps_median_s`. The first lines then say `forecast: N tasks, median fact/forecast X,
+  within 25% K (P%)`.
 * **Done:** a task is done when its root session is closed (not in `claude agents`) or has had no turn for
   7 days. Its span and count go to the day it ended (the end of its span).
 * **Days** are cut at midnight Europe/Belgrade: a turn from 23:30 to 00:30 gives 30 minutes to each day. A task's
@@ -1340,7 +1358,7 @@ and mtime: a second run reads only the files that changed (`cache` in `--json`: 
 
 Columns: `tasks` (with a span in the row), `work ∪`, `Σ`, `par`, `wait dec`, `ok`, `read`, `idle`, `span` (the
 part of the spans in the row), `done` and `span med` (tasks that ended in the row, the median of their whole
-spans), `steps med` (`steps_median_s`), `n m`, `lead m`, `m p90` (done tasks of kind `merged` that ended in the row: count, median and p90 of
+spans), `steps med` (`steps_median_s`), `fact/fc` (`steps_ratio_median`), `n m`, `lead m`, `m p90` (done tasks of kind `merged` that ended in the row: count, median and p90 of
 `lead_s`) and `n c`, `lead c`, `c p90` (the same for `closed`). The first lines also say `to main: merged N, median
 X, p90 Y; closed N, median X, p90 Y`. A task's day for these is the day of `endAt` (the merge or the
 `close-task`), not of the end of its span. The percentile is a linear interpolation between neighbours (as numpy);
@@ -1351,11 +1369,12 @@ the median is the same function at 0.5. `--by role` is a table of work Σ by rol
 export to InfluxDB (claude-otel): a row per day and type, `{day, type, tasks, work_union_s, work_sum_s,
 wait_decision_s, wait_ok_s, wait_read_s, idle_s, span_s, tasks_done, span_median_s, span_p90_s, tasks_merged, tasks_closed, lead_merged_median_s, lead_merged_p90_s,
 lead_closed_median_s, lead_closed_p90_s, parallel, work_head_s,
-work_coord_s, work_executor_s, work_consultant_s, work_subagent_s, work_other_s, steps_median_s}`; seconds are whole, `parallel`
+work_coord_s, work_executor_s, work_consultant_s, work_subagent_s, work_other_s, steps_median_s,
+steps_ratio_median, steps_ratio_n, steps_within_25}`; seconds are whole, `parallel`
 is Σ/∪ with two decimals (`null` without work), `span_median_s`, `span_p90_s` and the `lead_*` fields are `null` with no task of the kind; the `work_<role>_s`
 add up to `work_sum_s` within rounding (each field is rounded to a second on its own, so the sum may differ by a few seconds). `total` and `groups` have the same fields (`groups` of `--by role`: `{key, work_sum_s,
 share}`). `tasks` lists the tasks of the period: `{id, name, label, labelSource, type, project, tree, sessions,
-start, end, done, span_total_s, mergedAt, closedAt, endKind, lead_s, steps_s, steps_forecast_min, work_union_s, work_sum_s, wait_*_s, idle_s, work_<role>_s}`, times cut to the
+start, end, done, span_total_s, mergedAt, closedAt, endKind, lead_s, steps_s, steps_forecast_min, steps_ratio, work_union_s, work_sum_s, wait_*_s, idle_s, work_<role>_s}`, times cut to the
 period except `span_total_s` and `steps_s`; with `--by task` each also has `waits`, every wait whole (`{from, to, kinds,
 counted_s}`: until Stas's prompt, and what of it counted after sleep, work and the cap).
 
