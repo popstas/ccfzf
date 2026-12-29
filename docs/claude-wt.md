@@ -1653,6 +1653,9 @@ One more stand is its targets in the table and its machine in the list.
   name. If `qwinsta` cannot be read, the stand is passed over.
 - A claim you already hold on any stand of that repo is taken again (the branch is
   updated) even when a preferred one has become free: your branch is already there.
+  On `popstas-pc` with a person connected the answer also carries `connected`
+  (`user`, `session`, or `error` when the sessions cannot be read): the stand is
+  stopped there, do not deploy to it.
 - Exit 0 is the usual `claim` answer plus `host` (the `TARGET_HOST` of the deploy
   script) and, when some were passed over, `skipped`: `target`, `reason` (`held`,
   `screen`, `queue`, `unreachable`, `connected`, `error`) and the `holder` (with

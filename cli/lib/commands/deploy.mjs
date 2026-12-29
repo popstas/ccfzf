@@ -568,7 +568,11 @@ async function claimStand(args, opts, env) {
       throw e;
     }
   });
-  if (own) return taken(own, await take(own));
+  // Свой захват остаётся своим, но за машиной Стаса сторож стенд уже погасил: катить туда нечего.
+  if (own) {
+    const c = TARGETS[own].personal ? connected(TARGETS[own].host, env) : {};
+    return { ...taken(own, await take(own)), ...(c.user || c.error ? { connected: c } : {}) };
+  }
 
   const skipped = [];
   for (const target of targets) {

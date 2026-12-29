@@ -142,6 +142,19 @@ test('--stand: свободен только занятый человеком p
   } finally { x.w.cleanup(); }
 });
 
+test('--stand: свой захват на popstas-pc при подключённом человеке — тот же ответ с пометкой connected', () => {
+  const x = env();
+  try {
+    x.put(rec(A, 'alpha'), PC);
+    const busy = stand(x, A, 'ccfzf-picker', { FAKE_QWINSTA: RDP });
+    assert.equal(busy.status, 0, busy.stderr);
+    assert.equal(busy.json.target, PC);
+    assert.deepEqual(busy.json.connected, { user: 'popstas', session: 'rdp-tcp#3' });
+    assert.equal(stand(x, A, 'ccfzf-picker', { FAKE_QWINSTA: AWAY }).json.connected, undefined);
+    assert.match(stand(x, A, 'ccfzf-picker', { FAKE_QWINSTA_FAIL: '1' }).json.connected.error, /qwinsta: denied/);
+  } finally { x.w.cleanup(); }
+});
+
 test('--stand: мёртвый держатель minipc не занимает стенд', () => {
   const x = env();
   try {
