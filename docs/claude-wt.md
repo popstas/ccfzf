@@ -2462,7 +2462,8 @@ review between agents uses 30 minutes.
   `<id>.state.json` says `active` or `question`, while the last answer has
   numbered questions (`choices` is not `null`: the answer to the letter could
   push the questions off the screen, and the answer buttons would stop
-  working), while the session declared a
+  working; [one exception](#telegram-replies-into-a-session): Stas answered in
+  the connected chat himself), while the session declared a
   `decision` or `review` wait, and when there is no readable `state.json` (a
   blind turn is worse than a delay). An `external` wait holds nothing. The
   reason is read again every time. A turn interrupted with Esc gets no Stop,
@@ -2889,8 +2890,15 @@ later.
 The receiver of the session (see [Delivery and holding](#delivery-and-holding))
 stays up while there is a subscription, turns every batch into a letter and
 deletes the file. Such a letter is held like any other: during a turn, with a
-numbered question open, under a `decision` or `review` wait. It looks like this,
-times are local:
+numbered question open, under a `decision` or `review` wait. One exception: a
+single open numbered question holds nothing once Stas himself has written in the
+connected chat after it was asked (`ownAt` in the resender's `state` file is
+later than the mtime of `<id>.asked.json`): such a question is mostly "send this
+reply?". Any message from Stas's account counts, also one that another session
+sent for him. With two or more questions, with options or without (`**2.**` in
+the rest of the answer), the letter waits: the others may be about something
+else. The question itself stays in `state.json` as in any turn from
+outside. A letter looks like this, times are local:
 
 ```
 [telegram-connect] Чат «Проект X»: 2 новых сообщения
@@ -2927,7 +2935,7 @@ and renamed; `<sid>` is a lowercase UUID:
 | File | Writer | Content |
 |---|---|---|
 | `subs/<sid>.json` | claude-wt | `{v:1, sessionId, chat, topic, delaySec, requestId}`; its mtime is the sign of life |
-| `state/<sid>.json` | resender | `{v:1, requestId, ok, chatId, title, topic, error}` |
+| `state/<sid>.json` | resender | `{v:1, requestId, ok, chatId, title, topic, error, ownAt}`; `ownAt` is Stas's latest own message in the chat, unix seconds or `null` |
 | `out/<sid>/<unix ms>-<first message id>.json` | resender writes, claude-wt deletes | `{v:1, chatId, title, topic, messages:[{id, name, username, own, date, text, replyTo:{name,text}\|null, media}]}`; `date` in unix seconds |
 
 If only some letters of a split batch went into the mailbox, the file is renamed

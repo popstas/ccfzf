@@ -3,7 +3,7 @@
 // CLAUDE_CODE_SESSION_ID id не выбирает: он может только дать отказ, если разговор сменился. CODEX_THREAD_ID
 // и другие чужие переменные не читаются вовсе.
 import {
-  lstatSync, readdirSync, writeSync,
+  lstatSync, readdirSync, statSync, writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -16,7 +16,9 @@ import { SESSION_CHANGED, UNKNOWN_SESSION } from '../identity.mjs';
 import { isFullProc, procOf } from '../proc.mjs';
 import { cleanName, errorCode } from '../render.mjs';
 import { runWaiter, worthWaiting } from '../waiter.mjs';
-import { hasBatches, hasSub } from '../telegram-in.mjs';
+import {
+  connectDir, hasBatches, hasSub, ownWriteAt,
+} from '../telegram-in.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, text,
 } from './common.mjs';
@@ -224,6 +226,22 @@ async function stop(bus, { id, proc }, opts) {
   return member ? startWaiter(bus, member, opts) : { code: 0 };
 }
 
+// Единственный открытый вопрос снят тем, что Стас после него сам написал в подключённый чат: спрашивали обычно,
+// отправить ли ответ, а письмо из чата иначе ждало бы ответа в окне. Вопросов несколько - держим: остальные могут
+// быть о другом, а новые вопросы хода по письму заменили бы их. Время вопроса - mtime <id>.asked.json: файл кладёт
+// хук вместе с choices, ход извне без новых вопросов его не трогает. Файла нет - время неизвестно, держим.
+// Вопросы без вариантов в choices не входят: их видно по номеру «**2.**» в остальном тексте ответа (message).
+const NUMBERED = /^\s*\*\*\d+\.\*\*/m;
+function answeredInChat(env, id, choices) {
+  if (choices.questions?.length !== 1) return false;
+  const ownAt = ownWriteAt(env, id);
+  if (ownAt === null) return false;
+  const file = join(paths(env).stateDir, `${id}.asked.json`);
+  try {
+    return ownAt > statSync(file).mtimeMs && !NUMBERED.test(readJson(file)?.message ?? '');
+  } catch { return false; }
+}
+
 export const claude = {
   tool: 'claude',
   wake: 'waiter',
@@ -258,21 +276,22 @@ export const claude = {
 
   // Причина не начинать ход: состояние хуков <id>.state.json (active, question, вопросы с вариантами в последнем
   // ответе) и объявленное ожидание decision или review. Нет state.json или он битый - тоже причина: ход вслепую
-  // хуже задержки. review и idle без вариантов и без такого ожидания (external не держит) - null.
+  // хуже задержки. Вопрос не держит, если Стас ответил в чате сам (answeredInChat). review и idle без вариантов и без такого ожидания (external не держит) - null.
   hold(member, env = process.env) {
     const st = readJson(join(paths(env).stateDir, `${checkId(member?.id)}.state.json`));
     if (!isObject(st) || typeof st.state !== 'string') return 'no state';
     if (st.state === 'active' || st.state === 'question') return st.state;
-    if (st.choices != null) return 'choices';
+    if (st.choices != null && !answeredInChat(env, member.id, st.choices)) return 'choices';
     const wait = readWait(env, member.id);
     if (wait?.kind === 'decision' || wait?.kind === 'review') return `wait ${wait.kind}`;
     return null;
   },
 
   // Что смотреть приёмнику, пока hold держит письмо: каталог состояний хуков, только файлы этой сессии
-  // (<id>.state.json и <id>.wait.json; запись через rename, поэтому каталог, а не файл).
+  // (<id>.state.json и <id>.wait.json; запись через rename, поэтому каталог, а не файл), и ответ resender с ownAt.
   holdWatch(member, env = process.env) {
-    return [{ dir: paths(env).stateDir, prefix: `${checkId(member?.id)}.` }];
+    const prefix = `${checkId(member?.id)}.`;
+    return [{ dir: paths(env).stateDir, prefix }, { dir: join(connectDir(env), 'state'), prefix }];
   },
 
   // Хук SessionStart и Stop (claude-wt msg hook claude). proc - ответ findProc: процесс окна Claude, PROC_UNKNOWN
