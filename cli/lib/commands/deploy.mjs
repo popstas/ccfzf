@@ -58,6 +58,9 @@ export const TARGETS = {
   'nb:ccfzf-picker': { repo: 'popstas/ccfzf-picker', host: 'nb.popstas.pro', os: 'win', path: 'C:\\projects\\js\\ccfzf-picker' },
   'minipc:windows11-manager': { repo: 'popstas/windows11-manager', host: 'minipc.popstas.pro', os: 'win', path: 'C:\\projects\\js\\windows11-manager' },
   'minipc:ccfzf-picker': { repo: 'popstas/ccfzf-picker', host: 'minipc.popstas.pro', os: 'win', path: 'C:\\projects\\js\\ccfzf-picker' },
+  // personal — машина, за которой работает Стас: пока человек в сессии, стенд занят (claim --stand).
+  'popstas-pc:windows11-manager': { repo: 'popstas/windows11-manager', host: 'popstas-pc', os: 'win', path: 'D:\\stand\\windows11-manager', personal: true },
+  'popstas-pc:ccfzf-picker': { repo: 'popstas/ccfzf-picker', host: 'popstas-pc', os: 'win', path: 'D:\\stand\\ccfzf-picker', personal: true },
   'mac:ccfzf-picker': { repo: 'popstas/ccfzf-picker', host: 'mac.popstas.pro', os: 'posix', path: '~/projects/ccfzf-picker' },
   'mac:macos-windows-manager': { repo: 'popstas/macos-windows-manager', host: 'mac.popstas.pro', os: 'posix', path: '~/projects/js/macos-windows-manager' },
   'nb:streamdock-http-button': {
@@ -72,7 +75,7 @@ export const TARGETS = {
 };
 // Стенды для проверки ветки до мержа (claim --stand <репо>): машины в порядке предпочтения, цель —
 // <машина>:<репо> из TARGETS. Приложения стенда делят один экран машины.
-export const STANDS = ['minipc', 'nb'];
+export const STANDS = ['minipc', 'popstas-pc', 'nb'];
 const STAND_REPOS = ['ccfzf-picker', 'windows11-manager'];
 export const MANUAL = 'manual';
 const CODEX = 'codex';
@@ -544,6 +547,15 @@ function reachable(host, env) {
   return r.status === 0;
 }
 
+// Кто сейчас за машиной: {user, session}, никого — {}, не прочитать — {error}. В qwinsta у отключённой
+// сессии пустое имя сеанса, у подключённой rdp-tcp#N или console; слова состояния локализованы.
+function connected(host, env) {
+  const r = spawnSync(env.CLAUDE_WT_SSH || 'ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', host, 'qwinsta'], { encoding: 'utf8', timeout: SSH_TIMEOUT_MS, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (r.status !== 0) return { error: `cannot read the sessions on ${host}: ${String(r.stderr ?? '').trim() || r.error?.message || `exit code ${r.status}`}` };
+  const m = /^[ >](\S+)\s+([^\d\s]\S*)\s+\d+\s/m.exec(r.stdout);
+  return m ? { user: m[2], session: m[1] } : {};
+}
+
 // Чужой живой держатель другого приложения на той же машине: его клики идут по тому же экрану.
 // {target, holder} занятой цели соседа или null.
 function screenHolder(env, target, me, ctx) {
@@ -561,6 +573,7 @@ function screenHolder(env, target, me, ctx) {
 const skipText = (s) => `${s.target} ${{
   held: () => `is held by ${heldBy(s.holder)}`,
   screen: () => `shares the screen with ${heldBy(s.holder)}`,
+  connected: () => `has ${s.user} connected (${s.session})`,
   queue: () => 'has a queue',
   unreachable: () => 'does not answer ssh',
   error: () => `failed: ${s.error}`,
@@ -604,13 +617,23 @@ async function claimStand(args, opts, env, log) {
       throw e;
     }
   });
-  if (own) return taken(own, await take(own));
+  // Свой захват остаётся своим, но за машиной Стаса сторож стенд уже погасил: катить туда нечего.
+  if (own) {
+    const c = TARGETS[own].personal ? connected(TARGETS[own].host, env) : {};
+    return { ...taken(own, await take(own)), ...(c.user || c.error ? { connected: c } : {}) };
+  }
 
   const skipped = [];
   for (const target of targets) {
     if (!reachable(TARGETS[target].host, env)) {
       skipped.push({ target, reason: 'unreachable' });
       continue;
+    }
+    if (TARGETS[target].personal) {
+      const c = connected(TARGETS[target].host, env);
+      if (c.error) skipped.push({ target, reason: 'error', error: c.error });
+      else if (c.user) skipped.push({ target, reason: 'connected', ...c });
+      if (c.error || c.user) continue;
     }
     const r = await locked(env, 'deploy-stand', async () => {
       const screen = screenHolder(env, target, me, ctx);
@@ -622,7 +645,8 @@ async function claimStand(args, opts, env, log) {
     else if (r.queue?.length) skipped.push({ target, reason: 'queue' });
     else skipped.push({ target, reason: 'error', error: r.error });
   }
-  const next = skipped.find((s) => s.reason !== 'unreachable' && s.reason !== 'error');
+  // claim --wait на человека за машиной не смотрит: к такому стенду в очередь не зовём.
+  const next = skipped.find((s) => !['unreachable', 'error', 'connected'].includes(s.reason));
   // При занятом экране своя цель свободна: claim --wait взял бы её сразу, поверх чужих кликов. Ждать
   // цель соседа; после неё --stand возьмёт эту машину, а захват соседа больше не нужен.
   let hint = '';
