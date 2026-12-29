@@ -279,6 +279,7 @@ claude-wt task statuses --table        # the list of task statuses (task jev-key
 claude-wt mark important                # keep this turn's report in the Answer window, end the turn loud (Claude Code only)
 claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge
 claude-wt deploy claim --target nb:windows11-manager --branch <b> --wait  # queue for a held one (run in background)
+claude-wt deploy claim --stand ccfzf-picker --branch <b>  # the first free test stand (minipc, then nb)
 claude-wt deploy merge --target nb:windows11-manager --branch <b> --pr 12  # gh pr merge, only if deploy check passes
 claude-wt inbox open --spec <base64>    # one inbox file -> processed/ + claude session (run by windows11-manager, ADR 0004)
 claude-wt review --context-file pr.md   # code review of the branch by codex exec --sandbox read-only

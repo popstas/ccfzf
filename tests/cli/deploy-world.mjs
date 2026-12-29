@@ -62,6 +62,7 @@ export function env({ live = [A, B, HEAD, KID, GRANDKID, KID2], children = [] } 
   writeFileSync(ssh, `#!/bin/sh
 printf '%s\\n' "$@" > '${join(w.dir, 'ssh-args')}'
 if [ -n "$FAKE_SSH_HOOK" ]; then sh -c "$FAKE_SSH_HOOK"; fi
+case "$*" in *"\${FAKE_SSH_DOWN:-(never)}"*) echo "ssh: down" >&2; exit 255;; esac
 if [ -n "$FAKE_SSH_FAIL" ]; then echo "ssh: connect to host mac.popstas.pro port 22: Operation timed out" >&2; exit 255; fi
 if [ -n "$FAKE_SSH_GIT_FAIL" ]; then echo "fatal: not a git repository" >&2; exit 128; fi
 if [ -n "$FAKE_SSH_OUT" ]; then printf '%s' "$FAKE_SSH_OUT"; exit 0; fi
