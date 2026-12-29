@@ -161,6 +161,12 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          in the background (Bash run_in_background): the harness wakes you on
                                          exit. --timeout default 3600 s - exit 4, "timedOut": true; SIGINT or
                                          SIGTERM - exit 1, "interrupted"; either way you leave the queue
+  deploy claim --stand <repo> --branch <b> [--pr N] [--session <id>]
+                                         claim the first free test stand for ccfzf-picker or windows11-manager:
+                                         minipc, then nb (the answer has "target" and "host"). Free: no live
+                                         holder, no queue, the machine answers ssh, and no other session holds the
+                                         other stand app there (one screen); a claim you already hold on a stand
+                                         stays. All busy - exit 1 with "skipped" (why) and the --wait to run
   deploy release --target <t> [--session <id>] [--force]
                                          let your claim go (after the target is back on master, main for
                                          pc-virt:ccfzf); someone else's - exit 1; a manual claim (and anyone
@@ -438,7 +444,7 @@ const GROUP_FLAGS = {
   neighbors: { value: [], list: [], bool: ['--hook'] },
   'notify-desktop': { value: [], list: [], bool: ['--stdin'] },
   'notify-card': { value: ['--type', '--for'], list: [], bool: ['--stdin'] },
-  deploy: { value: ['--target', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },
+  deploy: { value: ['--target', '--stand', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },
   kb: { value: ['--project', '--group', '--limit', '--tags', '--source', '--replace'], list: [], bool: ['--scope', '--all-kinds', '--context', '--stdin', '--rebuild'], alias: { '-p': '--project', '-g': '--group' } },
 };
 // Группы, чей вывод — JSON-строка всегда, без --json: их читают скрипты выкатки.

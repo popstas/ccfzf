@@ -1608,6 +1608,7 @@ name instead ([ADR 0002](adr/0002-deploy-claim.md)).
 
 ```
 claude-wt deploy claim   --target <t> --branch <b> [--pr N] [--session <id>] [--wait [--timeout S]]
+claude-wt deploy claim   --stand <repo> --branch <b> [--pr N] [--session <id>]
 claude-wt deploy release --target <t> [--session <id>] [--force]
 claude-wt deploy check   --target <t> --branch <b> [--session <id>] [--no-remote]
 claude-wt deploy merge   --target <t> --branch <b> --pr <N> [--session <id>]
@@ -1634,6 +1635,31 @@ Targets are `<machine>:<repo>`, a table in `cli/lib/commands/deploy.mjs`:
 | `pc-virt:rust` | none: a queue for `cargo` on pc-virt, one session at a time. `claim --wait` before cargo, `release` after it; `check` and `merge` refuse, and an ancestor waits for its descendant like anyone else |
 
 An unknown target is exit 2 with the list in `targets`.
+
+**Test stands, `claim --stand <repo>`.** For `ccfzf-picker` and `windows11-manager`,
+where a branch is tried before the merge: claims the first free stand instead of a
+named target. The stands, in order of preference, are the `STANDS` list next to the
+target table: `minipc`, then `nb` (the laptop Stas works on). A third stand is its
+targets in the table and its machine in the list.
+
+- A stand is free when the target has no live holder and no live waiter, the machine
+  answers ssh, and no other session holds the other stand app on the same machine
+  (they share one screen). A descendant's claim counts as someone else's: `--stand`
+  does not take it over.
+- A claim you already hold on any stand of that repo is taken again (the branch is
+  updated) even when a preferred one has become free: your branch is already there.
+- Exit 0 is the usual `claim` answer plus `host` (the `TARGET_HOST` of the deploy
+  script) and, when some were passed over, `skipped`: `target`, `reason` (`held`,
+  `screen`, `queue`, `unreachable`, `error`) and the `holder`. Exit 1 - no stand is
+  free: the same `skipped`, and `error` ends with the `claim --target ... --wait` for
+  the first stand that answers. There is no queue for `--stand` itself; an unknown
+  repo is exit 2; `--stand` does not go with `--target`, `--wait` or `--timeout`.
+
+```sh
+claude-wt deploy claim --stand ccfzf-picker --branch feat/x
+# {"code":0,"target":"minipc:ccfzf-picker","host":"minipc.popstas.pro",...}
+TARGET_HOST=minipc.popstas.pro BRANCH=feat/x ./data/scripts/deploy-win.sh
+```
 
 - **The caller** is `--session`, else `CLAUDE_CODE_SESSION_ID`, else a codex session
   found by the process tree (the bus's `whoAmI`: the nearest agent process is a codex
