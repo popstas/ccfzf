@@ -82,8 +82,8 @@ class Window:
         self.seen = b""
 
     def pump(self, seconds, until=None):
-        end = time.time() + seconds
-        while time.time() < end:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
             if until and until in self.seen:
                 return
             if self.master is None:
@@ -110,8 +110,8 @@ class Window:
         return self.wait()
 
     def wait(self):
-        end = time.time() + 15
-        while self.p.poll() is None and time.time() < end:
+        end = time.monotonic() + 15
+        while self.p.poll() is None and time.monotonic() < end:
             self.pump(0.1)
         assert self.p.poll() is not None, self.seen
         return self.p.returncode
