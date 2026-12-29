@@ -658,7 +658,7 @@ async function legacy(argv) {
   // Справка — в любом месте: команды отсюда необратимы (`close --self`). `--help` значением не бывает
   // (parseLegacyArgs не берёт значением слова с `--`).
   if (argv.some((a, i) => i > 1 && (a === '--help' || (a === '-h' && !LEGACY_TEXT_FLAGS.has(argv[i - 1]))))) {
-    process.stdout.write(USAGE);
+    process.stdout.write(helpText(argv[0], argv[1]));
     return EXIT.OK;
   }
   logCall(key, argv, process.env);
@@ -686,19 +686,41 @@ async function legacy(argv) {
 const commandNames = () => [...Object.keys(COMMANDS), ...Object.keys(LEGACY), 'review', 'inbox open'];
 const asksHelp = (argv) => argv.includes('--help') || argv.includes('-h');
 
-// Справка при ошибке - вырезка из USAGE, второго текста нет: блок команды (строка с отступом в два
-// пробела и всё под ней с бо́льшим), у незнакомого действия - сигнатуры группы, иначе список групп.
+// Обе короткие справки - вырезки из USAGE, второго текста нет. Блок - строка с отступом в два пробела
+// (или без него) и всё под ней с бо́льшим.
+const blocksOf = (text) => text.split(/\n(?! {3})/);
+const commandGroups = () => new Set(commandNames().map((k) => k.split(' ')[0]));
+function usageBlocks(group, action) {
+  const blocks = blocksOf(USAGE).filter((b) => b.startsWith(`  ${group} `));
+  return { blocks, own: blocks.filter((b) => b.startsWith(`  ${group} ${action} `)) };
+}
+const usageOf = (body) => `${USAGE.slice(0, USAGE.indexOf('\n'))}\n${body}\nfull help: claude-wt --help\n`;
+
+// --help команды: блоки действия (нет таких - всей группы) и описания их флагов из «Options»; без команды
+// и с незнакомой группой - весь USAGE. «Targets:» - имена целей deploy, отдельным абзацем под командами.
+function helpText(group, action) {
+  if (!commandGroups().has(group)) return USAGE;
+  const { blocks, own } = usageBlocks(group, action);
+  const commands = (own.length ? own : blocks).join('\n');
+  const targets = group === 'deploy' ? /^  Targets: [\s\S]*?(?=\n\n)/m.exec(USAGE)?.[0] : undefined;
+  const section = USAGE.slice(USAGE.indexOf('\nOptions:\n'), USAGE.indexOf('\n\nExit codes:'));
+  const options = blocksOf(section).filter((b) => {
+    const flags = /^  (-\w, --[\w-]+|--[\w-]+)/.exec(b)?.[1].split(', ') ?? [];
+    return !flags.includes('--help') && flags.some((f) => new RegExp(`(?<![\\w-])${f}(?![\\w-])`).test(commands));
+  });
+  return usageOf([commands, targets, ...(options.length ? ['Options:', ...options] : [])].filter(Boolean).join('\n'));
+}
+
+// Справка при ошибке: блок команды, у незнакомого действия - сигнатуры группы, иначе список групп.
 function shortUsage(group, action) {
-  const names = commandNames();
-  const groups = new Set(names.map((k) => k.split(' ')[0]));
-  const blocks = USAGE.split(/\n(?! {3})/).filter((b) => b.startsWith(`  ${group} `));
-  const own = blocks.filter((b) => b.startsWith(`  ${group} ${action} `));
+  const groups = commandGroups();
+  const { blocks, own } = usageBlocks(group, action);
   let body;
   if (!groups.has(group)) body = `commands: ${[...groups].join(', ')}`;
   else if (own.length) body = own.join('\n');
   else if (Object.hasOwn(COMMANDS, group)) body = blocks.join('\n');
   else body = blocks.map((b) => `  ${b.trim().split(/\s{2,}/)[0]}`).join('\n');
-  return `${USAGE.slice(0, USAGE.indexOf('\n'))}\n${body}\nfull help: claude-wt --help\n`;
+  return usageOf(body);
 }
 
 async function main(argv) {
@@ -707,7 +729,7 @@ async function main(argv) {
   // Вызов известной команды пишется в журнал (lib/calls.mjs) до запуска; справка и незнакомое - не вызовы.
   if (argv[0] === 'inbox') {
     if (argv[1] === 'open' && !asksHelp(argv)) logCall('inbox open', argv, process.env);
-    return (await cmd('inbox-open')())(argv.slice(1), process.env, { usage: USAGE });
+    return (await cmd('inbox-open')())(argv.slice(1), process.env, { usage: helpText('inbox', argv[1]) });
   }
   // kb выключена (стенд сравнения): любой вызов kb - одна строка, без справки.
   if (argv[0] === 'kb' && process.env.CLAUDE_WT_KB_OFF === '1') {
@@ -717,7 +739,7 @@ async function main(argv) {
   }
   if (argv[0] === 'review') {
     if (!asksHelp(argv)) logCall('review', argv, process.env);
-    return (await cmd('review')())(argv.slice(1), process.env, { usage: USAGE });
+    return (await cmd('review')())(argv.slice(1), process.env, { usage: helpText('review') });
   }
   if (argv.length >= 2 && Object.hasOwn(LEGACY, `${argv[0]} ${argv[1]}`)) return legacy(argv);
   const parsed = parseArgs(argv);
@@ -741,7 +763,7 @@ async function main(argv) {
   if (has(key) && !(opts ? opts.help : asksHelp(argv))) logCall(key, argv, process.env);
   if (parsed.error) return refuse(parsed.error);
   if (opts.help || pos.length === 0 || (pos.length === 1 && pos[0] === 'help')) {
-    process.stdout.write(USAGE);
+    process.stdout.write(helpText(pos[0], pos[1]));
     return EXIT.OK;
   }
   const load = has(key) ? COMMANDS[key] : null;

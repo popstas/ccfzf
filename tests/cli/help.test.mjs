@@ -117,3 +117,39 @@ test('лишнее слово у команд сессий и head - отказ 
     assert.deepEqual(v.json, { found: false, name: 'nobody' });
   } finally { e.cleanup(); }
 });
+
+// 29.12: --help команды - только её блоки и описания их флагов, а не все 42 КБ.
+test('<команда> --help - блоки команды, описания её флагов и строка про полную справку', () => {
+  const help = (...args) => {
+    const r = runCli(args);
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    assert.match(r.stdout, /^usage: claude-wt[\s\S]*\nfull help: claude-wt --help\n$/, args.join(' '));
+    assert.ok(Buffer.byteLength(r.stdout) < 4000, `${args.join(' ')}: ${Buffer.byteLength(r.stdout)}`);
+    return r.stdout;
+  };
+  const claim = help('deploy', 'claim', '--help');
+  assert.match(claim, /\n  deploy claim --target <t> /);
+  assert.match(claim, /\n  deploy claim --stand <repo> /);
+  assert.match(claim, /\n  Targets: [\s\S]*minipc:ccfzf-picker[\s\S]*unknown target/);
+  assert.doesNotMatch(claim, /kb search|deploy release --target|-h, --help/);
+  // Вся группа больше 4000 байт: пять команд deploy с описаниями.
+  assert.match(runCli(['deploy', '-h']).stdout, /\n  deploy status [\s\S]*\nfull help: claude-wt --help\n$/);
+  assert.match(help('session', 'find', '--help'), /\n  session find --session-id /);
+  assert.match(help('review', '--help'), /\n  review --plan <file> /);
+  assert.match(help('inbox', 'open', '-h'), /\n  inbox open --spec /);
+  const search = help('kb', 'search', '--help');
+  assert.match(search, /\n  -p, --project P /);
+  assert.match(search, /\n  --limit N .*\n/);
+  assert.doesNotMatch(search, /\n  kb add |\n  Targets: /);
+  const stats = runCli(['stats', 'bogus', '--help']).stdout;
+  assert.match(stats, /\n  stats cost /);
+  assert.match(stats, /\n  stats calls /);
+});
+
+test('--help без команды и с незнакомой группой - вся справка', () => {
+  const full = runCli(['--help']).stdout;
+  assert.ok(Buffer.byteLength(full) > 20000);
+  for (const args of [[], ['help'], ['nosuch', '--help'], ['an', '--help']]) {
+    assert.equal(runCli(args).stdout, full, args.join(' '));
+  }
+});
