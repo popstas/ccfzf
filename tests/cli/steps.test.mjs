@@ -8,6 +8,7 @@ import { procRoot, tail } from './bus-proc-world.mjs';
 import { codexHead, legacyWorld } from './legacy-world.mjs';
 import { tryLock } from '../../cli/lib/bus/store.mjs';
 import { parseStep, planFact, scaleTo } from '../../cli/lib/commands/steps.mjs';
+import { finishedSteps, planFactPieces, stepsLogFile, sumSteps, withPlans } from '../../cli/lib/steps-log.mjs';
 
 const ME = 'dddddddd-0000-4000-8000-000000000001';
 const KID = 'dddddddd-0000-4000-8000-000000000002';
@@ -29,8 +30,8 @@ function ok(e, ...args) {
 }
 const percents = (o) => o.steps.map((s) => s.percent);
 const fileOf = (dir, id = ME) => join(dir, `${id}.steps.json`);
-// Без doneAt: отметки времени проверяют тесты план-факта через recordOf.
-const stepsOf = (dir, id = ME) => JSON.parse(readFileSync(fileOf(dir, id), 'utf8')).steps.map(({ doneAt, ...s }) => s);
+// Без doneAt и planMin: отметки и планы проверяют тесты план-факта.
+const stepsOf = (dir, id = ME) => JSON.parse(readFileSync(fileOf(dir, id), 'utf8')).steps.map(({ doneAt, planMin, ...s }) => s);
 const step = (name, percent, done = false) => ({ name, percent, done });
 
 test('set пересчитывает доли на 100 методом наибольших остатков', (t) => {
@@ -45,7 +46,7 @@ test('set пишет файл своей сессии и заменяет пре
   ok(e, 'set', '50 A', '50 B');
   ok(e, 'done', '1');
   const o = ok(e, 'set', '45% ccfzf: команды', '  55   Пикер \n и  выкатка ');
-  const steps = [step('ccfzf: команды', 45), step('Пикер и выкатка', 55)];
+  const steps = [{ ...step('ccfzf: команды', 45), added: true }, { ...step('Пикер и выкатка', 55), added: true }];
   assert.equal(o.id, ME);
   assert.deepEqual(o.steps, steps);
   const file = JSON.parse(readFileSync(fileOf(stateDir), 'utf8'));
@@ -65,9 +66,10 @@ test('add ужимает прежние до остатка и хранит их
   ok(e, 'set', '50 A', '50 B');
   ok(e, 'done', '1');
   ok(e, 'add', '20 C');
-  assert.deepEqual(stepsOf(stateDir), [step('A', 40, true), step('B', 40), step('C', 20)]);
+  const added = (name, percent) => ({ ...step(name, percent), added: true });
+  assert.deepEqual(stepsOf(stateDir), [step('A', 40, true), step('B', 40), added('C', 20)]);
   ok(e, 'add', '30 D', '20 E');
-  assert.deepEqual(stepsOf(stateDir), [step('A', 20, true), step('B', 20), step('C', 10), step('D', 30), step('E', 20)]);
+  assert.deepEqual(stepsOf(stateDir), [step('A', 20, true), step('B', 20), added('C', 10), added('D', 30), added('E', 20)]);
 });
 
 test('add без списка — как set', (t) => {
@@ -309,7 +311,9 @@ test('forecast меняет только прогноз, списку без н�
   backdate(stateDir, { startedAt: 1000 });
   const before = recordOf(stateDir);
   ok(e, 'forecast', '55');
-  assert.deepEqual({ ...recordOf(stateDir), updatedAt: 0 }, { ...before, forecastMin: 55, firstForecastMin: 55, updatedAt: 0 });
+  // Прогноз задан впервые - вместе с ним ставятся планы шагов.
+  assert.deepEqual({ ...recordOf(stateDir), updatedAt: 0 },
+    { ...before, steps: before.steps.map((s) => ({ ...s, planMin: 27.5 })), forecastMin: 55, firstForecastMin: 55, updatedAt: 0 });
   ok(e, 'done', '1', '2');
   backdate(stateDir, { finishedAt: 2000 });
   ok(e, 'forecast', '20');
@@ -486,7 +490,7 @@ test('planFact: ровно вдвое и разница меньше 5 мину�
   const two = (percent) => [{ ...step('A', percent, true), doneAt: 0 }, step('B', 100 - percent)];
   const off = (percent, forecastMin, sec) => {
     const steps = two(percent);
-    steps[0].doneAt = 1000 + sec;
+    Object.assign(steps[0], { doneAt: 1000 + sec, planMin: (percent * forecastMin) / 100 });
     return planFact(steps, { startedAt: 1000, forecastMin }, [1], 1000 + sec).piece.off;
   };
   assert.equal(off(50, 20, 1200), false, 'ровно 2x медленнее');
@@ -513,6 +517,30 @@ test('план-факт: следующий шаг считается от пр�
   assert.equal(facts(e, 'done', '2')[0], 'step 2 B: plan 10 min, fact 10 min');
 });
 
+test('план-факт: после add и смены прогноза план куска - первые планы шагов, total - по новому прогнозу', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '20');
+  ok(e, 'add', '50 C');
+  ok(e, 'forecast', '200');
+  backdate(stateDir, { startedAt: ago(1800) });
+  // Доли A и B теперь 25%: по ним и прогнозу 200 вышло бы 50 мин и «3x faster» не в ту сторону.
+  assert.deepEqual(facts(e, 'done', '1'), [
+    'step 1 A: plan 10 min, fact 30 min, 3.0x slower',
+    'off by more than 2x: add a line to estimate_errors.md',
+    'total: 25% done in 15% of the forecast (30 of 200 min)',
+  ]);
+});
+
+test('план-факт: у шага куска нет planMin - в строке только факт', (t) => {
+  const { stateDir, e } = env(t);
+  mkdirSync(stateDir, { recursive: true });
+  // Список до planMin со сменённым прогнозом: начальные планы по долям не восстановить.
+  writeFileSync(fileOf(stateDir), JSON.stringify({
+    sessionId: ME, steps: [step('A', 50), step('B', 50)], startedAt: ago(1800), forecastMin: 60, firstForecastMin: 20,
+  }));
+  assert.deepEqual(facts(e, 'done', '1'), ['step 1 A: fact 30 min', 'total: 50% done in 50% of the forecast (30 of 60 min)']);
+});
+
 test('план-факт: undo снимает отметку, повторный done её не двигает и не считает', (t) => {
   const { stateDir, e } = env(t);
   ok(e, 'set', '50 A', '50 B', '--forecast', '20');
@@ -528,7 +556,7 @@ test('план-факт: undo снимает отметку, повторный 
   assert.deepEqual(facts(e, 'done', '1'), []);
   const undone = ok(e, 'undo', '1');
   assert.ok(!('piece' in undone) && !('total' in undone));
-  assert.deepEqual(recordOf(stateDir).steps[0], step('A', 50));
+  assert.deepEqual(recordOf(stateDir).steps[0], { ...step('A', 50), planMin: 10 });
 });
 
 test('план-факт: add хранит отметки, set пишет список без них, негодная отбрасывается', (t) => {
@@ -576,8 +604,9 @@ test('план-факт: после последнего шага итог св�
   ok(e, 'forecast', '20');
   const [a, b] = recordOf(stateDir).steps;
   backdate(stateDir, { startedAt: ago(1020), steps: [{ ...a, doneAt: ago(600) }, b] });
+  // План шага - из первого прогноза (22,5 мин), а не из нового (10).
   assert.deepEqual(facts(e, 'done', '2'), [
-    'step 2 B: plan 10 min, fact 10 min',
+    'step 2 B: plan 23 min, fact 10 min, 2.3x faster',
     'total: 17 min, first forecast 45 min, 2.6x faster',
     ASK,
   ]);
@@ -627,4 +656,133 @@ test('план-факт в --json', (t) => {
   assert.deepEqual({ ...piece, factMin: Math.round(piece.factMin) }, { steps: [1, 2], factMin: 12, planMin: 38.5, off: true });
   assert.deepEqual({ ...total, factMin: Math.round(total.factMin) },
     { donePercent: 55, factMin: 12, forecastMin: 70, off: true, paceMin: 21 });
+});
+
+// Журнал законченных списков ~/.ccfzf/stats/steps.jsonl: читают task summary и stats durations.
+const listsOf = (e) => finishedSteps(e, [ME]).get(ME) ?? [];
+const journalOf = (e) => readFileSync(stepsLogFile(e), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+// Начало списка - в прошлом: два списка теста не должны начаться в одну секунду (это один ключ).
+const startedLongAgo = (dir, startedAt) => {
+  const file = JSON.parse(readFileSync(fileOf(dir), 'utf8'));
+  writeFileSync(fileOf(dir), JSON.stringify({ ...file, startedAt }));
+};
+
+test('законченный список пишется в журнал: повтор не двоит, undo снимает, clear не теряет', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '10');
+  ok(e, 'done', '1');
+  assert.equal(existsSync(stepsLogFile(e)), false, 'незаконченный в журнал не идёт');
+  ok(e, 'done', '2');
+  ok(e, 'done', '2');
+  assert.deepEqual(listsOf(e).map((l) => [l.count, l.forecastMin]), [[2, 10]]);
+  ok(e, 'undo', '2');
+  assert.deepEqual(listsOf(e), []);
+  assert.equal(journalOf(e).at(-1).finishedAt, null);
+  ok(e, 'done', '2');
+  assert.equal(listsOf(e).length, 1);
+  ok(e, 'clear');
+  assert.equal(listsOf(e).length, 1, 'clear законченного не теряет');
+  assert.deepEqual(readdirSync(stateDir), []);
+});
+
+test('add открывает законченный список заново, новый set прежнего не трогает; сумма по спискам', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '100 A', '--forecast', '10');
+  startedLongAgo(stateDir, 1000);
+  ok(e, 'done', '1');
+  ok(e, 'add', '50 B');
+  assert.deepEqual(listsOf(e), []);
+  ok(e, 'done', '2');
+  ok(e, 'set', '100 C');
+  assert.equal(listsOf(e).length, 1);
+  ok(e, 'done', '1');
+  const lists = listsOf(e);
+  assert.deepEqual(lists.map((l) => l.count).sort(), [1, 2]);
+  const sum = sumSteps(lists);
+  assert.equal(sum.count, 3);
+  assert.equal(sum.seconds, lists.reduce((n, l) => n + l.finishedAt - l.startedAt, 0));
+  assert.equal(sum.forecastMin, null, 'у нового списка прогноза нет');
+  assert.equal(sumSteps([]), null);
+});
+
+test('список, законченный до журнала, читается из steps.json; неоткрывающийся журнал - предупреждение', (t) => {
+  const { stateDir, e } = env(t);
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(fileOf(stateDir), JSON.stringify({ sessionId: ME, steps: [step('A', 100, true)], startedAt: 100, forecastMin: 5, finishedAt: 160 }));
+  assert.deepEqual(listsOf(e), [{ startedAt: 100, finishedAt: 160, forecastMin: 5, count: 1, steps: [{ ...step('A', 100, true), planMin: 5 }] }]);
+  mkdirSync(stepsLogFile(e), { recursive: true }); // на месте файла - каталог
+  const o = ok(e, 'done', '1');
+  assert.equal(o.id, ME);
+  assert.match(JSON.stringify(o.warnings), /steps journal not written/);
+});
+
+const plansOf = (dir) => JSON.parse(readFileSync(fileOf(dir), 'utf8')).steps.map((s) => [s.name, s.planMin, s.added === true]);
+const setTimes = (dir, startedAt, doneAt) => {
+  const file = JSON.parse(readFileSync(fileOf(dir), 'utf8'));
+  writeFileSync(fileOf(dir), JSON.stringify({ ...file, startedAt, steps: file.steps.map((s, i) => (doneAt[i] ? { ...s, done: true, doneAt: doneAt[i] } : s)) }));
+};
+
+test('planMin: ставится при создании; add, смена прогноза и undo его не меняют', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '45 Код', '55 Выкатка', '--forecast', '60');
+  assert.deepEqual(plansOf(stateDir), [['Код', 27, false], ['Выкатка', 33, false]]);
+  ok(e, 'add', '20 Скиллы');
+  assert.deepEqual(plansOf(stateDir), [['Код', 27, false], ['Выкатка', 33, false], ['Скиллы', 12, true]]);
+  ok(e, 'forecast', '600');
+  ok(e, 'add', '10 Хвост');
+  assert.deepEqual(plansOf(stateDir).map((x) => x[1]), [27, 33, 12, 60], 'новому - доля нового прогноза, прежние как были');
+  ok(e, 'done', '1');
+  ok(e, 'undo', '1');
+  assert.deepEqual(plansOf(stateDir).map((x) => x[1]), [27, 33, 12, 60]);
+});
+
+test('set поверх незаконченного: прежнее название хранит план, новое - added', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '60');
+  ok(e, 'set', '25 B', '75 C');
+  assert.deepEqual(plansOf(stateDir), [['B', 30, false], ['C', 45, true]]);
+  ok(e, 'set', '50 B', '50 C');
+  assert.deepEqual(plansOf(stateDir), [['B', 30, false], ['C', 45, true]], 'added остаётся');
+  ok(e, 'done', '1', '2');
+  ok(e, 'set', '100 D');
+  assert.deepEqual(plansOf(stateDir), [['D', undefined, false]], 'после законченного - новый список, без added и прогноза');
+});
+
+test('прогноз задан позже шагов: план ставится тогда и дальше не меняется', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B');
+  assert.deepEqual(plansOf(stateDir).map((x) => x[1]), [undefined, undefined]);
+  ok(e, 'forecast', '40');
+  ok(e, 'forecast', '400');
+  assert.deepEqual(plansOf(stateDir).map((x) => x[1]), [20, 20]);
+});
+
+test('куски: общий кусок - как у steps done, журнал несёт шаги, порядок - по завершению', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '45 Код', '25 Стенд', '20 Выкатка', '10 Скиллы', '--forecast', '60');
+  setTimes(stateDir, 1000, [2690, 2701]);
+  ok(e, 'done', '3', '4');
+  const [list] = listsOf(e);
+  assert.deepEqual(list.steps.map((s) => [s.name, s.planMin]), [['Код', 27], ['Стенд', 15], ['Выкатка', 12], ['Скиллы', 6]]);
+  const pieces = planFactPieces([list]);
+  assert.deepEqual(pieces.map((p) => [p.names, p.planMin, p.added]), [[['Код', 'Стенд'], 42, false], [['Выкатка', 'Скиллы'], 18, false]]);
+  assert.equal(pieces[0].factSec, 1701);
+  assert.equal(pieces[1].factSec, list.finishedAt - 2701);
+  assert.deepEqual(journalOf(e).at(-1).steps[0], { name: 'Код', planMin: 27, doneAt: 2690 });
+  ok(e, 'clear');
+  assert.equal(planFactPieces(listsOf(e)).length, 2, 'после clear - из журнала');
+});
+
+test('куски без данных: старый список, сменённый прогноз, шаг без отметки, строка журнала без шагов', () => {
+  const done = (planMin, doneAt) => ({ name: 'A', percent: 50, done: true, doneAt, ...(planMin && { planMin }) });
+  const list = (steps) => ({ startedAt: 100, finishedAt: 400, steps });
+  assert.equal(planFactPieces([list(null)]), null);
+  assert.equal(planFactPieces([list([done(5, 200), done(undefined, 400)])]), null);
+  assert.equal(planFactPieces([list([done(5, 200), done(5, undefined)])]), null);
+  assert.equal(planFactPieces([list([done(5, 200)]), list(null)]), null, 'один неполный список - нет всей таблицы');
+  assert.equal(planFactPieces([]), null);
+  const old = [done(undefined, 200), done(undefined, 400)];
+  assert.deepEqual(withPlans(old, { forecastMin: 10, firstForecastMin: 10 }).map((s) => s.planMin), [5, 5], 'прогноз не менялся - из долей');
+  assert.equal(withPlans(old, { forecastMin: 30, firstForecastMin: 10 }), old, 'менялся - планов нет');
+  assert.equal(withPlans(old, {}), old);
 });

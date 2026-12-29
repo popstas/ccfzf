@@ -721,3 +721,48 @@ test('разбор: маркер /close-task внутри письма, блок
   ].map((r) => JSON.stringify(r)).join('\n'));
   assert.deepEqual(p.closes, [Date.parse(at('10:05'))]);
 });
+
+test('время шагов: steps_s и прогноз у задачи, медиана в сводке и колонка; без списков - null', () => inWorld(async (w) => {
+  scene(w);
+  w.session(S, [human('09:00'), say('09:05'), turnEnd('09:05')]);
+  const t0 = Date.parse(at('10:00')) / 1000;
+  const state = join(w.dir, '.claude', 'claude-wt');
+  mkdirSync(state, { recursive: true });
+  // Шаги задачи - списки корня: список coord не считается.
+  writeFileSync(join(state, `${C}.steps.json`), JSON.stringify({ steps: [{}], startedAt: t0, finishedAt: t0 + 9999 }));
+  writeFileSync(join(w.dir, '.ccfzf', 'stats', 'steps.jsonl'), [
+    { at: at('10:30'), sessionId: H, startedAt: t0, finishedAt: t0 + 600, forecastMin: 15, count: 2 },
+    { at: at('13:15'), sessionId: H, startedAt: t0 + 700, finishedAt: t0 + 1300, forecastMin: 5, count: 1 },
+  ].map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const r = await w.run({ json: true }, { gh: merged });
+  const t = r.tasks.find((x) => x.id === H);
+  assert.deepEqual([t.steps_s, t.steps_forecast_min], [1200, 20]);
+  const s = r.tasks.find((x) => x.id === S);
+  assert.deepEqual([s.steps_s, s.steps_forecast_min], [null, null]);
+  assert.equal(r.total.steps_median_s, 1200);
+  assert.deepEqual(r.groups.map((g) => g.steps_median_s), [1200]);
+  assert.equal(r.days.find((d) => d.type === 'home').steps_median_s, 1200);
+  assert.ok(!('stepTimes' in r.total) && !('stepTimes' in r.days[0]));
+  // 1200 с против первого прогноза 20 мин.
+  assert.deepEqual([t.steps_ratio, s.steps_ratio], [1, null]);
+  const ratios = (x) => [x.steps_ratio_median, x.steps_ratio_n, x.steps_within_25];
+  assert.deepEqual(ratios(r.total), [1, 1, 1]);
+  assert.deepEqual(r.groups.map(ratios), [[1, 1, 1]]);
+  assert.deepEqual(ratios(r.days.find((d) => d.type === 'home')), [1, 1, 1]);
+  const text = (await w.run({}, { gh: merged })).text;
+  assert.match(text, /span med +steps med +fact\/fc/);
+  assert.match(text, /^forecast: 1 task, median fact\/forecast 1, within 25% 1 \(100%\)$/m);
+}));
+
+test('точность прогноза: медиана, границы 0.75 и 1.25 включительно; без прогноза в счёт не идёт', () => {
+  const at0 = Date.parse(at('10:00'));
+  const task = (id, seconds, forecastMin) => ({
+    id, type: 'home', project: 'x', start: at0, end: at0 + 60000, endMs: at0 + 60000, done: false, work: [], units: [],
+    waits: { decision: [], ok: [], read: [] }, steps: { seconds, forecastMin, finishedAt: at0 / 1000 + 60 },
+  });
+  const tasks = [task('a', 450, 10), task('b', 750, 10), task('c', 762, 10), task('d', 444, 10), task('e', 60, null)];
+  const { total } = aggregate(tasks, { fromMs: at0 - 1, toMs: at0 + 3600000, by: 'day' });
+  assert.deepEqual([total.steps_ratio_n, total.steps_ratio_median, total.steps_within_25], [4, 1, 0.5]);
+  const none = aggregate([task('e', 60, null)], { fromMs: at0 - 1, toMs: at0 + 3600000, by: 'day' }).total;
+  assert.deepEqual([none.steps_ratio_n, none.steps_ratio_median, none.steps_within_25], [0, null, null]);
+});

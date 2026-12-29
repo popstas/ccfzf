@@ -170,7 +170,8 @@ export function parseRollout(text) {
 export const gone = (e) => e.code === 'ENOENT' || e.code === 'ENOTDIR';
 
 // Все транскрипты: { file, sid, sub, born, mtime, size }; sub - субагент сессии sid (каталог <sid>/subagents).
-export function listTranscripts(root, fail = () => {}) {
+// only - Set id сессий: чужие файлы не читаются и не stat-ятся (claude-wt task summary).
+export function listTranscripts(root, fail = () => {}, only = null) {
   const out = [];
   const entries = (dir) => { try { return readdirSync(dir); } catch (e) { if (!gone(e)) fail(); return []; } };
   const add = (file, sid, sub) => {
@@ -186,6 +187,7 @@ export function listTranscripts(root, fail = () => {}) {
   };
   for (const proj of entries(root)) {
     for (const name of entries(join(root, proj))) {
+      if (only && !only.has(name.endsWith('.jsonl') ? name.slice(0, -'.jsonl'.length) : name)) continue;
       if (name.endsWith('.jsonl')) add(join(root, proj, name), name.slice(0, -'.jsonl'.length), false);
       else walk(join(root, proj, name, 'subagents'), name);
     }

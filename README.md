@@ -273,6 +273,7 @@ claude-wt notify-desktop "Testing once you are idle"  # a toast on the desktop o
 claude-wt notify-card "nb is needed for 1 min" --type alert  # a card on the board and desktop of nb, 30 min by default (--for 30s, --clear)
 claude-wt telegram connect @chat        # replies from a Telegram chat come into this session (ADR 0009; needs CLAUDE_WT_TELEGRAM_DIR)
 claude-wt task status --session-id <id> --detect --write  # the session's task in tasks.md: whose move it is, by its last answer (stdin {text}; TypeSafe Jev)
+claude-wt task summary --session-id <id>  # totals of a session's task for the picker's card: steps, time, money, PRs, decisions, models (read-only)
 claude-wt task statuses --table        # the list of task statuses (task jev-key --save: the TypeSafe key)
 claude-wt mark important                # keep this turn's report in the Answer window, end the turn loud (Claude Code only)
 claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge

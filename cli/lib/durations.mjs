@@ -26,6 +26,7 @@ import { EXIT } from './out.mjs';
 import { alignTable, groupBy } from './report-table.mjs';
 import { paths, readAgents, readChildren, readHeads, readHidden, readState } from './sources.mjs';
 import { buildTree } from './spend.mjs';
+import { finishedSteps, sumSteps } from './steps-log.mjs';
 import { localDate, parsePeriod, periodLabel, projectOf, readStats, statsFile } from './stats.mjs';
 import { listTranscripts, loadCache, parsedFile, parseRollout, parseTranscript, saveCache } from './durations-parse.mjs';
 
@@ -87,6 +88,40 @@ export function sleepWindows(rows) {
   }
   return union(out);
 }
+
+// --- источники ходов ---
+
+// Транскрипты сессии (с копиями и субагентами) → источники computeTask; names - переименования по порядку.
+export function transcriptSources(files, parse) {
+  const main = files.filter((f) => !f.sub).map((f) => ({ f, d: parse(f) })).filter((x) => x.d);
+  const sources = main.map(({ f, d }) => ({ turns: d.turns, closes: d.closes, born: f.born, entrypoint: d.entrypoint, cwd: d.cwd }));
+  for (const f of files.filter((x) => x.sub)) {
+    const d = parse(f);
+    if (d) sources.push({ turns: d.turns, closes: d.closes, born: f.born, sub: true, role: 'subagent' });
+  }
+  return { sources, names: main.flatMap((x) => x.d.names) };
+}
+
+// id треда codex → разбор его rollout или null; каталог rollout читается при первом обращении.
+export function rolloutReader(env, cache, stats) {
+  let files = null;
+  return (id) => {
+    if (!files) {
+      files = new Map();
+      for (const file of listRollouts(rolloutsDir(env))) {
+        const m = /-([0-9a-f]{8}-[0-9a-f-]{27,})\.jsonl$/i.exec(file);
+        if (m) files.set(m[1].toLowerCase(), file);
+      }
+    }
+    const file = files.get(String(id).toLowerCase());
+    if (!file) return null;
+    let st;
+    try { st = statSync(file); } catch { return null; }
+    return parsedFile({ file, size: st.size, mtime: st.mtimeMs }, cache, parseRollout, stats);
+  };
+}
+
+export const sleepFileOf = (env) => env.CCFZF_SLEEP_LOG ?? join(env.HOME || homedir(), '.local', 'state', 'morning-time', 'sleep.jsonl');
 
 // --- одна задача ---
 
@@ -200,11 +235,14 @@ const zero = () => ({
   tasks: 0, work_union_s: 0, work_sum_s: 0, wait_decision_s: 0, wait_ok_s: 0, wait_read_s: 0, idle_s: 0, span_s: 0,
   tasks_done: 0, span_median_s: null, span_p90_s: null, tasks_merged: 0, tasks_closed: 0, parallel: null,
   ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, 0])), spans: [], leads: { merged: [], closed: [] },
+  steps_median_s: null, stepTimes: [], steps_ratio_median: null, steps_ratio_n: 0, steps_within_25: null, stepRatios: [],
 });
 const sec = (x) => Math.round(x / 1000);
+// Факт шагов к первому прогнозу; без прогноза - null.
+const ratioOf = (steps) => (steps?.forecastMin ? Math.round((steps.seconds / (steps.forecastMin * 60)) * 100) / 100 : null);
 
 // Вклад задачи в окно [lo, hi): секунды по полям.
-function slice(task, lo, hi) {
+export function slice(task, lo, hi) {
   const span = Math.max(0, Math.min(task.end, hi) - Math.max(task.start, lo));
   const work = measure(clip(task.work, lo, hi));
   const w = Object.fromEntries(WAIT_KINDS.map((k) => [k, measure(clip(task.waits[k], lo, hi))]));
@@ -243,9 +281,17 @@ function finish(acc) {
     out[`lead_${k}_median_s`] = qs(acc.leads[k], 0.5);
     out[`lead_${k}_p90_s`] = qs(acc.leads[k], 0.9);
   }
+  out.steps_median_s = qs(acc.stepTimes, 0.5);
+  const n = acc.stepRatios.length;
+  const median = quantile(acc.stepRatios, 0.5);
+  out.steps_ratio_n = n;
+  out.steps_ratio_median = median == null ? null : Math.round(median * 100) / 100;
+  out.steps_within_25 = n ? Math.round((acc.stepRatios.filter((r) => r >= 0.75 && r <= 1.25).length / n) * 1000) / 1000 : null;
   out.parallel = out.work_union_s ? Math.round((acc.work_sum_s / acc.work_union_s) * 100) / 100 : null;
   delete out.spans;
   delete out.leads;
+  delete out.stepTimes;
+  delete out.stepRatios;
   return out;
 }
 
@@ -300,6 +346,15 @@ export function aggregate(tasks, { fromMs, toMs, by }) {
     }
     if (t.endKind && finishedIn(t.endAt)) {
       for (const acc of accs(localDate(t.endAt))) acc.leads[t.endKind].push((t.endAt - t.start) / 1000);
+    }
+    // Время шагов - в день конца последнего списка; законченным списком задача быть не обязана.
+    const stepsAt = t.steps ? t.steps.finishedAt * 1000 : null;
+    if (stepsAt != null && stepsAt >= fromMs && stepsAt < toMs) {
+      const ratio = ratioOf(t.steps);
+      for (const acc of accs(localDate(stepsAt))) {
+        acc.stepTimes.push(t.steps.seconds);
+        if (ratio != null) acc.stepRatios.push(ratio);
+      }
     }
   }
   const dayList = [...dayRows.values()].map(finish).sort((a, b) => a.day.localeCompare(b.day) || a.type.localeCompare(b.type));
@@ -471,7 +526,7 @@ function saveLabels(file, data, warnings) {
 const strs = (...xs) => [...new Set(xs.flat().filter((x) => typeof x === 'string' && x))];
 
 // Время мержа PR дерева (prs.jsonl → gh pr view, ответ смерженного PR кешируется). Сбой gh - без мержа.
-async function mergesOf(prs, ids, { gh, cacheDir, warnings }) {
+export async function mergesOf(prs, ids, { gh, cacheDir, warnings }) {
   const mine = prs.filter((p) => ids.has(p.sessionId) && typeof p.repo === 'string' && Number.isInteger(p.number));
   const uniq = [...new Map(mine.map((p) => [`${p.repo.toLowerCase()}#${p.number}`, p])).values()];
   let failed = 0;
@@ -494,9 +549,9 @@ function render(by, groups, total, labelOf) {
     return alignTable([['role', 'work Σ', '%'], ...groups.map((g) => [g.key, hours(g.work_sum_s), g.share == null ? '' : `${Math.round(g.share * 100)}%`]),
       ['total', hours(total.work_sum_s), '']]);
   }
-  const head = [by, 'tasks', 'work ∪', 'Σ', 'par', 'wait dec', 'ok', 'read', 'idle', 'span', 'done', 'span med', 'n m', 'lead m', 'm p90', 'n c', 'lead c', 'c p90'];
+  const head = [by, 'tasks', 'work ∪', 'Σ', 'par', 'wait dec', 'ok', 'read', 'idle', 'span', 'done', 'span med', 'steps med', 'fact/fc', 'n m', 'lead m', 'm p90', 'n c', 'lead c', 'c p90'];
   const cells = (key, s) => [key, s.tasks, hours(s.work_union_s), hours(s.work_sum_s), s.parallel ?? '-', hours(s.wait_decision_s),
-    hours(s.wait_ok_s), hours(s.wait_read_s), hours(s.idle_s), hours(s.span_s), s.tasks_done, hours(s.span_median_s),
+    hours(s.wait_ok_s), hours(s.wait_read_s), hours(s.idle_s), hours(s.span_s), s.tasks_done, hours(s.span_median_s), hours(s.steps_median_s), s.steps_ratio_median ?? '-',
     s.tasks_merged, hours(s.lead_merged_median_s), hours(s.lead_merged_p90_s), s.tasks_closed, hours(s.lead_closed_median_s), hours(s.lead_closed_p90_s)];
   return alignTable([head, ...groups.map((g) => cells(labelOf ? labelOf(g) : g.key, g)), cells('total', total)]);
 }
@@ -562,22 +617,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
   }
   const roots = new Set([...active].map(rootOf));
 
-  let codexFiles = null;
-  const rolloutOf = (id) => {
-    if (!codexFiles) {
-      codexFiles = new Map();
-      for (const file of listRollouts(rolloutsDir(env))) {
-        const m = /-([0-9a-f]{8}-[0-9a-f-]{27,})\.jsonl$/i.exec(file);
-        if (m) codexFiles.set(m[1].toLowerCase(), file);
-      }
-    }
-    return codexFiles.get(String(id).toLowerCase()) ?? null;
-  };
-  const parseRolloutFile = (file) => {
-    let st;
-    try { st = statSync(file); } catch { return null; }
-    return parsedFile({ file, size: st.size, mtime: st.mtimeMs }, cache, parseRollout, stats);
-  };
+  const rollout = rolloutReader(env, cache, stats);
 
   let state = null;
   try { state = (deps.readState ?? readState)({ bin: p.ccfzfBin }); } catch (e) { warnings.push(`project type unknown: ${e.message}`); }
@@ -591,7 +631,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
   let hidden = new Set();
   try { hidden = (deps.readHidden ?? readHidden)(env, [...roots]); } catch (e) { warnings.push(`hidden sessions are counted: ${e.message}`); }
 
-  const sleepFile = env.CCFZF_SLEEP_LOG ?? join(home, '.local', 'state', 'morning-time', 'sleep.jsonl');
+  const sleepFile = sleepFileOf(env);
   const journal = (file, what) => {
     try { return readJsonl(file, 'at'); } catch (e) { warnings.push(`${what} unreadable (${file}): ${e.code ?? e.message}`); return { rows: [], missing: false }; }
   };
@@ -614,24 +654,17 @@ export async function durationsReport(args, opts, env, deps = {}) {
       const rec = childRec.get(n.id);
       const sp = spawnRec.get(n.id);
       const agent = n.agent || rec?.agent || '';
-      const files = bySid.get(n.id) ?? [];
-      const mainData = files.filter((f) => !f.sub).map((f) => ({ f, d: parse(f) })).filter((x) => x.d);
+      const { sources, names: renames } = transcriptSources(bySid.get(n.id) ?? [], parse);
       // Имена от старых к новым: запуск, запись ребёнка, переименования в транскрипте, текущее из --state.
-      const names = strs(sp?.name, n.name, rec?.name, mainData.flatMap((x) => x.d.names), stateTitles.get(n.id));
+      const names = strs(sp?.name, n.name, rec?.name, renames, stateTitles.get(n.id));
       namesOf.set(n.id, names);
       let role;
       if (n.depth === 0) role = tree ? 'head' : 'other';
       else if (names.some((x) => CONSULT.test(x))) role = 'consultant';
       else if (sp?.role === 'coord' || names.some((x) => x.startsWith('co-'))) role = 'coord';
       else role = 'executor';
-      const sources = mainData.map(({ f, d }) => ({ turns: d.turns, closes: d.closes, born: f.born, entrypoint: d.entrypoint, cwd: d.cwd }));
-      for (const f of files.filter((x) => x.sub)) {
-        const d = parse(f);
-        if (d) sources.push({ turns: d.turns, closes: d.closes, born: f.born, sub: true, role: 'subagent' });
-      }
       if (agentOf(agent).key === AGENTS.codex.key) {
-        const file = rolloutOf(n.id);
-        const d = file ? parseRolloutFile(file) : null;
+        const d = rollout(n.id);
         if (d) sources.push({ turns: d.turns, born: 0, cwd: d.cwd, codex: true });
       }
       sessions.push({ id: n.id, role, speaker: n.depth === 0, sources });
@@ -659,6 +692,10 @@ export async function durationsReport(args, opts, env, deps = {}) {
   }
   if (stats.dirty) { const w = saveCache(cacheDir, pruneCache(cache, all, join(home, '.claude', 'projects'))); if (w) warnings.push(w); }
   if (unreadableDirs + stats.unreadable) warnings.push(`${unreadableDirs + stats.unreadable} transcript files or folders unreadable, the times are partial`);
+
+  // Шаги задачи - списки её корня: списки детей идут параллельно и дважды считали бы одно время.
+  const lists = finishedSteps(env, tasks.map((x) => x.id));
+  for (const x of tasks) x.steps = sumSteps(lists.get(x.id));
 
   // Открытый период кончается не раньше последней записи: транскрипты дописываются, пока идёт отчёт.
   if (!asked.until) toMs = Math.max(toMs, ...tasks.map((x) => x.end));
@@ -693,6 +730,7 @@ export async function durationsReport(args, opts, env, deps = {}) {
       id: t.id, name: t.name, label: found?.label ?? null, labelSource: found?.source ?? null, type: t.type, project: t.project,
       tree: t.tree, sessions: t.sessions, start: new Date(t.start).toISOString(), end: new Date(t.end).toISOString(), done: t.done,
       span_total_s: sec(t.end - t.start), mergedAt: iso(t.mergedAt), closedAt: iso(t.closedAt), endKind: t.endKind,
+      steps_s: t.steps?.seconds ?? null, steps_forecast_min: t.steps?.forecastMin ?? null, steps_ratio: ratioOf(t.steps),
       lead_s: t.endKind ? sec(t.endAt - t.start) : null, work_union_s: sec(s.work), work_sum_s: sec(s.sum),
       wait_decision_s: sec(s.w.decision), wait_ok_s: sec(s.w.ok), wait_read_s: sec(s.w.read), idle_s: sec(s.idle),
       ...Object.fromEntries(ROLES.map((r) => [`work_${r}_s`, sec(s.roles[r])])),
@@ -726,6 +764,8 @@ export async function durationsReport(args, opts, env, deps = {}) {
     + `, idle ${hours(t.idle_s)}; done ${t.tasks_done}, median span ${hours(t.span_median_s)}`
     + `\nto main: merged ${t.tasks_merged}, median ${hours(t.lead_merged_median_s)}, p90 ${hours(t.lead_merged_p90_s)}`
     + `; closed ${t.tasks_closed}, median ${hours(t.lead_closed_median_s)}, p90 ${hours(t.lead_closed_p90_s)}`
+    + (t.steps_ratio_n ? `\nforecast: ${t.steps_ratio_n} task${t.steps_ratio_n === 1 ? '' : 's'}, median fact/forecast ${t.steps_ratio_median}`
+      + `, within 25% ${Math.round(t.steps_within_25 * t.steps_ratio_n)} (${Math.round(t.steps_within_25 * 100)}%)` : '')
     + `\nwaits are cut by sleep and to ${capRaw} min each; days by Europe/Belgrade`
     + (skippedSdk ? `; ${skippedSdk} non-interactive session${skippedSdk === 1 ? '' : 's'} (claude -p) not counted` : '');
   return {
