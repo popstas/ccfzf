@@ -110,6 +110,12 @@ test('вывод ушёл в файл: ответ берётся оттуда, �
   ]);
   w.run();
   assert.deepEqual(pairs(w.rows()), [['queued', at('10:10'), null], ['left', at('10:20'), 'claimed']]);
+  // Повтор: тот же ответ в общем файле у второго вызова не добавляется.
+  writeFileSync(log, `== захват\n${claimed(at('11:05'), 600)}\n`);
+  w.session(id(4), [call(at('10:58'), 't3', cmd), started(at('10:58'), 't3', out), notice(at('11:26'), 't3', 'completed', 0)]);
+  w.run();
+  w.run();
+  assert.equal(w.rows().length, 4);
 });
 
 test('файла вывода нет: по уведомлению (срок и долгое ожидание)', (t) => {

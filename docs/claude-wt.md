@@ -1814,7 +1814,8 @@ An unknown target is exit 2 with the list in `targets`.
   `status` shows it as the target's `error`; `release` and `check` don't read it.
 - **The journal** — `~/.ccfzf/stats/deploy-queue.jsonl` (`CCFZF_DEPLOY_LOG`; empty turns it off), one line per
   event, `{at, event, target, sessionId, name}` and: `queued` (joined a queue) `{branch, pr, holder}`; `left`
-  `{queuedAt, outcome}`, the outcome `claimed`, `timeout`, `interrupted`, `gone` (the waiter's own session died)
+  `{queuedAt, outcome}`, the outcome `claimed` (also when the session meanwhile took the target itself with a plain
+  `claim`), `timeout`, `interrupted`, `gone` (the waiter's own session died)
   or `dead` (a killed waiter: written by whoever drops its entry, `at` is its last `renewed`); `refused` (a
   `claim` without `--wait` turned down) `{holder}`; `claimed` (a new claim, not an update of your own)
   `{branch, pr}`; `released` `{since, how}`, `how` is `released`, `taken` (by an ancestor), `replaced` (a dead

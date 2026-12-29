@@ -131,6 +131,9 @@ const { rows: old } = readJsonl(opt.file, 'at');
 const live = old.filter((r) => !r.backfill);
 const firstLive = Math.min(Infinity, ...live.map((r) => ms(r.at)));
 const done = new Set(old.filter((r) => r.backfill).map((r) => r.toolUseId));
+// Один ответ, прочитанный двумя вызовами (общий файл вывода), - одно ожидание, и в повторном запуске тоже.
+const keyOf = (sessionId, target, b) => `${sessionId}|${target}|${b}`;
+const written = new Set(old.filter((r) => r.backfill && r.event === 'left').map((r) => keyOf(r.sessionId, r.target, ms(r.at))));
 // Та же очередь уже записана живыми строками (ждал уже на новом коде).
 const known = (w) => live.some((r) => (r.event === 'queued' || r.event === 'left') && r.sessionId === w.sessionId && r.target === w.target && ms(r.at) >= w.a && ms(r.at) <= w.b);
 
@@ -138,8 +141,7 @@ const waits = [...calls.values()].filter((c) => !done.has(c.id))
   .flatMap((c) => waitsOf(c).map((w) => ({ ...w, toolUseId: c.id })))
   .filter((w) => w.b > w.a && w.a < firstLive && !known(w))
   .sort((x, y) => x.a - y.a)
-  // Один ответ, прочитанный двумя вызовами (общий файл вывода), - одно ожидание.
-  .filter((w, i, all) => all.findIndex((o) => o.sessionId === w.sessionId && o.target === w.target && o.b === w.b) === i);
+  .filter((w) => { const k = keyOf(w.sessionId, w.target, w.b); return written.has(k) ? false : written.add(k); });
 const rows = waits.flatMap((w) => {
   const extra = { backfill: true, toolUseId: w.toolUseId };
   return [

@@ -114,9 +114,10 @@ export async function deployReport(args, opts, env, deps = {}) {
   const claims = within(claimsOf(rows, env, now), fromMs, toMs);
   const refused = rows.filter((r) => r.event === 'refused' && ms(r.at) >= fromMs && ms(r.at) < toMs);
 
-  // Потерянное - по задачам stats durations; без ожиданий в периоде транскрипты не читаем.
+  // Потерянное - по задачам stats durations; без ожиданий в периоде транскрипты не читаем (--by task нужны и
+  // отказам: без деревьев они легли бы на детей, а не на head).
   let tasks = [];
-  if (waits.length) {
+  if (waits.length || (by === 'task' && refused.length)) {
     const period = { since, ...(asked.until ? { until: asked.until } : {}) };
     const r = await durationsReport([], period, env, { ...deps, onTasks: (t) => { tasks = t; } });
     if (r.code !== EXIT.OK) return r;

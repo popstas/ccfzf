@@ -120,6 +120,16 @@ test('--by holder, task, day', async (t) => {
   assert.equal((await deployReport([], { by: 'week' }, w.env)).code, 1);
 });
 
+test('--by task: отказы без ожиданий - тоже на задачу, а не на ребёнка', async (t) => {
+  const w = world(t);
+  w.session(H, [{ type: 'custom-title', customTitle: 'x-head' }, ...turn(at('09:55'), at('09:56'))]);
+  w.session(E, turn(at('10:00'), at('10:10')));
+  w.child(E, H);
+  w.journal([ev('refused', MINI, E, '.x-impl', at('10:05'), { holder: null }), ev('refused', NB, H, 'x-head', at('10:06'), { holder: null })]);
+  const r = await w.run({ by: 'task', json: true });
+  assert.deepEqual(r.groups.map((g) => [g.key, g.waits, g.refused]), [['x-head', 0, 2]]);
+});
+
 test('дни до журнала: busy и держатели - «-»; история из бэкфилла - только очереди', async (t) => {
   const w = world(t);
   w.journal([
