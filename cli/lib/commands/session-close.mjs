@@ -9,15 +9,17 @@ import { AGENTS, agentOf, agentOfEnv, inAgy, inCodex, perAgent } from '../agents
 // .no-advisor, .agent) удаляются.
 // Вывод и коды — как у close.mjs скилла session-close: {ok, sessionId, name, closed, adopted, why}; 0 — закрыт, 1 — нет.
 // Отказ «не запущен» несёт sideRemoved: стёрты ли спутники (у Claude - только старой своей записи, см. dropStaleSide).
-//   session close --self [--wait-idle 600] [--wait 15] [--force]
+//   session close --self [--wait-idle 600] [--wait 15] [--force] [--silent]
 //     своя сессия (Claude Code, agy или codex) закрывается сама: метка head не нужна. Сразу ответ {ok, [agent,]
 //     sessionId, name, pid, scheduled:true, waitIdle, watcherPid, log} и отвязанный наблюдатель (self-close-watch.mjs):
 //     конец хода - SIGINT (Claude) или SIGTERM (agy, codex). Живые дети - отказ со списком, --force - всё равно.
+//     --silent  пользователь итог уже прочёл: пометка хода снята, конец хода тихий, сессия отмечена просмотренной,
+//               в self-closed.json не пишется. Отказ этих шагов закрытие не отменяет - причина в warnings.
 // codex/agy-ребёнок (session spawn --agent, в записи agent): Claude Code о нём не знает, процесс - по agentId из
 // записи ребёнка через запись участника шины. Вывод {ok, sessionId, name, agent, agentId, closed, busy:
 // 'busy'|'idle'|'unknown', pid, signal, why}; занятого без --force не закрываем.
 import { spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, statSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { jsonFiles, paths, readJson, UUID } from '../sources.mjs';
 import { WATCH } from '../self-close-watch.mjs';
@@ -30,6 +32,9 @@ import { isFullProc, processState, procOf } from '../bus/proc.mjs';
 import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
 import { createdAtMs, ISSUED_NAME_TTL_MS } from './session-spawn.mjs';
 import { alive, dropSide, leaveBus, markClosed, memberBusy, pidMatches, registry as readRegistry, stop } from '../session-signal.mjs';
+import { EXIT } from '../out.mjs';
+import { set as waitSet } from './wait.mjs';
+import { seen } from './session-mark.mjs';
 
 const NOT_HEAD = 'session-close только из head-сессии: вызови /head-session';
 const out = (ok, o) => exit(ok ? 0 : 1, { ok, ...o });
@@ -54,6 +59,7 @@ export default async function sessionClose(argv, env) {
   const args = parseLegacyArgs(argv).flags;
   const p = legacyPaths(env);
   if (args.self) await selfClose(args, env, p);
+  if (args.silent !== undefined) out(false, { closed: false, why: SELF_USAGE });
 
   const sessionId = args['session-id'];
   if (typeof sessionId !== 'string' || !UUID.test(sessionId)) {
@@ -115,12 +121,15 @@ export default async function sessionClose(argv, env) {
   outC(true, { sessionId, name, pid, closed: true, signal, why });
 }
 
-const SELF_USAGE = 'usage: claude-wt session close --self [--wait-idle 600] [--wait 15] [--force]';
+const SELF_USAGE = 'usage: claude-wt session close --self [--wait-idle 600] [--wait 15] [--force] [--silent]';
 const SELF_WAIT_IDLE = 600;
 // Только Claude Code: текст между вызовами инструментов он часто не пишет в транскрипт, а последний ответ - всегда.
 const SELF_NEXT = 'now write the full result for the user as the last message of this turn: if the turn is marked with '
   + '`claude-wt mark important`, it stays in the Answer window after the session closes. Text written before this call '
   + 'may not have been saved. Do not write that the window will close by itself';
+const SELF_NEXT_SILENT = 'end the turn now with one short line and nothing else: no result, no recap, no '
+  + '`claude-wt mark important`, no notify. The user has already read the result and does not want this session '
+  + 'in the Answer window again';
 
 function callerSelfAgent(env) {
   if (!env.CLAUDE_WT_AGENT && inAgy(env) && inCodex(env)) out(false, { closed: false, why: 'conflicting Codex and Antigravity session identities' });
@@ -208,6 +217,8 @@ const SELF_RESOLVERS = perAgent({
 // Сессия закрывает себя сама: проверки - здесь, сигнал - наблюдателю после конца хода.
 async function selfClose(args, env, p) {
   if ('session-id' in args || 'kill' in args || args.self !== true) out(false, { closed: false, why: SELF_USAGE });
+  if (args.silent !== undefined && args.silent !== true) out(false, { closed: false, why: SELF_USAGE });
+  const silent = args.silent === true;
   const waitIdle = args['wait-idle'] === undefined ? SELF_WAIT_IDLE : Number(args['wait-idle']);
   const wait = args.wait === undefined ? 15 : Number(args.wait);
   if (!(waitIdle > 0) || !(wait > 0)) out(false, { closed: false, why: SELF_USAGE });
@@ -230,6 +241,7 @@ async function selfClose(args, env, p) {
     ...(isVendor && { pidStarted: self.pidStarted, boot: self.boot }),
     waitIdle,
     wait,
+    ...(silent && { silent, scheduledAt: Math.floor(Date.now() / 1000) }),
   };
   let watcherPid;
   try {
@@ -247,11 +259,42 @@ async function selfClose(args, env, p) {
     out(false, { ...who, closed: false, why: `cannot start the watcher: ${e.code ?? e.message}` });
   }
   if (!watcherPid) out(false, { ...who, closed: false, why: 'cannot start the watcher' });
+  // Только после запуска наблюдателя: отказ выше не должен ничего менять.
+  const warnings = silent ? await hush(env, kind, self) : [];
   out(true, {
     ...who,
     scheduled: true, waitIdle, watcherPid, log, ...(children.length && { children }),
-    ...(!isVendor && { next: SELF_NEXT }),
+    ...(silent && { silent }), ...(warnings.length && { warnings }),
+    ...(!isVendor && { next: silent ? SELF_NEXT_SILENT : SELF_NEXT }),
   });
+}
+
+// --silent: пометка этого хода сделала бы его громким; конец хода объявляем тихим; сессию отмечаем просмотренной -
+// прежний громкий ход, чьё окно не выходило вперёд, держит живую сессию в очереди Answer (agentLoudUnseen,
+// windows11-manager). Возвращает, что не удалось.
+async function hush(env, kind, self) {
+  // Только свой id: протёкшие чужие увели бы wait на другую сессию (agy) или дали бы отказ (codex).
+  const own = { ...env, CLAUDE_WT_AGENT: kind.key };
+  for (const a of Object.values(AGENTS)) if (a.key !== kind.key) delete own[a.envId];
+  if (kind.key !== AGENTS.claude.key) delete own.CLAUDE_PID;
+  const warnings = [];
+  const step = async (what, run) => {
+    try {
+      const r = await run();
+      if (r.code !== EXIT.OK) warnings.push(`${what}: ${r.error}`);
+      warnings.push(...(r.warnings ?? []).map((w) => `${what}: ${w}`));
+    } catch (e) {
+      warnings.push(`${what}: ${e.message}`);
+    }
+  };
+  await step('mark.json', () => {
+    rmSync(join(paths(env).stateDir, `${self.sessionId}.mark.json`), { force: true });
+    return { code: EXIT.OK };
+  });
+  await step('wait set', () => waitSet([], { kind: 'external', ask: '-' }, own));
+  // `session seen` узнаёт вызывающего только по id Claude и agy - codex отдаём свой проверенный.
+  await step('session seen', () => seen([self.targetId], {}, { ...own, [AGENTS.claude.envId]: self.targetId }));
+  return warnings;
 }
 
 // Живые дети сессии me (один id или пара после /clear codex): Claude - по реестру, codex/agy - по участнику шины.
