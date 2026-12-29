@@ -244,6 +244,12 @@ agent sessions.
   the session's state files after a week of silence. Claude Code, Codex and agy
   use it the same way as `wait`. Writing calls take one lock
   (`~/.ccfzf/locks/steps.lock`), so parallel marks are not lost.
+  A list whose every step is done also goes to `~/.ccfzf/stats/steps.jsonl`, `{at, sessionId, startedAt,
+  finishedAt, forecastMin, count}` (`forecastMin` is the first forecast): the record above is pruned after a week.
+  A list is `sessionId` + `startedAt` and its last line wins, so marking again does not count twice; `undo` or
+  `add` on a finished list writes a line with `finishedAt: null`; `clear` and a new `set` keep what was finished.
+  Read by [`task summary`](#task-summary-the-totals-of-a-sessions-task) and [`stats
+  durations`](#stats-durations-time-per-task). A journal that cannot be written is a warning, not a refusal.
 - **`mark important`** — "keep this turn's report": the hook saves the longest
   text of the current turn to the session's [answers
   history](hooks.md#answers-history), so the picker's Answer window still shows
@@ -722,6 +728,59 @@ Success, exit 0:
 `--save` and `--reset` take one lock, so one does not write over what the other has just read; not taken in time: `error: busy`.
 
 `task jev-key --save` takes the TypeSafe API key from stdin and writes it to `~/.config/claude-wt-jev.env` (`TYPESAFE_API_KEY=...`, mode 0600). Only its last 4 characters are ever printed. `task jev-key --test` makes one request with the saved key and answers `{ok, ms}`. These two commands do not depend on a session or an agent.
+
+### `task summary`: the totals of a session's task
+
+`task summary --session-id <uuid>` answers what the task of a session took; the picker calls it over ssh and draws
+the card on the last answer of a session whose task is closed. Read-only: nothing is written, `gh` and Loki are not
+called. The output is one JSON line:
+
+```json
+{"ok":true,"session":"<name>",
+ "steps":{"count":4,"seconds":2072,"forecastMin":60},
+ "time":{"span_s":2665,"work_s":1527,"wait_s":292,"idle_s":846},
+ "cost":{"totalUsd":12.76,"headUsd":5.19,"childrenUsd":7.57,"lowerBound":false},
+ "prs":[{"repo":"popstas/ccfzf","number":235,"url":"https://github.com/popstas/ccfzf/pull/235"}],
+ "decisions":{"by":"autopilot","agents":3,"stas":2},
+ "reviews":{"rounds":2},
+ "models":{"head":"opus","children":[{"model":"sonnet","count":3},{"model":"haiku","count":1}]}}
+```
+
+The task is the session and its descendants (`~/.ccfzf/children`, `spawn-models.jsonl`, as
+[`stats cost`](#stats-cost-cost-of-a-heads-tree)). A field with no data is `null`, `prs` and `models.children` are
+`[]`.
+
+* **`steps`** — the finished [step](#what-each-command-does) lists of the session itself, not of its children (they
+  run in parallel): steps, seconds from start to finish, the first forecast. Several lists are summed;
+  `forecastMin` is `null` unless every list had a forecast. From `~/.ccfzf/stats/steps.jsonl` and the live
+  `<id>.steps.json`.
+* **`time`** — the calculation of [`stats durations`](#stats-durations-time-per-task) for this one tree, whole, with
+  the default 60-minute cap; `wait_s` is `decision` + `ok` + `read`. The merge time of a PR comes only from the `gh`
+  cache that `stats durations` and `stats outcomes` fill. A session that has a head counts waits only if Stas typed
+  into its own window.
+* **`cost`** — `ccfzf --tree-cost`, the sum behind `treeCostUsd` in `--state`; `headUsd` is the session's own,
+  `childrenUsd` is `null` without children. `status.json` is pruned after a week, so an old task loses the row.
+  `lowerBound` is true when a session of the tree has no cost.
+* **`prs`** — `prs.jsonl` of the tree's sessions, once each, by repository and number.
+* **`decisions`** — `agents`: `self` and `adr` rows of the [decisions journal](hooks.md#decisions-journal) of the
+  tree; `stas`: every answer of Stas in the [divergence log](hooks.md#divergence-log), approvals ` (ок)` included
+  (unlike [`stats decisions`](#stats-decisions-who-decided-how-much), which does not count them), a letter outside
+  the options excluded; `by` is `autopilot` when the session's head mark has `autopilot: true`, else `head`.
+* **`reviews`** — `rounds`: completed `claude-wt review` runs (code 0 or 1) of the tree's sessions, every branch and
+  plan.
+* **`models`** — families `opus`, `sonnet`, `haiku`, `fable`, or `codex`, `agy`. `head` is the model that ran
+  (`status.json`), `children` the ones asked for at spawn, else the ones that ran.
+
+**Codex and `agy`.** A codex session: `time` has `span_s` and `work_s` from its rollout, `wait_s` and `idle_s` are
+`null` (Stas's prompts are not read there); `cost` is `null` unless a Claude child has one. An `agy` session: `time`
+is `null` (no transcript is read), `cost` is `null` or a lower bound. `steps`, `prs`, `decisions`, `reviews` come
+from the journals, which a codex or `agy` session fills only through `claude-wt` itself (`steps`, `decision count`).
+
+Refusal, exit 1: `{ok:false, error, why}`, `error` is `usage`, `unknown-session` (no transcript, rollout, state file
+or child record) or `failed`.
+
+The parse cache of `stats durations` is read, not written: a tree whose transcripts are in it, or one of tens of
+megabytes, answers within a second; a week-long head with a gigabyte of unparsed transcripts takes about 12 s.
 
 ### The period of the reports
 
@@ -1228,6 +1287,11 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   A merged PR wins over `close-task`, even a later one. `endKind` is `null` when there is neither — such a task
   is out of the metric (`lead_s` is `null`). A merge or a call before the task's first turn is not counted. The
   non-interactive `claude -p` sessions are not tasks, so their calls do not count either.
+* **Steps** (`steps_s`, `steps_forecast_min`) — the finished [`steps`](#what-each-command-does) lists of the root
+  session, whole, start to finish, several lists summed; `null` without one, the forecast `null` unless every list
+  had one. The lists of children are not added: they run in parallel. `steps_median_s` of a row and of a group is
+  the median of the tasks whose last list finished in it, done or not. From `~/.ccfzf/stats/steps.jsonl` and the
+  live `<id>.steps.json`.
 * **Done:** a task is done when its root session is closed (not in `claude agents`) or has had no turn for
   7 days. Its span and count go to the day it ended (the end of its span).
 * **Days** are cut at midnight Europe/Belgrade: a turn from 23:30 to 00:30 gives 30 minutes to each day. A task's
@@ -1261,7 +1325,7 @@ and mtime: a second run reads only the files that changed (`cache` in `--json`: 
 
 Columns: `tasks` (with a span in the row), `work ∪`, `Σ`, `par`, `wait dec`, `ok`, `read`, `idle`, `span` (the
 part of the spans in the row), `done` and `span med` (tasks that ended in the row, the median of their whole
-spans), `n m`, `lead m`, `m p90` (done tasks of kind `merged` that ended in the row: count, median and p90 of
+spans), `steps med` (`steps_median_s`), `n m`, `lead m`, `m p90` (done tasks of kind `merged` that ended in the row: count, median and p90 of
 `lead_s`) and `n c`, `lead c`, `c p90` (the same for `closed`). The first lines also say `to main: merged N, median
 X, p90 Y; closed N, median X, p90 Y`. A task's day for these is the day of `endAt` (the merge or the
 `close-task`), not of the end of its span. The percentile is a linear interpolation between neighbours (as numpy);
@@ -1272,12 +1336,12 @@ the median is the same function at 0.5. `--by role` is a table of work Σ by rol
 export to InfluxDB (claude-otel): a row per day and type, `{day, type, tasks, work_union_s, work_sum_s,
 wait_decision_s, wait_ok_s, wait_read_s, idle_s, span_s, tasks_done, span_median_s, span_p90_s, tasks_merged, tasks_closed, lead_merged_median_s, lead_merged_p90_s,
 lead_closed_median_s, lead_closed_p90_s, parallel, work_head_s,
-work_coord_s, work_executor_s, work_consultant_s, work_subagent_s, work_other_s}`; seconds are whole, `parallel`
+work_coord_s, work_executor_s, work_consultant_s, work_subagent_s, work_other_s, steps_median_s}`; seconds are whole, `parallel`
 is Σ/∪ with two decimals (`null` without work), `span_median_s`, `span_p90_s` and the `lead_*` fields are `null` with no task of the kind; the `work_<role>_s`
 add up to `work_sum_s` within rounding (each field is rounded to a second on its own, so the sum may differ by a few seconds). `total` and `groups` have the same fields (`groups` of `--by role`: `{key, work_sum_s,
 share}`). `tasks` lists the tasks of the period: `{id, name, label, labelSource, type, project, tree, sessions,
-start, end, done, span_total_s, mergedAt, closedAt, endKind, lead_s, work_union_s, work_sum_s, wait_*_s, idle_s, work_<role>_s}`, times cut to the
-period except `span_total_s`; with `--by task` each also has `waits`, every wait whole (`{from, to, kinds,
+start, end, done, span_total_s, mergedAt, closedAt, endKind, lead_s, steps_s, steps_forecast_min, work_union_s, work_sum_s, wait_*_s, idle_s, work_<role>_s}`, times cut to the
+period except `span_total_s` and `steps_s`; with `--by task` each also has `waits`, every wait whole (`{from, to, kinds,
 counted_s}`: until Stas's prompt, and what of it counted after sleep, work and the cap).
 
 **Rewrite window of the export.** A task is done when its root closes or after 7 quiet days, and then it is

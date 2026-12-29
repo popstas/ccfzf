@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { withLock } from '../bus/store.mjs';
 import { EXIT } from '../out.mjs';
 import { paths, readJson } from '../sources.mjs';
+import { logSteps } from '../steps-log.mjs';
 import { refuse, withTarget } from '../own-session.mjs';
 
 const STEPS_MAX = 12;
@@ -87,6 +88,7 @@ function readTime(env, id) {
 function write(env, id, steps, callerId, { startedAt, forecastMin, firstForecastMin, finishedAt } = {}) {
   const file = fileOf(env, id);
   const now = nowSec();
+  const prev = readTime(env, id);
   const record = {
     sessionId: id,
     steps,
@@ -104,7 +106,13 @@ function write(env, id, steps, callerId, { startedAt, forecastMin, firstForecast
   } catch (e) {
     return refuse(`cannot write ${file}: ${e.message}`);
   }
-  return { code: EXIT.OK, id, steps, text: describe(steps) };
+  // Законченный список - в журнал; снова открытый (undo, add) - отменяющая строка того же startedAt.
+  const reopened = prev?.finishedAt && prev.startedAt === record.startedAt;
+  const warning = (record.finishedAt || reopened) ? logSteps(env, {
+    sessionId: id, startedAt: record.startedAt, finishedAt: record.finishedAt ?? null,
+    forecastMin: record.firstForecastMin ?? null, count: steps.length,
+  }) : undefined;
+  return { code: EXIT.OK, id, steps, text: describe(steps), ...(warning && { warnings: [warning] }) };
 }
 
 function onTarget(opts, env, run) {

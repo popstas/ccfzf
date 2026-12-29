@@ -131,7 +131,7 @@ Commands:
                                          agents' work merged (∪) and summed (Σ), Σ/∪, waiting for Stas by kind
                                          (decision/ok/read; sleep cut out, each wait capped at --cap-wait min,
                                          default 60), idle, span; tasks done and the median span on the day they
-                                         ended. Default: by day, the last 7 days; --json adds rows per day and
+                                         ended; the median time of the root's execution steps. Default: by day, the last 7 days; --json adds rows per day and
                                          project type and per task (docs/claude-wt.md, "stats durations")
   stats tasks [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day] [--json]
                                          per closed task (a top-level item with ✅ in the vaults): Stas's
@@ -291,6 +291,10 @@ an unknown flag is refused with exit 1 before anything is done):
                                          whether the human has anything to do with the answer and writes
                                          <sid>.attention.json. JSON {ok, session, task, taskWhy,
                                          detected, written, canUndo, previous, skipped?} or {ok:false, error, why}
+  task summary --session-id <id>         totals of a session and its tree for the picker's card: steps, time,
+                                         money, PRs, decisions, review rounds, models; read-only, no gh, no Loki.
+                                         JSON {ok, session, steps, time, cost, prs, decisions, reviews, models},
+                                         a field with no data is null, or {ok:false, error, why}
   task statuses [--table | --save | --reset]
                                          task statuses: list, responsibles (turns, with colours), owner, key tail and
                                          orphan names as JSON; --table: a markdown table for agents; --save:
@@ -565,6 +569,7 @@ const LEGACY = {
   'session spawn': cmd('session-spawn'),
   'task status': cmd('task-status'),
   'task statuses': cmd('task-statuses'),
+  'task summary': cmd('task-summary'),
   'task jev-key': cmd('task-jev-key'),
 };
 
@@ -585,6 +590,7 @@ const LEGACY_FLAGS = {
   'session false-call': 'session-id',
   'task status': 'session-id detect auto force write min-confidence set undo',
   'task statuses': 'table save reset',
+  'task summary': 'session-id',
   'task jev-key': 'save test',
   'session spawn': 'cwd name task prompt-file url machine zone agent session-id mcp-config dev-channels fork model '
     + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run timeout',

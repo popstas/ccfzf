@@ -141,14 +141,27 @@ export function readJsonl(file, timeKey = 'at') {
 // consultant - субагент head-session, отвечающий на вопросы head за Стаса (decision count --consultant).
 export const ROLES = ['stas', 'autopilot', 'head', 'coord', 'executor', 'consultant'];
 
+// Буква вне вариантов вопроса («1z» на a/b) - опечатка, не решение; свободный ответ (chosen null) - решение.
+export const isTypo = (r) => Boolean(typeof r.chosen === 'string' && r.options && typeof r.options === 'object' && !Object.hasOwn(r.options, r.chosen));
+
+// ADR одного OP_ID - одна строка: бэкфилл мог дописать его рядом со строкой notify. Живая важнее.
+export function dedupeAdr(rows) {
+  const best = new Map();
+  for (const r of rows) {
+    if (r.kind !== 'adr' || typeof r.op !== 'string') continue;
+    const prev = best.get(r.op);
+    if (!prev || (prev.backfill && !r.backfill)) best.set(r.op, r);
+  }
+  return rows.filter((r) => r.kind !== 'adr' || typeof r.op !== 'string' || best.get(r.op) === r);
+}
+
 // Строка журнала расхождений (ответ Стаса на пронумерованный вопрос) в виде строки журнала решений.
 // Проект и корень дерева считаются при чтении: журнал расхождений их не пишет.
 export function fromDivergence(r, tree, projectCache = new Map()) {
   const cwd = typeof r.cwd === 'string' ? r.cwd : null;
   if (cwd && !projectCache.has(cwd)) projectCache.set(cwd, projectOf(cwd));
   const ok = r.ok === true;
-  // Буква вне вариантов вопроса («1z» на a/b) - опечатка, не решение; свободный ответ (chosen null) - решение.
-  const invalid = typeof r.chosen === 'string' && r.options && typeof r.options === 'object' && !Object.hasOwn(r.options, r.chosen);
+  const invalid = isTypo(r);
   return {
     at: r.ts, sessionId: r.session ?? null, headId: r.session ? tree.headOf(r.session) : null,
     rootHead: r.session ? tree.rootOf(r.session) : null, project: cwd ? projectCache.get(cwd) : null,

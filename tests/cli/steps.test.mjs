@@ -8,6 +8,7 @@ import { procRoot, tail } from './bus-proc-world.mjs';
 import { codexHead, legacyWorld } from './legacy-world.mjs';
 import { tryLock } from '../../cli/lib/bus/store.mjs';
 import { parseStep, planFact, scaleTo } from '../../cli/lib/commands/steps.mjs';
+import { finishedSteps, stepsLogFile, sumSteps } from '../../cli/lib/steps-log.mjs';
 
 const ME = 'dddddddd-0000-4000-8000-000000000001';
 const KID = 'dddddddd-0000-4000-8000-000000000002';
@@ -627,4 +628,62 @@ test('план-факт в --json', (t) => {
   assert.deepEqual({ ...piece, factMin: Math.round(piece.factMin) }, { steps: [1, 2], factMin: 12, planMin: 38.5, off: true });
   assert.deepEqual({ ...total, factMin: Math.round(total.factMin) },
     { donePercent: 55, factMin: 12, forecastMin: 70, off: true, paceMin: 21 });
+});
+
+// Журнал законченных списков ~/.ccfzf/stats/steps.jsonl: читают task summary и stats durations.
+const listsOf = (e) => finishedSteps(e, [ME]).get(ME) ?? [];
+const journalOf = (e) => readFileSync(stepsLogFile(e), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+// Начало списка - в прошлом: два списка теста не должны начаться в одну секунду (это один ключ).
+const startedLongAgo = (dir, startedAt) => {
+  const file = JSON.parse(readFileSync(fileOf(dir), 'utf8'));
+  writeFileSync(fileOf(dir), JSON.stringify({ ...file, startedAt }));
+};
+
+test('законченный список пишется в журнал: повтор не двоит, undo снимает, clear не теряет', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '10');
+  ok(e, 'done', '1');
+  assert.equal(existsSync(stepsLogFile(e)), false, 'незаконченный в журнал не идёт');
+  ok(e, 'done', '2');
+  ok(e, 'done', '2');
+  assert.deepEqual(listsOf(e).map((l) => [l.count, l.forecastMin]), [[2, 10]]);
+  ok(e, 'undo', '2');
+  assert.deepEqual(listsOf(e), []);
+  assert.equal(journalOf(e).at(-1).finishedAt, null);
+  ok(e, 'done', '2');
+  assert.equal(listsOf(e).length, 1);
+  ok(e, 'clear');
+  assert.equal(listsOf(e).length, 1, 'clear законченного не теряет');
+  assert.deepEqual(readdirSync(stateDir), []);
+});
+
+test('add открывает законченный список заново, новый set прежнего не трогает; сумма по спискам', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '100 A', '--forecast', '10');
+  startedLongAgo(stateDir, 1000);
+  ok(e, 'done', '1');
+  ok(e, 'add', '50 B');
+  assert.deepEqual(listsOf(e), []);
+  ok(e, 'done', '2');
+  ok(e, 'set', '100 C');
+  assert.equal(listsOf(e).length, 1);
+  ok(e, 'done', '1');
+  const lists = listsOf(e);
+  assert.deepEqual(lists.map((l) => l.count).sort(), [1, 2]);
+  const sum = sumSteps(lists);
+  assert.equal(sum.count, 3);
+  assert.equal(sum.seconds, lists.reduce((n, l) => n + l.finishedAt - l.startedAt, 0));
+  assert.equal(sum.forecastMin, null, 'у нового списка прогноза нет');
+  assert.equal(sumSteps([]), null);
+});
+
+test('список, законченный до журнала, читается из steps.json; неоткрывающийся журнал - предупреждение', (t) => {
+  const { stateDir, e } = env(t);
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(fileOf(stateDir), JSON.stringify({ sessionId: ME, steps: [step('A', 100, true)], startedAt: 100, forecastMin: 5, finishedAt: 160 }));
+  assert.deepEqual(listsOf(e), [{ startedAt: 100, finishedAt: 160, forecastMin: 5, count: 1 }]);
+  mkdirSync(stepsLogFile(e), { recursive: true }); // на месте файла - каталог
+  const o = ok(e, 'done', '1');
+  assert.equal(o.id, ME);
+  assert.match(JSON.stringify(o.warnings), /steps journal not written/);
 });

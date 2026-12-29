@@ -12,7 +12,7 @@ import { resolveSession, resolveError } from '../resolve.mjs';
 import { buildReport, readTreeCost, renderReport } from '../tree-cost.mjs';
 import { costBySession, lokiUrl } from '../loki.mjs';
 import { buildTree, periodOf, spendReport } from '../spend.mjs';
-import { decisionsFile, divergenceFile, fromDivergence, readJsonl, readTree, ROLES, summarizeDecisions } from '../decisions.mjs';
+import { decisionsFile, dedupeAdr, divergenceFile, fromDivergence, readJsonl, readTree, ROLES, summarizeDecisions } from '../decisions.mjs';
 
 const BY = { day: (r) => localDate(r.at), project: (r) => r.project ?? '?' };
 const list = (o) => Object.entries(o).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) => `${k} ${n}`).join(', ');
@@ -149,17 +149,6 @@ function treeLabels(keys, tree) {
   for (const [k, l] of label) if (seen.get(l) > 1 && k !== '?') label.set(k, `${l} (${k.slice(0, 8)})`);
   return label;
 }
-// ADR одного OP_ID - одна строка: бэкфилл мог дописать его рядом со строкой notify. Живая важнее.
-function dedupeAdr(rows) {
-  const best = new Map();
-  for (const r of rows) {
-    if (r.kind !== 'adr' || typeof r.op !== 'string') continue;
-    const prev = best.get(r.op);
-    if (!prev || (prev.backfill && !r.backfill)) best.set(r.op, r);
-  }
-  return rows.filter((r) => r.kind !== 'adr' || typeof r.op !== 'string' || best.get(r.op) === r);
-}
-
 function rolesTable(s) {
   const head = ['by', 'decided', 'self', 'answered', 'adr', 'up', 'up(cli)', 'ok', 'relayed'];
   const rows = [head, ...ROLES.map((k) => {
