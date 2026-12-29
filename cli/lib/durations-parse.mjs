@@ -11,9 +11,16 @@ import { join } from 'node:path';
 import { SERVICE_PREFIXES } from './advisor-usage.mjs';
 import { writeJson } from './bus/store.mjs';
 
-export const CACHE_VERSION = 4;
+export const CACHE_VERSION = 5;
 const ASK_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
 const WAIT_SET = /claude-wt\s+wait\s+set\b[^\n]*?--kind[ =]+["']?(decision|review|external)\b/g;
+// Команда Bash вызывает `claude-wt deploy claim --wait`, а не упоминает его (grep, echo, heredoc, комментарий).
+// Команда стоит в начале строки или после ; & | ( { do then; claude-wt - по имени, пути или переменной.
+const HEREDOC = /<<-?\s*(["']?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?\n\t*\2(?=\n|$)/g;
+const DEPLOY_WAIT = /(?:^|[;&|({]|\bdo\s|\bthen\s)[ \t]*(?:[A-Za-z_]\w*=\S*[ \t]+)*(?:node[ \t]+)?["']?(?:(?:[^\s"';&|]*\/)?claude-wt(?:\.mjs)?|\$\{?\w+\}?)["']?[ \t]+deploy[ \t]+claim\b[^;&|\n]*[ \t]--wait\b/m;
+export const deployWaitCall = (command) => DEPLOY_WAIT.test(String(command ?? '').replace(/\\\n/g, ' ').replace(HEREDOC, ''));
+// claim --wait не фоном: вызов держит ход, но это очередь, а не работа (queue_s; work_* не меняются).
+const isDeployWait = (b) => b.name === 'Bash' && b.input?.run_in_background !== true && deployWaitCall(b.input?.command);
 // Пронумерованный вопрос - жирный номер с точкой в начале строки (формат вопросов Стаса, CLAUDE.md).
 const QUESTION = /^\*\*\d+\.\*\*(.*)$/gm;
 const OK_MARK = /\(ок\)\s*$/;
@@ -72,21 +79,24 @@ const isToolResult = (d) => d?.type === 'user' && Array.isArray(d.message?.conte
 // Транскрипт Claude Code -> { names, cwd, entrypoint, turns: [{ u, s, e, src, kind, asks }], closes, bad }.
 // closes - времена (мс) вызовов close-task: tool_use Skill или команда /close-task в записи пользователя.
 // u - uuid записи входа (по нему склеиваются копии истории форка и resume); kind - вид ожидания после хода:
-// decision | ok | read | external (последний `claude-wt wait set --kind` хода важнее текста).
+// decision | ok | read | external (последний `claude-wt wait set --kind` хода важнее текста). fg хода - вызовы
+// `deploy claim --wait` не фоном (tool_use → tool_result).
 export function parseTranscript(text) {
   const out = { names: [], cwd: null, entrypoint: null, turns: [], closes: [], bad: 0 };
   let cur = null;
   const asks = new Map();
+  const waiting = new Map();
   const close = () => {
     if (!cur) return;
     if (cur.e > cur.s || cur.act) {
       const kind = cur.wait ?? kindOfText(cur.text);
-      out.turns.push({ u: cur.u, s: cur.s, e: cur.e, src: cur.src, kind, ...(cur.asks.length ? { asks: cur.asks } : {}) });
+      out.turns.push({ u: cur.u, s: cur.s, e: cur.e, src: cur.src, kind, ...(cur.asks.length ? { asks: cur.asks } : {}), ...(cur.fg.length ? { fg: cur.fg } : {}) });
     }
     cur = null;
     asks.clear();
+    waiting.clear();
   };
-  const open = (d, t, src) => { cur = { u: d.uuid ?? `${t}`, s: t, e: t, src, text: '', wait: null, asks: [], act: false }; };
+  const open = (d, t, src) => { cur = { u: d.uuid ?? `${t}`, s: t, e: t, src, text: '', wait: null, asks: [], fg: [], act: false }; };
   for (const line of text.split('\n')) {
     if (!line) continue;
     // Без разбора - строки, которые не вход, не работа и не имя.
@@ -126,6 +136,7 @@ export function parseTranscript(text) {
       for (const b of content) {
         if (b?.type !== 'tool_use') continue;
         if (ASK_TOOLS.has(b.name) && b.id) asks.set(b.id, t);
+        if (b.id && isDeployWait(b)) waiting.set(b.id, t);
         if (b.name === 'Skill' && b.input?.skill === 'close-task') out.closes.push(t);
         const cmd = b.name === 'Bash' ? String(b.input?.command ?? '') : '';
         for (const m of cmd.matchAll(WAIT_SET)) cur.wait = m[1] === 'review' ? 'read' : m[1];
@@ -134,6 +145,8 @@ export function parseTranscript(text) {
       for (const b of d.message.content) {
         const a = b?.type === 'tool_result' ? asks.get(b.tool_use_id) : undefined;
         if (a != null) { if (t > a) cur.asks.push([a, t]); asks.delete(b.tool_use_id); }
+        const w = b?.type === 'tool_result' ? waiting.get(b.tool_use_id) : undefined;
+        if (w != null) { if (t > w) cur.fg.push([w, t]); waiting.delete(b.tool_use_id); }
       }
     }
   }

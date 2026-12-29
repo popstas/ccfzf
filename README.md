@@ -173,6 +173,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_DEV_CHANNELS_CONFIRM_SEC` | `30` | how long after the launch `claude-wt-new` confirms the development channels dialog of a `server:telegram-delegate` child; `0` turns it off ([docs/children.md](docs/children.md)) |
 | `CCFZF_INBOX_LOG` | `~/log/inbox.log` | the log file of `claude-wt inbox open` ([ADR 0004](docs/adr/0004-inbox-open.md)); beats `log` of the spec, used by tests to keep the live log untouched |
 | `CCFZF_DEPLOY_DIR` | `~/.ccfzf/deploy` | deploy target claims of `claude-wt deploy` ([ADR 0002](docs/adr/0002-deploy-claim.md)), shown as `deploy` on the live holder's row in `--state` and `--dump`; empty means the default, as in the CLI. The queue of `deploy claim --wait` ([ADR 0003](docs/adr/0003-deploy-queue.md)) is `<target>.queue.json` next to the claims |
+| `CCFZF_DEPLOY_LOG` | `~/.ccfzf/stats/deploy-queue.jsonl` | journal of queues and claims of `claude-wt deploy`; read by `claude-wt stats deploy`, `stats durations` (`queue_s`) and `task summary`; empty turns writing off ([docs/claude-wt.md](docs/claude-wt.md#deploy-who-holds-a-deploy-target)) |
 | `CCFZF_DEPLOY_POLL_MS` | `5000` | how often `claude-wt deploy claim --wait` polls a held target (whole milliseconds above 0) |
 | `CCFZF_VAULTS_CONFIG` | `~/.claude/vaults-config.md` | Obsidian vaults whose `tasks.md` gives a session its `task` in `--state` and the sessions dump (a `- Сессия <name>` sub-item under the task); missing file — no vault task, empty turns it off (a link saved by `stats durations` still fills `task` in `--state`, see [docs/state.md](docs/state.md)); `claude-wt stats durations` reads the same vaults for task labels, `stats tasks` counts closed tasks in them; `ccfzf --skills` offers their open tasks under `@` (`CCFZF_SUGGEST_CONFIG`) |
 | `CCFZF_DOCK_SKILLS_FILE` | `~/.claude/claude-wt/dock-skills.json` | the board's learned skill lists, written by `ccfzf --dock-skills` ([hooks.md](docs/hooks.md#learned-skill-lists)) and read by `ccfzf --skills` for its order; empty turns it off |
@@ -293,7 +294,9 @@ claude-wt stats advisor --since 2026-12-01 --by role  # advisor calls and their 
 claude-wt stats review               # codex review runs: clean / issues / failed, findings of a branch's first run, runs 2+
 claude-wt stats outcomes --by model  # merged PRs: cost, time, rounds, review, fix-PR, escalation per model
 claude-wt stats durations --by type  # time per task: work ∪ and Σ, waits for Stas by kind, idle, span (transcripts)
+claude-wt stats deploy --by holder     # deploy queues: waits, time lost, how long each target was held and by whom
 claude-wt stats tasks --by day         # Stas's decisions and oks, agents' time, waiting and money per closed task
+claude-wt stats calls --by caller      # which claude-wt commands are called, by day or by caller, and which never
 claude-wt decision count --self 3 --up 1  # a report's decisions with no event, as journal lines (--consultant N: the consultant's answers)
 claude-wt kb search deploy             # ranked chunks of the project's docs and facts instead of reading them whole (pc-virt)
 claude-wt kb add --tags deploy "Deploy goes through deploy.sh"  # a fact for the next agent: docs/kb/<date>-<slug>.md, indexed at once

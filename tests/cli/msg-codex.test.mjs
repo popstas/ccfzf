@@ -24,6 +24,7 @@ import { PROC_UNKNOWN } from '../../cli/lib/bus/proc.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
 import { tempDir, hasEnded } from './bus-guard.mjs';
 import { fakeProc, until, treeOf, journalLines, ls } from './bus-fake.mjs';
+import { AUTO_ENV } from '../../cli/lib/calls.mjs';
 const FIXTURE = new URL('./fixtures/bus/codex-session-start.json', import.meta.url);
 const FIXTURE_ID = '00000000-0000-7000-8000-000000000001';
 // UUIDv7 с временем ms: первые 48 бит.
@@ -288,6 +289,13 @@ test('hook: фикстура codex-session-start.json регистрирует �
     ['codex', 'proj-codex', '/work/probe', CXR, 1000 + CXR, BOOT],
   );
   await c.reap();
+});
+
+test('msg deliver от хука помечен как автоматический вызов, окружение хука - нет', async (t) => {
+  const w = await world(t);
+  await done(w.hook(startEv(X, 'startup')));
+  assert.deepEqual(w.spawned.map((s) => [s.args[1], s.env[AUTO_ENV]]), [['deliver', '1']]);
+  assert.equal(AUTO_ENV in w.bus.env, false);
 });
 
 test('предки sh ← codex --no-daemon ← tmux: хук регистрирует окно', async (t) => {
