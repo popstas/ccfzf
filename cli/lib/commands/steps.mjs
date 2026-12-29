@@ -209,8 +209,9 @@ const isOff = (a, b) => ratio(a, b) > OFF_RATIO && Math.abs(a - b) >= OFF_SEC;
 const percentOf = (list) => list.reduce((n, s) => n + s.percent, 0);
 
 // Кусок этого вызова - последний из piecesOf: отмеченные сейчас и сделанные прямо перед ними. Без doneAt у
-// любого сделанного раньше начало куска неизвестно.
-function pieceOf(steps, { startedAt, forecastMin }, fresh, now) {
+// любого сделанного раньше начало куска неизвестно. План - первые планы шагов (planMin), как на карточке
+// task summary; нет его хоть у одного шага куска - плана нет.
+function pieceOf(steps, { startedAt }, fresh, now) {
   const picked = new Set(fresh);
   const done = steps.map((s, i) => ({ n: i + 1, done: s.done, doneAt: picked.has(i + 1) ? now : s.doneAt }))
     .filter((s) => s.done || picked.has(s.n));
@@ -218,7 +219,8 @@ function pieceOf(steps, { startedAt, forecastMin }, fresh, now) {
   const last = piecesOf(done, startedAt).at(-1);
   const numbers = last.steps.map((s) => s.n).sort((a, b) => a - b);
   const sec = Math.max(0, now - last.start);
-  const plan = forecastMin && (percentOf(numbers.map((n) => steps[n - 1])) * forecastMin) / 100;
+  const mine = numbers.map((n) => steps[n - 1]);
+  const plan = mine.every((s) => s.planMin > 0) ? mine.reduce((sum, s) => sum + s.planMin, 0) : 0;
   return { steps: numbers, factMin: sec / 60, ...(plan && { planMin: plan }), off: plan ? isOff(plan * 60, sec) : false };
 }
 

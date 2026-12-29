@@ -215,8 +215,11 @@ agent sessions.
 
   The first line is the piece just finished: the steps of this call, plus those
   marked less than a minute apart right before them. Its fact runs from the
-  latest earlier mark, or from `startedAt`; its plan is the piece's share of the
-  forecast. Times are off when one is **over** 2x the other **and** they differ
+  latest earlier mark, or from `startedAt`; its plan is the sum of its steps'
+  `planMin`, the first plans, as on the [`task
+  summary`](#task-summary-the-totals-of-a-sessions-task) card, so it does not move
+  with `add` or a new forecast; a step without one leaves the line with the fact
+  only. Times are off when one is **over** 2x the other **and** they differ
   by at least 5 minutes; only then `Nx faster` / `Nx slower` is printed. While
   steps are open, `total` compares the forecast with the pace so far (time spent
   / share done) and, when off, gives the `steps forecast` to run (up to 6000).

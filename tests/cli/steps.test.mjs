@@ -490,7 +490,7 @@ test('planFact: ровно вдвое и разница меньше 5 мину�
   const two = (percent) => [{ ...step('A', percent, true), doneAt: 0 }, step('B', 100 - percent)];
   const off = (percent, forecastMin, sec) => {
     const steps = two(percent);
-    steps[0].doneAt = 1000 + sec;
+    Object.assign(steps[0], { doneAt: 1000 + sec, planMin: (percent * forecastMin) / 100 });
     return planFact(steps, { startedAt: 1000, forecastMin }, [1], 1000 + sec).piece.off;
   };
   assert.equal(off(50, 20, 1200), false, 'ровно 2x медленнее');
@@ -515,6 +515,30 @@ test('план-факт: следующий шаг считается от пр�
   const [a, b] = recordOf(stateDir).steps;
   backdate(stateDir, { startedAt: ago(1800), steps: [{ ...a, doneAt: ago(600) }, b] });
   assert.equal(facts(e, 'done', '2')[0], 'step 2 B: plan 10 min, fact 10 min');
+});
+
+test('план-факт: после add и смены прогноза план куска - первые планы шагов, total - по новому прогнозу', (t) => {
+  const { stateDir, e } = env(t);
+  ok(e, 'set', '50 A', '50 B', '--forecast', '20');
+  ok(e, 'add', '50 C');
+  ok(e, 'forecast', '200');
+  backdate(stateDir, { startedAt: ago(1800) });
+  // Доли A и B теперь 25%: по ним и прогнозу 200 вышло бы 50 мин и «3x faster» не в ту сторону.
+  assert.deepEqual(facts(e, 'done', '1'), [
+    'step 1 A: plan 10 min, fact 30 min, 3.0x slower',
+    'off by more than 2x: add a line to estimate_errors.md',
+    'total: 25% done in 15% of the forecast (30 of 200 min)',
+  ]);
+});
+
+test('план-факт: у шага куска нет planMin - в строке только факт', (t) => {
+  const { stateDir, e } = env(t);
+  mkdirSync(stateDir, { recursive: true });
+  // Список до planMin со сменённым прогнозом: начальные планы по долям не восстановить.
+  writeFileSync(fileOf(stateDir), JSON.stringify({
+    sessionId: ME, steps: [step('A', 50), step('B', 50)], startedAt: ago(1800), forecastMin: 60, firstForecastMin: 20,
+  }));
+  assert.deepEqual(facts(e, 'done', '1'), ['step 1 A: fact 30 min', 'total: 50% done in 50% of the forecast (30 of 60 min)']);
 });
 
 test('план-факт: undo снимает отметку, повторный done её не двигает и не считает', (t) => {
@@ -580,8 +604,9 @@ test('план-факт: после последнего шага итог св�
   ok(e, 'forecast', '20');
   const [a, b] = recordOf(stateDir).steps;
   backdate(stateDir, { startedAt: ago(1020), steps: [{ ...a, doneAt: ago(600) }, b] });
+  // План шага - из первого прогноза (22,5 мин), а не из нового (10).
   assert.deepEqual(facts(e, 'done', '2'), [
-    'step 2 B: plan 10 min, fact 10 min',
+    'step 2 B: plan 23 min, fact 10 min, 2.3x faster',
     'total: 17 min, first forecast 45 min, 2.6x faster',
     ASK,
   ]);
