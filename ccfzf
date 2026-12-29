@@ -155,7 +155,8 @@ AUTOCOMPACT_FILE="${CCFZF_AUTOCOMPACT_FILE-$HOME/.ccfzf.autocompact.json}"
 
 # Вольты Obsidian этой машины: секции с `vault` и `tasks`. Из их tasks.md
 # --state берёт задачу сессии — подпункт `- Сессия <имя>`, который пишет скилл
-# sess2task. Нет файла — поля нет; пустая строка выключает чтение.
+# sess2task, а --skills — открытые задачи под `@`. Нет файла — поля нет; пустая
+# строка выключает чтение.
 VAULTS_CONFIG="${CCFZF_VAULTS_CONFIG-$HOME/.claude/vaults-config.md}"
 
 # Выученные списки скиллов для доски StreamDock (`--dock-skills`): журнал
@@ -166,8 +167,9 @@ DOCK_SKILLS_LOG="${CCFZF_DOCK_SKILLS_LOG-$HOME/.ccfzf/dock-skills.jsonl}"
 DOCK_SKILLS_SEED="${CCFZF_DOCK_SKILLS_SEED-$HOME/.ccfzf/dock-skills-seed.jsonl}"
 DOCK_SKILLS_CONFIG="${CCFZF_DOCK_SKILLS_CONFIG-$HOME/.ccfzf/dock-skills-config.json}"
 
-# Списки для `@` в окне ask пикера: после каких команд и из какого файла брать
-# имена (`mentions` в `--skills`). Пустая строка выключает.
+# Списки для `@` в окне ask пикера: после каких команд и что подсказывать —
+# имена из файла или задачи вольта (`mentions` в `--skills`). Пустая строка
+# выключает.
 SUGGEST_CONFIG="${CCFZF_SUGGEST_CONFIG-$HOME/.config/claude-wt-suggest.json}"
 
 # Записи claude-wt-new о дочерних сессиях, по файлу на сессию: из них --state
@@ -8141,12 +8143,48 @@ def skills_list(cwd, home, dock_file):
     return first + [out[n] for n in sorted(out)]
 
 
-def mention_lists(config_file):
+def vault_task_items(cwd, vaults_config):
+    """Задачи под `@`: открытые верхнего уровня из `tasks.md` вольта, внутри
+    которого лежит `cwd`, в порядке файла; None вне вольтов.
+
+    Не `clean_task_text`: `insert` уезжает в промпт, и задачу по нему ищут по
+    точному началу строки — ссылки, код и длина остаются, снимаются только
+    метки плагина Tasks. Нечитаемый файл — OSError.
+    """
+    here = os.path.join(os.path.realpath(cwd), "")
+    inside = []
+    for v in read_vaults_config(vaults_config):
+        vault = os.path.expanduser(v["vault"])
+        real = os.path.join(os.path.realpath(vault), "")
+        if here.startswith(real):
+            inside.append((len(real), os.path.join(vault, v["tasks"])))
+    if not inside:
+        return None
+    # Вольты бывают вложенными: задачи — ближайшего.
+    path = max(inside, key=lambda found: found[0])[1]
+    section, items = "", []
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        for line in fh:
+            heading = re.match(r"#{1,6}\s+(.*)", line)
+            if heading:
+                section = clean(heading.group(1))
+                continue
+            m = _TASK_LINE_RE.match(line)
+            if not m or m.group(1) or m.group(2) != " ":
+                continue
+            text = clean(_TASK_MARK_RE.sub(" ", _TASK_DATE_MARK_RE.sub(" ", m.group(3))))
+            if text:
+                items.append({"name": text, "description": section, "insert": text})
+    return items
+
+
+def mention_lists(config_file, cwd, vaults_config):
     """Поле `mentions` ответа `--skills`: кого подсказать под `@` после команды.
 
     Настройка — `[{"after": [команда], "file": путь}]`, в файле строка
-    «логин имя». Битое пропускается с причиной в stderr: скиллы нужны и без
-    подсказок.
+    «логин имя», или `{"after": [команда], "tasks": true}` — задачи вольта,
+    см. `vault_task_items`. Битое пропускается с причиной в stderr: скиллы
+    нужны и без подсказок.
     """
     def skip(why):
         sys.stderr.write("ccfzf: --skills: mentions: %s\n" % why)
@@ -8169,22 +8207,34 @@ def mention_lists(config_file):
     for entry in entries:
         after = entry.get("after") if isinstance(entry, dict) else None
         path = entry.get("file") if isinstance(entry, dict) else None
-        if not (isinstance(after, list) and isinstance(path, str)
+        tasks = isinstance(entry, dict) and entry.get("tasks") is True
+        if not (isinstance(after, list) and (tasks or isinstance(path, str))
                 and all(isinstance(c, str) for c in after)):
-            skip('%s: {"after": [...], "file": "..."} is expected' % config_file)
+            skip('%s: {"after": [...], "file": "..."} or {"after": [...], "tasks": true} is expected'
+                 % config_file)
             continue
-        items = {}
-        try:
-            with open(os.path.expanduser(path), encoding="utf-8-sig", errors="replace") as fh:
-                for line in fh:
-                    login, _, rest = clean(line).partition(" ")
-                    name = login.lstrip("@")
-                    if name and not login.startswith("#"):
-                        items.setdefault(name.lower(), {"name": name, "description": rest})
-        except (OSError, ValueError) as e:
-            skip("%s: %s" % (path, e))
-            continue
-        out.append({"after": [c.lstrip("/") for c in after], "items": list(items.values())})
+        if tasks:
+            try:
+                items = vault_task_items(cwd, vaults_config)
+            except OSError as e:
+                skip(str(e))
+                continue
+            if items is None:
+                continue
+        else:
+            logins = {}
+            try:
+                with open(os.path.expanduser(path), encoding="utf-8-sig", errors="replace") as fh:
+                    for line in fh:
+                        login, _, rest = clean(line).partition(" ")
+                        name = login.lstrip("@")
+                        if name and not login.startswith("#"):
+                            logins.setdefault(name.lower(), {"name": name, "description": rest})
+            except (OSError, ValueError) as e:
+                skip("%s: %s" % (path, e))
+                continue
+            items = list(logins.values())
+        out.append({"after": [c.lstrip("/") for c in after], "items": items})
     return out
 
 
@@ -9391,7 +9441,7 @@ elif mode == "skills":
         sys.stderr.write("ccfzf: --skills: an absolute project directory is expected on stdin\n")
         sys.exit(2)
     print(json.dumps({"skills": skills_list(cwd, os.path.expanduser("~"), sys.argv[2]),
-                      "mentions": mention_lists(sys.argv[3])},
+                      "mentions": mention_lists(sys.argv[3], cwd, sys.argv[4])},
                      ensure_ascii=False))
 
 elif mode == "session-name":
@@ -9476,7 +9526,7 @@ fi
 # Список скиллов проекта для окна ask: каталог — на stdin, по той же причине.
 if ((skills_only)); then
   IFS= read -r skills_cwd || true
-  CCFZF_SKILLS_CWD="$skills_cwd" py skills "$DOCK_SKILLS_FILE" "$SUGGEST_CONFIG"
+  CCFZF_SKILLS_CWD="$skills_cwd" py skills "$DOCK_SKILLS_FILE" "$SUGGEST_CONFIG" "$VAULTS_CONFIG"
   exit $?
 fi
 
