@@ -9,6 +9,7 @@ import { withLock } from '../bus/store.mjs';
 import { EXIT } from '../out.mjs';
 import { paths, readJson } from '../sources.mjs';
 import { logSteps, piecesOf, withPlans } from '../steps-log.mjs';
+import { loadTypes } from '../step-types.mjs';
 import { refuse, withTarget } from '../own-session.mjs';
 
 const STEPS_MAX = 12;
@@ -21,17 +22,23 @@ const ASK = 'off by more than 2x: add a line to estimate_errors.md';
 
 const fileOf = (env, id) => join(paths(env).stateDir, `${id}.steps.json`);
 const nowSec = () => Math.floor(Date.now() / 1000);
-const describe = (steps) => steps.map((s, i) => `[${s.done ? 'x' : ' '}] ${i + 1}. ${s.name} - ${s.percent}%`).join('\n');
+// Явный тип - приставкой, как при вводе; тип по словам не пишется и здесь не виден: его считает ccfzf.
+const describe = (steps) => steps.map((s, i) => `[${s.done ? 'x' : ' '}] ${i + 1}. ${s.type ? `${s.type}: ` : ''}${s.name} - ${s.percent}%`).join('\n');
 
-export function parseStep(text) {
+export function parseStep(text, typeIds = []) {
   // (?!%) - "30 %" это доля без названия, а не шаг с названием "%".
   const m = /^\s*(\d{1,6})(?:\s*%)?\s+(?!%\s*$)(\S[\s\S]*)$/.exec(text);
   if (!m) return { error: `a step is "<percent> <name>" with a whole-number percent, not "${text}"` };
   const percent = Number(m[1]);
-  const name = m[2].replace(/\s+/g, ' ').trim();
+  let name = m[2].replace(/\s+/g, ' ').trim();
+  // Приставка до двоеточия - тип, только если это id из списка: «ccfzf: команды» остаётся названием.
+  const [, prefix, rest] = /^([a-z0-9-]+):(.*)$/i.exec(name) ?? [];
+  const type = prefix && typeIds.includes(prefix.toLowerCase()) ? prefix.toLowerCase() : null;
+  if (type) name = rest.trim();
   if (!percent) return { error: `the share must be above 0: "${text}"` };
+  if (!name) return { error: `a step with a type needs a name: "${text}"` };
   if ([...name].length > NAME_MAX) return { error: `step name is longer than ${NAME_MAX} characters: "${name}"` };
-  return { name, percent };
+  return { name, percent, ...(type && { type }) };
 }
 
 // Доли шагов — веса: целые проценты с суммой total, методом наибольших остатков,
@@ -63,8 +70,9 @@ const isStep = (s) => typeof s?.name === 'string' && s.name.trim() !== ''
 export function readSteps(env, id) {
   const list = readJson(fileOf(env, id))?.steps;
   if (!Array.isArray(list) || !list.length || !list.every(isStep)) return null;
-  const steps = list.map(({ name, percent, done, doneAt, planMin, added }) => ({
-    name, percent, done, ...(done && isTime(doneAt) && { doneAt }), ...(planMin > 0 && { planMin }), ...(added === true && { added }),
+  const steps = list.map(({ name, percent, done, type, doneAt, planMin, added }) => ({
+    name, percent, done, ...(typeof type === 'string' && { type }), ...(done && isTime(doneAt) && { doneAt }),
+    ...(planMin > 0 && { planMin }), ...(added === true && { added }),
   }));
   // Список до planMin получает планы здесь, пока его прогноз и доли прежние.
   return withPlans(steps, readTime(env, id) ?? {});
@@ -152,28 +160,38 @@ const noForecast = (opts) => (opts.forecast === undefined ? null : refuse('--for
 
 const tooMany = (n) => (n > STEPS_MAX ? refuse(`more than ${STEPS_MAX} steps: ${n}`) : null);
 
-function parseAll(action, args) {
+function parseAll(action, args, env) {
   if (!args.length) return refuse(`steps ${action} needs "<percent> <name>" words`);
-  const parsed = args.map(parseStep);
+  // Список типов нужен только названию с двоеточием: битый файл не мешает остальным шагам.
+  let ids = [];
+  try {
+    if (args.some((a) => a.includes(':'))) ids = loadTypes(env).types.map((t) => t.id);
+  } catch (e) {
+    return refuse(e.message);
+  }
+  const parsed = args.map((a) => parseStep(a, ids));
   const bad = parsed.find((s) => s.error);
   return bad ? refuse(bad.error) : { steps: parsed.map((s) => ({ ...s, done: false })) };
 }
 
 export function set(args, opts, env) {
-  const { steps, ...refused } = parseAll('set', args);
+  const { steps, ...refused } = parseAll('set', args, env);
   if (!steps) return refused;
   const { min, error } = minutes(opts.forecast);
   if (error) return refuse(error);
   return tooMany(steps.length) ?? locked(env, () => onTarget(opts, env, (id, callerId) => {
     // Незаконченный список заменяют посреди задачи: начало и прогноз остаются, шаг с прежним названием
-    // сохраняет свой план, новый - added.
+    // сохраняет свои план и тип (названный заново тип главнее), новый - added.
     const old = readSteps(env, id);
     const unfinished = old?.some((s) => !s.done) ? old : null;
     const kept = unfinished ? readTime(env, id) : null;
     const forecastMin = min ?? kept?.forecastMin;
     const list = scaleTo(steps, 100).map((s) => {
       const same = unfinished?.find((o) => o.name === s.name);
-      if (same) return { ...s, ...(same.planMin && { planMin: same.planMin }), ...(same.added && { added: true }) };
+      if (same) {
+        const type = s.type ?? same.type;
+        return { ...s, ...(type && { type }), ...(same.planMin && { planMin: same.planMin }), ...(same.added && { added: true }) };
+      }
       return { ...s, ...planned(s.percent, forecastMin), ...(unfinished && { added: true }) };
     });
     return write(env, id, list, callerId,
@@ -182,7 +200,7 @@ export function set(args, opts, env) {
 }
 
 export function add(args, opts, env) {
-  const { steps, ...refused } = parseAll('add', args);
+  const { steps, ...refused } = parseAll('add', args, env);
   if (!steps) return refused;
   const { min, error } = minutes(opts.forecast);
   if (error) return refuse(error);

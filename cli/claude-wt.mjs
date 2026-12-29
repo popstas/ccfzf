@@ -25,7 +25,8 @@ Commands:
                                          execution steps of your session, a new list: shares are scaled to 100,
                                          up to 12 steps, names up to 40 characters; the clock starts, over an
                                          unfinished list it keeps the start and the forecast (another task:
-                                         steps clear first)
+                                         steps clear first). "<percent> <type>: <name>" sets the step type by its
+                                         id (steps types), else ccfzf guesses it from the words of the name
   steps add "<percent> <name>"... [--forecast <min>] [--session <s>]
                                          append steps: their shares stay, earlier ones shrink to the rest, their
                                          first plan in minutes stays
@@ -35,6 +36,8 @@ Commands:
   steps forecast <min> [--session <s>]   minutes for the whole task from its start, 1 to 6000
   steps show [--session <s>]             the list and the time spent, or "no steps"
   steps clear [--session <s>]            drop the list
+  steps types [--save | --reset]         step types (id, name, color, words) as JSON {ok, types, custom};
+                                         --save: {types} from stdin; --reset: back to the built-in list
   mark important                         keep this turn's longest text in the Answer window, end the turn loud
   window focus <session>                 raise the existing window of your session (never opens one)
   window layout <head>                   lay out the windows of your head's group
@@ -597,6 +600,7 @@ const LEGACY = {
   'session false-call': cmd('session-false-call'),
   'head adopt': cmd('head-adopt'),
   'session spawn': cmd('session-spawn'),
+  'steps types': cmd('step-types'),
   'task status': cmd('task-status'),
   'task statuses': cmd('task-statuses'),
   'task summary': cmd('task-summary'),
@@ -619,6 +623,7 @@ const LEGACY_FLAGS = {
   'session clarify': 'session-id',
   'session false-call': 'session-id',
   'task status': 'session-id detect auto force write min-confidence set undo',
+  'steps types': 'save reset',
   'task statuses': 'table save reset',
   'task summary': 'session-id',
   'task jev-key': 'save test',
