@@ -1,12 +1,32 @@
 // claude-wt tree: сессии, окна, head/дети, снимки; «свои» помечены.
-import { agentOf, agentOfEnv, inAgy, inCodex } from '../agents.mjs';
-import { openBus } from '../bus/adapters/index.mjs';
-import { listMembers } from '../bus/members.mjs';
-import { codexThreadIds } from '../codex-lineage.mjs';
+import { join } from 'node:path';
+import { AGENTS, agentOf, agentOfEnv, inAgy, inCodex } from '../agents.mjs';
 import { vendorAgentId } from '../lineage.mjs';
 import { EXIT } from '../out.mjs';
-import { paths, readState, readChildren, readHeads } from '../sources.mjs';
+import { paths, jsonFiles, readJson, readState, readChildren, readHeads } from '../sources.mjs';
 import { callerSessionId, ownSet } from '../own.mjs';
+
+// Текущий id треда после /clear по ~/.ccfzf/bus/members/*.json (без загрузки адаптеров шины: agents-startup.test.mjs).
+function movedToResolver(busDir) {
+  const membersDir = join(busDir, 'members');
+  const byId = new Map();
+  for (const f of jsonFiles(membersDir)) {
+    const m = readJson(join(membersDir, f));
+    if (m && typeof m.id === 'string' && AGENTS[m.tool]?.followsMovedTo) byId.set(m.id, m);
+  }
+  return (id) => {
+    let cur = id;
+    const seen = new Set();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const m = byId.get(cur);
+      if (!m || m.movedTo == null) return cur;
+      if (typeof m.movedTo !== 'string' || !m.movedTo) return null;
+      cur = m.movedTo;
+    }
+    return null;
+  };
+}
 
 // Общая сборка картины: её же используют команды действия.
 export function picture(env, { callerId = callerSessionId(env) } = {}) {
@@ -19,8 +39,7 @@ export function picture(env, { callerId = callerSessionId(env) } = {}) {
   let lineage = children;
   if (agentOfEnv(env)?.followsMovedTo && callerId) {
     try {
-      const bus = openBus(env);
-      const currentId = codexThreadIds(bus, listMembers(bus));
+      const currentId = movedToResolver(p.busDir);
       resolvedCaller = currentId(callerId) ?? callerId;
       lineage = children.map((child) => ({
         ...child,
