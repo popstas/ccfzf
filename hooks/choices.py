@@ -576,6 +576,52 @@ def write_atomic(path, data):
             pass
 
 
+def take_mark(path):
+    """`at` пометки из `<id>.mark.json`; файл удаляется в любом случае."""
+    at = None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            val = data.get("at")
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                at = val
+    except (OSError, ValueError):
+        pass
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    return at
+
+
+def record_answer(answers_path, item, turn_at=0, keep=10):
+    """Добавить пункт в `<id>.answers.json` (атомарно, до keep штук).
+
+    При повторном Stop того же хода заменяет пункт того же `kind` с `at > turn_at`.
+    """
+    old = []
+    try:
+        with open(answers_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            old = [i for i in data["items"] if isinstance(i, dict)]
+    except (OSError, ValueError):
+        pass
+    kind = item.get("kind")
+    if turn_at and turn_at > 0 and kind:
+        old = [
+            i for i in old
+            if not (
+                i.get("kind") == kind
+                and isinstance(i.get("at"), (int, float))
+                and not isinstance(i.get("at"), bool)
+                and i["at"] > turn_at
+            )
+        ]
+    write_atomic(answers_path, {"items": (old + [item])[-keep:]})
+
+
 if __name__ == "__main__":
     # Локаль у хука бывает любая, поэтому байты и ASCII в JSON.
     source = sys.stdin.buffer.read().decode("utf-8", "replace")

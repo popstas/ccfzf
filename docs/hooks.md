@@ -15,8 +15,8 @@ context fill. Most of that is written by Claude Code hooks into
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
 | [`claude-wt-neighbors.sh`](../hooks/claude-wt-neighbors.sh) | SessionStart, UserPromptSubmit, PostToolUse | Claude Code head sessions only: `additionalContext` with the [neighbors note](#neighbors-note); `~/.ccfzf/neighbors/<id>.json` (the list sent last) and `<id>.checked` (when) |
 | `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes under `~/.ccfzf/bus/`, and next to the files above only `<id>.mail.json` and `<id>.mailin` ([below](#wake-marks)), never `state.json` ([below](#bus-mail-hooks)) |
-| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records, which can update `bell-mail-down.json` there. |
-| [`agy-progress.py`](../hooks/agy-progress.py) | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | Antigravity CLI (`agy`) lifecycle hook (`source: "agy"`): `<id>.state.json` with state, summary, `turnAt`, `turnId`, `turnFrom`, `quiet`, `loudAt`, `choices`, `freeQuestion`, context tokens/pct; `<id>.asked.json` for numbered `1a` questions and `<id>.answer.json` for the full last answer (reading `transcript_full.jsonl` when `transcript.jsonl` truncates `content`). Publishes data files before `state.json` and clears them on `SessionStart`, human `PreInvocation`, error/empty `Stop`, or quiet external `Stop` (unless `wait.ask == "-"`) |
+| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` (`state: "active"` with `humanAt` on submit, `state: "idle"` on empty Stop, `state: "review"` with summary, turn identity, `humanAt`, choices or `freeQuestion` on non-empty Stop); `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text; `<id>.answers.json` for questions and `mark important` results. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records, which can update `bell-mail-down.json` there. |
+| [`agy-progress.py`](../hooks/agy-progress.py) | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | Antigravity CLI (`agy`) lifecycle hook (`source: "agy"`): `<id>.state.json` with state, summary, `turnAt`, `humanAt`, `turnId`, `turnFrom`, `quiet`, `loudAt`, `choices`, `freeQuestion`, context tokens/pct; `<id>.asked.json` for numbered `1a` questions, `<id>.answer.json` for the full last answer (reading `transcript_full.jsonl` when `transcript.jsonl` truncates `content`), and `<id>.answers.json` for questions and `mark important` results. Publishes data files before `state.json` and clears them on `SessionStart`, human `PreInvocation`, error/empty `Stop`, or quiet external `Stop` (unless `wait.ask == "-"`) |
 
 `wt-progress.sh` folds the numbers from `status.json` into `state.json` on its
 next event, so a reader that only gets one file per session still has them.
@@ -360,10 +360,10 @@ On Stop, `wt-progress.sh` starts `claude-wt task status --session-id <id> --dete
 
 ## Answers history
 
-`<id>.answers.json` keeps the last significant answers of a Claude Code
-session, so the picker's Answer window can still show them after a short
-closing line, another turn or a restart (`--resume`). Neither the next `start`
-nor the end of the session removes it. Codex and agy do not write it.
+`<id>.answers.json` keeps the last significant answers of a Claude Code, `agy`,
+or Codex session, so the picker's Answer window can still show them after a
+short closing line, another turn, a self-close, or a restart (`--resume`).
+Neither the next `start` nor the end of the session removes it.
 
 ```text
 {"items": [
@@ -372,17 +372,23 @@ nor the end of the session removes it. Codex and agy do not write it.
 ]}
 ```
 
-On `stop` [`answers.py`](../hooks/answers.py) reads the texts of the turn from
-the transcript (main chain only) plus `last_assistant_message`, and appends:
+On `stop`:
+- Claude Code's [`answers.py`](../hooks/answers.py) reads the texts of the turn
+  from the transcript (main chain only) plus `last_assistant_message`;
+- `agy-progress.py` and `codex-choices.py` append from the turn's final answer
+  text via `choices.record_answer`.
+
+Each appends:
 
 - `questions` — the last text of the turn that has numbered questions, parsed
   by `choices.py` (`questions` as in `asked.json`, `message` — the rest of the
   text, no key when empty). When it is the last text of the turn, `id` equals
   `choices.id` of `state.json`;
-- `marked` — the longest text of the turn, when `claude-wt mark important` was
-  called in it (`<id>.mark.json` `{"at": <sec>}`, consumed by the `stop`; a
-  mark older than the turn is dropped). Not added when it is the same text as
-  the `questions` item.
+- `marked` — the longest text of the turn (Claude Code) or final answer text
+  (`agy`, Codex), when `claude-wt mark important` was called in it
+  (`<id>.mark.json` `{"at": <sec>}`, consumed by the `stop`; a mark older than
+  the turn is dropped). Not added when it is the same text as the `questions`
+  item.
 
 Items go from old to new, at most 10. `at` is the time of the text in the
 transcript, for the last text of the turn — the time of the `stop`. Texts are
@@ -923,14 +929,16 @@ the turn or came in the middle of it. A wake by mail fires no
 `SendMessage` between Claude sessions is not mail here: its turn is judged by
 the rules below.
 
-**Codex and `agy`** get no `askedAt`, `mailAt` or `humanAt`, and their mail does
-not make a turn loud:
+**Codex and `agy`** get no `askedAt` or `mailAt`, and their mail does not make
+a turn loud, though both track `humanAt` in `<id>.state.json` (human prompts
+advance it; `agy` `WAKE_TRIGGER` and Codex `codex-bell-mail` prompts preserve
+the previous `humanAt` and leave `<id>.mark.json` intact):
 
 | In the `--state` row | Codex | `agy` |
 |---|---|---|
-| a human prompt | only `turnAt` (from the rollout) and `state: active`; no `humanAt`, `turnFrom` | `turnFrom: human` (`bus` for a mail wake); no `humanAt` |
-| a letter | nothing | nothing but `turnFrom: bus` when the letter woke it |
-| a question | nothing: `state` is only `active`, `review`, `idle` | `state: question` on a tool confirmation, `asks` for numbered choices; no `askedAt` |
+| a human prompt | `state: active`, `turnAt`, `humanAt` (from `codex-choices.py`; no `turnFrom`) | `turnFrom: human` (`bus` for a mail wake), `humanAt` |
+| a letter | preserves `humanAt` on `codex-bell-mail` prompt | `turnFrom: bus`, preserves `humanAt` |
+| a question | `choices` / `freeQuestion` from `codex-choices.py`; no `askedAt` | `state: question` on a tool confirmation, `asks` for numbered choices; no `askedAt` |
 | a loud turn end | no `quiet`, `loudAt`; only `state: review` and `updated` | `quiet`, `loudAt` |
 
 `CLAUDE_WT_STATE_DIR` and `CCFZF_CHILDREN_DIR` override the state and children
@@ -1303,12 +1311,18 @@ well as checking its time: even two completions within one second have
 different identities. The full text stays out of the session dump.
 
 On every handled event the hook first removes its own state, then its own
-answer and asked files. It publishes new data atomically, confirms the
-write, and publishes state last. A new prompt, empty Stop (including
-whitespace), or interrupted turn therefore cannot restore old buttons or
-pair a new answer with an old question. Files left by an interrupted
-publication are removed on the next event. Without a hook state the
-manager resumes reading progress from the Codex session dump.
+answer and asked files. On `UserPromptSubmit` it writes `state: "active"` with
+`updated`, `turnAt`, `turnStart`, and `humanAt` (a `codex-bell-mail` prompt
+preserves the previous `humanAt` and keeps `<id>.mark.json`; any other prompt
+advances `humanAt` and clears stale `<id>.mark.json`). On an empty `Stop`
+(including whitespace) it consumes `<id>.mark.json` and writes `state: "idle"`
+preserving `humanAt`. On a non-empty `Stop` it publishes new data (`asked.json`
+or `answer.json`, plus `<id>.answers.json` for numbered questions or a turn
+marked with `claude-wt mark important`) atomically, confirms the write, and
+publishes `state: "review"` (preserving `humanAt`) last. A new prompt, empty
+Stop, or interrupted turn therefore cannot restore old buttons or pair a new
+answer with an old question. Files left by an interrupted publication are
+removed on the next event.
 
 The hook preserves a state whose `source` belongs to another writer.
 Data files are its own only when they carry `source: "codex-choices"`;
