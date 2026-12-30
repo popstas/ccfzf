@@ -3,7 +3,7 @@
 // оттуда её отдаёт `ccfzf --state` полем `wait`. Снимает её `wait clear`,
 // а в Claude Code ещё и хук wt-progress.sh на промпте человека или сообщении своего head.
 // Цель — своя сессия: вызывающая по умолчанию, иначе она же или её потомок.
-import { mkdirSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { paths, readJson } from '../sources.mjs';
@@ -19,6 +19,24 @@ export function readWait(env, id) {
   const o = readJson(fileOf(env, id));
   if (!o || typeof o !== 'object' || !WAIT_KINDS.includes(o.kind) || typeof o.ask !== 'string' || !o.ask.trim()) return null;
   return { kind: o.kind, ask: o.ask.trim(), ...(typeof o.clearBy === 'string' && o.clearBy.trim() ? { clearBy: o.clearBy.trim() } : {}), setAt: Number(o.setAt) || 0 };
+}
+
+// Ожидания с replyFrom (msg send --wait): [id сессии, запись]. Такое ожидание снимает письмо адресата.
+export function replyWaits(env) {
+  const dir = paths(env).stateDir;
+  let files;
+  try { files = readdirSync(dir); } catch { return []; }
+  return files.filter((f) => f.endsWith('.wait.json')).flatMap((f) => {
+    const o = readJson(join(dir, f));
+    return Array.isArray(o?.replyFrom) ? [[f.slice(0, -'.wait.json'.length), o]] : [];
+  });
+}
+
+// Удалить ожидание, если в файле всё ещё запись seen: объявленное заново не трогаем.
+export function dropReplyWait(env, id, seen) {
+  const now = readJson(fileOf(env, id));
+  if (now?.setAt !== seen.setAt || String(now?.replyFrom) !== String(seen.replyFrom)) return;
+  rmSync(fileOf(env, id), { force: true });
 }
 
 const describe = (w) => `${w.kind}: ${w.ask}${w.clearBy ? ` (clear by: ${w.clearBy})` : ''}`;
@@ -39,7 +57,11 @@ export async function set(args, opts, env) {
   const clearBy = typeof opts['clear-by'] === 'string' ? opts['clear-by'].replace(/\s+/g, ' ').trim() : '';
   return withTarget(args, env, (id, callerId) => {
     const file = fileOf(env, id);
-    const wait = { kind, ask, ...(clearBy ? { clearBy } : {}), setAt: Math.floor(Date.now() / 1000) };
+    // replyFrom даёт только msg send --wait (флага такого у команды нет).
+    const wait = {
+      kind, ask, ...(clearBy ? { clearBy } : {}), ...(opts.replyFrom ? { replyFrom: opts.replyFrom } : {}),
+      setAt: Math.floor(Date.now() / 1000),
+    };
     try {
       mkdirSync(paths(env).stateDir, { recursive: true });
       const tmp = `${file}.${process.pid}.tmp`;
