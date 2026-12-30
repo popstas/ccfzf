@@ -82,7 +82,7 @@ export async function hook(rest, opts, env, ctx = {}) {
     const { hook: full } = await import('./msg.mjs');
     // При ошибке stdout письмо должно остаться в ящике. В тестах с подставной
     // шиной можно получить JSON через text или передать свой писатель.
-    if (!ctx.bus && rest.length === 1 && rest[0] === 'codex') {
+    if (!ctx.bus && rest.length === 1 && AGENTS[rest[0]]?.hookMailStdout) {
       const { writeAll } = await import('../bus/adapters/claude.mjs');
       // Не держать members бесконечно, если читатель перестал разбирать канал.
       const writeMail = (value) => {

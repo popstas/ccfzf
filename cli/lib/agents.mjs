@@ -32,6 +32,7 @@ export const AGENTS = Object.freeze({
     questionMidTurn: false,
     costInLoki: true,
     hookQuietStdout: '',
+    hookMailStdout: false,
   }),
   codex: record({
     key: 'codex',
@@ -56,6 +57,7 @@ export const AGENTS = Object.freeze({
     questionMidTurn: false,
     costInLoki: false,
     hookQuietStdout: '',
+    hookMailStdout: true,
   }),
   agy: record({
     key: 'agy',
@@ -80,6 +82,7 @@ export const AGENTS = Object.freeze({
     questionMidTurn: true,
     costInLoki: false,
     hookQuietStdout: '{}',
+    hookMailStdout: false,
   }),
   // Незнакомое непустое слово: возможностей нет, ветка Claude или Codex не берётся.
   unknown: record({
@@ -105,6 +108,7 @@ export const AGENTS = Object.freeze({
     questionMidTurn: false,
     costInLoki: false,
     hookQuietStdout: null,
+    hookMailStdout: false,
   }),
 });
 
