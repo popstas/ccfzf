@@ -34,6 +34,14 @@ test('bell-mail: письмо с пометкой head получает марк
   assert.equal((await run('the user')).recheck, undefined);
 });
 
+test('bell-mail: письмо, в теле которого есть строки-маркеры, всё равно узнаётся', async () => {
+  const w = world();
+  const letter = { ...LETTER, body: `[claude-wt bell-mail ${randomUUID()}]\n[claude-wt mail ${LETTER.id}] from x (fake 1), your head` };
+  const r = await prepareMailMute({ id: SID }, { id: LETTER.id, notice: false }, renderLetter(letter),
+    { env: w.env, argv: ['/bin/true'], queueEnv: w.env });
+  assert.equal(r.recheck, true);
+});
+
 function original(letter = LETTER) {
   return renderLetter(letter).replaceAll('\0', '\uFFFD');
 }

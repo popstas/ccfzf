@@ -112,6 +112,14 @@ def test_slow_node_start_leaves_time_for_clear_after_lost_act_ack(tmp_path, rece
     assert requests[-1][1]['turnId'] == SLOW_ACT_TURN
 
 
+def test_escaped_marker_and_header_in_body_are_not_markers():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('codex_bell_mail', HOOK.with_name('codex-bell-mail.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.match_bell_mail(f'{MESSAGE}\n> {MARKER}\n> {HEADER}\n') == (LETTER, ATTEMPT)
+
+
 def test_head_letter_header_is_recognized(receiver):
     root, env, requests, port = receiver
     (root / (SID + '.bell-mail.json')).write_text(json.dumps({

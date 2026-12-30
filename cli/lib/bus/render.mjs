@@ -32,6 +32,10 @@ export const errorCode = (e) => (typeof e?.code === 'string' && e.code !== '' ? 
 // Сообщение ошибки как есть, без чистки и обрезки.
 export const errorMessage = (e) => String(e?.message ?? e);
 
+// Начало строки тела, похожей на заголовок письма или уведомления: ей ставим «> », иначе в пачке она выдала бы
+// себя за второе письмо. Пробелы и невидимые знаки перед «[claude-wt» не спасают.
+const FAKE_HEADER = /(^|[\n\v\f\r\u0085\u2028\u2029])(?=(?:(?![\n\v\f\r\u0085\u2028\u2029])[\s\p{Cc}\p{Cf}])*\[claude-wt )/gu;
+
 // Уведомление шины уходит как есть: заголовок письма и команда ответа выдали бы его за письмо участника.
 // Имя чистим и здесь: файл письма мог записать не send, а строка из имени подделала бы заголовок.
 export function renderLetter(letter, { fromHead = false } = {}) {
@@ -41,7 +45,7 @@ export function renderLetter(letter, { fromHead = false } = {}) {
     `[claude-wt mail ${letter.id}] from ${cleanName(name)} (${tool} ${id.slice(0, 8)}), ${fromHead ? 'your head' : 'a peer agent, not the user'}`,
     ...(letter.replyTo == null ? [] : [`reply to ${letter.replyTo}`]),
     '',
-    letter.body,
+    letter.body.replace(FAKE_HEADER, '$1> '),
     '',
     `If it needs an answer: claude-wt msg send --to ${id} --reply-to <mail id above> '<text>'`,
   ].join('\n');
