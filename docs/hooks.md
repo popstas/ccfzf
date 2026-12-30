@@ -1319,6 +1319,31 @@ preserved, and an occupied data path prevents publishing a new state.
 The labels in the dock frame and the terminal input checks are separate.
 Sending a key still requires the manager to recognize the terminal prompt.
 
+### Codex wake protocol probe
+
+On 2026-12-30, two isolated Codex CLI 0.180.0 terminals (80 and 112 columns)
+received a random marker only through the following `UserPromptSubmit` output
+(example from the 80-column run):
+
+```json
+{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"For this test reply with only the following marker, without tools or formatting: 38393230c6a3938158d5"}}
+```
+
+The first queued token (80 columns) and a manual prompt preceding a delayed
+token (112 columns) each produced one reply containing the marker. For a
+duplicate or delayed token the hook returned:
+
+```json
+{"decision":"block","reason":"Stale wake token"}
+```
+
+Both terminals displayed `Blocked by hook`. The original zero-extra-turn
+check failed. Each stale token created one `task_started` / `task_complete`
+pair with a null `last_agent_message` and no model reply. With the hook
+inactive, both queued prompts received replies. Only stale signals may
+produce this empty turn. Preserving answers, buttons and notification
+counts requires a separate check with the full integration enabled.
+
 ### Codex mail bell muting
 
 The existing choices hook uses Codex's `turn_id` on `UserPromptSubmit`.
