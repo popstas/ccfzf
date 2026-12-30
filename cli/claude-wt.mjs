@@ -181,6 +181,10 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          in the background (Bash run_in_background): the harness wakes you on
                                          exit. --timeout default 3600 s - exit 4, "timedOut": true; SIGINT or
                                          SIGTERM - exit 1, "interrupted"; either way you leave the queue
+                                         A minipc or popstas-pc stand busy with another session or its queue,
+                                         the other one free, the branch not master/main: claim (with --wait too)
+                                         is exit 1 at once with "free" and the --stand to run, nothing queued;
+                                         --here waits for this very machine
   deploy claim --stand <repo> --branch <b> [--pr N] [--session <id>]
                                          claim the first free test stand for ccfzf-picker or windows11-manager:
                                          minipc, popstas-pc, nb (the answer has "target" and "host"). Free: no live
@@ -429,6 +433,7 @@ Options:
   --reply-within M  msg send: tell me if no reply comes in M minutes
   --ack             msg read: take the letters out of the mailbox
   --wait            msg read: wait for letters and take them; deploy claim: queue for a held target
+  --here            deploy claim --target: this very stand, no suggestion of the free one
   --timeout S       msg read --wait: give up after S seconds (empty list, exit 0); deploy claim --wait:
                     give up after S seconds (default 3600, exit 4)
   --name N          msg join, agent codex: the name other members see (Claude shows its own session name first)
@@ -480,7 +485,7 @@ const GROUP_FLAGS = {
   neighbors: { value: [], list: [], bool: ['--hook'] },
   'notify-desktop': { value: [], list: [], bool: ['--stdin'] },
   'notify-card': { value: ['--type', '--for'], list: [], bool: ['--stdin'] },
-  deploy: { value: ['--target', '--stand', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },
+  deploy: { value: ['--target', '--stand', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait', '--here'] },
   kb: { value: ['--project', '--group', '--limit', '--tags', '--source', '--replace'], list: [], bool: ['--scope', '--all-kinds', '--context', '--stdin', '--rebuild'], alias: { '-p': '--project', '-g': '--group' } },
 };
 // Группы, чей вывод — JSON-строка всегда, без --json: их читают скрипты выкатки.
