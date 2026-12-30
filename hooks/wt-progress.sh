@@ -1310,7 +1310,8 @@ prune_state() {
     printf '%s\n' "$alive" | grep -qxF -- "$sid" || rm -f -- "$f" 2>/dev/null || true
   done
   # Метки убитых сессий: снять их было уже некому.
-  find "$state_dir" -maxdepth 1 \( -name '*.toolpending' -o -name '*.mailin' -o -name '*.mailturn' \) \
+  find "$state_dir" -maxdepth 1 \( -name '*.toolpending' -o -name '*.mailin' -o -name '*.mailturn' \
+       -o -name '*.tgsent' \) \
        -mtime +7 -delete 2>/dev/null || true
   # Временные `<цель>.json.<pid>` хуков, убитых до `mv`.
   find "$state_dir" -maxdepth 1 -name '*.json.[0-9]*' -mtime +7 -delete 2>/dev/null || true
@@ -1581,6 +1582,19 @@ outcomes_msg() {
   [ -n "$log" ] || return 0
   printf '%s' "$input" | outcomes_run "$log" msg
   return 0
+}
+
+# Отправленное самой сессией через telegram-assistant - в <id>.tgsent, строка «<чат> <id>», последние 200.
+# По нему приёмник шины выбрасывает эхо из пачки подключённого чата (cli/lib/bus/telegram-in.mjs, sentIds).
+tgsent_note() {
+  local file
+  local -a lines
+  [ -n "$in_tg_sent" ] && [ -n "$in_session_id" ] || return 0
+  file="$state_dir/$in_session_id.tgsent"
+  ( umask 077; printf '%s\n' "$in_tg_sent" >>"$file" ) 2>/dev/null || return 0
+  mapfile -t lines <"$file" 2>/dev/null || return 0
+  [ "${#lines[@]}" -le 200 ] && return 0
+  ( umask 077; printf '%s\n' "${lines[@]: -200}" >"$file.$$" && mv -f "$file.$$" "$file" ) 2>/dev/null || true
 }
 
 # Head сессии по записи claude-wt-new (`<id>.json` в children): headId или пусто.
@@ -1972,6 +1986,21 @@ consult_block() {
   printf '%s\n' "$out"
 }
 
+# PostToolUse Bash с telegram-assistant: строки «<чат> <id>» отправленного, для tgsent_note. Только из
+# результата отправки - `is_service_command` (messages send) или `kind` (send-poll и соседи): react, edit,
+# pin, transcribe и download отдают id уже существующего сообщения, по нему пропало бы сообщение человека.
+# У отложенной отправки (`scheduled`) id из другой нумерации. Не распознано - придёт лишнее письмо.
+heredoc tg_sent_program <<'JQ'
+if .tool_name == "Bash" and ((.tool_input.command | strings) // "" | contains("telegram-assistant")) then
+  [ (.tool_response | objects | .stdout | strings) | split("\n")[] | select(startswith("{"))
+    | (fromjson? // empty) | objects
+    | select((has("is_service_command") or has("kind")) and .scheduled != true)
+    | (.telegram_chat_id | numbers) as $chat
+    | ((.telegram_message_ids | arrays) // [.telegram_message_id]) | .[] | numbers | "\($chat) \(.)"
+  ] | join("\n")
+else "" end
+JQ
+
 # Поля stdin - одним запуском jq на всё событие (jq_fields). Запрос человека и
 # вопрос AskUserQuestion приводятся (normalize_prompt) тем же запуском; где
 # поле читалось прежним одиночным вызовом, приводятся отдельно, как раньше.
@@ -1983,6 +2012,7 @@ consult_block() {
 in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id="" in_tool_use_id=""
 in_hook="" in_trigger="" in_message="" in_answer="" in_question="" in_command=""
 in_prompt_norm="" in_question_norm="" in_source="" in_pr_create="" in_send_ok="" in_subscribe="" in_stop_again=""
+in_tg_sent=""
 JF_SLOW=""
 answer_at=""
 jq_fields "" \
@@ -2002,6 +2032,7 @@ jq_fields "" \
   in_source r '.source // empty' '' \
   in_stop_again r 'if .stop_hook_active == true then "1" else "" end' '' \
   in_pr_create r 'if .tool_name == "Bash" and ((.tool_input.command | strings) // "" | test("gh\\s+pr\\s+create")) and (.tool_response | tojson | contains("/pull/")) then "1" else "" end' '' \
+  in_tg_sent r "$tg_sent_program" '' \
   in_send_ok r 'if .tool_name == "SendMessage" and ((.tool_response | objects | .success) // false) == true then "1" else "" end' '' \
   in_subscribe r 'if .tool_name == "SendMessage" and (.tool_input.notify_when_idle | tostring) == "true" then ({to: .tool_input.to, at: (now | floor)} | tojson) else "" end' '' \
   in_prompt_norm n "def norm(\$p): $normalize_prompt_program; _jf_r(.prompt // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
@@ -2152,7 +2183,7 @@ case "$event" in
       decisions_on_prompt || true
       divergence_log || true
     fi
-    [ "$event" = "tool-done" ] && { decisions_up || true; outcomes_pr || true; outcomes_msg || true; subscribe_log || true; }
+    [ "$event" = "tool-done" ] && { tgsent_note || true; decisions_up || true; outcomes_pr || true; outcomes_msg || true; subscribe_log || true; }
     # Запись `question` придержана — и жёлтая полоса вкладки остаётся.
     [ -n "${HELD:-}" ] || emit "$BAR_BUSY"
     ;;
