@@ -320,6 +320,8 @@ an unknown flag is refused with exit 1 before anything is done):
                                          open a child session; 3 = outcome unknown, never resend
                                          then waits for its window (--find-timeout s, 45; 0 - no wait) and
                                          answers with find: what session find would say
+                                         a Claude child of a Claude head with --prompt-file gets the task in its
+                                         first prompt (handshake: false); --handshake, --fork, --effort: "готов"
                                          --dry-run: without intro and statLine, --full shows them
                                          Codex/agy heads default to their own agent and accept --agent claude
                                          (no --fork; child talks over claude-wt msg, needs CCFZF_CROSS_AGENT_SPAWN_V1)
@@ -656,10 +658,10 @@ const LEGACY_FLAGS = {
   'task summary': 'session-id',
   'task jev-key': 'save test',
   'session spawn': 'cwd name task prompt-file url machine zone agent session-id mcp-config dev-channels fork model '
-    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run full timeout find-timeout',
+    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run full timeout find-timeout handshake',
 };
 // Флаги без значения: слово с дефисом после них - ещё один флаг, а не значение.
-const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run', '--full',
+const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run', '--full', '--handshake',
   '--table', '--save', '--reset', '--test',
   '--detect', '--write', '--set', '--undo']);
 

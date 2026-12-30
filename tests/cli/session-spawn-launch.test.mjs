@@ -405,7 +405,7 @@ test('dry-run без --full: без вступления и строки жур�
 test('dry-run --full целиком: тело, вступление, taskFile', () => {
   const r = dry('--session-id', SID, '--full');
   assert.equal(r.code, 0, r.stdout);
-  assert.deepEqual(Object.keys(r.json), ['dryRun', 'url', 'urlSource', 'nameRequested', 'sessionId', 'body', 'intro', 'taskFile', 'taskBytes', 'statLine']);
+  assert.deepEqual(Object.keys(r.json), ['dryRun', 'url', 'urlSource', 'nameRequested', 'sessionId', 'body', 'intro', 'handshake', 'taskFile', 'taskBytes', 'statLine']);
   assert.equal(r.json.url, 'http://box-a.test:9722/claude-wt/session-new');
   assert.equal(r.json.nameRequested, '.t');
   assert.equal(r.json.taskBytes, Buffer.byteLength('задание'));
@@ -426,8 +426,20 @@ test('успех: ответ целиком — sessionId, name, head, headId, u
       ok: true, sessionId: SID, name: '.t', head: 'boss', headId: e.me.sessionId,
       url: `${m.url}/claude-wt/session-new`,
       promptFile: join(e.home, `.ccfzf/prompts/${SID}.md`), taskFile: join(e.home, `.ccfzf/prompts/${SID}.task.md`),
-      next: 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true',
+      handshake: false,
+      next: 'the child already has the task; SendMessage to its name with notify_when_idle: true and no message, then wait for its report',
     });
+    assert.ok(readFileSync(r.json.promptFile, 'utf8').includes(r.json.taskFile), 'во вступлении - путь к заданию');
+  } finally { m.close(); }
+});
+
+test('успех с --handshake: прежний next про «готов»', async () => {
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--handshake'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.handshake, true);
+    assert.equal(r.json.next, 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true');
   } finally { m.close(); }
 });
 
