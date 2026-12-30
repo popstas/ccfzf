@@ -704,7 +704,8 @@ export async function durationsReport(args, opts, env, deps = {}) {
       else if (sp?.role === 'coord' || names.some((x) => x.startsWith('co-'))) role = 'coord';
       else role = 'executor';
       if (agentOf(agent).key === AGENTS.codex.key) {
-        const d = rollout(n.id);
+        // Ребёнок codex в дереве - по spawn id, а его rollout назван по id треда (agentId).
+        const d = rollout(rec?.agentId ?? n.id);
         if (d) sources.push({ turns: d.turns, born: 0, cwd: d.cwd, codex: true });
       }
       sessions.push({ id: n.id, role, speaker: n.depth === 0, sources, queue: queueOf(deploy.waits, n.id, rec?.agentId) });

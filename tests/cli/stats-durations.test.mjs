@@ -236,11 +236,12 @@ test('кеш: повторный прогон не читает файлы, из
   assert.equal(min(c.tasks.find((x) => x.id === H).work_head_s), 35);
 }));
 
-test('ребёнок codex: ходы из rollout (task_started → task_complete) - работа исполнителя', () => inWorld(async (w) => {
+// Запись ребёнка числится под spawn id, а rollout назван по id треда (agentId); у принятого через head adopt - это один id.
+for (const [what, extra] of [['spawn id и agentId', { sessionId: id(7) }], ['запись под id треда', {}]]) test(`ребёнок codex (${what}): ходы из rollout (task_started → task_complete) - работа исполнителя`, () => inWorld(async (w) => {
   scene(w);
   const X = '01a29000-0000-7000-8000-000000000001';
-  w.child({ sessionId: X, name: '.x-codex', headId: H, agent: 'codex', createdAt: 1 });
-  const ev = (hm, type, turn) => ({ timestamp: at(hm), type: 'event_msg', payload: { type, turn_id: turn } });
+  w.child({ sessionId: X, ...(extra.sessionId ? { agentId: X } : {}), name: '.x-codex', headId: H, agent: 'codex', createdAt: 1, ...extra });
+  const ev =(hm, type, turn) => ({ timestamp: at(hm), type: 'event_msg', payload: { type, turn_id: turn } });
   const file = join(w.dir, 'codex', 'sessions', '2026', '12', '10', `rollout-2026-12-10T12-00-00-${X}.jsonl`);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, [{ timestamp: at('12:00'), type: 'session_meta', payload: { id: X, cwd: '/work/home' } },

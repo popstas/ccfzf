@@ -2,12 +2,13 @@
 // транскрипты и кеш gh - в каталоге теста; gh - подставной runner (и один прогон через gh в PATH), Loki -
 // подставной fetchImpl. Живые ~/.ccfzf, GitHub и Loki не трогаются.
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TEST_TMP } from './tmp.mjs';
 import { fakeLoki } from './loki-fake.mjs';
-import { modelKey, escalationOf, findFix, isMainCheckout, roundsByWindow, chosenFamily, apiErrorsIn, outcomesReport, reviewWorstOf } from '../../cli/lib/outcomes.mjs';
+import { modelKey, escalationOf, findFix, isMainCheckout, roundsByWindow, chosenFamily, apiErrorTimes, outcomesReport, reviewWorstOf } from '../../cli/lib/outcomes.mjs';
 import { ghPr as ghPrFetch, ghRunner } from '../../cli/lib/gh-pr.mjs';
 import { review } from '../../cli/lib/commands/stats.mjs';
 import { EXIT } from '../../cli/lib/out.mjs';
@@ -147,13 +148,15 @@ test('эскалация: worktree-перезапуск - да; основной
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('apiErrorsIn: только записи isApiErrorMessage в окне; «API Error» в тексте - не сбой', () => {
+test('apiErrorTimes: только записи isApiErrorMessage; «API Error» в тексте и оборванная строка - не сбой', () => {
   const raw = [
     { type: 'assistant', timestamp: '2026-12-03T11:15:00Z', isApiErrorMessage: true, message: { content: [{ type: 'text', text: 'API Error: 529' }] } },
     { type: 'assistant', timestamp: '2026-12-03T11:20:00Z', message: { content: [{ type: 'text', text: 'обсуждаем API Error в хуке' }] } },
     { type: 'assistant', timestamp: '2026-12-03T13:00:00Z', isApiErrorMessage: true },
-  ].map((r) => JSON.stringify(r)).join('\n');
-  assert.equal(apiErrorsIn(raw, T('2026-12-03T10:00:00Z'), T('2026-12-03T12:00:00Z')), 1);
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n{"isApiErrorMessage":true,"timest';
+  const times = [T('2026-12-03T11:15:00Z'), T('2026-12-03T13:00:00Z')];
+  assert.deepEqual(apiErrorTimes(raw), times);
+  assert.deepEqual(apiErrorTimes(Buffer.from(raw)), times);
   assert.equal(reviewWorstOf([{ run: 1, firstRunWorst: 'MAJOR' }, { run: 2, firstRunWorst: 'MAJOR' }]), 'MAJOR');
   assert.equal(reviewWorstOf([{ run: 1, firstRunWorst: 'NONE' }]), 'NONE');
   assert.equal(reviewWorstOf([{ run: 3, firstRunWorst: 'MAJOR' }]), null, 'не первый прогон ветки');
@@ -567,3 +570,31 @@ test('ghRunner: настоящий запуск gh из PATH (подставно
     assert.ok(existsSync(gh));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// Транскрипты всех исполнителей за всё время - гигабайты: строками в куче они роняли отчёт (30.12, 4 ГБ).
+test('outcomes: транскрипты исполнителей не копятся в куче - три по 24 МБ при куче 48 МБ', () => {
+  const dir = mkdtempSync(join(TEST_TMP, 'claude-wt-heap-'));
+  try {
+    const proj = join(dir, '.claude', 'projects', 'p');
+    const stats = join(dir, '.ccfzf', 'stats');
+    for (const d of [proj, stats]) mkdirSync(d, { recursive: true });
+    const sids = [1, 2, 3].map((n) => `55555555-0000-4000-8000-00000000000${n}`);
+    writeFileSync(join(stats, 'prs.jsonl'), sids.map((sessionId, i) => `${JSON.stringify({ at: '2026-12-03T10:00:00.000Z', sessionId, repo: 'demo/app', number: i + 1, url: `https://github.com/demo/app/pull/${i + 1}` })}\n`).join(''));
+    const error = `${JSON.stringify({ timestamp: '2026-12-03T11:00:00Z', isApiErrorMessage: true })}\n`;
+    const filler = `${JSON.stringify({ type: 'user', message: 'x'.repeat(1000) })}\n`;
+    for (const sid of sids) writeFileSync(join(proj, `${sid}.jsonl`), error + filler.repeat(Math.ceil((24 << 20) / filler.length)));
+    const script = `
+      import { collectOutcomes } from ${JSON.stringify(new URL('../../cli/lib/outcomes.mjs', import.meta.url).href)};
+      const gh = async (a) => ({ ok: true, stdout: JSON.stringify(a[1] !== 'view' ? [] : { number: Number(a[2]), url: 'https://github.com/demo/app/pull/' + a[2], state: 'MERGED',
+        createdAt: '2026-12-03T10:00:00Z', mergedAt: '2026-12-03T12:00:00Z', headRefName: 'feat/a', files: [], commits: [] }) });
+      const fetchImpl = async () => ({ ok: false, status: 500, text: async () => 'no loki in this test' });
+      const o = await collectOutcomes(process.env, { since: null, until: null }, { gh, fetchImpl });
+      const bare = await collectOutcomes(process.env, { since: null, until: null }, { gh, withCost: false });
+      console.log(JSON.stringify([o, bare].map((x) => x.rows.map((r) => r.apiErrors))));
+    `;
+    const r = spawnSync(process.execPath, ['--max-old-space-size=48', '--input-type=module', '-e', script], { env: { PATH: process.env.PATH, HOME: dir }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr.slice(-600));
+    assert.deepEqual(JSON.parse(r.stdout), [[1, 1, 1], [null, null, null]], 'без денег (stats review) транскрипты не читаются');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+

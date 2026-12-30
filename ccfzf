@@ -14,8 +14,9 @@
 #   ccfzf --codex-new <dir>     open a new codex (claude-wt agent codex) in <dir>
 #   ccfzf --agy-new <dir>       open a new Antigravity CLI (agy) in <dir>
 #     --name <name>             with --codex-new or --agy-new: the session name
-#     --prompt-b64 <base64>     with them: its first message, as base64 of UTF-8
-#   --spawn-id <uuid>         with them: window launch ID for the session dump
+#     --prompt-b64 <base64>     with --codex-new, --agy-new or --session (agy/codex):
+#                               its first message, as base64 of UTF-8
+#     --spawn-id <uuid>         with --codex-new or --agy-new: window launch ID for the session dump
 #   ccfzf --dump                rewrite the sessions/projects json dumps and exit
 #   ccfzf --dock-skills         recount the board's learned skill lists
 #                               (dock-skills.json) from the hook's journal
@@ -345,7 +346,8 @@ other=$((kiosk + print_mode + ${#session_id} + ${#project} + ${#codex_new} + ${#
 }
 ((${#codex_new} && (${#session_id} || ${#project} || ${#agy_new}))) && { echo "ccfzf: --codex-new takes no session or project" >&2; exit 2; }
 ((${#agy_new} && (${#session_id} || ${#project} || ${#codex_new}))) && { echo "ccfzf: --agy-new takes no session or project" >&2; exit 2; }
-(((${#new_name} || ${#new_prompt_b64} || ${#new_spawn_id}) && !(${#codex_new} || ${#agy_new}))) && { echo "ccfzf: --name, --prompt-b64 and --spawn-id go only with --codex-new or --agy-new" >&2; exit 2; }
+(((${#new_name} || ${#new_spawn_id}) && !(${#codex_new} || ${#agy_new}))) && { echo "ccfzf: --name and --spawn-id go only with --codex-new or --agy-new" >&2; exit 2; }
+((${#new_prompt_b64} && !(${#codex_new} || ${#agy_new} || ${#session_id}))) && { echo "ccfzf: --prompt-b64 goes only with --codex-new, --agy-new or --session" >&2; exit 2; }
 
 # A command is started through an *interactive* shell, and the cd into the
 # project happens inside it. `$SHELL -c` reads no rc file (zsh takes only
@@ -395,9 +397,57 @@ new_session_args() {
   [[ -z $new_name ]] || new_args+=" --name $(printf '%q' "$new_name")"
   [[ -n $new_prompt_b64 ]] || return 0
   local dir="$HOME/.ccfzf/prompts" file
-  mkdir -p "$dir" && file=$(mktemp "$dir/new-XXXXXX") && printf %s "$new_prompt_b64" | base64 --decode >"$file" ||
+  mkdir -p "$dir" && file=$(umask 077 && mktemp "$dir/new-XXXXXX") && printf %s "$new_prompt_b64" | base64 --decode >"$file" ||
     { echo "ccfzf: cannot write the prompt file" >&2; exit 1; }
   new_args+=" --prompt-file $(printf '%q' "$file")"
+}
+
+# Первый промпт при возобновлении закрытой сессии agy/codex (`--session <id>`):
+# из `--prompt-b64` либо из хвоста `claude_args` (`-- "<prompt>"` как у
+# windows11-manager `resumePromptLaunch`, либо одиночный не-флаг `"<prompt>"`).
+# Пишет дословно в файл 0600 и отдаёт ` --prompt-file <q>` в $resume_parg.
+resume_prompt_arg() {
+  resume_parg=""
+  local dir="$HOME/.ccfzf/prompts" file
+  if [[ -n $new_prompt_b64 ]]; then
+    ((${#claude_args[@]})) && { echo "ccfzf: --prompt-b64 cannot be combined with trailing arguments" >&2; exit 2; }
+    mkdir -p "$dir" || { echo "ccfzf: cannot create $dir" >&2; exit 1; }
+    file=$(umask 077 && mktemp "$dir/resume-XXXXXX") || { echo "ccfzf: cannot write the prompt file" >&2; exit 1; }
+    if ! printf %s "$new_prompt_b64" | base64 --decode >"$file" 2>/dev/null; then
+      rm -f -- "$file"
+      echo "ccfzf: --prompt-b64: invalid base64" >&2
+      exit 2
+    fi
+    if [[ -z $(LC_ALL=C tr -d '[:space:]' <"$file") ]]; then
+      rm -f -- "$file"
+      echo "ccfzf: resume prompt must not be empty" >&2
+      exit 2
+    fi
+    resume_parg=" --prompt-file $(printf '%q' "$file")"
+    return 0
+  fi
+  ((${#claude_args[@]})) || return 0
+  local prompt=""
+  if ((${#claude_args[@]} == 2)) && [[ ${claude_args[0]} == "--" ]]; then
+    prompt="${claude_args[1]}"
+  elif ((${#claude_args[@]} == 1)) && [[ ${claude_args[0]} != -* ]]; then
+    prompt="${claude_args[0]}"
+  else
+    echo "ccfzf: --session for agy/codex accepts only a single prompt after --" >&2
+    exit 2
+  fi
+  if [[ -z ${prompt//[[:space:]]/} ]]; then
+    echo "ccfzf: resume prompt must not be empty" >&2
+    exit 2
+  fi
+  mkdir -p "$dir" || { echo "ccfzf: cannot create $dir" >&2; exit 1; }
+  file=$(umask 077 && mktemp "$dir/resume-XXXXXX") || { echo "ccfzf: cannot write the prompt file" >&2; exit 1; }
+  if ! printf '%s' "$prompt" >"$file"; then
+    rm -f -- "$file"
+    echo "ccfzf: cannot write the prompt file" >&2
+    exit 1
+  fi
+  resume_parg=" --prompt-file $(printf '%q' "$file")"
 }
 
 # --- прошлые ответы сессии ---------------------------------------------------
@@ -4375,10 +4425,12 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
         cwd = codex_text_field(codex_tail_facts(path)["cwd"]) if path else ""
     if not cwd or not os.path.isdir(cwd):
         return {"how": "refuse", "message": "codex %s has no usable cwd" % name}
-    args = ["agent", "codex", "--resume", sid, "--name", name] + (["--"] + flags if flags else [])
+    base_args = ["agent", "codex", "--resume", sid, "--name", name]
+    flags_args = ["--"] + flags if flags else []
+    args = base_args + flags_args
     if any(CONTROL_RE.search(a) for a in args):
         return {"how": "refuse", "message": "codex %s: a control character in its launch flags" % sid}
-    return {"how": "resume", "cwd": cwd, "args": args}
+    return {"how": "resume", "cwd": cwd, "args": args, "base_args": base_args, "flags_args": flags_args}
 
 
 # --- agy (Antigravity CLI): сбор списка и возобновление ----------------------
@@ -9449,9 +9501,9 @@ elif mode == "tree-cost":
                                 separators=(",", ":")))
 
 elif mode == "codex-target":
-    # Для `--session`: продолжает ли он codex-участника шины. Три строки:
-    # resume, cwd, хвост команды claude-wt (уже в кавычках шелла); или
-    # refuse, пусто, текст отказа. Не codex — ничего, bash идёт путём Claude.
+    # Для `--session`: продолжает ли он codex-участника шины. Четыре строки:
+    # resume, cwd, база команды claude-wt (уже в кавычках шелла), хвост `-- <flags>`
+    # (пусто без флагов); или refuse, пусто, текст отказа. Не codex — ничего, bash идёт путём Claude.
     import shlex
     # Сбой разбора журнала - не codex: дальше путь Claude («not found»), а не
     # запуск codex с правами конфига.
@@ -9461,7 +9513,9 @@ elif mode == "codex-target":
     except Exception:
         t = None
     if t is not None and t["how"] == "resume":
-        print("resume\n%s\n%s" % (t["cwd"], " ".join(shlex.quote(a) for a in t["args"])))
+        base_str = " ".join(shlex.quote(a) for a in t["base_args"])
+        flags_str = " ".join(shlex.quote(a) for a in t["flags_args"])
+        print("resume\n%s\n%s\n%s" % (t["cwd"], base_str, flags_str))
     elif t is not None:
         print("refuse\n\n%s" % t["message"])
 
@@ -9707,8 +9761,10 @@ if [[ -n $session_id ]]; then
   case $agy_how in
     refuse) echo "ccfzf: $agy_sid" >&2; exit 1 ;;
     resume)
+      resume_prompt_arg
       agy_rcmd="$CLAUDE_WT_CMD agent agy --resume $(printf '%q' "$agy_sid")"
       [[ -n $agy_res_title ]] && agy_rcmd+=" --name $(printf '%q' "$agy_res_title")"
+      agy_rcmd+="$resume_parg"
       ((print_mode)) || [[ -z $agy_res_title ]] || set_title "$agy_res_title"
       launch_in_dir "$agy_cwd" "$agy_rcmd"
       ;;
@@ -9767,12 +9823,15 @@ posbind=""
 # сохранённых флагов получают отказ (py codex-target). Перехвата процесса
 # (reptyr, tmux) у codex нет. Не codex — дальше путь Claude, как был.
 if [[ -n $session_id ]]; then
-  codex_how="" codex_cwd="" codex_line=""
-  { IFS= read -r codex_how; IFS= read -r codex_cwd; IFS= read -r codex_line; } \
+  codex_how="" codex_cwd="" codex_base="" codex_flags=""
+  { IFS= read -r codex_how; IFS= read -r codex_cwd; IFS= read -r codex_base; IFS= read -r codex_flags; } \
     < <(py codex-target "$session_id" "$CHILDREN_DIR") || true
   case $codex_how in
-    refuse) echo "ccfzf: $codex_line" >&2; exit 1 ;;
-    resume) launch_in_dir "$codex_cwd" "$CLAUDE_WT_CMD $codex_line" ;;
+    refuse) echo "ccfzf: $codex_base" >&2; exit 1 ;;
+    resume)
+      resume_prompt_arg
+      launch_in_dir "$codex_cwd" "$CLAUDE_WT_CMD $codex_base$resume_parg${codex_flags:+ $codex_flags}"
+      ;;
   esac
 fi
 
@@ -9780,6 +9839,7 @@ fi
 # Called by external automation (claude-wt restore), so a missing session is an
 # error, not a reason to drop into the picker: that would hang the caller.
 if [[ -n $session_id ]]; then
+  [[ -z $new_prompt_b64 ]] || { echo "ccfzf: --prompt-b64 with --session is supported only for agy and codex" >&2; exit 2; }
   # Живая ли сессия и чем занята — тем же обходом /proc, что и `--state`.
   # Раньше ветка знала только транскрипт и всегда делала `--resume`: живой
   # сессии в tmux это поднимало второй процесс рядом с первым, а живая без

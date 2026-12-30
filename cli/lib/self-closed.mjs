@@ -1,26 +1,71 @@
 // Самозакрытые сессии с итогом - `self-closed.json` рядом с состоянием хуков: по нему windows11-manager
-// держит ответ в очереди Answer, пока его не прочтут. Только Claude Code и только session close --self.
+// держит ответ в очереди Answer, пока его не прочтут. Claude Code, agy и codex; только session close --self.
 import { join } from 'node:path';
-import { paths } from './sources.mjs';
+import { jsonFiles, paths } from './sources.mjs';
+import { AGENTS, agentOf } from './agents.mjs';
 import { openBus } from './bus/adapters/index.mjs';
+import { chainEndIn, memberRecords } from './bus/members.mjs';
 import { readJson, withLock, writeJson } from './bus/store.mjs';
 
 const KEEP_SEC = 7 * 24 * 3600;
 
+// Ребёнок head не попадает в self-closed.json: у Claude запись лежит в children/<id>.json,
+// у agy/codex - в children/<spawnId>.json с agent + agentId (для codex также с учётом movedTo).
+export function isChildOfHead(env, p, sessionId, { agent = AGENTS.claude.key, spawnSessionId, aliasIds = [] } = {}) {
+  const kind = agentOf(agent);
+  if (kind.key === 'unknown') return false;
+  if (!kind.agentIdInRecord) {
+    return Boolean(readJson(join(p.childrenDir, `${sessionId}.json`))?.headId);
+  }
+  if (spawnSessionId && readJson(join(p.childrenDir, `${spawnSessionId}.json`))?.headId) {
+    return true;
+  }
+  const wanted = new Set([sessionId, ...aliasIds].filter(Boolean).map((id) => String(id).toLowerCase()));
+  let bus = null;
+  let members = null;
+  let byId = null;
+  let busLoaded = false;
+  for (const file of jsonFiles(p.childrenDir)) {
+    const rec = readJson(join(p.childrenDir, file));
+    if (!rec?.headId || typeof rec.sessionId !== 'string' || file !== `${rec.sessionId}.json`) continue;
+    if (agentOf(rec.agent).key !== kind.key) continue;
+    if (typeof rec.agentId !== 'string' || rec.agentId === '') continue;
+    const aid = rec.agentId.toLowerCase();
+    if (wanted.has(aid)) return true;
+    if (kind.followsMovedTo) {
+      if (!busLoaded) {
+        busLoaded = true;
+        try {
+          bus = openBus(env);
+          members = memberRecords(bus).members;
+          byId = new Map(members.map((m) => [m.id.toLowerCase(), m]));
+        } catch {
+          bus = null;
+        }
+      }
+      if (bus && byId?.has(aid)) {
+        const end = chainEndIn(bus, members, byId.get(aid));
+        if (end?.tool === kind.key && wanted.has(end.id.toLowerCase())) return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Пишет, только если последний пункт истории ответов - итог (marked) и сессия не ребёнок head.
 // Сбой глотается: процесс уже вышел, закрытие он не отменяет.
-export async function noteSelfClosed(env, p, sessionId, name) {
+export async function noteSelfClosed(env, p, sessionId, name, opts = {}) {
   try {
     const { stateDir } = paths(env);
     const last = readJson(join(stateDir, `${sessionId}.answers.json`))?.items?.at(-1);
     if (last?.kind !== 'marked') return;
-    if (readJson(join(p.childrenDir, `${sessionId}.json`))?.headId) return;
+    if (isChildOfHead(env, p, sessionId, opts)) return;
     const file = join(stateDir, 'self-closed.json');
     await withLock(openBus(env), 'self-closed', () => {
       const now = Math.floor(Date.now() / 1000);
       const prev = readJson(file)?.items;
       const items = (Array.isArray(prev) ? prev : []).filter((i) => i?.id !== sessionId && i?.closedAt > now - KEEP_SEC);
-      writeJson(file, { items: [...items, { id: sessionId, name, at: last.at, closedAt: now }] });
+      writeJson(file, { items: [...items, { id: sessionId, name: name ?? '', at: last.at, closedAt: now }] });
     });
   } catch {}
 }

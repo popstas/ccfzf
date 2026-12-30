@@ -19,7 +19,8 @@ import {
 } from './session-signal.mjs';
 import { forgetSelfClosed, noteSelfClosed } from './self-closed.mjs';
 import { openBus } from './bus/adapters/index.mjs';
-import { currentMember } from './bus/members.mjs';
+import { agyDirOf, readAnnotationTitle } from './bus/adapters/agy.mjs';
+import { currentMember, getMember, visibleName } from './bus/members.mjs';
 import { processState, procOf } from './bus/proc.mjs';
 
 export const WATCH = fileURLToPath(import.meta.url);
@@ -37,9 +38,19 @@ function verifyVendor(ctx) {
 }
 
 async function cleanupVendor(ctx, activeId) {
+  const humanAt = Number(readJson(join(ctx.stateDir, `${activeId}.state.json`))?.humanAt) || 0;
   await dropVendorSide(ctx.p, ctx.env, ctx.agent, ctx.sessionId, activeId);
   const ids = new Set([activeId, ctx.targetId, ctx.sessionId]);
   for (const id of ids) markClosed(ctx.env, ctx.p, id, activeId);
+  // До leaveBus: проверка ребёнка head может следовать по цепочке movedTo в шине.
+  if (ctx.silent && !(humanAt > ctx.scheduledAt)) {
+    for (const id of ids) await forgetSelfClosed(ctx.env, id);
+  } else {
+    await noteSelfClosed(ctx.env, ctx.p, activeId, ctx.name, {
+      agent: ctx.agent,
+      aliasIds: [...ids],
+    });
+  }
   for (const id of ids) await leaveBus(ctx.env, id);
 }
 
@@ -66,6 +77,14 @@ const HANDLERS = perAgent({
   agy: {
     verify: verifyVendor,
     probe: (ctx) => {
+      let liveName = null;
+      try {
+        const bus = openBus(ctx.env);
+        const m = getMember(bus, ctx.sessionId);
+        if (m?.tool === AGENTS.agy.key) liveName = visibleName(bus, m);
+      } catch { /* при сбое шины держим прежнее имя */ }
+      if (!liveName) liveName = readAnnotationTitle(agyDirOf(ctx.env), ctx.sessionId);
+      if (liveName) ctx.name = liveName;
       const state = readJson(join(ctx.stateDir, `${ctx.sessionId}.state.json`))?.state ?? null;
       return { activeId: ctx.sessionId, state, status: null, ready: TURN_OVER.has(state) };
     },
@@ -76,8 +95,12 @@ const HANDLERS = perAgent({
     probe: (ctx) => {
       let activeId = ctx.targetId;
       try {
-        const m = currentMember(openBus(ctx.env), ctx.targetId);
-        if (m?.tool === AGENTS.codex.key && m.id) activeId = m.id;
+        const bus = openBus(ctx.env);
+        const m = currentMember(bus, ctx.targetId);
+        if (m?.tool === AGENTS.codex.key && m.id) {
+          activeId = m.id;
+          ctx.name = visibleName(bus, m) || ctx.name;
+        }
       } catch { /* при сбое шины читаем последний известный targetId */ }
       const state = codexRolloutState(ctx.env, activeId);
       const hookState = readJson(join(ctx.stateDir, `${activeId}.state.json`))?.state ?? null;
@@ -88,7 +111,7 @@ const HANDLERS = perAgent({
 });
 
 export async function watch({
-  agent = AGENTS.claude.key, sessionId, targetId = sessionId, pid, pidStarted, boot, waitIdle, wait,
+  agent = AGENTS.claude.key, sessionId, targetId = sessionId, name = '', pid, pidStarted, boot, waitIdle, wait,
   silent = false, scheduledAt,
 }, env) {
   const kind = agentOf(agent);
@@ -99,6 +122,7 @@ export async function watch({
     agent: kind.key,
     sessionId,
     targetId,
+    name: name ?? '',
     pid,
     pidStarted,
     boot,

@@ -595,3 +595,63 @@ def test_agy_live_pids_drops_a_pid_it_cannot_confirm(tmp_path, monkeypatch):
     seen = iter([5, 6])
     monkeypatch.setitem(CC, "agy_proc_started", lambda pdir: next(seen) if pdir.endswith("701") else None)
     assert CC["agy_live_pids"](str(tmp_path)) == {}
+
+
+def test_session_resume_for_closed_agy_forwards_prompt_file_and_checks_args():
+    import base64
+    import shlex
+    import stat
+
+    prompt = "follow up\nwith -dash and $var"
+    prompt_b64 = base64.b64encode(prompt.encode("utf-8")).decode("ascii")
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj = tmp / "proj"
+        proj.mkdir()
+        w = setup_world(tmp, rows=[{"id": SID_CLOSED, "title": "closed-agy", "uris": [f"file://{proj}"]}])
+        prompts_dir = tmp / "home" / ".ccfzf" / "prompts"
+
+        # 1. Формат windows11-manager resumePromptLaunch: -- -- "<prompt>"
+        r = w["run"]("--session", SID_CLOSED, "--print", "--", "--", prompt)
+        assert r.returncode == 0, r.stderr
+        tokens = shlex.split(r.stdout.strip())
+        assert tokens[:3] == ["cd", os.path.realpath(proj), "&&"]
+        assert tokens[3:10] == [
+            "claude-wt", "agent", "agy", "--resume", SID_CLOSED, "--name", "closed-agy",
+        ]
+        assert tokens[10] == "--prompt-file" and len(tokens) == 12
+        pfile = Path(tokens[11])
+        assert pfile.parent == prompts_dir and pfile.name.startswith("resume-")
+        assert stat.S_IMODE(pfile.stat().st_mode) == 0o600
+        assert pfile.read_text(encoding="utf-8") == prompt
+
+        # 2. --prompt-b64 даёт такой же --prompt-file (0600, точное содержимое)
+        r2 = w["run"]("--session", SID_CLOSED, "--prompt-b64", prompt_b64, "--print")
+        assert r2.returncode == 0, r2.stderr
+        tokens2 = shlex.split(r2.stdout.strip())
+        assert tokens2[10] == "--prompt-file" and len(tokens2) == 12
+        pfile2 = Path(tokens2[11])
+        assert stat.S_IMODE(pfile2.stat().st_mode) == 0o600
+        assert pfile2.read_text(encoding="utf-8") == prompt
+
+        # 3. Одиночный не-флаг после -- тоже принимается
+        r3 = w["run"]("--session", SID_CLOSED, "--print", "--", "plain follow up")
+        assert r3.returncode == 0, r3.stderr
+        tokens3 = shlex.split(r3.stdout.strip())
+        assert Path(tokens3[11]).read_text(encoding="utf-8") == "plain follow up"
+
+        # 4. Лишние флаги или пустой/пробельный промпт -> exit 2 без запуска
+        bad_b64 = base64.b64encode(b"  \n\t ").decode("ascii")
+        for bad_args in (
+            ("--session", SID_CLOSED, "--print", "--", "--model", "foo"),
+            ("--session", SID_CLOSED, "--print", "--", "-p"),
+            ("--session", SID_CLOSED, "--print", "--", "--"),
+            ("--session", SID_CLOSED, "--print", "--", "--", ""),
+            ("--session", SID_CLOSED, "--print", "--", "--", "  \n\t "),
+            ("--session", SID_CLOSED, "--prompt-b64", bad_b64, "--print"),
+            ("--session", SID_CLOSED, "--prompt-b64", prompt_b64, "--print", "--", "extra"),
+        ):
+            rb = w["run"](*bad_args)
+            assert rb.returncode == 2, (bad_args, rb.returncode, rb.stdout, rb.stderr)
+            assert rb.stderr.strip(), bad_args
+        assert w["calls"]() == []
