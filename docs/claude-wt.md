@@ -59,6 +59,7 @@ claude-wt session close --self [--wait-idle s] [--wait s] [--force] [--silent]
 claude-wt session end --session-id <id>
 claude-wt session clarify --session-id <id>   (stdin: the question as JSON)
 claude-wt session false-call --session-id <id>   (stdin: {"kind","text"})
+claude-wt session context [--session-id <id>]
 claude-wt session spawn --task <slug> --prompt-file <f> [...]
 claude-wt session spawn --agent claude|codex|agy --task <slug> --cwd <repo> [--name <n>] [--prompt-file <f>]
 claude-wt head mark
@@ -767,6 +768,26 @@ in more detail".
 One row of `~/.ccfzf/stats/false-calls.jsonl` (0600, never sent anywhere): `at` (ISO), `sid`, `name`, `project`, `cwd`, `role` (`head`, `child`, `plain`), `kind`, `text` in full and unmasked, `turnFrom` and `wait` (the kind of the declared wait) as they are now, and `attention`, the content of `<sid>.attention.json` ([the label of Jev](hooks.md#turn-origin-and-quiet)); what there is no file for is null. Claude Code, codex and agy sessions alike; codex and agy have no label. The same text of the same session is written once: `{ok: true, duplicate: true}`. Nothing uses the file to change the threshold or the prompts.
 
 The answer is one JSON line: `{ok: true}` with code 0, or `{ok: false, error, why}` with code 1, `error` being `usage` (not a UUID, an unknown `kind`, an empty or too long `text`) or `failed` (the file could not be read or written).
+
+### `session context`: current context usage
+
+`session context [--session-id <uuid>]` prints one JSON line with the session's current context token count and percentages (read-only). Without `--session-id`, the session id and agent come from the environment (`ANTIGRAVITY_CONVERSATION_ID`, `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`, honoring `CLAUDE_WT_AGENT`; `agy` ids are lowercased).
+
+| Agent | Sources in order |
+|---|---|
+| Claude Code | `<id>.status.json`, then `<id>.state.json` (in `$CLAUDE_WT_STATE_DIR` or `~/.claude/claude-wt`) |
+| `agy` | `<id>.state.json` only (`<id>.status.json` is ignored) |
+| `codex` | newest `event_msg`/`token_count` in the last 512 KiB tail of `rollout-*-<id>.jsonl` under `$CODEX_HOME/sessions/` (UUIDv7 day `0, -1, +1`, then full scan), with optional top-level `model_auto_compact_token_limit` from `config.toml`; then `<id>.state.json` |
+
+With `--session-id <uuid>`, the environment is overridden and sources are probed in order `rollout` → `state.json` (when `state.source` is `"agy"`, `<id>.status.json` is ignored) → `status.json` → `state.json`. Codex `contextPct` uses the same formula as `ccfzf` (`codex_context_pct`); `compactPct` is `null` when the limit is missing, invalid or not below `model_context_window`.
+
+Output, exit 0:
+
+```json
+{"ok":true,"sessionId":"<id>","agent":"claude|agy|codex|unknown","contextTokens":174400,"contextPct":20,"compactPct":50,"source":"status|state|rollout|none"}
+```
+
+No session id in `--session-id` or the environment: exit 2 with `{"ok":false,"error":"no session id"}`.
 
 ### `task status`: the task status of a session
 
