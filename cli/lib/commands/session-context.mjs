@@ -147,14 +147,20 @@ function resolveByOverride(id, stateDir, env) {
   const rollout = readCodexRolloutContext(id, env);
   if (rollout) return reply(id, AGENTS.codex.key, rollout, 'rollout');
 
-  const statusCtx = contextOf(readStateFile(stateDir, id, 'status'));
-  if (statusCtx) return reply(id, AGENTS.claude.key, statusCtx, 'status');
-
   const st = readStateFile(stateDir, id, 'state');
-  const stateCtx = contextOf(st);
-  if (stateCtx) return reply(id, agentFromState(st), stateCtx, 'state');
+  const stateAgent = st ? agentFromState(st) : null;
+  if (stateAgent === AGENTS.agy.key) {
+    const stateCtx = contextOf(st);
+    return reply(id, AGENTS.agy.key, stateCtx, stateCtx ? 'state' : 'none');
+  }
 
-  return reply(id, st ? agentFromState(st) : AGENTS.unknown.key, null, 'none');
+  const statusCtx = contextOf(readStateFile(stateDir, id, 'status'));
+  if (statusCtx) return reply(id, stateAgent ?? AGENTS.claude.key, statusCtx, 'status');
+
+  const stateCtx = contextOf(st);
+  if (stateCtx) return reply(id, stateAgent, stateCtx, 'state');
+
+  return reply(id, stateAgent ?? AGENTS.unknown.key, null, 'none');
 }
 
 function resolveByAgent(id, agentKey, stateDir, env) {

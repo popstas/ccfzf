@@ -291,6 +291,45 @@ test('--session-id переопределяет env и проверяет rollou
   assert.equal(rAgy.json.contextTokens, 270000);
 });
 
+test('--session-id на agy-сессии с обоими файлами (status.json и state.json) выбирает agy/state.json', () => {
+  const w = world();
+  const agyId = '9971cf66-ee6b-4cf9-81d9-35500b56cfb0';
+  const agyNoCtxId = '9971cf66-ee6b-4cf9-81d9-35500b56cfb1';
+  w.write(`.claude/claude-wt/${agyId}.status.json`, { contextTokens: 154427, contextPct: 37, compactPct: 37 });
+  w.write(`.claude/claude-wt/${agyId}.state.json`, {
+    source: 'agy',
+    contextTokens: 210000,
+    contextPct: 42,
+    compactPct: 42,
+  });
+  w.write(`.claude/claude-wt/${agyNoCtxId}.status.json`, { contextTokens: 154427, contextPct: 37, compactPct: 37 });
+  w.write(`.claude/claude-wt/${agyNoCtxId}.state.json`, { source: 'agy' });
+
+  const r = run(CTX, ['--session-id', agyId.toUpperCase()], cleanEnv(w.env));
+  assert.equal(r.code, 0, r.stderr || r.stdout);
+  assert.deepEqual(r.json, {
+    ok: true,
+    sessionId: agyId,
+    agent: 'agy',
+    contextTokens: 210000,
+    contextPct: 42,
+    compactPct: 42,
+    source: 'state',
+  });
+
+  const rNone = run(CTX, ['--session-id', agyNoCtxId], cleanEnv(w.env));
+  assert.equal(rNone.code, 0, rNone.stderr || rNone.stdout);
+  assert.deepEqual(rNone.json, {
+    ok: true,
+    sessionId: agyNoCtxId,
+    agent: 'agy',
+    contextTokens: null,
+    contextPct: null,
+    compactPct: null,
+    source: 'none',
+  });
+});
+
 test('нет session id ни в env, ни в --session-id → код 2 и ok: false', () => {
   const w = world();
   const r = run(CTX, [], cleanEnv(w.env));

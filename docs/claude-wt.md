@@ -756,7 +756,7 @@ The answer is one JSON line: `{ok: true}` with code 0, or `{ok: false, error, wh
 | `agy` | `<id>.state.json` only (`<id>.status.json` is ignored) |
 | `codex` | newest `event_msg`/`token_count` in the last 512 KiB tail of `rollout-*-<id>.jsonl` under `$CODEX_HOME/sessions/` (UUIDv7 day `0, -1, +1`, then full scan), with optional top-level `model_auto_compact_token_limit` from `config.toml`; then `<id>.state.json` |
 
-With `--session-id <uuid>`, the environment is overridden and sources are probed in order `rollout` → `status.json` → `state.json`. Codex `contextPct` uses the same formula as `ccfzf` (`codex_context_pct`); `compactPct` is `null` when the limit is missing, invalid or not below `model_context_window`.
+With `--session-id <uuid>`, the environment is overridden and sources are probed in order `rollout` → `state.json` (when `state.source` is `"agy"`, `<id>.status.json` is ignored) → `status.json` → `state.json`. Codex `contextPct` uses the same formula as `ccfzf` (`codex_context_pct`); `compactPct` is `null` when the limit is missing, invalid or not below `model_context_window`.
 
 Output, exit 0:
 
