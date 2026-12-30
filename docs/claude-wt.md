@@ -2969,8 +2969,15 @@ never a failed registration.
   `ccfzf --codex-new <dir>` opens a new codex in a directory, with the codex
   config's rights. `--name <n>` and `--prompt-b64 <base64>` (the picker's ask
   window) become `--name` and `--prompt-file` of `agent codex`: the decoded
-  prompt is written to `~/.ccfzf/prompts/new-XXXXXX`. `--agy-new` takes the
-  same two, `--name` also being the window title.
+  prompt is written to `~/.ccfzf/prompts/new-XXXXXX` (mode `0600`). `--agy-new`
+  takes the same two, `--name` also being the window title. Resuming a closed
+  `agy` or codex session via `ccfzf --session <id>` also accepts an initial
+  prompt — either `--prompt-b64 <base64>` or trailing `-- -- "<prompt>"` /
+  `-- "<prompt>"` (used by `windows11-manager` background resume from Answer):
+  it writes the verbatim prompt to `~/.ccfzf/prompts/resume-XXXXXX` (mode
+  `0600`) and passes `--prompt-file <file>` to `claude-wt agent agy|codex
+  --resume ...` (before `-- <saved flags>` for codex); empty prompts or
+  unsupported trailing flags exit with code 2.
 
 `ccfzf --skills` (the `/` suggestions of the picker's ask window) reads only
 Claude Code's `.claude` directories: skills of codex and agy are not in it.
