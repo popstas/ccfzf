@@ -16,6 +16,7 @@
 #     --name <name>             with --codex-new or --agy-new: the session name
 #     --prompt-b64 <base64>     with --codex-new, --agy-new or --session (agy/codex):
 #                               its first message, as base64 of UTF-8
+#     --spawn-id <uuid>         with --codex-new or --agy-new: window launch ID for the session dump
 #   ccfzf --dump                rewrite the sessions/projects json dumps and exit
 #   ccfzf --dock-skills         recount the board's learned skill lists
 #                               (dock-skills.json) from the hook's journal
@@ -215,6 +216,8 @@ codex_new=""
 agy_new=""
 new_name=""
 new_prompt_b64=""
+new_spawn_id=""
+uuid_re='^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
 # --answers <id>: прошлые ответы сессии из лога, для окна Answer пикера.
 answers_only=0
 answers_id=""
@@ -292,6 +295,7 @@ while (($#)); do
     --codex-new) codex_new="${2-}"; [[ -n $codex_new && $codex_new != -* ]] || { echo "ccfzf: --codex-new requires a directory" >&2; exit 2; }; shift 2 ;;
     --agy-new) agy_new="${2-}"; [[ -n $agy_new && $agy_new != -* ]] || { echo "ccfzf: --agy-new requires a directory" >&2; exit 2; }; shift 2 ;;
     --name) new_name="${2-}"; [[ -n $new_name && $new_name != -* ]] || { echo "ccfzf: --name requires a value" >&2; exit 2; }; shift 2 ;;
+    --spawn-id) new_spawn_id="${2-}"; [[ $new_spawn_id =~ $uuid_re ]] || { echo "ccfzf: --spawn-id requires a UUID" >&2; exit 2; }; shift 2 ;;
     --prompt-b64) new_prompt_b64="${2-}"; [[ $new_prompt_b64 =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || { echo "ccfzf: --prompt-b64 requires base64" >&2; exit 2; }; shift 2 ;;
     --limit) limit="${2-}"; [[ -n $limit ]] || { echo "ccfzf: --limit requires a positive integer" >&2; exit 2; }; shift 2 ;;
     --limit=*) limit="${1#*=}"; shift ;;
@@ -342,7 +346,7 @@ other=$((kiosk + print_mode + ${#session_id} + ${#project} + ${#codex_new} + ${#
 }
 ((${#codex_new} && (${#session_id} || ${#project} || ${#agy_new}))) && { echo "ccfzf: --codex-new takes no session or project" >&2; exit 2; }
 ((${#agy_new} && (${#session_id} || ${#project} || ${#codex_new}))) && { echo "ccfzf: --agy-new takes no session or project" >&2; exit 2; }
-((${#new_name} && !(${#codex_new} || ${#agy_new}))) && { echo "ccfzf: --name goes only with --codex-new or --agy-new" >&2; exit 2; }
+(((${#new_name} || ${#new_spawn_id}) && !(${#codex_new} || ${#agy_new}))) && { echo "ccfzf: --name and --spawn-id go only with --codex-new or --agy-new" >&2; exit 2; }
 ((${#new_prompt_b64} && !(${#codex_new} || ${#agy_new} || ${#session_id}))) && { echo "ccfzf: --prompt-b64 goes only with --codex-new, --agy-new or --session" >&2; exit 2; }
 
 # A command is started through an *interactive* shell, and the cd into the
@@ -388,6 +392,8 @@ launch_in_dir() {
 # его читает claude-wt, а командная строка $SHELL -ic остаётся короткой.
 new_session_args() {
   new_args=""
+  # После rc-файла интерактивной оболочки, как в claude-wt-new.
+  [[ -z $new_spawn_id ]] || CLAUDE_WT_CMD="CLAUDE_WT_SPAWN_ID=$new_spawn_id $CLAUDE_WT_CMD"
   [[ -z $new_name ]] || new_args+=" --name $(printf '%q' "$new_name")"
   [[ -n $new_prompt_b64 ]] || return 0
   local dir="$HOME/.ccfzf/prompts" file
@@ -447,7 +453,6 @@ resume_prompt_arg() {
 # --- прошлые ответы сессии ---------------------------------------------------
 # Только чтение и без fzf: пикер зовёт это по ssh на первом Ctrl+Up в Answer.
 if ((answers_only)); then
-  uuid_re='^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
   [[ $answers_id =~ $uuid_re ]] || { echo "ccfzf: --answers requires a session id (UUID)" >&2; exit 2; }
   command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
   transcript=""
@@ -3819,7 +3824,8 @@ def read_codex_journal(path=None, firsts=None):
         spawn = rec.get("spawnId") if isinstance(rec.get("spawnId"), str) and UUID_RE.match(rec["spawnId"]) \
             else (out.get(sid) or {}).get("spawnId")
         out.pop(sid, None)
-        out[sid] = dict(rec, movedFrom=moved[sid], spawnId=spawn)
+        # Для окна нужен только текущий запуск, для головы — вся история.
+        out[sid] = dict(rec, movedFrom=moved[sid], spawnId=spawn, launchId=rec.get("spawnId"))
     return out
 
 
@@ -3837,7 +3843,7 @@ def read_bus_members(bus, tools=("codex",)):
         try:
             with open(os.path.join(d, name), encoding="utf-8") as fh:
                 rec = json.load(fh)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if isinstance(rec, dict) and rec.get("tool") in tools and rec.get("id") == name[:-5]:
             if not bus_id(rec.get("movedTo")):
@@ -4173,7 +4179,7 @@ def codex_text_field(*vals):
 
 
 def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", limit=DUMP_SESSIONS,
-                   bus=None, started_of=None, journal_file=None, shells=None):
+                   bus=None, started_of=None, journal_file=None, shells=None, members=None):
     """Строки codex-участников шины по форме строк Claude.
 
     Открытый codex — участник с живым процессом и концом цепочки movedTo
@@ -4187,7 +4193,8 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
     """
     bus = bus or bus_dir()
     journal = read_codex_journal(journal_file)
-    members = read_bus_members(bus)
+    if members is None:
+        members = read_bus_members(bus)
     moved = set()
     for rec in journal.values():
         moved.update(rec.get("movedFrom") or [])
@@ -4284,6 +4291,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             **(heads.get(spawns[sid], {}) if sid in spawns else by_agent.get(sid, {})),
             "mtime": mtime, "age": ago(mtime, now) if mtime else "",
             "live": sid in live, "kind": "interactive", "parent": "", "vendor": "codex",
+            "spawnId": m.get("spawnId") or rec.get("launchId"),
             "createdAt": created,
             "activityAt": int(num(mtime)), "shell": shell, "shellCmd": shell_cmd,
             **({"pid": m["pid"]} if sid in live else {}),
@@ -4292,6 +4300,16 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
     open_rows = [r for r in rows if r["live"]]
     closed_rows = sorted((r for r in rows if not r["live"]), key=lambda r: -r["mtime"])
     return open_rows + closed_rows
+
+
+def vendor_rows(now, cache, facts, marks, projects, children_dir, limit):
+    # Один проход по каталогу участников для обоих агентов.
+    members = read_bus_members(bus_dir(), NAMED_BUS_TOOLS)
+    args = (now, cache, facts, marks, projects)
+    codex = {sid: m for sid, m in members.items() if m["tool"] == AGENTS["codex"]["bus_tool"]}
+    agy = {sid: m for sid, m in members.items() if m["tool"] == AGENTS["agy"]["bus_tool"]}
+    return (rows_safe(codex_sessions, *args, children_dir, limit, members=codex)
+            + rows_safe(agy_sessions, *args, limit, children_dir=children_dir, members=agy))
 
 
 def rows_safe(fn, *args, **kw):
@@ -4690,13 +4708,15 @@ def agy_resolve_title(sid, db_title, cwd, adir):
 
 
 def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS, adir=None, proc_dir=None, children_dir="",
-                 shells=None):
+                 shells=None, members=None):
     """Интерактивные сессии Antigravity CLI (`vendor: "agy"`) из SQLite + `/proc` + `.state.json`."""
     root = agy_dir(adir)
     db_rows = agy_read_db_rows(root)
     if not db_rows:
         return []
     live_pids = agy_live_pids(proc_dir)
+    if members is None:
+        members = read_bus_members(bus_dir(), ("agy",))
     by_agent = heads_by_agent("agy", children_dir, cache, facts)
     proc_root = proc_dir or os.environ.get("CCFZF_PROC_DIR") or None
     shell_fn = (lambda p: vendor_shells(p, proc_dir=proc_root)) if shells is None else shells
@@ -4759,6 +4779,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
             "worktree": worktree_field(cwd) if cwd else {},
             "mtime": mtime, "age": ago(mtime, now) if mtime else "",
             "live": is_live, "kind": "interactive", "parent": "", "vendor": "agy",
+            "spawnId": members.get(sid, {}).get("spawnId"),
             "createdAt": created,
             "activityAt": int(num(mtime)), "shell": shell, "shellCmd": shell_cmd,
             **({"pid": live_pids[sid]} if is_live else {}),
@@ -7493,6 +7514,9 @@ def dump_record(s):
     # `full` - codex, agy и незнакомый агент: vendor копируется как есть.
     if agent_rec(s.get("vendor"))["dump_agent"] == "full":
         out["vendor"] = s["vendor"]
+        spawn = s.get("spawnId")
+        if isinstance(spawn, str) and UUID_RE.fullmatch(spawn):
+            out["spawnId"] = spawn
         if isinstance(s.get("agent"), dict):
             out["agent"] = {k: s["agent"].get(k, d) for k, d in DUMP_CODEX_AGENT.items()}
     elif s.get("live") and isinstance(s.get("agent"), dict):
@@ -7529,7 +7553,7 @@ def worktree_field(cwd):
 #
 # Срез — только на выводе, а не при сборке: те же `sessions` уходят в
 # dump_record, и `activityAt`, `cacheAt` с `parent` там нужны.
-STATE_DROP = ("file", "projects", "doing", "gist", "age", "activityAt", "cacheAt")
+STATE_DROP = ("spawnId", "file", "projects", "doing", "gist", "age", "activityAt", "cacheAt")
 
 # Ключи, которые читатель обязан получить всегда, даже пустыми: validateState
 # в пикере (frontend-src/state-shape.js) отбрасывает весь опрос, если у
@@ -8971,9 +8995,7 @@ elif mode == "dump":
                 "leaf": True,  # ниже, когда известны и строки codex
             })
         # Codex-участники шины и интерактивные сессии agy - после Claude.
-        codex_rows = rows_safe(codex_sessions, now, cache, facts, marks, window_projects, children_dir, limit)
-        agy_rows = rows_safe(agy_sessions, now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
-        extra_rows = codex_rows + agy_rows
+        extra_rows = vendor_rows(now, cache, facts, marks, window_projects, children_dir, limit)
         # `leaf` — так же, как `headId` и `deploy`: файл пишут оба режима.
         # Закрытый ребёнок голову не держит: нужен `live` и живые строки codex/agy.
         parents = parent_ids(children_dir, cache, facts, live=live,
@@ -9252,9 +9274,7 @@ elif mode == "state":
 
     # Codex-участники шины (codex_sessions) и интерактивные сессии agy - после Claude.
     # Окно трекера, комментарий и задача вольта - как у Claude: менеджер привязывает окно по заголовку.
-    codex_rows = rows_safe(codex_sessions, now, cache, facts, marks, window_projects, children_dir, limit)
-    agy_rows = rows_safe(agy_sessions, now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
-    extra_rows = codex_rows + agy_rows
+    extra_rows = vendor_rows(now, cache, facts, marks, window_projects, children_dir, limit)
     parents = parent_ids(children_dir, cache, facts, edges=edges, live=live,
                          live_heads=live_heads_of(extra_rows))
     for r in sessions:

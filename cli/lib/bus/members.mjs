@@ -17,6 +17,7 @@ import {
 } from './render.mjs';
 // Тот же порог префикса id, что у session-команд.
 import { MIN_PREFIX } from '../resolve.mjs';
+import { UUID } from '../sources.mjs';
 
 // Писем в одном предупреждении: так оно заведомо меньше предела письма.
 const NOTICE_LETTERS = 500;
@@ -352,7 +353,7 @@ export async function acknowledgeRegistration(bus, id, token, waitMs) {
 }
 
 async function registerLocked(bus, {
-  id, tool, name, cwd, proc: procArg, reason, at,
+  id, tool, name, cwd, proc: procArg, reason, at, spawnId,
 }) {
   const proc = procArg ?? null;
   // Общая проверка до первой записи на диск. Нечитаемую запись мог обслуживать этот же процесс: тогда
@@ -385,6 +386,8 @@ async function registerLocked(bus, {
   };
   // compact с тем же id не двигает начало окна и не заполняет отсутствующее поле.
   if (!(reason === 'compact' && existing)) member.registeredAt = at;
+  if (typeof spawnId === 'string' && UUID.test(spawnId)) member.spawnId = spawnId;
+  else if (spawnId !== undefined) delete member.spawnId;
   bus.adapters?.[tool]?.onRegisterLocked?.(bus, member, {
     existing, giving, moving: MOVING.has(reason), at,
     continuing: reason === 'compact' && existing && proc && sameServed(existing, tool, proc),

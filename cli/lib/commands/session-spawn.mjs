@@ -646,7 +646,7 @@ async function spawnChild(argv, env) {
   const promptFile = join(p.promptsDir, `${sessionId}.md`); // промпт запуска: вступление
   // вся задача, head шлёт её после «готов» (codex - когда вступит в шину)
   const taskFile = promptText !== undefined ? join(p.promptsDir, `${sessionId}.task.md`) : undefined;
-  // Боковые файлы рядом с промптом читает claude-wt-new на машине агентов; тело session-new не меняется.
+  // Обёртка читает боковые файлы, менеджеру агент нужен для таймаута фонового запуска.
   const mcpConfig = side.mcpText !== undefined ? join(p.promptsDir, `${sessionId}.mcp.json`) : undefined;
   const channelsFile = side.channels ? join(p.promptsDir, `${sessionId}.channels`) : undefined;
   const forkFile = side.fork ? join(p.promptsDir, `${sessionId}.fork`) : undefined;
@@ -688,6 +688,7 @@ async function spawnChild(argv, env) {
     name,
     sessionId,
     promptFile,
+    ...(agentFile && { agent: side.agent }),
     ...(mode && { permissionMode: mode }),
     head: me.name,
     headId: me.headId,

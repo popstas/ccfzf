@@ -281,7 +281,7 @@ async function sessionStart(bus, { event, proc, at }, opts) {
   let error;
   let r;
   try {
-    r = await register(bus, { ...args, proc }, { waitMs: opts.waitMs });
+    r = await register(bus, { ...args, spawnId, proc }, { waitMs: opts.waitMs });
   } catch (e) {
     error = errorCode(e);
   }
@@ -386,7 +386,7 @@ async function retry(bus, raw, opts) {
     }
     let r;
     try {
-      r = await register(bus, { ...args, proc: seen.proc }, { waitMs: opts.waitMs });
+      r = await register(bus, { ...args, spawnId, proc: seen.proc }, { waitMs: opts.waitMs });
     } catch (e) {
       error = errorCode(e);
     }

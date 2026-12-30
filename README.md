@@ -106,6 +106,7 @@ ccfzf --codex-new <dir>     open a new codex (claude-wt agent codex) in <dir>
 ccfzf --agy-new <dir>       open a new Antigravity CLI (agy) in <dir>
   --name <name>             with --codex-new or --agy-new: the session name
   --prompt-b64 <base64>     with them: its first message, as base64 of UTF-8
+  --spawn-id <uuid>         with them: window launch ID for the session dump
 ccfzf --limit <n>           how many newest sessions to look at at all (500)
 ccfzf --tree-cost <id> [--since <unix>]
                             cost of a session's tree (itself and every descendant), json
