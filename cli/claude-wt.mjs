@@ -318,6 +318,8 @@ an unknown flag is refused with exit 1 before anything is done):
                                          No id in --session-id or env: exit 2
   session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run [--full]] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent claude|codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
+                                         then waits for its window (--find-timeout s, 45; 0 - no wait) and
+                                         answers with find: what session find would say
                                          --dry-run: without intro and statLine, --full shows them
                                          Codex/agy heads default to their own agent and accept --agent claude
                                          (no --fork; child talks over claude-wt msg, needs CCFZF_CROSS_AGENT_SPAWN_V1)
@@ -654,7 +656,7 @@ const LEGACY_FLAGS = {
   'task summary': 'session-id',
   'task jev-key': 'save test',
   'session spawn': 'cwd name task prompt-file url machine zone agent session-id mcp-config dev-channels fork model '
-    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run full timeout',
+    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run full timeout find-timeout',
 };
 // Флаги без значения: слово с дефисом после них - ещё один флаг, а не значение.
 const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run', '--full',

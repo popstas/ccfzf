@@ -59,6 +59,7 @@ import { parseLegacyArgs } from '../args.mjs';
 import { sessionCwd } from '../lineage.mjs';
 import { neverSent } from '../manager.mjs';
 import { where } from './session-open.mjs';
+import { waitForSession } from './session-find.mjs';
 import {
   exit, legacyPaths, LegacyExit, liveAgents,
 } from '../legacy.mjs';
@@ -643,10 +644,19 @@ function sandboxCollision(path) {
   });
 }
 
+// Сколько секунд после запуска ждать окна ребёнка, 0 - не ждать. SPAWN_TEST_FIND_TIMEOUT - только для тестов.
+function findTimeout(args, env) {
+  const raw = args['find-timeout'] ?? env.SPAWN_TEST_FIND_TIMEOUT ?? '45';
+  const sec = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+  if (!Number.isFinite(sec) || sec < 0) fail(`--find-timeout must be a number of seconds, 0 or more, got: ${raw}`);
+  return sec;
+}
+
 async function spawnChild(argv, env) {
   const { flags: args, positional } = parseLegacyArgs(argv, { list: ['env'] });
   const p = legacyPaths(env);
   const zone = zoneArg(args);
+  const findSec = findTimeout(args, env);
   const me = await currentHead(env);
   const side = sideArgs(args, positional, SPAWNABLE.includes(me.tool) ? me.tool : undefined, me);
   requireWrapperSupport(env, side, me);
@@ -876,12 +886,17 @@ async function spawnChild(argv, env) {
         ? `wait for the child's "готов" bus letter (from ${sid}), then claude-wt msg send --to ${sid} --file ${taskFile}`
         : 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true';
     const statWarning = record(true, sid, opened);
+    // Окно уже открыто: сбой поиска не меняет ни ok, ни код, и повторять запуск из-за него нельзя.
+    const find = findSec
+      ? await waitForSession(env, sid, findSec * 1000, 2000).catch((e) => ({ found: false, sessionId: sid, error: e.message }))
+      : undefined;
     return {
       code: 0,
       ...(statWarning && { stderr: statWarning }),
       out: {
         ok: true, sessionId: sid, name: opened, head: me.name, headId: me.headId, url, promptFile, ...(taskFile && { taskFile }), ...sideOut, ...trustOut,
         ...(childRecordFile && { childRecordFile }),
+        ...(find && { find }),
         next,
         ...(statWarning && { statWarning }),
       },

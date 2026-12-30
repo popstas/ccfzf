@@ -490,3 +490,77 @@ test('обрыв после соединения: код 3, копии оста�
   assert.equal(r.code, 3, r.stdout);
   assert.deepEqual(prompts(), [`${SID}.md`, `${SID}.task.md`]);
 });
+
+// --- spawn дожидается окна и возвращает ответ session find ---
+
+const childAgent = () => ({ pid: 4321, cwd: '/p/demo', kind: 'interactive', sessionId: SID, name: '.t-child', status: 'idle' });
+
+test('find: окно появилось - в ответе session find; по умолчанию spawn ждёт', async () => {
+  const m = await mockManager();
+  e.agents([e.meAgent, childAgent()]);
+  const env = { ...e.env };
+  delete env.SPAWN_TEST_FIND_TIMEOUT;
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(m.url), env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual([r.json.find.found, r.json.find.name, r.json.find.status], [true, '.t-child', 'idle']);
+  } finally { m.close(); }
+});
+
+test('find: окно не появилось за срок - ok, found false с hint, код 0, один запрос менеджеру', async () => {
+  const m = await mockManager();
+  try {
+    const started = Date.now();
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--find-timeout', '1'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.ok(Date.now() - started >= 1000);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.find.found, false);
+    assert.equal(r.json.find.sessionId, SID);
+    assert.ok(r.json.find.hint, r.stdout);
+    assert.equal(m.bodies.length, 1);
+  } finally { m.close(); }
+});
+
+test('find: --find-timeout 0 - не ждать и не искать', async () => {
+  const m = await mockManager();
+  e.agents([e.meAgent, childAgent()]);
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--find-timeout', '0'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.ok(!('find' in r.json), r.stdout);
+  } finally { m.close(); }
+});
+
+test('find: поиск бросил ошибку - запуск остаётся успешным', async () => {
+  // Список агентов ломается уже после запроса менеджеру.
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      e.write('agents.json', 'not json');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(`http://127.0.0.1:${srv.address().port}`, '--find-timeout', '5'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.find.found, false);
+    assert.ok(r.json.find.error, r.stdout);
+  } finally { srv.close(); }
+});
+
+test('find: плохой --find-timeout - отказ до записи и запроса', async () => {
+  const m = await mockManager();
+  try {
+    for (const extra of [['--find-timeout'], ['--find-timeout', 'x'], ['--find-timeout', '-1'], ['--find-timeout', 'Infinity']]) {
+      const r = await runAsync(SPAWN, spawnArgs(m.url, ...extra), e.env);
+      assert.equal(r.code, 1, `${extra}: ${r.stdout}`);
+      assert.match(r.json.error, /--find-timeout/);
+    }
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); }
+});
