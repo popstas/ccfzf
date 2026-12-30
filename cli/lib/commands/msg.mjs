@@ -20,13 +20,16 @@ import {
   LIMITS, ack as ackLetters, letterIds, peek, take,
 } from '../bus/mailbox.mjs';
 import {
-  busStopped, currentMember, MEMBERS_UNREADABLE, memberRecords, resolveMember, visibleName,
+  busStopped, chainEnd, currentMember, listMembers, MEMBERS_UNREADABLE, memberRecords, resolveMember, visibleName,
 } from '../bus/members.mjs';
 import { PROC_UNKNOWN, processState } from '../bus/proc.mjs';
 import { checkId, listDir } from '../bus/store.mjs';
-import { renderLetter } from '../bus/render.mjs';
+import { renderFor } from '../from-head.mjs';
 import { ALLOWED, MSG_FLAGS } from '../msg-flags.mjs';
 import { HOOK_INPUT_MAX, readCapped } from './msg-hook.mjs';
+import {
+  askText, dropReplyWait, replyWaits, set as waitSet,
+} from './wait.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const POLL_MS = 1000;
@@ -110,19 +113,57 @@ function sendInput(pos, opts, ctx) {
       return { error: '--reply-within must be a positive number of minutes' };
     }
   }
+  let wait;
+  if (opts.wait !== undefined) {
+    const a = askText(opts.wait, '--wait');
+    if (a.error) return { error: a.error };
+    wait = a.ask;
+  }
   return {
-    to, body: b.body, replyTo, replyWithin,
+    to, body: b.body, replyTo, replyWithin, wait,
   };
+}
+
+// Ожидание отправителя после отправки, той же записью, что `wait set`. Письмо уже ушло, поэтому
+// сбой - только предупреждение.
+async function declareWait(ask, replyFrom, env) {
+  try {
+    const r = await waitSet([], { kind: 'external', ask, replyFrom }, env);
+    return r.error ? `wait not set: ${r.error}` : null;
+  } catch (e) {
+    return `wait not set: ${e?.message ?? e}`;
+  }
+}
+
+// Наше письмо - ответ тем, кто принял его (to) и объявил send --wait ради нас: их ожидание снимаем.
+// Id сверяются по цепочке movedTo. waits прочитаны до отправки: объявленное уже в ответ не снимется.
+// Итог - предупреждения.
+function clearAnswered(bus, env, me, to, waits) {
+  if (to.length === 0 || waits.length === 0) return [];
+  let byId = new Map();
+  try { byId = new Map(listMembers(bus).map((m) => [m.id, m])); } catch { /* шина стоит: без цепочек */ }
+  const cur = (id) => chainEnd(bus, byId.get(id), (next) => byId.get(next))?.id ?? id;
+  const accepted = new Set(to.map(cur));
+  const self = cur(me);
+  return waits.flatMap(([owner, wait]) => {
+    if (!accepted.has(cur(owner)) || !wait.replyFrom.some((id) => cur(id) === self)) return [];
+    try {
+      dropReplyWait(env, owner, wait);
+      return [];
+    } catch (e) {
+      return [`wait not cleared: ${e.code ?? e.message}`];
+    }
+  });
 }
 
 // --- вывод ---
 
 const statusLine = (r) => `${r.to}: ${r.status}${r.reason ? ` (${r.reason})` : ''}${r.candidates ? ` candidates: ${r.candidates.map((c) => `${c.id} ${c.name}`).join(', ')}` : ''}`;
 
-const lettersText = (letters, remaining) => {
+const lettersText = (bus, id, letters, remaining) => {
   if (letters.length === 0) return 'no letters';
   const more = remaining > 0 ? [`(${remaining} more in the mailbox)`] : [];
-  return [...letters.map(renderLetter), ...more].join('\n\n');
+  return [...letters.map(renderFor(bus, id)), ...more].join('\n\n');
 };
 
 // --- команды ---
@@ -193,6 +234,7 @@ export async function send(rest, opts, env, ctx = {}) {
   // Первое письмо Claude вступает. Шина стоит - вступления нет, а send ответит отказом каждому адресу.
   const joined = await joinSelf(bus, who);
   if (joined.error && !joined.stopped) return refused(joined.error);
+  const waits = replyWaits(env);
   let r;
   try {
     r = await sendLetter(bus, {
@@ -201,8 +243,13 @@ export async function send(rest, opts, env, ctx = {}) {
   } catch (e) {
     return refused(String(e?.message ?? e));
   }
+  const accepted = r.results.filter((x) => ['handed', 'stored', 'pending'].includes(x.status)).map((x) => x.to);
+  const warnings = [...(r.warnings ?? []), ...clearAnswered(bus, env, who.id, accepted, waits)];
+  const notSet = input.wait && accepted.length ? await declareWait(input.wait, accepted, env) : null;
+  if (notSet) warnings.push(notSet);
   return {
-    code: sendCode(r.results), ...r, text: [`letter ${r.id}`, ...r.results.map(statusLine)].join('\n'),
+    code: sendCode(r.results), ...r, ...(warnings.length ? { warnings } : {}),
+    text: [`letter ${r.id}`, ...r.results.map(statusLine)].join('\n'),
   };
 }
 
@@ -218,7 +265,7 @@ export async function read(rest, opts, env, ctx = {}) {
     timeoutMs = s * 1000;
   }
   const done = (r) => (r.error ? refused(r.error) : {
-    code: EXIT.OK, letters: r.value.letters, remaining: r.value.remaining, text: lettersText(r.value.letters, r.value.remaining),
+    code: EXIT.OK, letters: r.value.letters, remaining: r.value.remaining, text: lettersText(bus, who.id, r.value.letters, r.value.remaining),
   });
   if (!opts.wait) {
     // Без --ack ничего не меняется. Ящик не перечислить - ошибка, а не пустой ответ.

@@ -70,6 +70,8 @@ export function legacyWorld({ name = 'boss', cwd = '/p/demo', sessionId = random
     CLAUDE_PID: String(me.pid),
     FAKE_AGENTS_FILE: agentsFile,
     SPAWN_TEST_HEAD_MODE: 'auto',
+    // session spawn не ждёт окно: заглушка claude ребёнка не покажет, ждали бы 45 с на каждый запуск.
+    SPAWN_TEST_FIND_TIMEOUT: '0',
   });
 
   return {

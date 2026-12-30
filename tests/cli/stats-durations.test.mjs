@@ -308,6 +308,24 @@ test('разбор: пауза AskUserQuestion - в asks хода; wait set exte
   assert.equal(p.turns[0].kind, 'external');
 });
 
+test('разбор: msg send --wait - ожидание external; --wait в тексте письма, у msg read и в heredoc - нет', () => {
+  const kindOf = (command) => parseTranscript([
+    human('10:00'), tool('10:01', 'Bash', { command }), say('10:02', '**1.** Да?'),
+  ].map((r) => JSON.stringify(r)).join('\n')).turns[0].kind;
+  for (const command of [
+    'claude-wt msg send --to a --wait "ответ" \'текст\'',
+    'claude-wt msg send --to a --reply-to b \\\n  --file f.md --wait="ответ"',
+    'claude-wt wait set --kind decision --ask x; claude-wt msg send --to a --wait y z',
+  ]) assert.equal(kindOf(command), 'external', command);
+  for (const command of [
+    'claude-wt msg send --to a \'про --wait в тексте\'',
+    'claude-wt msg send --to a "claude-wt msg send --wait x"',
+    'claude-wt msg read --wait --timeout 5',
+    "cat > n <<'EOF'\nclaude-wt msg send --to a --wait x y\nEOF",
+    'claude-wt msg send --to a x; echo --wait',
+  ]) assert.equal(kindOf(command), 'decision', command);
+});
+
 test('сон: последний on → первый off, повторный off и окно длиннее 16 ч не считаются', () => {
   const w = sleepWindows([
     { at: '2026-12-10T22:00:00Z', event: 'on' }, { at: '2026-12-10T23:00:00Z', event: 'on' },

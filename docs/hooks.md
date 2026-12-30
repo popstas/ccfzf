@@ -578,7 +578,8 @@ limit, plus `<id>.answers.json`. Claude Code sessions only. Old to new:
   may still be running, so the picker decides whether to page it. A last turn
   that gets no item (the rules below) leaves no item with `last`;
 - a quiet turn gets none either — the last `claude-wt wait set|clear` command of
-  the turn is `set --kind external`;
+  the turn is `set --kind external`, or it is `claude-wt msg send … --wait` (a
+  `--wait` inside the quoted letter or a heredoc doesn't count);
 - a turn whose last text is a single `.` — the reply to the picker's
   cache-extension dot — is not a turn at all: it gets no `log-` item, the turn
   before it is the last one and gets `last`, and a `stored` item of the ping's

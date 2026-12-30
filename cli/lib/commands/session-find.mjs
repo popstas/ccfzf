@@ -112,6 +112,30 @@ function visible(p, env) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Дождаться живой сессии по sessionId (или agentId): ответ `session find`, найдена или нет.
+export async function waitForSession(env, id, timeoutMs, intervalMs) {
+  const p = legacyPaths(env);
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const all = visible(p, env);
+    const s = all.find((x) => x.sessionId === id || x.agentId === id);
+    if (s) return describe(p, s, all);
+    if (Date.now() >= deadline) break;
+    await sleep(intervalMs);
+  }
+  // Что записали session spawn / claude-wt-new о ребёнке, если что-то записали.
+  const c = readJson(join(p.childrenDir, `${id}.json`));
+  return {
+    found: false,
+    sessionId: id,
+    waitedSec: timeoutMs / 1000,
+    childRecord: c,
+    hint: c
+      ? 'claude-wt-new recorded the launch, but the session is not live: window closed, agent crashed, or still starting (trust dialog?)'
+      : 'no launch record in ~/.ccfzf/children: the request probably never reached the machine where claude-wt-new runs',
+  };
+}
+
 async function find(argv, env) {
   const args = parseLegacyArgs(argv).flags;
   const p = legacyPaths(env);
@@ -134,28 +158,8 @@ async function find(argv, env) {
   if (typeof id !== 'string') return { code: 1, stderr: USAGE };
   const timeoutMs = Number(args.timeout ?? 45) * 1000;
   const intervalMs = Number(args.interval ?? 2) * 1000;
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const all = agents();
-    const s = all.find((x) => x.sessionId === id || x.agentId === id);
-    if (s) return { code: 0, out: describe(p, s, all) };
-    if (Date.now() >= deadline) break;
-    await sleep(intervalMs);
-  }
-  // Что записали session spawn / claude-wt-new о ребёнке, если что-то записали.
-  const c = readJson(join(p.childrenDir, `${id}.json`));
-  return {
-    code: 2,
-    out: {
-      found: false,
-      sessionId: id,
-      waitedSec: timeoutMs / 1000,
-      childRecord: c,
-      hint: c
-        ? 'claude-wt-new recorded the launch, but the session is not live: window closed, agent crashed, or still starting (trust dialog?)'
-        : 'no launch record in ~/.ccfzf/children: the request probably never reached the machine where claude-wt-new runs',
-    },
-  };
+  const out = await waitForSession(env, id, timeoutMs, intervalMs);
+  return { code: out.found ? 0 : 2, out };
 }
 
 // Сбой (claude agents упал) — сообщение в stderr и код 1, как у скрипта.

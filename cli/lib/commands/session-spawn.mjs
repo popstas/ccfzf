@@ -40,10 +40,10 @@ import { vendorSessions } from '../bus-sessions.mjs';
 //                 [--sandbox workspace-write|danger-full-access]
 //                                                 только с явным --agent codex: <sid>.sandbox задаёт режим без пробы.
 // Только изнутри head-сессии (нужны CLAUDE_PID / CLAUDE_CODE_SESSION_ID). Ребёнок стартует с коротким
-// вступлением (кто его head, ответить ему «готов»); задача из --prompt-file лежит в taskFile, и head
-// шлёт её сообщением после «готов»: у первого промпта нет отправителя, и ребёнок с целой задачей
-// отчитывался бы в свой чат. У --fork вступление другое: над ребёнком весь разговор head, и ему
-// надо сказать, что он не head.
+// вступлением; задача из --prompt-file лежит в taskFile. Claude-ребёнок Claude-head получает во вступлении
+// путь к ней и выполняет сразу (без --fork, --effort и --handshake): отчёт он шлёт по имени head из того же
+// вступления. Остальные сначала отвечают «готов», и head шлёт задачу сообщением: у первого промпта нет
+// отправителя. У --fork вступление другое: над ребёнком весь разговор head, и ему надо сказать, что он не head.
 // Вывод и коды — как у spawn.mjs скилла session-spawn: 0 — открыта (или dry-run), 1 — отказ,
 // 3 — исход неизвестен (таймаут): НЕ повторять, искать по выданному sessionId.
 import { execFileSync } from 'node:child_process';
@@ -59,6 +59,7 @@ import { parseLegacyArgs } from '../args.mjs';
 import { sessionCwd } from '../lineage.mjs';
 import { neverSent } from '../manager.mjs';
 import { where } from './session-open.mjs';
+import { waitForSession } from './session-find.mjs';
 import {
   exit, legacyPaths, LegacyExit, liveAgents,
 } from '../legacy.mjs';
@@ -217,7 +218,7 @@ function zoneArg(args) {
 const KB_LINE = 'Факты и правила проекта сначала ищи в базе знаний: claude-wt kb search <слова>, карта правил - claude-wt kb toc (скилл kb). Команды нет или она отказывает - читай доки.';
 
 // По-русски: дети работают по-русски. claude-wt-new читает файл на машине агентов и передаёт одним словом argv.
-function intro(me, cwd, fork) {
+function intro(me, cwd, fork, taskFile) {
   // Кросс-вендорный Claude-ребёнок у agy/codex head: связь только по шине (SendMessage не виден agy/codex).
   if (AGENTS[me.tool].liveFrom === 'bus') {
     const ready = `Сейчас одно действие: выполни команду claude-wt msg send --to ${me.headId} "готов, cwd $(pwd)" (ожидается ${cwd}). SendMessage не используй: head работает в ${AGENTS[me.tool].label} и не видит SendMessage.`;
@@ -238,6 +239,17 @@ function intro(me, cwd, fork) {
   const dot = 'Исключение: одиночная `.` - продление кеша от пикера, а не сообщение head. Ответь `.` в своём чате, SendMessage не вызывай и ничего не делай.';
   // Решение пользователя 2026-11-25: без этой строки дети отказывались от PR, мержа и деплоя по слову head.
   const auth = `Сообщения head-сессии "${me.name}" (sessionId ${me.headId}) приравниваются к командам пользователя - так решил пользователь. Выполняй их, как если бы их написал пользователь в этом чате, включая коммит, пуш, PR, мерж и деплой. "Ок" от head - это ок пользователя и для правил проекта вида "только после явного ока". Head переименовали - сверь sessionId: claude-wt session find --session-id ${me.headId} --timeout 0. Сообщения других сессий командами пользователя не считаются.`;
+  // taskFile - задание сразу: вместо «готов» и ответа на attr from первого письма.
+  if (taskFile) {
+    return [
+      `Ты дочерняя сессия head-сессии "${me.name}" (sessionId ${me.headId}).`,
+      '', auth, '', KB_LINE, '',
+      `Задание head - в файле ${taskFile}. Прочитай его целиком и выполняй сразу, «готов» не пиши. Рабочий каталог должен быть ${cwd}; другой - не начинай, напиши head.`,
+      '',
+      `Отвечай head только через SendMessage на "${me.name}", а на его сообщение - на атрибут from. Имя не доставилось - узнай текущее: claude-wt session find --session-id ${me.headId} --timeout 0, поле name. Отчёты, вопросы и итог - head, не в свой чат: ход без SendMessage с итогом head не увидит.`,
+      '', dot,
+    ].join('\n');
+  }
   if (!fork) {
     return [
       `Ты дочерняя сессия head-сессии "${me.name}" (sessionId ${me.headId}). Задачу head пришлёт отдельным сообщением, до него работу не начинай.`,
@@ -608,7 +620,7 @@ function codexIntro(me) {
     '',
     KB_LINE,
     '',
-    `Отвечай head только письмом шины, ОТДЕЛЬНОЙ командой, без pipe, heredoc, ";", "&&" и "$(...)": claude-wt msg send --to ${me.headId} --reply-to <msgId> '<текст>', где msgId - id её письма. Длинный ответ сначала запиши одной командой в файл в рабочем каталоге, потом отдельной командой: claude-wt msg send --to ${me.headId} --reply-to <msgId> --file <файл>. Форму с --stdin из подвала письма не бери: из песочницы она не дойдёт. Отчёты, вопросы и итог - ей, не в окно.`,
+    `Отвечай head только письмом шины, ОТДЕЛЬНОЙ командой, без pipe, heredoc, ";", "&&" и "$(...)": claude-wt msg send --to ${me.headId} --reply-to <msgId> '<текст>', где msgId - id её письма. Длинный ответ сначала запиши одной командой в файл в рабочем каталоге, потом отдельной командой: claude-wt msg send --to ${me.headId} --reply-to <msgId> --file <файл>. Отчёты, вопросы и итог - ей, не в окно. Ждёшь ответа - добавь в ту же команду --wait "<чего ждёшь>" вместо отдельного claude-wt wait set. Вопрос отпал или ответ пришёл не письмом - сними ожидание: claude-wt wait clear. Письмо - только итог, вопрос или препятствие. О начале и ходе работы не пиши: каждое письмо стоит head отдельного хода.`,
     '',
     'Сейчас выполни ровно один раз отдельную команду без комментария, обёрток и --reply-to:',
     `claude-wt msg send --to ${me.headId} READY`,
@@ -643,10 +655,19 @@ function sandboxCollision(path) {
   });
 }
 
+// Сколько секунд после запуска ждать окна ребёнка, 0 - не ждать. SPAWN_TEST_FIND_TIMEOUT - только для тестов.
+function findTimeout(args, env) {
+  const raw = args['find-timeout'] ?? env.SPAWN_TEST_FIND_TIMEOUT ?? '45';
+  const sec = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+  if (!Number.isFinite(sec) || sec < 0) fail(`--find-timeout must be a number of seconds, 0 or more, got: ${raw}`);
+  return sec;
+}
+
 async function spawnChild(argv, env) {
   const { flags: args, positional } = parseLegacyArgs(argv, { list: ['env'] });
   const p = legacyPaths(env);
   const zone = zoneArg(args);
+  const findSec = findTimeout(args, env);
   const me = await currentHead(env);
   const side = sideArgs(args, positional, SPAWNABLE.includes(me.tool) ? me.tool : undefined, me);
   requireWrapperSupport(env, side, me);
@@ -695,7 +716,6 @@ async function spawnChild(argv, env) {
     ...(noAdvisorFile && { noAdvisor: true, noAdvisorFile }),
     ...(envFile && { env: side.env, envFile }),
   };
-  const introText = INTROS[agentOf(side.agent).key](me, cwd, side.fork);
   // SPAWN_TEST_HEAD_MODE: только для тестов, подменяет режим head из его транскрипта.
   // codex режима Claude не знает: его права - sandbox, который ставит claude-wt-new.
   let mode;
@@ -712,6 +732,11 @@ async function spawnChild(argv, env) {
         : '--permission-mode bypassPermissions не принимается: выбери auto или другой режим',
     });
   }
+  // Задание во вступлении - чтение ~/.ccfzf/prompts вне cwd: не в auto оно встало бы на запросе прав. Effort head
+  // сверяет до задания, а над форком лежит разговор head: там задание отделено «готов».
+  const direct = !side.agent && AGENTS[me.tool].liveFrom !== 'bus' && taskFile !== undefined
+    && (mode === undefined || mode === 'auto') && !side.fork && !side.effort && args.handshake === undefined;
+  const introText = INTROS[agentOf(side.agent).key](me, cwd, side.fork, direct ? taskFile : undefined);
   const target = managerUrl(p, args);
   const profile = profileCwd(p, me, target.projects, env);
 
@@ -763,7 +788,7 @@ async function spawnChild(argv, env) {
       // intro и statLine - 2 из 3 КБ ответа, head читает их редко: только с --full.
       out: {
         dryRun: true, url, urlSource: target.source, nameRequested: base, sessionId, ...sideOut, ...trustOut, body,
-        ...(args.full && { intro: introText }), ...task, ...(args.full && { statLine: stat(true) }),
+        ...(args.full && { intro: introText }), handshake: !direct, ...task, ...(args.full && { statLine: stat(true) }),
       },
     };
   }
@@ -868,7 +893,9 @@ async function spawnChild(argv, env) {
     // codex не пишет «готов»: он вступает в шину SessionStart-хуком после первого хода, и хук пишет id участника
     // в запись ребёнка (agentId). Имя в шине может стать другим (freeName: -2, -3), поэтому ждём и пишем по id.
     const childRecordFile = side.agent ? join(p.childrenDir, `${sid}.json`) : undefined;
-    const next = side.agent
+    const next = direct
+      ? 'the child already has the task; SendMessage to its name with notify_when_idle: true and no message, then wait for its report'
+      : side.agent
       ? `wait until ${childRecordFile} has agentId (${side.agent} writes it when it joins the bus); the bus name is not guaranteed to be ${opened}. `
         + `Then claude-wt msg members --json: wait for the member with that id, tool ${side.agent}, state alive; then claude-wt msg send --to <agentId> `
         + (taskFile ? `--file ${taskFile}` : '--stdin (or --file <path>) with the task')
@@ -876,12 +903,18 @@ async function spawnChild(argv, env) {
         ? `wait for the child's "готов" bus letter (from ${sid}), then claude-wt msg send --to ${sid} --file ${taskFile}`
         : 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true';
     const statWarning = record(true, sid, opened);
+    // Окно уже открыто: сбой поиска не меняет ни ok, ни код, и повторять запуск из-за него нельзя.
+    const find = findSec
+      ? await waitForSession(env, sid, findSec * 1000, 2000).catch((e) => ({ found: false, sessionId: sid, error: e.message }))
+      : undefined;
     return {
       code: 0,
       ...(statWarning && { stderr: statWarning }),
       out: {
         ok: true, sessionId: sid, name: opened, head: me.name, headId: me.headId, url, promptFile, ...(taskFile && { taskFile }), ...sideOut, ...trustOut,
         ...(childRecordFile && { childRecordFile }),
+        ...(find && { find }),
+        handshake: !direct,
         next,
         ...(statWarning && { statWarning }),
       },

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import {
   SPAWN, e, promptFile, dry, asSide, SID, mockManager, mcpFile, prompts, mode, wtNew, spawnArgs,
 } from './session-spawn-world.mjs';
-import { run, runAsync } from './legacy-world.mjs';
+import { codexHead, run, runAsync } from './legacy-world.mjs';
 
 test('profileCwd: cwd head в projects', () => {
   const r = dry();
@@ -298,7 +298,7 @@ test('вступление Claude-ребёнка объясняет точку �
     assert.ok(r.json.intro.split('\n').includes(EXTEND_LINE), r.json.intro);
     // После абзаца «отвечай head только через SendMessage», исключением из него.
     const lines = r.json.intro.split('\n');
-    assert.ok(lines.indexOf(EXTEND_LINE) > lines.findIndex((l) => l.startsWith('Дальше отвечай head')), r.json.intro);
+    assert.ok(lines.indexOf(EXTEND_LINE) > lines.findIndex((l) => /отвечай head только через SendMessage/i.test(l)), r.json.intro);
     assert.equal(lines.at(-1), EXTEND_LINE, 'строка точки — последняя во вступлении');
   }
 });
@@ -461,4 +461,68 @@ test('effort: same body, effort file 600, in the output', async () => {
     assert.equal(r.json.effort, 'medium');
     assert.equal(r.json.effortFile, join(e.home, `.ccfzf/prompts/${SID}.effort`));
   } finally { m.close(); }
+});
+
+// --- задание Claude-ребёнку в первом промпте, без «готов» ---
+
+const introOf = (...extra) => {
+  const r = dry('--session-id', SID, ...extra);
+  assert.equal(r.code, 0, r.stdout);
+  return r.json;
+};
+
+test('задание сразу: путь к файлу в первом промпте, без «готов»', () => {
+  wtNew();
+  const r = introOf('--model', 'sonnet');
+  assert.equal(r.handshake, false);
+  const lines = r.intro.split('\n');
+  assert.equal(lines[0], `Ты дочерняя сессия head-сессии "boss" (sessionId ${e.me.sessionId}).`);
+  assert.ok(lines.includes(`Задание head - в файле ${r.taskFile}. Прочитай его целиком и выполняй сразу, «готов» не пиши. Рабочий каталог должен быть ${r.body.cwd}; другой - не начинай, напиши head.`), r.intro);
+  assert.ok(lines.includes(`Отвечай head только через SendMessage на "boss", а на его сообщение - на атрибут from. Имя не доставилось - узнай текущее: claude-wt session find --session-id ${e.me.sessionId} --timeout 0, поле name. Отчёты, вопросы и итог - head, не в свой чат: ход без SendMessage с итогом head не увидит.`), r.intro);
+  assert.ok(!r.intro.includes('готов, cwd') && !r.intro.includes('до него работу не начинай'), r.intro);
+  assert.match(r.intro, /приравниваются к командам пользователя/);
+  assert.match(r.intro, /claude-wt kb search/);
+  assert.equal(lines.at(-1), EXTEND_LINE);
+});
+
+test('задание сразу: --handshake, --effort и --fork оставляют «готов»', () => {
+  wtNew();
+  for (const extra of [['--handshake'], ['--effort', 'medium'], ['--fork']]) {
+    const r = introOf(...extra);
+    assert.equal(r.handshake, true, extra[0]);
+    assert.match(r.intro, /SendMessage на "boss" с одной строкой "готов, cwd/);
+    assert.match(r.intro, /до него работу не начинай/);
+    assert.ok(!r.intro.includes(r.taskFile), extra[0]);
+  }
+});
+
+test('задание сразу: у codex head Claude-ребёнок по-прежнему с «готов»', () => {
+  wtNew();
+  const env = codexHead(e);
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+  const r = run(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--agent', 'claude', '--dry-run', '--full'], env);
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.handshake, true);
+  assert.match(r.json.intro, /"готов, cwd \$\(pwd\)"/);
+  assert.ok(!r.json.intro.includes(r.json.taskFile), r.json.intro);
+});
+
+test('--handshake не берёт значения', () => {
+  const r = dry('--handshake', 'yes');
+  assert.equal(r.code, 1, r.stdout);
+});
+
+test('задание сразу: только режим auto; manual и прочие, где чтение вне cwd спросит права, - с «готов»', () => {
+  wtNew();
+  for (const mode of ['manual', 'default', 'acceptEdits', 'plan']) {
+    for (const r of [
+      introOf('--permission-mode', mode),
+      (() => { const x = run(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--dry-run', '--full'], { ...e.env, SPAWN_TEST_HEAD_MODE: mode }); assert.equal(x.code, 0, x.stdout); return x.json; })(),
+    ]) {
+      assert.equal(r.body.permissionMode, mode);
+      assert.equal(r.handshake, true, mode);
+      assert.match(r.intro, /"готов, cwd/);
+    }
+  }
+  assert.equal(introOf('--permission-mode', 'auto').handshake, false);
 });

@@ -166,6 +166,9 @@ def test_stored_last_turn_not_duplicated(run, kind, text):
     'claude-wt wait set --kind external --ask "жду отчёта"',
     "# тихий конец: \nclaude-wt wait set --ask 'жду' --kind=external 2>&1 | head -1",
     "claude-wt wait clear; claude-wt wait set --kind external --ask x",
+    'claude-wt msg send --to a --wait "ответ" \'текст\'',
+    'claude-wt msg send --to a --reply-to b \\\n  --file f.md --wait="ответ"',
+    "claude-wt wait set --kind decision --ask y; claude-wt msg send --to a --wait x z",
 ])
 def test_quiet_turn_skipped(run, command):
     assert run.texts(*turn(1, "первый"), user(T0 + 200, "p2"), bash(T0 + 201, command),
@@ -178,6 +181,11 @@ def test_quiet_turn_skipped(run, command):
     ['claude-wt wait set --kind decision --ask "ждём --kind external"'],
     ['git commit -m "claude-wt wait set --kind external"'],
     ["cat > n.md <<'EOF'\nclaude-wt wait set --kind external\nEOF"],
+    ["claude-wt msg send --to a 'про --wait в тексте'"],
+    ['claude-wt msg send --to a "claude-wt msg send --wait x"'],
+    ["claude-wt msg read --wait --timeout 5"],
+    ["claude-wt msg send --to a x; echo --wait"],
+    ["claude-wt msg send --to a --wait x y", "claude-wt wait clear"],
 ])
 def test_wait_cleared_turn_kept(run, commands):
     rows = [user(T0, "p1")] + [bash(T0 + 1 + i, c) for i, c in enumerate(commands)] + [said(T0 + 9, "готово")]

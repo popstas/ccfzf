@@ -4,7 +4,7 @@
 import { EXIT, emit } from './lib/out.mjs';
 import { runLegacy, emitLegacy } from './lib/legacy.mjs';
 import { parseLegacyArgs } from './lib/args.mjs';
-import { MSG_GROUP_FLAGS } from './lib/msg-flags.mjs';
+import { MSG_GROUP_FLAGS, MSG_SEND_FLAGS } from './lib/msg-flags.mjs';
 import { logCall } from './lib/calls.mjs';
 
 const USAGE = `usage: claude-wt <group> <action> [args] [--json] [--url URL] [--machine HOST]
@@ -318,6 +318,11 @@ an unknown flag is refused with exit 1 before anything is done):
                                          No id in --session-id or env: exit 2
   session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run [--full]] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent claude|codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
+                                         then waits for its window (--find-timeout s, 45; 0 - no wait) and
+                                         answers with find: what session find would say
+                                         a Claude child of a Claude head with --prompt-file gets the task in its
+                                         first prompt (handshake: false); --handshake, --fork, --effort, a permission
+                                         mode other than auto: "готов"
                                          --dry-run: without intro and statLine, --full shows them
                                          Codex/agy heads default to their own agent and accept --agent claude
                                          (no --fork; child talks over claude-wt msg, needs CCFZF_CROSS_AGENT_SPAWN_V1)
@@ -357,6 +362,7 @@ Bus mail between agent sessions (Claude Code and codex), run from inside a sessi
   msg leave                              leave the bus: your mailbox and your reply deadlines are deleted
   msg members [--json]                   members of the bus: id, name, tool, process state (exit 1: list incomplete)
   msg send --to <member> [--to ...] (<text> | --stdin | --file <path>) [--reply-to <msgId>] [--reply-within <min>]
+      [--wait "<what you wait for>"]     and declare that wait, as wait set --kind external
                                          send a letter to any member of the bus, not only your own sessions.
                                          <member> is a full id, a unique prefix (6+ chars) or a name; on
                                          "ambiguous", send again with the full id from "candidates". Status per
@@ -473,6 +479,7 @@ const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--ki
 // list — флаг повторяется и даёт массив.
 const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
+  'msg send': MSG_SEND_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
   telegram: { value: ['--topic', '--delay'], list: [], bool: [] },
   steps: { value: ['--session', '--forecast'], list: [], bool: [] },
@@ -652,10 +659,10 @@ const LEGACY_FLAGS = {
   'task summary': 'session-id',
   'task jev-key': 'save test',
   'session spawn': 'cwd name task prompt-file url machine zone agent session-id mcp-config dev-channels fork model '
-    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run full timeout',
+    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run full timeout find-timeout handshake',
 };
 // Флаги без значения: слово с дефисом после них - ещё один флаг, а не значение.
-const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run', '--full',
+const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run', '--full', '--handshake',
   '--table', '--save', '--reset', '--test',
   '--detect', '--write', '--set', '--undo']);
 

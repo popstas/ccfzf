@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
-  mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, symlinkSync,
+  chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync, symlinkSync,
 } from 'node:fs';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -14,11 +14,12 @@ import { join } from 'node:path';
 import { tempDir } from './bus-guard.mjs';
 import { CLI } from './helpers.mjs';
 import * as msg from '../../cli/lib/commands/msg.mjs';
+import { set as waitSet } from '../../cli/lib/commands/wait.mjs';
 import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { put as putLetter } from '../../cli/lib/bus/mailbox.mjs';
 import { register } from '../../cli/lib/bus/members.mjs';
 import {
-  fakeBus, fakeProc, treeOf, journalLines,
+  fakeBus, fakeProc, treeOf, journalLines, notRoot,
 } from './bus-fake.mjs';
 
 const CA = 4242; // окно Claude A
@@ -194,6 +195,171 @@ test('msg send: текст, --stdin и --file - ровно один; --file не
   }
 });
 
+const waitOf = (home, id) => {
+  try { return JSON.parse(readFileSync(join(home, '.claude', 'claude-wt', `${id}.wait.json`), 'utf8')); } catch { return null; }
+};
+
+// Отправитель - Claude A (CLAUDE_CODE_SESSION_ID), получатель не Claude: письмо сохраняется (stored).
+async function waitWorld(t) {
+  const w = cliWorld(t);
+  w.parent(CB);
+  assert.equal(w.run(['msg', 'join']).code, 0);
+  await register(busOf(w), {
+    id: 'fffff001-0000', tool: 'other', name: 'peer', cwd: '/w', reason: 'startup', proc: null,
+  });
+  w.parent(CA);
+  w.send = (args) => w.run(['msg', 'send', ...args], { extra: { CLAUDE_CODE_SESSION_ID: SA } });
+  return w;
+}
+
+test('send --wait: при stored объявляет внешнее ожидание отправителя; без --wait прежнее не тронуто', async (t) => {
+  const w = await waitWorld(t);
+  const r = w.send(['--to', 'peer', '--wait', 'ответ  peer\nпо ревью', 'x', '--json']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json.results, [{ to: 'fffff001-0000', status: 'stored', reason: 'cannot wake' }]);
+  const { setAt, ...rest } = waitOf(w.home, SA);
+  assert.deepEqual(rest, {
+    sessionId: SA, kind: 'external', ask: 'ответ peer по ревью', replyFrom: ['fffff001-0000'], setBy: SA,
+  });
+  assert.ok(setAt > 0);
+  assert.equal(w.send(['--to', 'peer', 'again']).code, 0);
+  assert.equal(waitOf(w.home, SA).ask, 'ответ peer по ревью');
+});
+
+test('send --wait: все получатели rejected - ожидания нет, код выхода как без --wait', async (t) => {
+  const w = await waitWorld(t);
+  for (const to of [SB, NOBODY]) {
+    const plain = w.send(['--to', to, 'x']);
+    const r = w.send(['--to', to, '--wait', 'ответ', 'x']);
+    assert.equal(r.code, plain.code, to);
+    assert.equal(waitOf(w.home, SA), null, to);
+  }
+});
+
+test('send --wait: пустой или длинный текст - отказ до отправки, письма нет', async (t) => {
+  const w = await waitWorld(t);
+  const before = w.tree();
+  for (const [ask, why] of [['', /--ask "<what you wait for>" is required|--wait/], ['  \n ', /required/], ['z'.repeat(501), /longer than 500/]]) {
+    const r = w.send(['--to', 'peer', '--wait', ask, 'x']);
+    assert.equal(r.code, 1, JSON.stringify(ask));
+    assert.match(r.err, why);
+  }
+  assert.deepEqual(w.tree(), before);
+  assert.equal(waitOf(w.home, SA), null);
+});
+
+test('send --wait: ожидание не записалось - письмо ушло, код 0, предупреждение в stderr', async (t) => {
+  const w = await waitWorld(t);
+  mkdirSync(join(w.home, '.claude'), { recursive: true });
+  writeFileSync(join(w.home, '.claude', 'claude-wt'), ''); // на месте каталога состояний файл
+  const r = w.send(['--to', 'peer', '--wait', 'ответ', 'x', '--json']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.json.results[0].status, 'stored');
+  assert.match(r.err, /claude-wt: warning: wait not set: cannot write /);
+  assert.equal(ls(join(w.bus, 'mail', 'fffff001-0000')).length, 1);
+});
+
+test('send --wait: при handed ожидание объявлено', async (t) => {
+  const w = await pushWorld(t);
+  const me = 'aaaaaa01-1111-4111-8111-111111111111';
+  await w.add(me, 10);
+  await w.add(B, 20);
+  w.bus.adapters.fake.session = () => ({ id: me, name: 'me', cwd: '/w' });
+  const env = { HOME: w.bus.dir, CLAUDE_CODE_SESSION_ID: me };
+  const r = await msg.send(['x'], { to: [B], wait: 'ответ B' }, env, { bus: w.bus, startPid: 10, waitMs: 5000 });
+  assert.equal(r.code, 0, r.error);
+  assert.deepEqual(r.results.map((x) => x.status), ['handed']);
+  assert.equal(waitOf(w.bus.dir, me).ask, 'ответ B');
+});
+
+// --wait снимает ответ адресата. Участники - fake с push, id сессии команды берут из адаптера и окружения.
+const ME = 'aaaaaa11-1111-4111-8111-111111111111';
+const PEER = 'bbbbbb22-2222-4222-8222-222222222222';
+const OTHER = 'cccccc33-3333-4333-8333-333333333333';
+
+async function replyWorld(t) {
+  const w = await pushWorld(t);
+  const pids = new Map();
+  w.member = async (id, pid, over = {}) => { pids.set(id, pid); await w.add(id, pid, over); };
+  w.bus.adapters.fake.session = ({ proc }) => ({ id: [...pids].findLast(([, p]) => p === proc.pid)[0], name: null, cwd: '/w' });
+  await w.member(ME, 10);
+  await w.member(PEER, 20);
+  await w.member(OTHER, 30);
+  w.env = { HOME: w.bus.dir };
+  w.from = (from, to, opts = {}) => msg.send(['x'], { to: [to], ...opts }, { ...w.env, CLAUDE_CODE_SESSION_ID: from },
+    { bus: w.bus, startPid: pids.get(from), waitMs: 5000 });
+  w.wait = () => waitOf(w.bus.dir, ME);
+  return w;
+}
+
+test('send --wait: ожидание помнит адресатов, ответ адресата его снимает, письмо другого - нет', async (t) => {
+  const w = await replyWorld(t);
+  assert.equal((await w.from(ME, PEER, { wait: 'ответ peer' })).code, 0);
+  assert.deepEqual(w.wait().replyFrom, [PEER]);
+  assert.equal((await w.from(OTHER, ME)).code, 0);
+  assert.equal(w.wait().ask, 'ответ peer');
+  assert.equal((await w.from(PEER, OTHER)).code, 0); // адресат пишет не нам
+  assert.equal(w.wait().ask, 'ответ peer');
+  const r = await w.from(PEER, ME);
+  assert.deepEqual([r.code, r.warnings], [0, undefined]);
+  assert.equal(w.wait(), null);
+});
+
+test('send --wait: обычный wait set письмо не снимает', async (t) => {
+  const w = await replyWorld(t);
+  assert.equal((await waitSet([], { kind: 'external', ask: 'сборку' }, { ...w.env, CLAUDE_CODE_SESSION_ID: ME })).code, 0);
+  assert.equal((await w.from(PEER, ME)).code, 0);
+  assert.equal(w.wait().ask, 'сборку');
+});
+
+test('send --wait: ожидание, объявленное заново уже после отправки ответа, не снимается', async (t) => {
+  const w = await replyWorld(t);
+  await w.from(ME, PEER, { wait: 'первый ответ' });
+  // Пока письмо доставляют, получатель объявляет новое ожидание того же адресата.
+  w.bus.adapters.fake.deliver = async () => {
+    const file = join(w.bus.dir, '.claude', 'claude-wt', `${ME}.wait.json`);
+    writeFileSync(file, JSON.stringify({ ...w.wait(), ask: 'второй ответ', setAt: w.wait().setAt + 1 }));
+    return { ok: true };
+  };
+  await w.from(PEER, ME);
+  assert.equal(w.wait().ask, 'второй ответ');
+  // Объявленное в ту же секунду отличается только текстом.
+  w.bus.adapters.fake.deliver = async () => {
+    const file = join(w.bus.dir, '.claude', 'claude-wt', `${ME}.wait.json`);
+    writeFileSync(file, JSON.stringify({ ...w.wait(), ask: 'третий ответ' }));
+    return { ok: true };
+  };
+  await w.from(PEER, ME);
+  assert.equal(w.wait().ask, 'третий ответ');
+});
+
+test('send --wait: ответ снимает ожидание и после смены id любой стороны', async (t) => {
+  const PEER2 = 'dddddd44-4444-4444-8444-444444444444';
+  const ME2 = 'eeeeee55-5555-4555-8555-555555555555';
+  const w = await replyWorld(t);
+  await w.from(ME, PEER, { wait: 'ответ' });
+  await w.member(PEER2, 20, { reason: 'clear' }); // адресат сменил id
+  await w.from(PEER2, ME);
+  assert.equal(w.wait(), null);
+  await w.from(ME, PEER2, { wait: 'ещё ответ' });
+  await w.member(ME2, 10, { reason: 'clear' }); // ждущий сменил id, запись осталась под старым
+  await w.from(PEER2, ME2);
+  assert.equal(w.wait(), null);
+});
+
+test('send --wait: запись не удалилась - письмо ушло, код 0, предупреждение', async (t) => {
+  if (!notRoot(t)) return;
+  const w = await replyWorld(t);
+  await w.from(ME, PEER, { wait: 'ответ' });
+  const dir = join(w.bus.dir, '.claude', 'claude-wt');
+  chmodSync(dir, 0o500);
+  let r;
+  try { r = await w.from(PEER, ME); } finally { chmodSync(dir, 0o700); }
+  assert.equal(r.code, 0);
+  assert.equal(r.results[0].status, 'handed');
+  assert.match(r.warnings.join(), /^wait not cleared: /);
+});
+
 test('--reply-to не UUID, --reply-within 0, -1, x - отказ до записи', (t) => {
   const w = cliWorld(t);
   for (const [flag, v, why] of [
@@ -233,6 +399,17 @@ test('read: повтор одинаков; --ack забирает; --wait --time
   assert.ok(Date.now() - start >= 1000);
   assert.match(w.run(['msg', 'read', '--timeout', '1']).err, /only with --wait/);
   assert.match(w.run(['msg', 'read', '--wait', '--timeout', '0']).err, /positive number of seconds/);
+});
+
+test('read: письмо head помечено your head', async (t) => {
+  const w = cliWorld(t);
+  assert.equal(w.run(['msg', 'join']).code, 0);
+  await putLetter(busOf(w), {
+    id: '55555555-5555-4555-8555-555555555555', from: { id: SB, tool: 'other', name: 'boss' }, to: SA, ts: 0, body: 'тело',
+  });
+  mkdirSync(join(w.home, '.ccfzf', 'children'), { recursive: true });
+  writeFileSync(join(w.home, '.ccfzf', 'children', `${SA}.json`), JSON.stringify({ sessionId: SA, headId: SB }));
+  assert.match(w.run(['msg', 'read']).out, /^\[claude-wt mail [^\]]+\] from boss \(other 22222222\), your head\n/);
 });
 
 test('read --wait без --ack забирает письмо под одной блокировкой', async (t) => {
