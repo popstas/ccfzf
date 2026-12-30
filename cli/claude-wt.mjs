@@ -66,10 +66,11 @@ Commands:
                                          (the picker's auto-compact; any session, no caller needed; WezTerm
                                          over ssh; refused if auto-compact is off for it, or it was idle less
                                          than <min> minutes since its last cached reply). Logged to typed.jsonl
-  session extend <session> [--min-idle <min>] [--dry-run]
+  session extend <session> [--min-idle <min>] [--force] [--dry-run]
                                          type "." into an idle session's empty input box and press Enter: the
                                          picker keeps a live project's child's prompt cache warm instead of
                                          compacting it; checks as session compact, Claude Code sessions only.
+                                         --force skips the auto-compact-off check (logged as force: true).
                                          The hook keeps that turn quiet. Logged to typed.jsonl
   say (<text> | --stdin) [--machine HOST | --url URL] [--id <id>] [--voice <name>]
                                          speak the text on a machine: Silero synthesizes it here (one ru
@@ -484,6 +485,9 @@ const GROUP_FLAGS = {
   telegram: { value: ['--topic', '--delay'], list: [], bool: [] },
   steps: { value: ['--session', '--forecast'], list: [], bool: [] },
   'session snooze': { value: ['--until', '--for'], list: [], bool: [] },
+  // session compact тоже принимает --force в разборе, чтобы idleType отдал JSON reason: 'usage'.
+  'session compact': { value: [], list: [], bool: ['--force'] },
+  'session extend': { value: [], list: [], bool: ['--force'] },
   stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra', '--cap-wait'], list: [], bool: [] },
   decision: { value: ['--self', '--up', '--veto', '--consultant', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },

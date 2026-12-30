@@ -110,12 +110,56 @@ test('--dry-run: только проба, журнал пуст', () => withSetu
   assert.equal(r.raw.length, 0);
 }));
 
-test('выключенный автокомпакт выключает и продление — disabled', () => withSetup({ row: { autoCompact: false }, responses: GOOD }, (s) => {
-  const r = s.run([CHILD1]);
-  refused(r, 'disabled');
-  assert.equal(r.calls.length, 0);
-  assert.equal(r.log[0].command, 'extend');
-}));
+test('выключенный автокомпакт выключает и продление — disabled', () => {
+  withSetup({ row: { autoCompact: false }, responses: GOOD }, (s) => {
+    const r = s.run([CHILD1]);
+    refused(r, 'disabled');
+    assert.equal(r.calls.length, 0);
+    assert.equal(r.log[0].command, 'extend');
+  });
+  withSetup({ row: { autoCompact: false }, responses: GOOD }, (s) => {
+    const r = s.run([CHILD1, '--dry-run']);
+    refused(r, 'disabled');
+    assert.equal(r.calls.length, 0);
+    assert.equal(r.raw.length, 0);
+  });
+});
+
+test('--force обходит только autoCompact: false и пишет force: true в журнал', () => {
+  withSetup({ row: { autoCompact: false }, responses: GOOD }, (s) => {
+    const r = s.run([CHILD1, '--force', '--dry-run']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.o.result, 'dry-run');
+    assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe']);
+    assert.equal(r.raw.length, 0);
+  });
+  withSetup({ row: { autoCompact: false }, responses: GOOD }, (s) => {
+    const r = s.run([CHILD1, '--force']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.o.result, 'ok');
+    assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe', 'text', 'enter']);
+    assert.equal(r.raw.length, 3);
+    for (const e of r.raw) {
+      assert.equal(e.command, 'extend');
+      assert.equal(e.force, true);
+    }
+  });
+});
+
+test('--force не обходит not-claude и --min-idle', () => {
+  for (const vendor of ['codex', 'agy']) {
+    withSetup({ row: { vendor, autoCompact: false }, responses: GOOD }, (s) => {
+      const r = s.run([CHILD1, '--force', '--dry-run']);
+      refused(r, 'not-claude');
+      assert.equal(r.calls.length, 0);
+    });
+  }
+  withSetup({ row: { autoCompact: false }, responses: GOOD }, (s) => {
+    const r = s.run([CHILD1, '--force', '--min-idle', '60', '--dry-run']);
+    refused(r, 'min-idle');
+    assert.equal(r.calls.length, 0);
+  });
+});
 
 test('codex и agy не продлеваются — not-claude, без ssh', () => {
   for (const vendor of ['codex', 'agy']) {
@@ -160,5 +204,5 @@ test('лишние аргументы и чужие флаги — usage', () =>
 
 test('справка называет команду', () => {
   const r = runCli(['--help']);
-  assert.match(r.stdout, /session extend <session> \[--min-idle <min>\] \[--dry-run\]/);
+  assert.match(r.stdout, /session extend <session> \[--min-idle <min>\] \[--force\] \[--dry-run\]/);
 });
