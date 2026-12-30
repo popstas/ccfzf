@@ -208,9 +208,16 @@ def test_state_and_dump_include_agy_sessions_and_filter_noise():
         assert 18 <= closed_row["agent"]["contextPct"] <= 20
 
         # --dump также включает vendor: agy и agent
-        rd = w["run"]("--dump")
+        members = tmp / "bus" / "members"
+        members.mkdir(parents=True)
+        (members / f"{SID_LIVE}.json").write_text(json.dumps({
+            "id": SID_LIVE, "tool": "agy", "spawnId": SID_TMP,
+        }))
+        rd = w["run"]("--dump", CCFZF_BUS_DIR=str(members.parent))
         assert rd.returncode == 0, rd.stderr
         dumped = {s["id"]: s for s in json.loads(w["dump"].read_text())["sessions"]}
+        assert dumped[SID_LIVE]["spawnId"] == SID_TMP
+        assert "spawnId" not in dumped[SID_CLOSED]
         assert dumped[SID_LIVE]["vendor"] == "agy" and dumped[SID_LIVE]["title"] == "agy-adopt"
         assert dumped[SID_CLOSED]["vendor"] == "agy" and dumped[SID_CLOSED]["agent"]["state"] == "review"
 

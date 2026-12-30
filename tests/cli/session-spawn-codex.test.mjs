@@ -1,4 +1,7 @@
 // Часть 3 из 3: session-spawn.test.mjs, session-spawn-launch.test.mjs, session-spawn-codex.test.mjs. Общее - session-spawn-world.mjs.
+import { runLegacy } from '../../cli/lib/legacy.mjs';
+import headMark from '../../cli/lib/commands/head-mark.mjs';
+import sessionSpawn from '../../cli/lib/commands/session-spawn.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -413,7 +416,7 @@ test('agent codex: dry-run - имя ".<slug>" как у Claude, agent в выв�
   assert.equal(r.json.agent, 'codex');
   assert.equal(r.json.agentFile, join(e.home, `.ccfzf/prompts/${SID}.agent`));
   assert.ok(!('taskFile' in r.json), 'без --prompt-file задачи нет');
-  assert.ok(!('agent' in r.json.body), 'тело session-new не меняется');
+  assert.equal(r.json.body.agent, 'codex');
   assert.deepEqual(prompts(), [], 'dry-run ничего не пишет');
 });
 
@@ -480,7 +483,7 @@ test('agent codex: успех с --prompt-file - спутник "codex\\n" 600, 
     assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.agent`), 'utf8'), 'codex\n');
     assert.equal(mode(`.ccfzf/prompts/${SID}.agent`), 0o600);
     assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.task.md`), 'utf8'), 'задание');
-    assert.deepEqual(Object.keys(m.bodies[0]).sort(), ['cwd', 'head', 'headCwd', 'headId', 'name', 'promptFile', 'sessionId']);
+    assert.deepEqual(Object.keys(m.bodies[0]).sort(), ['agent', 'cwd', 'head', 'headCwd', 'headId', 'name', 'promptFile', 'sessionId']);
     assert.equal(r.json.ok, true);
     assert.equal(r.json.name, '.review-x');
     assert.equal(r.json.agent, 'codex');
@@ -1069,4 +1072,24 @@ test('profileCwd: head Claude под codex head - cwd из участника ш
   const r = dry();
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(r.json.body.profileCwd, '/p/demo');
+});
+
+test('session-new agent: Claude без поля', () => {
+  wtNew();
+  const r = dry();
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(!Object.hasOwn(r.json.body, 'agent'));
+});
+
+test('session-new agent: явный выбор важнее унаследованного для codex и agy', async () => {
+  wtNew();
+  for (const [agent, makeEnv, other] of [['codex', codexHead, 'agy'], ['agy', agyHead, 'codex']]) {
+    const env = makeEnv(e);
+    assert.equal((await runLegacy(headMark, [], env)).code, 0);
+    for (const flags of [[], ['--agent', other]]) {
+      const r = await runLegacy(sessionSpawn, ['--task', 'worker', '--dry-run', ...flags], env);
+      assert.equal(r.code, 0, r.out.error);
+      assert.equal(r.out.body.agent, flags[1] ?? agent);
+    }
+  }
 });
