@@ -34,7 +34,8 @@ FLAGS = ["--sandbox", "workspace-write", "--add-dir", "/b u s", "-a", "never"]
 STUB = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["STUB_LOG"], "a") as fh:
-    fh.write(json.dumps({"bin": os.path.basename(sys.argv[0]), "args": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+    fh.write(json.dumps({"bin": os.path.basename(sys.argv[0]), "args": sys.argv[1:], "cwd": os.getcwd(),
+                         **({"spawn": os.environ["CLAUDE_WT_SPAWN_ID"]} if "CLAUDE_WT_SPAWN_ID" in os.environ else {})}) + "\\n")
 """
 
 
@@ -285,6 +286,19 @@ def test_codex_new_takes_no_other_mode(e):
 
 TASK = 'fix "the" $login; `now`\nсо второй строкой\n\n$create-task'
 TASK_B64 = base64.b64encode(TASK.encode()).decode()
+
+
+@with_env
+def test_new_agent_spawn_id(e):
+    for vendor in ("codex", "agy"):
+        args = [f"--{vendor}-new", e.cwd, "--prompt-b64", TASK_B64]
+        r = e.run(*args, "--spawn-id", SPAWN)
+        assert r.returncode == 0, r.stderr
+        assert e.calls()[-1]["spawn"] == SPAWN
+        assert e.run(*args, "--spawn-id", "bad").returncode == 2
+        assert e.run(*args).returncode == 0
+        assert "spawn" not in e.calls()[-1]
+    assert e.run("--spawn-id", SPAWN).returncode == 2
 
 
 @with_env

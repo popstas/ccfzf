@@ -261,6 +261,7 @@ async function ensureRegistered(bus, {
     await register(bus, {
       id,
       tool: TOOL,
+      spawnId,
       name,
       cwd: text(event?.cwd),
       proc,

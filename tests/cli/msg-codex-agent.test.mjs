@@ -69,9 +69,10 @@ test('agent codex передаёт флаги после -- в CLAUDE_WT_AGENT_F
 
 test('journal: регистрация codex дописывает запись {id, name, cwd, flags, spawnId, at}; spawnId из CLAUDE_WT_SPAWN_ID или null', async (t) => {
   const w = await world(t);
-  const s = spawnWorld(t);
+  const s = spawnWorld(t, null);
   assert.deepEqual(await done(w.hook(startEv(X, 'startup'), { env: { ...s.env, [FLAGS_ENV]: JSON.stringify(FLAGS) } })), { code: 0, text: '' });
   const m = getMember(w.bus, X);
+  assert.equal(m.spawnId, SPAWN);
   assert.deepEqual(sessionsOf(w.bus), [{
     id: X, name: 'proj-codex', cwd: '/work', flags: FLAGS, spawnId: SPAWN, at: m.registeredAt,
   }]);

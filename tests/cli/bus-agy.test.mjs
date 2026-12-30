@@ -183,6 +183,7 @@ test('SessionStart: регистрирует в шине, линкует spawnId
   assert.equal(m?.name, 'co-test');
   assert.equal(m?.cwd, '/work/repo');
 
+  assert.equal(m.spawnId, SPAWN_ID);
   const linked = JSON.parse(readFileSync(childFile, 'utf8'));
   assert.equal(linked.agentId, AGY_ID);
 
