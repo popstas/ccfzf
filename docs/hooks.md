@@ -165,7 +165,7 @@ milliseconds, no new process but the `cat` that drains stdin.
 | Level | When | What the agent is told |
 |---|---|---|
 | `stop` | what is left of the five-hour window is at or under the threshold: `codex` 15%, `agy` 10%, `claude` 2% | stop, wait until the reset + 1 minute |
-| `soon` | at the pace of the last 30 minutes the threshold comes before the reset and within 30 minutes | start no new big work, bring the step to a commit |
+| `soon` | at the pace of the last 30 minutes the threshold comes before the reset and within 30 minutes | a forecast, not a stop: go on in small steps with a commit after each, stop only on the `stop` hint. The reset time is left out on purpose: with it an agent waited for the reset at 35% left |
 
 The output is `hookSpecificOutput.additionalContext` for Claude Code and Codex,
 `injectSteps` with a `systemMessage` for `agy` (`{}` when there is nothing to

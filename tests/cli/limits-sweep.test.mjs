@@ -119,7 +119,7 @@ test('темп по замерам службы даёт soon', async (t) => {
     await s.sweep();
   }
   assert.equal(w.level('codex').level, 'soon');
-  assert.match(w.level('codex').text, /^Лимит codex кончится примерно в/);
+  assert.match(w.level('codex').text, /^Прогноз по лимиту codex: .* останется 15%/);
 });
 
 test('до until не будим; после - один раз, записи нет', async (t) => {
