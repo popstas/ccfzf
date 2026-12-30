@@ -59,6 +59,29 @@ test('машина окна вызывающей сессии: POST /claude-wt/s
   assert.equal(r.o.position, 2);
 });
 
+test('машина окна вызывающей сессии из agy и codex (даже с протёкшим CLAUDE_CODE_SESSION_ID)', async () => {
+  const leaked = 'ffffffff-0000-4000-8000-000000000099';
+  const rAgy = await run(['say', 'привет'], QUEUED, {
+    caller: leaked,
+    second: QUEUED,
+    env: { ANTIGRAVITY_CONVERSATION_ID: HEAD.toUpperCase() },
+  });
+  assert.equal(rAgy.status, 0, rAgy.stderr);
+  assert.equal(rAgy.o.host, 'box-a');
+  assert.equal(rAgy.o.via, 'window of this session');
+  assert.equal(rAgy.requests[0].body.id, HEAD);
+
+  const rCodex = await run(['say', 'привет'], QUEUED, {
+    caller: leaked,
+    second: QUEUED,
+    env: { CODEX_THREAD_ID: HEAD },
+  });
+  assert.equal(rCodex.status, 0, rCodex.stderr);
+  assert.equal(rCodex.o.host, 'box-a');
+  assert.equal(rCodex.o.via, 'window of this session');
+  assert.equal(rCodex.requests[0].body.id, HEAD);
+});
+
 test('слова склеиваются пробелом, регистр не меняется; --id перебивает id сессии', async () => {
   const r = await run(['say', 'Сделай', 'PR', 'на', 'NB', '--machine', 'box-a', '--id', 'bot-42'], QUEUED, { caller: HEAD });
   assert.equal(r.status, 0, r.stderr);

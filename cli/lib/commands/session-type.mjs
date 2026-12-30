@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { lc } from '../hosts.mjs';
-import { context, ownTarget, offMachine } from '../act.mjs';
+import { callerSessionId, context, ownTarget, offMachine } from '../act.mjs';
 import { jsonFiles, readJson } from '../sources.mjs';
 import {
   checkText, registryRecord, readiness, pickPane, inputBox, boxHasText, boxIsText,
@@ -101,7 +101,7 @@ export default async function sessionType(args, opts, env) {
   const enter = opts.enter === true;
   const childArg = args[0];
   const text = args[1];
-  const entry = { headId: env.CLAUDE_CODE_SESSION_ID ?? null, child: childArg ?? null };
+  const entry = { headId: callerSessionId(env), child: childArg ?? null };
   // Результат команды → строка журнала (кроме --check) и сам результат.
   // `text` результата — для человека; в журнал идёт напечатанный текст.
   const line = (o) => {

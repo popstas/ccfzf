@@ -6,6 +6,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { paths, jsonFiles, readJson } from './sources.mjs';
+import { vendorAgentId } from './lineage.mjs';
 import { projectOf, readStats, statsFile } from './stats.mjs';
 
 const home = (env) => env.HOME || homedir();
@@ -33,6 +34,8 @@ export function readTree(env) {
     const r = readJson(join(p.childrenDir, f));
     if (!r || typeof r.sessionId !== 'string') continue;
     records.set(r.sessionId, r);
+    const aid = vendorAgentId(r);
+    if (aid) records.set(aid, r);
     if (typeof r.headId === 'string' && r.headId) hasKids.add(r.headId);
   }
   // Метка head - только своя: sessionId внутри совпадает (как head_mark в decisions.py).

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ownSet } from '../../cli/lib/own.mjs';
+import { callerSessionId, ownSet } from '../../cli/lib/own.mjs';
 import { descendants } from '../../cli/lib/lineage.mjs';
 import { readTrackers } from '../../cli/lib/sources.mjs';
 import { world } from './helpers.mjs';
@@ -86,4 +86,20 @@ test('codex-ребёнок: в наборе и spawn-id, и agentId (строк�
   } finally {
     w.cleanup();
   }
+});
+
+test('callerSessionId: приоритет agy > codex > claude, учёт CLAUDE_WT_AGENT и fallback для unknown', () => {
+  const A = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const T = 'bbbbbbbb-0000-4000-8000-000000000002';
+  const C = 'cccccccc-0000-4000-8000-000000000003';
+  assert.equal(callerSessionId({}), null);
+  assert.equal(callerSessionId({ CLAUDE_CODE_SESSION_ID: C }), C);
+  assert.equal(callerSessionId({ CODEX_THREAD_ID: T }), T);
+  assert.equal(callerSessionId({ ANTIGRAVITY_CONVERSATION_ID: A.toUpperCase() }), A);
+  assert.equal(callerSessionId({ ANTIGRAVITY_CONVERSATION_ID: A.toUpperCase(), CLAUDE_CODE_SESSION_ID: C }), A);
+  assert.equal(callerSessionId({ CODEX_THREAD_ID: T, CLAUDE_CODE_SESSION_ID: C }), T);
+  assert.equal(callerSessionId({ ANTIGRAVITY_CONVERSATION_ID: A, CODEX_THREAD_ID: T, CLAUDE_CODE_SESSION_ID: C }), A);
+  assert.equal(callerSessionId({ CLAUDE_WT_AGENT: 'claude', ANTIGRAVITY_CONVERSATION_ID: A, CLAUDE_CODE_SESSION_ID: C }), C);
+  assert.equal(callerSessionId({ CLAUDE_WT_AGENT: 'codex', CLAUDE_CODE_SESSION_ID: C }), null);
+  assert.equal(callerSessionId({ CLAUDE_WT_AGENT: 'gemini', CLAUDE_CODE_SESSION_ID: C }), C);
 });
