@@ -1217,7 +1217,7 @@ branch review (`code` 0 or 1, by `repo` + the PR's head branch, before the merge
 the same branch) and without one; PRs whose 7 days are not over yet and PRs where `gh` gave no full answer are
 left out and counted apart. The line reads the same review journal as the rest (`--file`); if it fails, the report
 stays and a warning says why. `--json` adds `fixPr: {reviewed, unreviewed, windowOpen, unknown, prs}`, each part
-`{prs, counted, fix, share}`. No PR journal - no line and no `gh` call; Loki is not read.
+`{prs, counted, fix, share}`. No PR journal - no line and no `gh` call; Loki and the transcripts are not read.
 
 ### `stats outcomes`: task outcomes by PR
 

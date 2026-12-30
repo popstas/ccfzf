@@ -182,24 +182,31 @@ export function transcriptIndex(projectsDir) {
   return idx;
 }
 
-// Сбои API в окне: записи транскрипта с `isApiErrorMessage: true` (текст «API Error» в переписке - не сбой).
-export function apiErrorsIn(raw, fromMs, toMs) {
-  let n = 0;
-  for (const line of raw.split('\n')) {
-    if (!line.includes('"isApiErrorMessage":true')) continue;
+// Моменты сбоев API: записи транскрипта с `isApiErrorMessage: true` (текст «API Error» в переписке - не сбой).
+// raw - Buffer или строка; декодируются только строки с пометкой: транскрипты всех исполнителей - гигабайты,
+// и строками в куче они роняли отчёт за всё время.
+export function apiErrorTimes(raw) {
+  const buf = Buffer.from(raw);
+  const out = [];
+  for (let at = buf.indexOf(API_ERROR); at >= 0;) {
+    const end = buf.indexOf(10, at);
+    const next = end < 0 ? buf.length : end;
     try {
-      const r = JSON.parse(line);
-      const t = ms(r.timestamp);
-      if (r.isApiErrorMessage === true && t > fromMs && t <= toMs) n++;
+      const r = JSON.parse(buf.toString('utf8', buf.lastIndexOf(10, at) + 1, next));
+      if (r.isApiErrorMessage === true) out.push(ms(r.timestamp));
     } catch { /* оборванная строка */ }
+    at = buf.indexOf(API_ERROR, next);
   }
-  return n;
+  return out;
 }
+const API_ERROR = '"isApiErrorMessage":true';
+
+const errorsIn = (times, fromMs, toMs) => times.filter((t) => t > fromMs && t <= toMs).length;
 
 // --- сборка ---
 
 // Всё для отчёта за период: { rows, executors, noPr, unconfirmed, afterMerge, warnings, lokiOk }.
-// withCost: false - без Loki (секция fix-PR в stats review).
+// withCost: false - без Loki и без транскриптов, apiErrors тогда null (секция fix-PR в stats review).
 export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchImpl, now = Date.now(), withCost = true, spawnsExtra } = {}) {
   const warnings = [];
   const home = env.HOME || homedir();
@@ -383,8 +390,9 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
 
   // Ревью: branch-ревью по repo + headRefName до мержа и после прошлого мержа той же ветки.
   const sameBranch = (x) => merged.filter((y) => y !== x && y.log.repo.toLowerCase() === x.log.repo.toLowerCase() && y.gh.headRefName === x.gh.headRefName && y.endMs < x.endMs);
-  const idx = transcriptIndex(join(home, '.claude', 'projects'));
-  const rawCache = new Map();
+  // Сбои API - только отчёту с деньгами: секция fix-PR в stats review транскрипты не читает.
+  const idx = withCost ? transcriptIndex(join(home, '.claude', 'projects')) : new Map();
+  const errorCache = new Map(); // сессия → моменты сбоев: у исполнителя бывает несколько PR
   const familyOf = (s) => chosenFamily(s.model) ?? (lokiOk ? actualFamily(s.sessionId) : null);
 
   // Замена-кандидат эскалации без выбранной модели, чьи деньги ещё не читались (у неё открытый PR) - семейство
@@ -418,8 +426,8 @@ export async function collectOutcomes(env, period, { gh = ghRunner(env), fetchIm
     let apiErrors = null;
     const file = idx.get(sid);
     if (file) {
-      if (!rawCache.has(sid)) { try { rawCache.set(sid, readFileSync(file, 'utf8')); } catch { rawCache.set(sid, ''); } }
-      apiErrors = apiErrorsIn(rawCache.get(sid), x.startMs, x.endMs);
+      if (!errorCache.has(sid)) { try { errorCache.set(sid, apiErrorTimes(readFileSync(file))); } catch { errorCache.set(sid, []); } }
+      apiErrors = errorsIn(errorCache.get(sid), x.startMs, x.endMs);
     }
     const esc = escalationOf(s, x.endMs, spawns, { familyOf, recall });
     const sp = startOf(sid);
