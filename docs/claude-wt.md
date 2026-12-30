@@ -3067,7 +3067,15 @@ resuming a closed agy session run. The options and exit codes are those of
   passes the terminal through and listens on `<bus dir>/pty/agy-<pid>-<start>.sock`.
   The bus uses that socket to wake an idle window, to set its title, and to query
   read-only draft status (`action: "status"`, returning metadata `draftLen`, `opaque`,
-  `typing`, `txActive`, `stashRestore` — never the draft text).
+  `typing`, `txActive`, `stashRestore` — never the draft text). On `SIGHUP` or outer
+  TTY EOF/EIO/`stdout` write failure (when stdin is a TTY), `agy-pty.py` closes the
+  socket, sends `SIGHUP` to the inner PTY foreground process group and the child
+  process group, closes the inner PTY master, and escalates `SIGTERM` → `SIGKILL`
+  after `CCFZF_AGY_PTY_HANGUP_GRACE_MS` and `CCFZF_AGY_PTY_TERM_GRACE_MS` (5000 ms
+  each by default), returning `129` if it had to force-kill. Non-TTY stdin EOF leaves
+  the child running, and a direct `SIGTERM` is forwarded to the child process group
+  without `SIGKILL` escalation; the socket is unlinked on exit even if `tcsetattr`
+  raises `termios.error`.
 - **Hooks.** `claude-wt msg hook agy` on SessionStart, PreInvocation and Stop does the
   joining and takes the letters. `agy-progress.py` ([hooks.md](hooks.md)) writes the
   `state.json` that tells an idle window from a busy one: without it the proxy never
