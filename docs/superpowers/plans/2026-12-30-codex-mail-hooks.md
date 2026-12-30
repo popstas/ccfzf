@@ -16,7 +16,7 @@
 - Стенд изолирован от рабочей шины. До успешной приёмки не менять рабочие хуки.
 
 ## Review Focus
-- Позднее пробуждение после пользовательского ввода не создаёт пустой ход (1, 3).
+- По решению 4а от 30.12 поздний или повторный сигнал допускает пустой ход Blocked by hook без ответа модели, изменения итогов, кнопок и уведомлений (1, 3).
 - Смена поколения при resume исключает выдачу прежнему процессу (2).
 - Ошибка queue до приёма допускает повтор без потери (3).
 - Пустые строки, CRLF и многострочный Unicode не ломают превью (2).
@@ -28,7 +28,7 @@
 **Files:** docs/hooks.md, временная копия /tmp/codex-mail.oWJpVp/probe.cjs в новом каталоге.
 **Interfaces:** UserPromptSubmit → hookSpecificOutput.additionalContext, уникальный служебный токен на одно пробуждение.
 - [ ] На двух изолированных TUI передать случайную метку только через контекст хука. Повторить с опоздавшим токеном после ручного ввода. Без обработки зафиксировать провал проверки `assert (seen, extra_turns) == ([nonce], 0)`.
-- [ ] В копии пробы реализовать выдачу по токену и проверить, можно ли погасить устаревший сигнал без ответа. Сверить события, журнал ходов и экран с тем же assert. Если невозможно, остановиться и вернуть трассу head, без обхода.
+- [ ] В копии пробы реализовать выдачу по токену и проверить, можно ли погасить устаревший сигнал без ответа. Исходный критерий не прошёл. Сохранить исходные трассы. По 4а проверить для одного запоздалого сигнала `assert seen == [nonce] and 0 <= extra_turns <= 1 and all(t.last_agent_message is None for t in extra)`. На приёмке отдельно проверить сохранность итога, кнопок и отсутствие лишнего уведомления.
 - [ ] Зафиксировать версию, точный JSON и результат в docs/hooks.md. Коммит `git commit -m 'docs: verify Codex wake protocol' -- docs/hooks.md`.
 
 ### Task 2. Общая выдача
@@ -43,7 +43,7 @@
 ### Task 3. Пробуждение
 **Files:** cli/lib/bus/{core,codex-hook,adapters/codex,adapters/codex-bell-mail}.mjs, tests/cli/codex-hook.test.mjs.
 **Interfaces:** `reserveWake(bus,member) → Promise<string|null>` в codex-hook.mjs, токен из задачи 1 или null. Потребитель — UserPromptSubmit из задачи 2.
-- [ ] В тесте пачки во время простоя проверить `assert.equal(queueCalls.length,1)`, `assert.deepEqual(ackedBeforeHook,[])`. Смоделировать отказ, повтор, таймаут с поздним сигналом и смену хода. Проверить `assert.deepEqual(receivedIds,[a,b])` и `assert.equal(extraTurns,0)`.
+- [ ] В тесте пачки во время простоя проверить `assert.equal(queueCalls.length,1)`, `assert.deepEqual(ackedBeforeHook,[])`. Смоделировать отказ, повтор, таймаут с поздним сигналом и смену хода. Проверить `assert.deepEqual(receivedIds,[a,b])` и `assert.ok(extraTurns >= 0 && extraTurns <= staleSignals)`, `assert.equal(extraReplies,0)`, `assert.equal(extraNotifications,0)`.
 - [ ] `node --test tests/cli/codex-hook.test.mjs` — новый тест красный.
 - [ ] Резервировать пробуждение на поколение под блокировкой, отправлять после освобождения. Повторно сверять адресата. Сохранить prepareMailMute и отмену при отказе, снять зависшую резервацию через существующий retry с проверкой токена. Не подтверждать письма по успеху queue.
 - [ ] `node --test tests/cli/{codex-hook,msg-codex-retry}.test.mjs` — fail 0.
