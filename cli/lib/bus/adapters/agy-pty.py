@@ -147,20 +147,21 @@ def _is_idle_state(state_dir: Path, conv_id: str, idle_min_sec: float) -> bool:
     return (time.time() - float(updated)) >= idle_min_sec
 
 
-def _write_all(fd: int, data: bytes) -> None:
+def _write_all(fd: int, data: bytes) -> bool:
     view = memoryview(data)
     written = 0
     while written < len(view):
         try:
             n = os.write(fd, view[written:])
             if n <= 0:
-                return
+                return False
             written += n
         except OSError as exc:
             if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
                 time.sleep(0.005)
                 continue
-            return
+            return False
+    return True
 
 
 def _copy_winsize(src_fd: int, dst_fd: int) -> None:
@@ -169,6 +170,74 @@ def _copy_winsize(src_fd: int, dst_fd: int) -> None:
         fcntl.ioctl(dst_fd, termios.TIOCSWINSZ, packed)
     except OSError:
         pass
+
+
+def _signal_child_tree(child_pid: int, fg_pgrp: int | None, sig: int) -> None:
+    """Шлёт сигнал foreground pgrp внутреннего PTY и группе процесса-ребёнка."""
+    if fg_pgrp is not None and fg_pgrp > 0 and fg_pgrp != child_pid and fg_pgrp != os.getpgrp():
+        try:
+            os.killpg(fg_pgrp, sig)
+        except OSError:
+            pass
+    try:
+        os.killpg(child_pid, sig)
+    except OSError:
+        try:
+            os.kill(child_pid, sig)
+        except OSError:
+            pass
+
+
+def _wait_child_exit(child_pid: int, timeout_sec: float) -> int | None:
+    """Опрашивает waitpid(WNOHANG) до выхода ребёнка или таймаута."""
+    deadline = time.monotonic() + max(0.0, timeout_sec)
+    while True:
+        try:
+            pid, status = os.waitpid(child_pid, os.WNOHANG)
+        except ChildProcessError:
+            return None
+        if pid == child_pid:
+            return status
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        time.sleep(min(0.02, remaining))
+
+
+def _terminate_on_hangup(
+    child_pid: int,
+    master_fd: int,
+    hangup_grace_sec: float,
+    term_grace_sec: float,
+) -> tuple[int | None, bool]:
+    """Гасит дерево ребёнка при SIGHUP/обрыве внешнего PTY: SIGHUP -> закрытие PTY -> SIGTERM -> SIGKILL."""
+    fg_pgrp: int | None = None
+    try:
+        fg_pgrp = os.tcgetpgrp(master_fd)
+    except OSError:
+        fg_pgrp = None
+
+    _signal_child_tree(child_pid, fg_pgrp, signal.SIGHUP)
+    try:
+        os.close(master_fd)
+    except OSError:
+        pass
+
+    status = _wait_child_exit(child_pid, hangup_grace_sec)
+    if status is not None:
+        return status, False
+
+    _signal_child_tree(child_pid, fg_pgrp, signal.SIGTERM)
+    status = _wait_child_exit(child_pid, term_grace_sec)
+    if status is not None:
+        return status, False
+
+    _signal_child_tree(child_pid, fg_pgrp, signal.SIGKILL)
+    try:
+        _, status = os.waitpid(child_pid, 0)
+    except ChildProcessError:
+        status = None
+    return status, True
 
 
 class DraftTracker:
@@ -826,6 +895,8 @@ def main() -> int:
     stash_restore_enabled = os.environ.get("CCFZF_AGY_PTY_STASH_RESTORE", "").strip().lower() not in (
         "0", "false", "off", "no")
     restore_wait_sec = _env_sec("CCFZF_AGY_PTY_RESTORE_WAIT_MS", 2500.0)
+    hangup_grace_sec = _env_sec("CCFZF_AGY_PTY_HANGUP_GRACE_MS", 5000.0)
+    term_grace_sec = _env_sec("CCFZF_AGY_PTY_TERM_GRACE_MS", 5000.0)
 
     stdin_is_tty = os.isatty(0)
     saved_termios = termios.tcgetattr(0) if stdin_is_tty else None
@@ -840,6 +911,8 @@ def main() -> int:
 
     srv_sock: socket.socket | None = None
     sock_path: Path | None = None
+    hangup_requested = False
+    master_open = True
 
     try:
         if stdin_is_tty:
@@ -847,14 +920,15 @@ def main() -> int:
             tty.setraw(0)
             signal.signal(signal.SIGWINCH, lambda _sig, _frm: _copy_winsize(0, master_fd))
 
-        def _forward_signal(sig, _frm):
-            try:
-                os.kill(child_pid, sig)
-            except OSError:
-                pass
+        def _on_sighup(_sig, _frm):
+            nonlocal hangup_requested
+            hangup_requested = True
 
-        signal.signal(signal.SIGTERM, _forward_signal)
-        signal.signal(signal.SIGHUP, _forward_signal)
+        def _on_sigterm(_sig, _frm):
+            _signal_child_tree(child_pid, None, signal.SIGTERM)
+
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        signal.signal(signal.SIGHUP, _on_sighup)
 
         started = _proc_started(child_pid)
         pty_dir = bus_dir / "pty"
@@ -973,6 +1047,8 @@ def main() -> int:
             return False, "user typing"
 
         while True:
+            if hangup_requested:
+                break
             now = time.monotonic()
             if pending_cr_at is not None and now >= pending_cr_at:
                 _write_all(master_fd, b"\r")
@@ -1027,6 +1103,8 @@ def main() -> int:
                 rlist.append(0)
 
             readable, _, _ = select.select(rlist, [], [], timeout)
+            if hangup_requested:
+                break
 
             if master_fd in readable:
                 try:
@@ -1035,7 +1113,9 @@ def main() -> int:
                     break
                 if not out:
                     break
-                _write_all(1, out)
+                if not _write_all(1, out) and stdin_is_tty:
+                    hangup_requested = True
+                    break
 
             if stdin_open and 0 in readable:
                 try:
@@ -1045,6 +1125,9 @@ def main() -> int:
                     inp = b""
                 if not inp:
                     stdin_open = False
+                    if stdin_is_tty:
+                        hangup_requested = True
+                        break
                 elif wake_tx is not None:
                     wake_tx["stdin_buf"].append((inp, time.monotonic(), time.time()))
                 elif pending_cr_at is not None:
@@ -1061,7 +1144,22 @@ def main() -> int:
                         break
                     _handle_client(conn, trigger_wake, set_title, get_status, default_wake_text)
 
-        _, status = os.waitpid(child_pid, 0)
+        if hangup_requested:
+            # Закрываем сокет до эскалации сигналов, чтобы во время выхода не приходили wake-запросы.
+            if srv_sock is not None:
+                try:
+                    srv_sock.close()
+                except OSError:
+                    pass
+                srv_sock = None
+            status, forced_kill = _terminate_on_hangup(
+                child_pid, master_fd, hangup_grace_sec, term_grace_sec
+            )
+            master_open = False
+            if forced_kill or status is None:
+                return 128 + signal.SIGHUP
+        else:
+            _, status = os.waitpid(child_pid, 0)
         if os.WIFEXITED(status):
             return os.WEXITSTATUS(status)
         if os.WIFSIGNALED(status):
@@ -1071,12 +1169,13 @@ def main() -> int:
         if saved_termios is not None:
             try:
                 termios.tcsetattr(0, termios.TCSAFLUSH, saved_termios)
+            except (OSError, termios.error):
+                pass
+        if master_open:
+            try:
+                os.close(master_fd)
             except OSError:
                 pass
-        try:
-            os.close(master_fd)
-        except OSError:
-            pass
         if srv_sock is not None:
             try:
                 srv_sock.close()

@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import pty
+import shlex
+import signal
 import socket
 import stat
 import subprocess
@@ -796,6 +799,445 @@ def test_draft_tracker_stash_eligibility_rules():
     # Содержит '@' — запрещён
     tr.feed(b"\rcheck @file.py", now=5.0)
     assert tr.can_stash_restore(6.0) is False
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        stat_txt = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        rparen = stat_txt.rfind(")")
+        if rparen >= 0:
+            state = stat_txt[rparen + 2 : rparen + 3]
+            if state == "Z":
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def _wait_pid_gone(pid: int, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.03)
+    return not _pid_alive(pid)
+
+
+def _wait_child_reaped(pid: int, timeout: float = 3.0) -> int | None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        got, status = os.waitpid(pid, os.WNOHANG)
+        if got == pid:
+            return status
+        time.sleep(0.03)
+    return None
+
+
+def _spawn_in_outer_pty(cmd: list[str], env: dict[str, str]) -> tuple[int, int]:
+    """Запускает cmd в новом внешнем PTY и возвращает (pid, master_fd)."""
+    pid, master_fd = pty.fork()
+    if pid == 0:
+        try:
+            os.execvpe(cmd[0], cmd, env)
+        except OSError as exc:
+            sys.stderr.write(f"exec failed: {exc}\n")
+            os._exit(127)
+    return pid, master_fd
+
+
+def test_non_tty_stdin_eof_does_not_kill_child(short_bus_dir):
+    """При stdin=DEVNULL (не TTY) мгновенный EOF на stdin не убивает ребёнка."""
+    bus_dir = short_bus_dir
+    child_code = "import time, sys; time.sleep(0.3); sys.exit(0)"
+    env = {
+        **os.environ,
+        "CCFZF_AGY_PTY_HANGUP_GRACE_MS": "100",
+        "CCFZF_AGY_PTY_TERM_GRACE_MS": "100",
+    }
+    t0 = time.monotonic()
+    r = subprocess.run(
+        [sys.executable, str(PROXY), "--bus-dir", str(bus_dir), "--", sys.executable, "-c", child_code],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        timeout=5,
+    )
+    elapsed = time.monotonic() - t0
+    assert r.returncode == 0
+    assert elapsed >= 0.28
+    assert not list((bus_dir / "pty").glob("agy-*.sock"))
+
+
+def test_outer_tty_hangup_under_trapped_sighup_terminates_child(tmp_path, short_bus_dir):
+    """Закрытие внешнего PTY под trap ':' HUP INT TERM завершает bash, agy-pty.py и ребёнка."""
+    bus_dir = short_bus_dir
+    log_file = tmp_path / "child.log"
+    pid_file = tmp_path / "child.pid"
+    child_code = (
+        "import os, signal, time\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        f"log = open({str(log_file)!r}, 'a', buffering=1)\n"
+        "def on_sig(sig, _frm):\n"
+        "  log.write(f'SIG:{sig}\\n')\n"
+        "  raise SystemExit(128 + sig)\n"
+        "signal.signal(signal.SIGHUP, on_sig)\n"
+        "log.write('READY\\n')\n"
+        "time.sleep(30)\n"
+    )
+    shell_cmd = (
+        f"trap ':' HUP INT TERM; set +e; "
+        f"{shlex.quote(sys.executable)} {shlex.quote(str(PROXY))} --bus-dir {shlex.quote(str(bus_dir))} -- "
+        f"{shlex.quote(sys.executable)} -c {shlex.quote(child_code)}"
+    )
+    env = {
+        **os.environ,
+        "CCFZF_AGY_PTY_HANGUP_GRACE_MS": "250",
+        "CCFZF_AGY_PTY_TERM_GRACE_MS": "250",
+    }
+    bash_pid, master_fd = _spawn_in_outer_pty(["bash", "-c", shell_cmd], env)
+    child_pid = None
+    try:
+        sock = wait_for_sock(bus_dir / "pty")
+        wait_for_file_text(log_file, "READY")
+        child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+
+        t0 = time.monotonic()
+        os.close(master_fd)
+        master_fd = -1
+
+        status = _wait_child_reaped(bash_pid, timeout=3.0)
+        elapsed = time.monotonic() - t0
+        assert status is not None, f"bash (pid={bash_pid}) не завершился за 3 с"
+        assert _wait_pid_gone(child_pid, timeout=1.0), f"child (pid={child_pid}) остался жив"
+        assert elapsed <= 3.0
+        assert not sock.exists()
+        assert f"SIG:{int(signal.SIGHUP)}" in log_file.read_text(encoding="utf-8")
+    finally:
+        if master_fd >= 0:
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+        for pid in (child_pid, bash_pid):
+            if pid and _pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        try:
+            os.waitpid(bash_pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+
+
+def test_hangup_escalates_sighup_to_sigterm_and_sigkill(tmp_path, short_bus_dir):
+    """При SIGHUP agy-pty.py эскалирует SIGHUP -> SIGTERM -> SIGKILL и чистит .sock."""
+    _sig = signal
+
+    # Подслучай A: игнорирует SIGHUP, завершается по SIGTERM.
+    bus_a = short_bus_dir / "a"
+    log_a = tmp_path / "a.log"
+    pid_a_file = tmp_path / "a.pid"
+    code_a = (
+        "import os, signal, time\n"
+        f"open({str(pid_a_file)!r}, 'w').write(str(os.getpid()))\n"
+        f"log = open({str(log_a)!r}, 'a', buffering=1)\n"
+        "def on_hup(sig, _frm): log.write('HUP\\n')\n"
+        "def on_term(sig, _frm):\n"
+        "  log.write('TERM\\n')\n"
+        "  raise SystemExit(0)\n"
+        "signal.signal(signal.SIGHUP, on_hup)\n"
+        "signal.signal(signal.SIGTERM, on_term)\n"
+        "log.write('READY\\n')\n"
+        "time.sleep(30)\n"
+    )
+    env_a = {
+        **os.environ,
+        "CCFZF_AGY_PTY_HANGUP_GRACE_MS": "200",
+        "CCFZF_AGY_PTY_TERM_GRACE_MS": "200",
+    }
+    proc_a = subprocess.Popen(
+        [sys.executable, str(PROXY), "--bus-dir", str(bus_a), "--", sys.executable, "-c", code_a],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env_a,
+    )
+    child_a = None
+    try:
+        sock_a = wait_for_sock(bus_a / "pty")
+        wait_for_file_text(log_a, "READY")
+        child_a = int(pid_a_file.read_text(encoding="utf-8").strip())
+        proc_a.send_signal(_sig.SIGHUP)
+        rc_a = proc_a.wait(timeout=3.0)
+        assert rc_a == 0
+        txt_a = log_a.read_text(encoding="utf-8")
+        assert "HUP" in txt_a and "TERM" in txt_a
+        assert txt_a.index("HUP") < txt_a.index("TERM")
+        assert _wait_pid_gone(child_a, timeout=1.0)
+        assert not sock_a.exists()
+    finally:
+        if proc_a.poll() is None:
+            proc_a.kill()
+            proc_a.wait(timeout=3)
+        if child_a and _pid_alive(child_a):
+            try:
+                os.kill(child_a, _sig.SIGKILL)
+            except OSError:
+                pass
+
+    # Подслучай B: игнорирует и SIGHUP, и SIGTERM -> SIGKILL, код возврата 129.
+    bus_b = short_bus_dir / "b"
+    log_b = tmp_path / "b.log"
+    pid_b_file = tmp_path / "b.pid"
+    code_b = (
+        "import os, signal, time\n"
+        f"open({str(pid_b_file)!r}, 'w').write(str(os.getpid()))\n"
+        f"log = open({str(log_b)!r}, 'a', buffering=1)\n"
+        "signal.signal(signal.SIGHUP, lambda s, f: log.write('HUP\\n'))\n"
+        "signal.signal(signal.SIGTERM, lambda s, f: log.write('TERM\\n'))\n"
+        "log.write('READY\\n')\n"
+        "time.sleep(30)\n"
+    )
+    proc_b = subprocess.Popen(
+        [sys.executable, str(PROXY), "--bus-dir", str(bus_b), "--", sys.executable, "-c", code_b],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env_a,
+    )
+    child_b = None
+    try:
+        sock_b = wait_for_sock(bus_b / "pty")
+        wait_for_file_text(log_b, "READY")
+        child_b = int(pid_b_file.read_text(encoding="utf-8").strip())
+        proc_b.send_signal(_sig.SIGHUP)
+        rc_b = proc_b.wait(timeout=3.0)
+        assert rc_b == 128 + _sig.SIGHUP
+        txt_b = log_b.read_text(encoding="utf-8")
+        assert "HUP" in txt_b and "TERM" in txt_b
+        assert txt_b.index("HUP") < txt_b.index("TERM")
+        assert _wait_pid_gone(child_b, timeout=1.0)
+        assert not sock_b.exists()
+    finally:
+        if proc_b.poll() is None:
+            proc_b.kill()
+            proc_b.wait(timeout=3)
+        if child_b and _pid_alive(child_b):
+            try:
+                os.kill(child_b, _sig.SIGKILL)
+            except OSError:
+                pass
+
+
+def test_hangup_signals_child_foreground_pgrp(tmp_path, short_bus_dir):
+    """Закрытие внешнего PTY посылает сигнал в foreground pgrp внутреннего PTY (ребёнок + внук)."""
+    _sig = signal
+
+    bus_dir = short_bus_dir
+    log_file = tmp_path / "tree.log"
+    gpid_file = tmp_path / "grand.pid"
+    cpid_file = tmp_path / "child.pid"
+    child_code = (
+        "import os, signal, subprocess, sys, time\n"
+        f"open({json.dumps(str(cpid_file))}, 'w').write(str(os.getpid()))\n"
+        "signal.signal(signal.SIGTTOU, signal.SIG_IGN)\n"
+        "grand_code = (\n"
+        "  'import os, signal, time\\n'\n"
+        "  'os.setpgrp()\\n'\n"
+        f"  'open({json.dumps(str(gpid_file))}, \"w\").write(str(os.getpid()))\\n'\n"
+        f"  'log = open({json.dumps(str(log_file))}, \"a\", buffering=1)\\n'\n"
+        "  'signal.signal(signal.SIGHUP, lambda s, f: (log.write(\"GRAND_HUP\\\\n\"), os._exit(0)))\\n'\n"
+        "  'log.write(\"GRAND_READY\\\\n\")\\n'\n"
+        "  'time.sleep(30)\\n'\n"
+        ")\n"
+        "p = subprocess.Popen([sys.executable, '-c', grand_code])\n"
+        "deadline = time.monotonic() + 3.0\n"
+        f"while not os.path.exists({json.dumps(str(gpid_file))}) and time.monotonic() < deadline:\n"
+        "  time.sleep(0.02)\n"
+        f"gpid = int(open({json.dumps(str(gpid_file))}).read().strip())\n"
+        "os.tcsetpgrp(0, gpid)\n"
+        f"log = open({json.dumps(str(log_file))}, 'a', buffering=1)\n"
+        "signal.signal(signal.SIGHUP, lambda s, f: (log.write('CHILD_HUP\\n'), os._exit(0)))\n"
+        "log.write('CHILD_READY\\n')\n"
+        "time.sleep(30)\n"
+    )
+    env = {
+        **os.environ,
+        "CCFZF_AGY_PTY_HANGUP_GRACE_MS": "250",
+        "CCFZF_AGY_PTY_TERM_GRACE_MS": "250",
+    }
+    proxy_pid, master_fd = _spawn_in_outer_pty(
+        [sys.executable, str(PROXY), "--bus-dir", str(bus_dir), "--", sys.executable, "-c", child_code],
+        env,
+    )
+    child_pid = None
+    grand_pid = None
+    try:
+        sock = wait_for_sock(bus_dir / "pty")
+        wait_for_file_text(log_file, "GRAND_READY")
+        wait_for_file_text(log_file, "CHILD_READY")
+        child_pid = int(cpid_file.read_text(encoding="utf-8").strip())
+        grand_pid = int(gpid_file.read_text(encoding="utf-8").strip())
+
+        os.close(master_fd)
+        master_fd = -1
+
+        status = _wait_child_reaped(proxy_pid, timeout=3.0)
+        assert status is not None
+        assert _wait_pid_gone(child_pid, timeout=1.0)
+        assert _wait_pid_gone(grand_pid, timeout=1.0)
+        assert not sock.exists()
+        txt = log_file.read_text(encoding="utf-8")
+        assert "CHILD_HUP" in txt and "GRAND_HUP" in txt
+    finally:
+        if master_fd >= 0:
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+        for pid in (grand_pid, child_pid, proxy_pid):
+            if pid and _pid_alive(pid):
+                try:
+                    os.kill(pid, _sig.SIGKILL)
+                except OSError:
+                    pass
+        try:
+            os.waitpid(proxy_pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+
+
+def test_outer_tty_stdout_error_triggers_hangup(tmp_path, short_bus_dir):
+    """_write_all возвращает False при EBADF/EPIPE; при ошибке stdout и TTY-stdin прокси завершает ребёнка."""
+    _sig = signal
+
+    mod = _load_proxy_module()
+    r_fd, w_fd = os.pipe()
+    try:
+        assert mod._write_all(w_fd, b"hello") is True
+        assert os.read(r_fd, 16) == b"hello"
+        # Закрываем читающий конец -> EPIPE.
+        os.close(r_fd)
+        r_fd = -1
+        assert mod._write_all(w_fd, b"boom") is False
+        # Закрываем пишущий конец -> EBADF.
+        os.close(w_fd)
+        closed_fd = w_fd
+        w_fd = -1
+        assert mod._write_all(closed_fd, b"boom") is False
+    finally:
+        for fd in (r_fd, w_fd):
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    # Проверка ветки в main(): stdin — живой TTY, stdout — разорванный pipe.
+    bus_dir = short_bus_dir
+    pid_file = tmp_path / "child.pid"
+    ready_file = tmp_path / "child.ready"
+    child_code = (
+        "import os, sys, time\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        f"open({str(ready_file)!r}, 'w').write('READY')\n"
+        "for _ in range(100):\n"
+        "  sys.stdout.write('spam\\n')\n"
+        "  sys.stdout.flush()\n"
+        "  time.sleep(0.05)\n"
+    )
+    stdin_m, stdin_s = pty.openpty()
+    env = {
+        **os.environ,
+        "CCFZF_AGY_PTY_HANGUP_GRACE_MS": "200",
+        "CCFZF_AGY_PTY_TERM_GRACE_MS": "200",
+    }
+    proc = subprocess.Popen(
+        [sys.executable, str(PROXY), "--bus-dir", str(bus_dir), "--", sys.executable, "-c", child_code],
+        stdin=stdin_s,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    os.close(stdin_s)
+    child_pid = None
+    try:
+        sock = wait_for_sock(bus_dir / "pty")
+        wait_for_file_text(ready_file, "READY")
+        child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        assert proc.stdout is not None
+        # Закрываем stdout pipe, оставляя stdin_m (TTY) открытым.
+        proc.stdout.close()
+        rc = proc.wait(timeout=3.0)
+        assert rc != 0 or _wait_pid_gone(child_pid, timeout=1.0)
+        assert _wait_pid_gone(child_pid, timeout=1.0)
+        assert not sock.exists()
+    finally:
+        try:
+            os.close(stdin_m)
+        except OSError:
+            pass
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=3)
+        if child_pid and _pid_alive(child_pid):
+            try:
+                os.kill(child_pid, _sig.SIGKILL)
+            except OSError:
+                pass
+
+
+def test_sigterm_forwarded_without_sigkill_escalation(tmp_path, short_bus_dir):
+    """Прямой SIGTERM пробрасывается в группу ребёнка без самовольной эскалации в SIGKILL."""
+    _sig = signal
+
+    bus_dir = short_bus_dir
+    log_file = tmp_path / "term.log"
+    child_code = (
+        "import signal, time\n"
+        f"log = open({str(log_file)!r}, 'a', buffering=1)\n"
+        "def on_term(sig, _frm):\n"
+        "  log.write('GOT_TERM\\n')\n"
+        "  time.sleep(0.35)\n"
+        "  log.write('CLEAN_EXIT\\n')\n"
+        "  raise SystemExit(0)\n"
+        "signal.signal(signal.SIGTERM, on_term)\n"
+        "log.write('READY\\n')\n"
+        "time.sleep(30)\n"
+    )
+    env = {
+        **os.environ,
+        "CCFZF_AGY_PTY_HANGUP_GRACE_MS": "150",
+        "CCFZF_AGY_PTY_TERM_GRACE_MS": "150",
+    }
+    proc = subprocess.Popen(
+        [sys.executable, str(PROXY), "--bus-dir", str(bus_dir), "--", sys.executable, "-c", child_code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    try:
+        sock = wait_for_sock(bus_dir / "pty")
+        wait_for_file_text(log_file, "READY")
+        proc.send_signal(_sig.SIGTERM)
+        rc = proc.wait(timeout=3.0)
+        assert rc == 0
+        txt = log_file.read_text(encoding="utf-8")
+        assert "GOT_TERM" in txt and "CLEAN_EXIT" in txt
+        assert not sock.exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=3)
 
 
 def _start_raw_proxy(
