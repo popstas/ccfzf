@@ -23,12 +23,19 @@ export function readWait(env, id) {
 
 const describe = (w) => `${w.kind}: ${w.ask}${w.clearBy ? ` (clear by: ${w.clearBy})` : ''}`;
 
+// Текст ожидания одной строкой или отказ: {ask} / {error}. Те же правила у `msg send --wait`.
+export function askText(value, flag = '--ask') {
+  const ask = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  if (!ask) return { error: `${flag} "<what you wait for>" is required` };
+  if (ask.length > ASK_MAX) return { error: `${flag} is longer than ${ASK_MAX} characters` };
+  return { ask };
+}
+
 export async function set(args, opts, env) {
   const kind = opts.kind;
   if (!WAIT_KINDS.includes(kind)) return { code: EXIT.REFUSED, error: `--kind must be one of ${WAIT_KINDS.join('|')}` };
-  const ask = typeof opts.ask === 'string' ? opts.ask.replace(/\s+/g, ' ').trim() : '';
-  if (!ask) return { code: EXIT.REFUSED, error: '--ask "<what you wait for>" is required' };
-  if (ask.length > ASK_MAX) return { code: EXIT.REFUSED, error: `--ask is longer than ${ASK_MAX} characters` };
+  const { ask, error } = askText(opts.ask);
+  if (error) return { code: EXIT.REFUSED, error };
   const clearBy = typeof opts['clear-by'] === 'string' ? opts['clear-by'].replace(/\s+/g, ' ').trim() : '';
   return withTarget(args, env, (id, callerId) => {
     const file = fileOf(env, id);

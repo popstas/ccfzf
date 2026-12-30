@@ -845,6 +845,7 @@ test('вступление codex: ответ отдельной простой �
   assert.match(intro, /ОТДЕЛЬНОЙ командой/);
   assert.match(intro, /claude-wt kb search/);
   assert.ok(!intro.includes('--stdin'), 'в подвале письма --stdin больше нет');
+  assert.ok(intro.includes('--wait "<чего ждёшь>"'), intro);
   assert.ok(intro.includes('Письмо - только итог, вопрос или препятствие. О начале и ходе работы не пиши: каждое письмо стоит head отдельного хода.'), intro);
   assert.deepEqual(intro.split('\n').filter(line => /^claude-wt msg send /.test(line)), [
     `claude-wt msg send --to ${e.me.sessionId} READY`,

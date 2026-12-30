@@ -4,7 +4,7 @@
 import { EXIT, emit } from './lib/out.mjs';
 import { runLegacy, emitLegacy } from './lib/legacy.mjs';
 import { parseLegacyArgs } from './lib/args.mjs';
-import { MSG_GROUP_FLAGS } from './lib/msg-flags.mjs';
+import { MSG_GROUP_FLAGS, MSG_SEND_FLAGS } from './lib/msg-flags.mjs';
 import { logCall } from './lib/calls.mjs';
 
 const USAGE = `usage: claude-wt <group> <action> [args] [--json] [--url URL] [--machine HOST]
@@ -357,6 +357,7 @@ Bus mail between agent sessions (Claude Code and codex), run from inside a sessi
   msg leave                              leave the bus: your mailbox and your reply deadlines are deleted
   msg members [--json]                   members of the bus: id, name, tool, process state (exit 1: list incomplete)
   msg send --to <member> [--to ...] (<text> | --stdin | --file <path>) [--reply-to <msgId>] [--reply-within <min>]
+      [--wait "<what you wait for>"]     and declare that wait, as wait set --kind external
                                          send a letter to any member of the bus, not only your own sessions.
                                          <member> is a full id, a unique prefix (6+ chars) or a name; on
                                          "ambiguous", send again with the full id from "candidates". Status per
@@ -473,6 +474,7 @@ const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--ki
 // list — флаг повторяется и даёт массив.
 const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
+  'msg send': MSG_SEND_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
   telegram: { value: ['--topic', '--delay'], list: [], bool: [] },
   steps: { value: ['--session', '--forecast'], list: [], bool: [] },
