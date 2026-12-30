@@ -15,7 +15,7 @@ context fill. Most of that is written by Claude Code hooks into
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
 | [`claude-wt-neighbors.sh`](../hooks/claude-wt-neighbors.sh) | SessionStart, UserPromptSubmit, PostToolUse | Claude Code head sessions only: `additionalContext` with the [neighbors note](#neighbors-note); `~/.ccfzf/neighbors/<id>.json` (the list sent last) and `<id>.checked` (when) |
 | `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes under `~/.ccfzf/bus/`, and next to the files above only `<id>.mail.json` and `<id>.mailin` ([below](#wake-marks)), never `state.json` ([below](#bus-mail-hooks)) |
-| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. Invalidates its own state before clearing its data on the next prompt or Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records, which can update `bell-mail-down.json` there. |
+| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop, plus PostToolUse with [`--mail`](#codex-mail-delivery) | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` with review, summary, turn identity, choices or `freeQuestion`; `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text. With `--mail`, returns context or blocks for mail before publishing results. Invalidates its own state before clearing its data on the next accepted prompt or final Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records, which can update `bell-mail-down.json` there. |
 | [`agy-progress.py`](../hooks/agy-progress.py) | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | Antigravity CLI (`agy`) lifecycle hook (`source: "agy"`): `<id>.state.json` with state, summary, `turnAt`, `turnId`, `turnFrom`, `quiet`, `loudAt`, `choices`, `freeQuestion`, context tokens/pct; `<id>.asked.json` for numbered `1a` questions and `<id>.answer.json` for the full last answer (reading `transcript_full.jsonl` when `transcript.jsonl` truncates `content`). Publishes data files before `state.json` and clears them on `SessionStart`, human `PreInvocation`, error/empty `Stop`, or quiet external `Stop` (unless `wait.ask == "-"`) |
 
 `wt-progress.sh` folds the numbers from `status.json` into `state.json` on its
@@ -1192,9 +1192,11 @@ skills widget, which fills its cache only from `ccstatusline --hook`.
 Mail between agent sessions (`claude-wt msg`, see
 [claude-wt.md](claude-wt.md#bus-mail-between-agents)) needs one hook in each
 tool. Both call the CLI by its full link, `~/bin/claude-wt msg hook <tool>`:
-a hook may run with another `PATH`. Neither writes anything to stdout, and any
-error inside is exit code 0 plus a line in the bus journal
-(`~/.ccfzf/bus/journal.jsonl`): a bus failure never blocks a session.
+a hook may run with another `PATH`. These registration commands are silent.
+[Codex mail delivery](#codex-mail-delivery) also uses the CLI on three other
+events and reads JSON from stdout. Hook failures return 0. Look for errors
+in the bus journal
+(`~/.ccfzf/bus/journal.jsonl`).
 
 **Claude: SessionStart and Stop**, in the fragment above, with
 `"asyncRewake": true`, `"rewakeSummary": "mail received"` and
@@ -1302,7 +1304,7 @@ Consumers must match the Codex data file's `turnId` to the state's, as
 well as checking its time: even two completions within one second have
 different identities. The full text stays out of the session dump.
 
-On every handled event the hook first removes its own state, then its own
+On an accepted prompt or final Stop the hook removes its own state, then its own
 answer and asked files. It publishes new data atomically, confirms the
 write, and publishes state last. A new prompt, empty Stop (including
 whitespace), or interrupted turn therefore cannot restore old buttons or
@@ -1318,6 +1320,61 @@ preserved, and an occupied data path prevents publishing a new state.
 
 The labels in the dock frame and the terminal input checks are separate.
 Sending a key still requires the manager to recognize the terminal prompt.
+
+### Codex mail delivery
+
+Keep the [SessionStart registration](#bus-mail-hooks). To receive mail in
+the current turn, replace the two choices commands above with the following
+three entries in `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`).
+Merge them with unrelated hooks. Use the same checkout as SessionStart,
+replace the example paths, ensure `node` is on PATH and review all three
+commands in `/hooks`. Running a second copy of the choices hook could publish
+an intermediate answer or clear buttons after a blocked prompt.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 -I -B /path/to/ccfzf/hooks/codex-choices.py --mail", "timeout": 20}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 -I -B /path/to/ccfzf/hooks/codex-choices.py --mail", "timeout": 20}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 -I -B /path/to/ccfzf/hooks/codex-choices.py --mail", "timeout": 20}]}]
+  }
+}
+```
+
+The first `UserPromptSubmit` recognized by the registered process enables
+[hook delivery](claude-wt.md#bus-mail-between-agents) for that generation.
+Install the three commands together. Only the submit command establishes
+support. An unconfigured Stop could leave the bus waiting for a busy turn.
+The Python dispatcher invokes the checkout's `cli/claude-wt.mjs msg hook codex`
+with a 12-second timeout. A CLI failure leaves ordinary input usable and
+blocks a reserved wake prompt that has no mail context.
+
+- `PostToolUse` returns full letters in `hookSpecificOutput.additionalContext`
+  and a one-line `systemMessage` preview of the first letter. It leaves
+  review data alone.
+- A Stop with mail returns `decision: block` and the letters as `reason`.
+  Codex can show `Blocked by hook`. Only a final Stop publishes an answer
+  or questions. A Stop with a turn ID and a missing, null, empty or
+  whitespace-only answer leaves the files alone in this mode.
+  The accepted submit already cleared the previous data.
+- A manual submit can take the pending mail before its wake arrives. A
+  late or duplicate wake is blocked before touching state, buttons or
+  bell settings. A valid wake synchronizes the bell in Node. Python still
+  calls `sync_bell_mail` for ordinary prompts.
+
+**Check delivery.** In `$CCFZF_BUS_DIR` (default `~/.ccfzf/bus`), compare
+`mail-hooks/<id>.json` with `members/<id>.json`. The hook generation should
+match `bellGeneration`. Check `turn`, `idle` and any `wake` reservation.
+Compare message IDs in `mail/<id>/` with `hand` events in `journal.jsonl`.
+Look for `hook-failed`, `wake-failed` and `ack-failed`. A wake alone leaves
+the letter stored.
+
+**Roll back to push.** Record pending message IDs, restore the two choices
+commands without `--mail`, remove the mail PostToolUse entry and keep
+SessionStart. Close and resume the window through `claude-wt agent codex
+--resume <id>` to start a new generation. Check the mailbox and journal
+again after registration. Use `claude-wt msg deliver <id>` for remaining
+letters. Leave the mailbox intact and avoid `msg leave`, which deletes it.
 
 ### Codex wake protocol probe
 

@@ -3,6 +3,8 @@ from importlib import import_module
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import time
 import uuid
@@ -11,18 +13,64 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from choices import analyze, free_question, limited, write_atomic
 
 SOURCE = 'codex-choices'
+CLI = Path(__file__).resolve().parents[1] / 'cli' / 'claude-wt.mjs'
+WAKE = re.compile(r'\[claude-wt wake [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\]'
+                  r'(?:\n\[claude-wt bell-mail [0-9a-f-]{36}\])?')
+
+
+def mail_result(event: dict) -> dict:
+    # Тело инструмента и ответ модели шине не нужны.
+    payload = {k: event[k] for k in ('session_id', 'turn_id', 'hook_event_name', 'prompt') if k in event}
+    try:
+        result = subprocess.run(['node', str(CLI), 'msg', 'hook', 'codex'],
+                                input=json.dumps(payload).encode(), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=12, check=True)
+        output = result.stdout
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        # Node мог уже подтвердить письмо и задержаться на настройке звонка.
+        output = error.stdout
+    except OSError:
+        return {}
+    try:
+        data = json.loads(output) if output else {}
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
 
 
 def main():
     if os.environ.get('CLAUDE_WT_AGENT') != 'codex':
         return
     event = json.load(sys.stdin)
-    if not isinstance(event, dict) or event.get('hook_event_name') not in ('UserPromptSubmit', 'Stop'):
+    mail = '--mail' in sys.argv[1:]
+    kind = event.get('hook_event_name') if isinstance(event, dict) else None
+    if kind not in ('UserPromptSubmit', 'Stop') and not (mail and kind == 'PostToolUse'):
         return
     sid = event.get('session_id')
     if not isinstance(sid, str) or str(uuid.UUID(sid)) != sid:
         return
-    if event['hook_event_name'] == 'UserPromptSubmit':
+    prompt = event.get('prompt')
+    wake = mail and kind == 'UserPromptSubmit' and isinstance(prompt, str) and WAKE.fullmatch(prompt)
+    if mail:
+        result = mail_result(event)
+        # Не отдаём модели служебный сигнал, даже если CLI недоступен.
+        specific = result.get('hookSpecificOutput')
+        context = specific.get('additionalContext') if isinstance(specific, dict) else None
+        if wake and not (isinstance(context, str) and context.strip()):
+            result = {'decision': 'block', 'reason': 'Stale wake token'}
+        if result:
+            print(json.dumps(result, ensure_ascii=False), flush=True)
+        # До очистки и работы со звуком: промежуточный Stop и опоздавший
+        # сигнал должны сохранить предыдущий итог вместе с кнопками.
+        if kind == 'PostToolUse' or result.get('decision') == 'block':
+            return
+        # У заблокированного хода нет ответа. Настоящий ввод уже убрал
+        # прежние файлы на UserPromptSubmit.
+        text = event.get('last_assistant_message')
+        if kind == 'Stop' and event.get('turn_id') and not (isinstance(text, str) and text.strip()):
+            return
+    # Для принятого wake звук синхронизировал JS по id первого письма.
+    if kind == 'UserPromptSubmit' and not wake:
         try:
             import_module('codex-bell-mail').sync_bell_mail(event, dict(os.environ))
         except Exception:
