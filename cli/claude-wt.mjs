@@ -304,6 +304,10 @@ an unknown flag is refused with exit 1 before anything is done):
                                          {kind: review|choices|dialog|none, text}, one row of
                                          ~/.ccfzf/stats/false-calls.jsonl, the same text once; Claude Code, codex and
                                          agy; JSON {ok, duplicate?} or {ok:false, error: usage|failed, why}
+  session context [--session-id <id>]    current context usage of this session (or <id>): JSON
+                                         {ok, sessionId, agent, contextTokens, contextPct, compactPct, source}
+                                         (claude: status.json→state.json; agy: state.json; codex: rollout→state.json).
+                                         No id in --session-id or env: exit 2
   session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run [--full]] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent claude|codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
                                          --dry-run: without intro and statLine, --full shows them
@@ -602,6 +606,7 @@ const LEGACY = {
   'session end': cmd('session-end'),
   'session clarify': cmd('session-clarify'),
   'session false-call': cmd('session-false-call'),
+  'session context': cmd('session-context'),
   'head adopt': cmd('head-adopt'),
   'session spawn': cmd('session-spawn'),
   'steps types': cmd('step-types'),
@@ -626,6 +631,7 @@ const LEGACY_FLAGS = {
   'session end': 'session-id',
   'session clarify': 'session-id',
   'session false-call': 'session-id',
+  'session context': 'session-id',
   'task status': 'session-id detect auto force write min-confidence set undo',
   'steps types': 'save reset',
   'task statuses': 'table save reset',
