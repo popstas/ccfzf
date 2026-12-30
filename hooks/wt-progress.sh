@@ -2036,6 +2036,7 @@ scratchpad_block() {
 }
 
 # Head верхнего уровня на автопилоте спросил человека мимо консультанта - вернуть ход один раз.
+# $1 - "1", когда этот ход уже вернул away.py.
 # Режим, журнал и один возврат на ход - в consult.py. Любой сбой - ход кончается как обычно.
 consult_block() {
   local out
@@ -2044,13 +2045,18 @@ consult_block() {
     >/dev/null 2>&1 || return 1
   [ -z "$(head_of "$in_session_id")" ] || return 1
   out="$(printf '%s' "$in_answer" | timeout 2 python3 -I "$(hook_dir)/consult.py" "$in_session_id" "$state_dir" \
-    "$in_stop_again" 2>/dev/null)" || return 1
+    "$in_stop_again" "$1" 2>/dev/null)" || return 1
   [ -n "$out" ] || return 1
   printf '%s\n' "$out"
 }
 
+# Отметка `{open: true}`: этот ход уже вернула проверка, которой принадлежит файл.
+mark_open() {
+  [ -f "$1" ] && [ "$(jq -r '.open == true' "$1" 2>/dev/null)" = true ]
+}
+
 # Стас ответит не скоро - вернуть ход с вопросом один раз (away.py). Любой сбой - ход кончается как обычно.
-# $1 - "1", когда этот ход уже вернул consult.py (считается до consult_block: он снимает свою отметку).
+# $1 - "1", когда этот ход уже вернул consult.py или scratchpad.py.
 away_block() {
   local out re_number='[0-9]+(\*\*)?\\?[.)]' re_option='[a-zA-Z](\*\*)?[).:]'
   [ -z "$in_agent_id" ] && [ -n "$in_session_id" ] || return 1
@@ -2343,13 +2349,19 @@ case "$event" in
     [ -n "$in_session_id" ] && [ -f "$state_dir/$in_session_id.mailin" ] &&
       { mv -f -- "$state_dir/$in_session_id.mailin" "$state_dir/$in_session_id.mailturn" 2>/dev/null || true; }
     # Возвращённый ход не кончился: ни записи, ни бара, ни звонка.
-    scratchpad_block && exit 0
-    consult_returned=""
-    [ -n "$in_stop_again" ] && [ -f "$state_dir/$in_session_id.consult.json" ] \
-      && [ "$(jq -r '.open == true' "$state_dir/$in_session_id.consult.json" 2>/dev/null)" = true ] \
-      && consult_returned=1
-    consult_block && exit 0
-    away_block "$consult_returned" && exit 0
+    if scratchpad_block; then
+      { mkdir -p "$state_dir" && echo '{"open":true}' >"$state_dir/$in_session_id.scratch.json"; } 2>/dev/null || true
+      exit 0
+    fi
+    # Подсказка о долгом ответе не добавляет ходу второго возврата. Отметки читаем до их снятия.
+    held="" held_away=""
+    if [ -n "$in_stop_again" ]; then
+      mark_open "$state_dir/$in_session_id.away.json" && held_away=1
+      { [ -f "$state_dir/$in_session_id.scratch.json" ] || mark_open "$state_dir/$in_session_id.consult.json"; } && held=1
+    fi
+    [ -f "$state_dir/$in_session_id.scratch.json" ] && rm -f -- "$state_dir/$in_session_id.scratch.json" 2>/dev/null
+    consult_block "$held_away" && exit 0
+    away_block "$held" && exit 0
     snooze_turn_over || true
     # Работа закончена, результат ещё никто не смотрел. Тихий ли это конец
     # (quiet), решается до записи: менеджер звонит и мигает по первой же

@@ -137,13 +137,81 @@ test('до until не будим; после - один раз, записи н�
   assert.equal(w.record(), null);
 });
 
-test('запись снимается раньше доставки: повтор после падения не найдёт, что будить', async (t) => {
+test('до доставки запись помечена sent: повтор после падения не положит второе письмо', async (t) => {
   const w = world(t);
   w.waiting({ agent: 'codex', until: NOW - 1, at: NOW - 100 });
   const seen = [];
-  w.answer = { ok: true, deliver: async () => { seen.push(w.record()); } };
+  w.answer = { ok: true, deliver: async () => { seen.push(w.record()); return null; } };
   await w.make().sweep();
-  assert.deepEqual(seen, [null]);
+  assert.deepEqual(seen, [{ agent: 'codex', until: NOW - 1, at: NOW - 100, sent: NOW }]);
+  assert.equal(w.record(), null);
+});
+
+test('письмо не отдалось - запись остаётся, следующий обход доставляет то же письмо', async (t) => {
+  const w = world(t);
+  w.waiting({ agent: 'agy', until: NOW - 1, at: NOW - 100 });
+  w.answer = { ok: true, deliver: async () => 'user typing' };
+  const s = w.make();
+  await s.sweep();
+  w.now = NOW + 60;
+  await s.sweep();
+  assert.equal(w.record().sent, NOW);
+  assert.deepEqual(w.woken.map((r) => r.sent ?? null), [null, NOW]);
+  w.answer = { ok: true, deliver: async () => null };
+  w.now = NOW + 120;
+  await s.sweep();
+  assert.equal(w.record(), null);
+  assert.deepEqual(w.logs.filter((l) => l.event.startsWith('limit-')).map((l) => [l.event, l.reason ?? null]), [
+    ['limit-wake-pending', 'user typing'], ['limit-wake', null],
+  ]);
+});
+
+test('письмо не отдаётся сутки - запись удаляется с логом', async (t) => {
+  const w = world(t);
+  w.waiting({ agent: 'agy', until: NOW - 1, at: NOW - 100 });
+  w.answer = { ok: true, deliver: async () => 'no pty proxy' };
+  const s = w.make();
+  await s.sweep();
+  w.now = NOW + 24 * 3600;
+  await s.sweep();
+  assert.equal(w.record(), null);
+  assert.ok(w.logs.some((l) => l.event === 'limit-wake-dropped' && l.reason === 'no pty proxy'));
+});
+
+test('ход, получивший stop, ещё идёт после until - ждём его конца', async (t) => {
+  for (const turn of [{ turnAt: NOW - 200 }, { turnAt: NOW - 98.5 }, {}]) {
+    const w = world(t);
+    w.state({ state: 'active', ...turn });
+    w.waiting({ agent: 'codex', until: NOW - 1, at: NOW - 100 });
+    const s = w.make();
+    await s.sweep();
+    assert.ok(w.record(), JSON.stringify(turn));
+    assert.equal(w.woken.length, 0);
+    w.state({ state: 'review', ...turn });
+    w.now = NOW + 60;
+    await s.sweep();
+    assert.equal(w.woken.length, 1);
+    assert.equal(w.record(), null);
+  }
+});
+
+test('ход не кончается сутки - запись удаляется с логом', async (t) => {
+  const w = world(t);
+  w.state({ state: 'active', turnAt: NOW - 200 });
+  w.waiting({ agent: 'codex', until: NOW - 1, at: NOW - 100 });
+  w.now = NOW + 24 * 3600;
+  await w.make().sweep();
+  assert.equal(w.record(), null);
+  assert.ok(w.logs.some((l) => l.event === 'limit-wake-dropped' && l.reason === 'busy'));
+});
+
+// Первый PreInvocation хода: agy-progress и хук подсказки берут время разными процессами.
+test('agy: humanAt того же хода, что и stop, запись не снимает', async (t) => {
+  const w = world(t);
+  w.state({ state: 'active', humanAt: NOW - 99, turnAt: NOW - 99 });
+  w.waiting({ agent: 'agy', until: NOW + 100, at: NOW - 100 });
+  await w.make().sweep();
+  assert.ok(w.record());
 });
 
 test('остаток всё ещё ниже порога в новом окне - запись остаётся с новым until', async (t) => {
@@ -158,7 +226,7 @@ test('остаток всё ещё ниже порога в новом окне 
 test('не будим и убираем запись: человек писал, сессия работает, закрыта', async (t) => {
   for (const [name, prepare, until, agent = 'codex'] of [
     ['agy: humanAt позже at', (w) => w.state({ humanAt: NOW - 50 }), NOW + 1000, 'agy'],
-    ['уже работает', (w) => w.state({ state: 'active', humanAt: NOW - 500 }), NOW - 1],
+    ['уже работает новый ход', (w) => w.state({ state: 'active', humanAt: NOW - 500, turnAt: NOW - 50 }), NOW - 1],
     ['участника нет', (w) => rmSync(join(w.env.CCFZF_BUS_DIR, 'members', `${SID}.json`)), NOW + 1000],
     ['процесс умер', (w) => w.member({ pid: 2 ** 22 + 1 }), NOW - 1],
   ]) {
@@ -235,14 +303,26 @@ test('письмо: уведомление шины с постоянным id, 
   const rec = { sessionId: SID, agent: 'codex', until: NOW, at: NOW - 100 };
   const r = await wake(rec);
   assert.equal(r.ok, true);
-  await r.deliver();
+  // У участника без адаптера доставить нечем: письмо остаётся в ящике, причина возвращается.
+  assert.equal(typeof await r.deliver(), 'string');
   await (await wake(rec)).deliver();
+  await (await wake({ ...rec, sent: NOW })).deliver();
   const [letter, ...rest] = letters(w);
   assert.equal(rest.length, 0);
   assert.match(letter.id, /^limit-[0-9a-f]{32}$/);
   assert.equal(letter.from, null);
   assert.equal(letter.notice, true);
   assert.equal(letter.body, '[claude-wt] Лимит codex вернулся. Выполни `claude-wt wait clear` и продолжай с места остановки.');
+});
+
+test('письмо уже забрано из ящика - второго нет и доставлять нечего', async (t) => {
+  const w = world(t);
+  const wake = wakeByLetter(w.env);
+  const rec = { sessionId: SID, agent: 'codex', until: NOW, at: NOW - 100 };
+  await wake(rec);
+  rmSync(join(w.env.CCFZF_BUS_DIR, 'mail', SID), { recursive: true });
+  assert.deepEqual(await wake({ ...rec, sent: NOW }), { ok: true });
+  assert.equal(letters(w).length, 0);
 });
 
 test('письмо некому - отказ', async (t) => {

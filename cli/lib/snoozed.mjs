@@ -35,7 +35,9 @@ export function createSnoozed(env, { now = () => Math.floor(Date.now() / 1000) }
   return {
     async sweep() {
       const at = now();
-      const kept = Object.entries(readJson(file) ?? {}).filter(([id, v]) => ID.test(id) && at - v?.seen <= KEEP_SEC);
+      // Пропала из источников раньше срока - отсрочку сняли: действует не дольше, чем её видели.
+      const kept = Object.entries(readJson(file) ?? {}).filter(([id, v]) => ID.test(id) && at - v?.seen <= KEEP_SEC)
+        .map(([id, v]) => [id, v.until > at ? { ...v, until: v.seen } : v]);
       for (const [id, until] of current(at)) kept.push([id, { until, seen: at }]);
       writeJson(file, Object.fromEntries(kept));
     },

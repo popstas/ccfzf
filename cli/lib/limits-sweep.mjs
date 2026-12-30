@@ -10,12 +10,14 @@ import { jsonFiles, paths, readJson } from './sources.mjs';
 import { addSample, limitLevel, limitTexts, readUsage, THRESHOLDS } from './limits.mjs';
 import { openBus } from './bus/adapters/index.mjs';
 import { deliver } from './bus/core.mjs';
-import { put } from './bus/mailbox.mjs';
+import { letterIds, put } from './bus/mailbox.mjs';
 import { currentMember } from './bus/members.mjs';
 import { checkId, writeJson } from './bus/store.mjs';
 import { heldPeer } from './bot/peer.mjs';
 
 const WAKE_GIVE_UP_SEC = 24 * 3600;
+// at записи, turnAt и humanAt того же хода пишут разные процессы: расхождение в пару секунд - не новое событие.
+const SAME_TURN_SEC = 5;
 const home = (env) => env.HOME || homedir();
 export const limitsDir = (env) => env.CCFZF_LIMITS_DIR || join(home(env), '.ccfzf', 'limits');
 export const hintsDir = (env) => env.CCFZF_HINTS_DIR || join(home(env), '.ccfzf', 'hints');
@@ -37,18 +39,29 @@ const HUMAN_AT_MEANS_HUMAN = perAgent({
 });
 
 // Письмо-уведомление шины. id постоянный на окно: пока письмо в ящике, повтор второго не создаст.
-// deliver - отдельно: запись waiting снимают раньше доставки, иначе падение между ними дало бы второе письмо.
-export const wakeByLetter = (env) => async ({ sessionId, agent, until }) => {
+const letterId = (sessionId, until) => `limit-${createHash('sha256').update(`${sessionId}/${until}`).digest('hex').slice(0, 32)}`;
+
+// deliver - отдельно: запись waiting помечают sent раньше доставки, иначе падение между ними дало бы второе
+// письмо. deliver() отдаёт null, когда письма в ящике больше нет, иначе причину: шина сама не повторит.
+export const wakeByLetter = (env) => async ({ sessionId, agent, until, sent }) => {
   try {
     const bus = openBus(env);
     const member = currentMember(bus, sessionId);
     if (!member) return { ok: false, reason: 'not found' };
-    const id = `limit-${createHash('sha256').update(`${sessionId}/${until}`).digest('hex').slice(0, 32)}`;
-    const body = `[claude-wt] Лимит ${agent} вернулся. Выполни \`claude-wt wait clear\` и продолжай с места остановки.`;
-    const r = await put(bus, { id, from: null, to: member.id, ts: 0, notice: true, body });
-    if (!r.ok) return r;
-    // Письмо уже в ящике: не отдалось сейчас - отдаст шина.
-    return { ok: true, deliver: () => deliver(bus, member) };
+    const id = letterId(sessionId, until);
+    const inBox = () => letterIds(bus, member.id).includes(id);
+    if (!sent) {
+      const body = `[claude-wt] Лимит ${agent} вернулся. Выполни \`claude-wt wait clear\` и продолжай с места остановки.`;
+      const r = await put(bus, { id, from: null, to: member.id, ts: 0, notice: true, body });
+      if (!r.ok) return r;
+    } else if (!inBox()) return { ok: true };
+    return {
+      ok: true,
+      deliver: async () => {
+        const { reason } = await deliver(bus, member);
+        return inBox() ? reason ?? 'not delivered' : null;
+      },
+    };
   } catch (e) {
     return { ok: false, reason: e?.message ?? String(e) };
   }
@@ -81,24 +94,40 @@ export function createLimits(env, { now = () => Math.floor(Date.now() / 1000), w
     try { checkId(sessionId); } catch { return drop(); }
     if (!rec || !Object.hasOwn(THRESHOLDS, rec.agent) || !Number.isFinite(rec.until) || !Number.isFinite(rec.at)) return drop();
     const state = readJson(join(stateDir, `${sessionId}.state.json`));
-    if (HUMAN_AT_MEANS_HUMAN[rec.agent] && state?.humanAt > rec.at) return drop();
+    const later = (t) => t > rec.at + SAME_TURN_SEC;
+    if (HUMAN_AT_MEANS_HUMAN[rec.agent] && later(state?.humanAt)) return drop();
     if (heldPeer(env, sessionId).live === false) return drop();
     if (at < rec.until) return undefined;
-    if (state?.state === 'active') return drop();
-    const verdict = levels[rec.agent];
-    if (verdict?.level === 'stop') {
-      if (verdict.until !== rec.until) writeJson(file, { ...rec, until: verdict.until });
+    const giveUp = (reason) => {
+      if (at - rec.at < WAKE_GIVE_UP_SEC) return false;
+      drop();
+      log({ event: 'limit-wake-dropped', sessionId, agent: rec.agent, reason });
+      return true;
+    };
+    if (state?.state === 'active') {
+      // Новый ход - уже работает. Тот же, что получил stop, ещё идёт: письмо нужно после его конца.
+      if (later(state.turnAt)) return drop();
+      giveUp('busy');
       return undefined;
     }
-    const r = await wake({ sessionId, agent: rec.agent, until: rec.until, at: rec.at });
-    if (r.ok) {
-      drop();
-      log({ event: 'limit-wake', sessionId, agent: rec.agent });
-      await r.deliver?.();
-    } else if (at - rec.at >= WAKE_GIVE_UP_SEC) {
-      drop();
-      log({ event: 'limit-wake-dropped', sessionId, agent: rec.agent, reason: r.reason });
+    const verdict = levels[rec.agent];
+    if (verdict?.level === 'stop') {
+      // У отправленного письма id по прежнему until: не переписываем, ждём конца окна.
+      if (!rec.sent && verdict.until !== rec.until) writeJson(file, { ...rec, until: verdict.until });
+      return undefined;
     }
+    const r = await wake({ sessionId, ...rec });
+    if (!r.ok) { giveUp(r.reason); return undefined; }
+    if (r.deliver) {
+      if (!rec.sent) writeJson(file, { ...rec, sent: at });
+      const reason = await r.deliver();
+      if (reason) {
+        if (!giveUp(reason) && !rec.sent) log({ event: 'limit-wake-pending', sessionId, agent: rec.agent, reason });
+        return undefined;
+      }
+    }
+    drop();
+    log({ event: 'limit-wake', sessionId, agent: rec.agent });
     return undefined;
   };
 

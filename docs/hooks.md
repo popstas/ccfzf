@@ -131,6 +131,8 @@ what to do.
   (`{open, returned}`), not by `stop_hook_active`: a turn woken by a bus letter
   (`asyncRewake`) ends with that flag set too. So a turn already returned for a
   scratchpad file can be returned here once more.
+- A turn returned by the [reply hint](#reply-hint) is not returned here
+  (`repeat`).
 - A returned turn records nothing. `returned` keeps the hashes of the last ten
   returned answers: `answers.py` leaves them out of `<id>.answers.json`, or the
   question would still show up in the Answer window.
@@ -171,7 +173,8 @@ say).
 
 - Only a session in a window: not a subagent, not `claude -p`, not a
   clarification fork; Codex and `agy` only with `CLAUDE_WT_AGENT` set to their
-  name, so `codex exec` and `claude-wt review` are not told.
+  name, so `claude-wt review` (it drops the mark) is not told. A `codex exec`
+  run by hand inside a Codex window inherits the mark and is told.
 - A level file older than 5 minutes is not believed (the bot is down), nor one
   whose `until` has passed.
 - Each level once per window and session, by `~/.ccfzf/hints/<id>.json`
@@ -220,9 +223,11 @@ A head whose question has no `(ок)` and no `Консультант:` line is a
 to ask the consultant first.
 
 At most once per turn and once an hour per session, by
-`~/.claude/claude-wt/<id>.away.json` `{open, at, returned}`; not for a turn the
-consultant gate has returned already, nor for a session told to stop by the
-[limit hint](#limit-hint). `returned` keeps the hashes of the returned answers:
+`~/.claude/claude-wt/<id>.away.json` `{open, at, returned}`. A turn already
+returned by the consultant gate or for a [scratchpad file](#scratchpad-files)
+(`<id>.scratch.json`, removed on the next `stop`) is not returned, and a turn
+returned here is not returned by the consultant gate. A session told to stop by
+the [limit hint](#limit-hint) is not returned either. `returned` keeps the hashes of the returned answers:
 `answers.py` leaves them out of `<id>.answers.json`. Each return, and the next
 `stop` of that turn, is a line in `~/.ccfzf/stats/hints.jsonl`:
 `{at, sessionId, agent, hint: "away", level: "gone"|"backlog"|"repeat", data:

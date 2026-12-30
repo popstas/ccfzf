@@ -339,6 +339,27 @@ def test_turn_returned_by_the_consultant_is_not_returned_again(g):
     assert g.mine() is None
 
 
+@with_away
+def test_turn_returned_for_the_reply_is_not_returned_by_the_consultant(g):
+    g.input_ago(47)
+    g.put(g.ccfzf / "consult-gate", "on\n")
+    g.put(g.ccfzf / "heads" / (SID + ".json"), {"sessionId": SID, "autopilot": True})
+    assert "Стас ответит не скоро" in g.reason(ASK + "\n\nКонсультант: не ответил")
+    assert g.reason(stop_hook_active=True) is None
+    assert g.recorded()
+    assert "Автопилот" in g.reason()
+
+
+@with_away
+def test_turn_returned_for_the_scratchpad_is_not_returned_again(g):
+    g.input_ago(47)
+    named = ASK + "\n\nСкриншот: /tmp/claude-1000/s/1/scratchpad/shot.png"
+    assert "~/tmp/claude/" in g.reason(named)
+    assert g.reason(stop_hook_active=True) is None
+    assert g.rows() == []
+    assert g.reason() is not None
+
+
 def test_silent_cases():
     stop_mark = lambda g: g.put(g.ccfzf / "hints" / (SID + ".json"), {"stop": g.now + 600, "soon": 0})
     cases = {

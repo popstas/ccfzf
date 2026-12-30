@@ -221,7 +221,7 @@ def reason_to_wait(sid, state_dir, now):
 
 
 def main():
-    sid, state_dir, again, by_consult = sys.argv[1:5]
+    sid, state_dir, again, by_other = sys.argv[1:5]
     path = os.path.join(state_dir, sid + ".away.json")
     old = record(path)
     past = returned(state_dir, sid)
@@ -234,7 +234,7 @@ def main():
     if repeat:
         log(sid, now, "repeat", {"consult": bool(consult.ASKED.search(text))})
         return
-    if by_consult == "1" or not enabled():
+    if by_other == "1" or not enabled():
         return
     questions = [q for q in choices.questions(text) or [] if consult.is_choice(q)]
     if not questions or (number(old.get("at")) and now - old["at"] < EVERY_SEC) or head_of(sid):

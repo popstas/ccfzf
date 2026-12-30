@@ -3609,13 +3609,18 @@ as `"event":"limits-failed"` and the queue goes on.
   unknown for the first minutes after a restart.
 - **Wake.** For each `limits/waiting/<id>.json` past its `until` with no `stop`
   level left, it puts one notice letter in the bus mailbox of the session
-  («Лимит <agent> вернулся…») and removes the record. The record is dropped
-  without a letter when the session is closed or already working, and for
-  `agy` when the human has written to it (`humanAt` after `at`). Still no
-  letter a day after `at` — the record is dropped with `limit-wake-dropped`.
+  («Лимит <agent> вернулся…»), marks the record `sent` and hands the letter
+  over; the record is removed once the letter has left the mailbox. A letter
+  that could not be handed over (`limit-wake-pending`) is tried again every
+  minute, without a second letter. While the turn that was told to stop is
+  still running, the bot waits for its end. The record is dropped without a
+  wake when the session is closed or already in a new turn, and for `agy` when
+  the human has written to it (`humanAt` after `at`). Still not woken a day
+  after `at` — the record is dropped with `limit-wake-dropped`.
 - **Snoozed.** It writes `~/.ccfzf/hints/snoozed.json`
   `{"<id>": {until, seen}}` from `<id>.snooze.json` and the `snoozed` map of the
-  tracker files, keeping an entry 7 days after it was last seen; the
+  tracker files, keeping an entry 7 days after it was last seen (one that
+  disappeared before its `until` gets `until` = `seen`); the
   [reply hint](hooks.md#reply-hint) reads it.
 
 ### Bot texts

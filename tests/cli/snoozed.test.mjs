@@ -47,14 +47,14 @@ test('два источника - больший until', async (t) => {
   assert.deepEqual(await w.sweep(), { [A]: { until: NOW + 1200, seen: NOW } });
 });
 
-test('срок прошёл или снят - seen не растёт, запись живёт 7 дней', async (t) => {
+test('срок прошёл или снят - seen не растёт, снятая раньше срока кончается на seen, запись живёт 7 дней', async (t) => {
   const w = world(t);
   w.snooze(A, { until: NOW + 600, at: NOW });
   w.tracker('a.json', { snoozed: { [B]: NOW + 60 } });
   await w.sweep();
   unlinkSync(join(w.env.CLAUDE_WT_STATE_DIR, `${A}.snooze.json`));
   w.now = NOW + 120;
-  assert.deepEqual(await w.sweep(), { [A]: { until: NOW + 600, seen: NOW }, [B]: { until: NOW + 60, seen: NOW } });
+  assert.deepEqual(await w.sweep(), { [A]: { until: NOW, seen: NOW }, [B]: { until: NOW + 60, seen: NOW } });
   w.now = NOW + 7 * DAY + 1;
   assert.deepEqual(await w.sweep(), {});
 });
