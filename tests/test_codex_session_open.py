@@ -8,6 +8,7 @@ codex (там danger-full-access). Живой codex - отказ: второй �
 
 claude-wt и claude - заглушки в PATH, пишущие argv и cwd в журнал.
 """
+import base64
 import json
 import os
 import subprocess
@@ -280,6 +281,37 @@ def test_codex_new_takes_no_other_mode(e):
                  ("--codex-new",)):
         r = e.run(*args)
         assert r.returncode == 2, (args, r.returncode, r.stderr)
+
+
+TASK = 'fix "the" $login; `now`\nсо второй строкой\n\n$create-task'
+TASK_B64 = base64.b64encode(TASK.encode()).decode()
+
+
+@with_env
+def test_codex_new_with_a_name_and_a_prompt_hands_them_to_claude_wt(e):
+    # Пустой HOME: каталога ~/.ccfzf ещё нет.
+    home = os.path.join(e.tmp, "empty-home")
+    os.makedirs(home)
+    r = e.run("--codex-new", e.cwd, "--name", "fix-login", "--prompt-b64", TASK_B64, HOME=home)
+    assert r.returncode == 0, r.stderr
+    [call] = e.calls()
+    assert call["args"][:5] == ["agent", "codex", "--name", "fix-login", "--prompt-file"], call
+    assert len(call["args"]) == 6 and call["cwd"] == e.cwd, call
+    path = call["args"][5]
+    assert os.path.dirname(path) == os.path.join(home, ".ccfzf", "prompts"), path
+    with open(path, encoding="utf-8") as fh:
+        assert fh.read() == TASK
+
+
+@with_env
+def test_codex_new_name_and_prompt_flags_are_checked(e):
+    for args in (("--codex-new", e.cwd, "--name", "-x"), ("--codex-new", e.cwd, "--name"),
+                 ("--codex-new", e.cwd, "--prompt-b64", "not base64!"),
+                 ("--codex-new", e.cwd, "--prompt-b64"),
+                 ("--name", "x"), ("--prompt-b64", TASK_B64), ("--session", X, "--name", "x")):
+        r = e.run(*args)
+        assert r.returncode == 2, (args, r.returncode, r.stderr)
+    assert e.calls() == []
 
 
 @with_env

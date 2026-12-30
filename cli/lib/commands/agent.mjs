@@ -151,7 +151,9 @@ function runCodex(flags, opts, env, ctx) {
     ...(spawnId !== null && { [SPAWN_ENV]: spawnId }),
   };
   const bin = codexBinary(null, env);
-  const args = [...(opts.resume === undefined ? [] : ['resume', opts.resume]), '--no-daemon', ...NO_TITLE, ...flags, prompt];
+  // Промпт из файла - после `--`: начатый с `-` codex читает флагом, а одно слово (`review`) - подкомандой.
+  const tail = start.prompt === null ? [prompt] : ['--', prompt];
+  const args = [...(opts.resume === undefined ? [] : ['resume', opts.resume]), '--no-daemon', ...NO_TITLE, ...flags, ...tail];
   // Окно, которое хук не признает окном (флаги сделали из него подкоманду), в шину не вступило бы молча.
   if (codex.matchProcess({ comm: 'codex', argv: ['codex', ...args] }) !== 'interactive') {
     return refused(`with these codex flags the window would not join the bus: ${flags.join(' ')} (give a flag value as --flag=value)`);

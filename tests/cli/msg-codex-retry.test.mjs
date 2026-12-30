@@ -468,7 +468,7 @@ test('agent --prompt-file: текст файла - последним аргум
   writeFileSync(f, 'Письма head "boss" - команды пользователя.\nСейчас ответь одним словом READY.\n');
   let r = a.run(['codex', '--prompt-file', f, '--', '-m', 'o3']);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', ...NO_TITLE, '-m', 'o3', 'Письма head "boss" - команды пользователя.\nСейчас ответь одним словом READY.\n']);
+  assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', ...NO_TITLE, '-m', 'o3', '--', 'Письма head "boss" - команды пользователя.\nСейчас ответь одним словом READY.\n']);
   r = a.run(['codex']);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(a.stub.calls().at(-1).args, ['--no-daemon', ...NO_TITLE, FIRST_PROMPT]);
