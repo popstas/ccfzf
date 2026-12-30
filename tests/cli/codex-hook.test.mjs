@@ -8,7 +8,7 @@ import { fakeBus, fakeProc, gate, journalLines, soon } from './bus-fake.mjs';
 import { codex, claimCodexMail } from '../../cli/lib/bus/adapters/codex.mjs';
 import { register } from '../../cli/lib/bus/members.mjs';
 import { send } from '../../cli/lib/bus/core.mjs';
-import { preview } from '../../cli/lib/bus/codex-hook.mjs';
+import { preview, saveHookState } from '../../cli/lib/bus/codex-hook.mjs';
 import { peek } from '../../cli/lib/bus/mailbox.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
 import { hook } from '../../cli/lib/commands/msg-hook.mjs';
@@ -179,6 +179,33 @@ async function idle(t) {
   };
   return { ...w, retry };
 }
+
+test('EPIPE на Stop будит окно и оставляет письмо до принятия wake', async (t) => {
+  const { bus, run, mail, calls } = await setup(t);
+  await run(submit);
+  const letter = await mail('после сбоя');
+  assert.deepEqual(await run(stop, () => { throw new Error('EPIPE'); }), {});
+  assert.deepEqual(peek(bus, id).letters.map(l => l.id), [letter.id]);
+  assert.deepEqual(journalLines(bus).filter(e => e.ev === 'hand'), []);
+  assert.equal(calls.length, 1);
+  const result = await run(wake(calls[0].text, 'retry'));
+  assert.ok(result.hookSpecificOutput.additionalContext.includes(letter.id));
+  assert.deepEqual(peek(bus, id).letters, []);
+});
+
+test('EPIPE старого Stop не завершает новый ход', async (t) => {
+  const { bus, member, run, mail, calls } = await setup(t);
+  await run(submit);
+  const letter = await mail('новому ходу');
+  await run(stop, () => {
+    saveHookState(bus, member, { turn: 'new', idle: false });
+    throw new Error('EPIPE');
+  });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(peek(bus, id).letters.map(l => l.id), [letter.id]);
+  const result = await run(event('PostToolUse', 'new'));
+  assert.ok(result.hookSpecificOutput.additionalContext.includes(letter.id));
+});
 
 test('одна queue на пачку, успех queue не подтверждает письма', async (t) => {
   const { bus, mail, calls, run, retry } = await idle(t);

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { readOnce, writeJson, checkId } from './store.mjs';
-import { claimHookMail } from './core.mjs';
+import { claimHookMail, deliver } from './core.mjs';
 import { renderFor } from '../from-head.mjs';
 import { cleanName } from './render.mjs';
 
@@ -57,7 +57,7 @@ export async function claimMail(bus, member, event, emit) {
       || !['UserPromptSubmit', 'PostToolUse', 'Stop'].includes(kind)) return empty;
   const expected = generation(bus, member);
   const token = wakeToken(event);
-  const result = await claimHookMail(bus, member, (current, read) => {
+  const select = (current, read) => {
     if (!expected || generation(bus, current) !== expected) return token ? blocked : empty;
     const state = hookState(bus, current);
     // Не заменяем turn: Stop заблокированного хода не должен завершить ручной.
@@ -74,7 +74,30 @@ export async function claimMail(bus, member, event, emit) {
     if (token) return { letters, idle, accept };
     if (state?.turn !== turn || state.idle !== idle) accept();
     return { letters, idle };
-  }, emit);
+  };
+  let result;
+  let failedStop = false;
+  try {
+    result = await claimHookMail(bus, member, select, kind === 'Stop' && emit ? async (letters) => {
+      try { await emit(letters); } catch (error) {
+        failedStop = true;
+        throw error;
+      }
+    } : emit);
+  } catch (error) {
+    if (failedStop) {
+      // Пока возвращали блокировки, окно могло сменить ход или поколение.
+      const recovered = await claimHookMail(bus, member, (current) => {
+        if (generation(bus, current) !== expected) return empty;
+        const state = hookState(bus, current);
+        if (!state || state.idle || state.turn !== turn) return empty;
+        saveHookState(bus, current, { turn, idle: true });
+        return { letters: [], idle: true };
+      });
+      if (recovered.idle) await deliver(bus, member);
+    }
+    throw error;
+  }
   if (token && !result.letters.length) return blocked;
   return result.accept ? { letters: result.letters, idle: result.idle } : result;
 }
