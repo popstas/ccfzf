@@ -293,17 +293,21 @@ agent sessions.
   `add` on a finished list writes a line with `finishedAt: null`; `clear` and a new `set` keep what was finished.
   Read by [`task summary`](#task-summary-the-totals-of-a-sessions-task) and [`stats
   durations`](#stats-durations-time-per-task). A journal that cannot be written is a warning, not a refusal.
-- **`mark important`** — "keep this turn's report": the hook saves the longest
-  text of the current turn to the session's [answers
-  history](hooks.md#answers-history), so the picker's Answer window still shows
-  it (`Ctrl+Up/Down`) after a short closing line or another turn. The marked turn
-  also ends loud, even with a declared `external` wait or a working child
-  ([hooks.md](hooks.md#turn-origin-and-quiet)). Questions with
-  variants get there on their own — do not mark them. It writes
-  `<id>.mark.json` `{at}` for the calling session only and prints
-  `{"ok":true,"sessionId":…}`; a mark left by an interrupted turn is dropped.
-  Claude Code only: in Codex and agy it is refused (`only Claude Code sessions
-  keep an answers history`).
+- **`mark important`** — "keep this turn's report": on stop the hook saves the
+  turn's result to the session's [answers history](hooks.md#answers-history)
+  (longest text of the turn in Claude Code; final answer text in `agy` and
+  Codex), so the picker's Answer window still shows it (`Ctrl+Up/Down`) after a
+  short closing line, another turn, or self-close. In Claude Code the marked
+  turn also ends loud, even with a declared `external` wait or a working child
+  ([hooks.md](hooks.md#turn-origin-and-quiet)). Questions with variants get
+  there on their own — do not mark them. It writes `<id>.mark.json` `{at}` for
+  the calling session only and prints `{"ok":true,"sessionId":…}` (plus
+  `"agent":"agy"|"codex"` for vendor callers); a mark left by an interrupted
+  turn is dropped. Caller identity uses `CLAUDE_WT_AGENT` (unknown value
+  refused), otherwise `ANTIGRAVITY_CONVERSATION_ID` or `CODEX_THREAD_ID` before
+  `CLAUDE_CODE_SESSION_ID`. `agy` subagents (`ANTIGRAVITY_ROOT_CONVERSATION_ID`
+  differing from `ANTIGRAVITY_CONVERSATION_ID`) are refused; Codex follows the
+  bus `movedTo` chain to mark the active thread id.
 - **`window focus`** only raises a window that exists. A session with no
   window in `--state` is refused with code 2 before anything is sent — an
   older window manager would open a new terminal instead. The request is
