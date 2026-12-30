@@ -1332,7 +1332,8 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   `turn_duration` record) before the next input; a long tool call is covered by its `tool_use` → `tool_result`
   pair. Records of work after `turn_duration` with no known input start a new turn, so a pause between turns is
   never work. Subagents (`<session>/subagents/**.jsonl`) are part of the task with the role `subagent`; codex
-  children are their rollout's `task_started` → `task_complete` pairs. agy children are not counted.
+  children are their rollout's `task_started` → `task_complete` pairs (the rollout of the thread id, `agentId` of
+  the child's record). agy children are not counted.
   **Work ∪** merges the intervals of all sessions of the task; **work Σ** adds them up (per session merged);
   `par` = Σ / ∪.
 * **Not work:** the picker's cache-extension ping (a typed `.` and its `.` reply), and the time between an
