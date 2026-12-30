@@ -321,7 +321,8 @@ an unknown flag is refused with exit 1 before anything is done):
                                          then waits for its window (--find-timeout s, 45; 0 - no wait) and
                                          answers with find: what session find would say
                                          a Claude child of a Claude head with --prompt-file gets the task in its
-                                         first prompt (handshake: false); --handshake, --fork, --effort: "готов"
+                                         first prompt (handshake: false); --handshake, --fork, --effort, a permission
+                                         mode other than auto: "готов"
                                          --dry-run: without intro and statLine, --full shows them
                                          Codex/agy heads default to their own agent and accept --agent claude
                                          (no --fork; child talks over claude-wt msg, needs CCFZF_CROSS_AGENT_SPAWN_V1)

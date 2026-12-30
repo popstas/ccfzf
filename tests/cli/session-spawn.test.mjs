@@ -511,3 +511,18 @@ test('--handshake не берёт значения', () => {
   const r = dry('--handshake', 'yes');
   assert.equal(r.code, 1, r.stdout);
 });
+
+test('задание сразу: только режим auto; manual и прочие, где чтение вне cwd спросит права, - с «готов»', () => {
+  wtNew();
+  for (const mode of ['manual', 'default', 'acceptEdits', 'plan']) {
+    for (const r of [
+      introOf('--permission-mode', mode),
+      (() => { const x = run(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--dry-run', '--full'], { ...e.env, SPAWN_TEST_HEAD_MODE: mode }); assert.equal(x.code, 0, x.stdout); return x.json; })(),
+    ]) {
+      assert.equal(r.body.permissionMode, mode);
+      assert.equal(r.handshake, true, mode);
+      assert.match(r.intro, /"готов, cwd/);
+    }
+  }
+  assert.equal(introOf('--permission-mode', 'auto').handshake, false);
+});

@@ -716,10 +716,6 @@ async function spawnChild(argv, env) {
     ...(noAdvisorFile && { noAdvisor: true, noAdvisorFile }),
     ...(envFile && { env: side.env, envFile }),
   };
-  // Effort head сверяет до задания, а над форком лежит разговор head: там задание отделено «готов».
-  const direct = !side.agent && AGENTS[me.tool].liveFrom !== 'bus' && taskFile !== undefined
-    && !side.fork && !side.effort && args.handshake === undefined;
-  const introText = INTROS[agentOf(side.agent).key](me, cwd, side.fork, direct ? taskFile : undefined);
   // SPAWN_TEST_HEAD_MODE: только для тестов, подменяет режим head из его транскрипта.
   // codex режима Claude не знает: его права - sandbox, который ставит claude-wt-new.
   let mode;
@@ -736,6 +732,11 @@ async function spawnChild(argv, env) {
         : '--permission-mode bypassPermissions не принимается: выбери auto или другой режим',
     });
   }
+  // Задание во вступлении - чтение ~/.ccfzf/prompts вне cwd: не в auto оно встало бы на запросе прав. Effort head
+  // сверяет до задания, а над форком лежит разговор head: там задание отделено «готов».
+  const direct = !side.agent && AGENTS[me.tool].liveFrom !== 'bus' && taskFile !== undefined
+    && (mode === undefined || mode === 'auto') && !side.fork && !side.effort && args.handshake === undefined;
+  const introText = INTROS[agentOf(side.agent).key](me, cwd, side.fork, direct ? taskFile : undefined);
   const target = managerUrl(p, args);
   const profile = profileCwd(p, me, target.projects, env);
 
