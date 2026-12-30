@@ -1397,7 +1397,7 @@ Without `--since` the period is 7 days ending today (or the day before `--until`
   and lasts until his next prompt in it (`origin.kind` `human`; a `.` ping does not end it). Its kind follows the
   last turn that ended: `decision` — its last message has a numbered question without ` (ок)`, `ok` — only
   questions with ` (ок)`, `read` — a report with no question or `claude-wt wait set --kind review`. A turn that
-  ran `claude-wt wait set --kind external` (the head waits for children or the consultant) is no wait. Sleep,
+  ran `claude-wt wait set --kind external` (the head waits for children or the consultant) or `msg send --wait` is no wait. Sleep,
   the task's work ∪ and time already counted as a wait are taken out; of the rest, the first `--cap-wait`
   minutes (default 60) of one wait — everything until Stas's next prompt — count, the rest is idle.
 * **Sleep** comes from `~/.local/state/morning-time/sleep.jsonl` (`CCFZF_SLEEP_LOG`), lines

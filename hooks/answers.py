@@ -39,7 +39,8 @@ KEEP = 10
 TAIL_MAX = 8 << 20
 CHUNK = 1 << 18
 LOG_KEEP = 50
-WAIT_CALL = re.compile(r"claude-wt\s+wait\s+(set|clear)\b([^\n;&|]*)")
+# `msg send … --wait` объявляет то же внешнее ожидание (третья группа). Строки и heredoc убирает shell_code.
+WAIT_CALL = re.compile(r"claude-wt\s+(?:wait\s+(set|clear)\b([^\n;&|]*)|msg\s+send\b[^\n;&|]*\s(--wait)(?=[\s=]|$))", re.M)
 EXTERNAL = re.compile(r"--kind[\s=]+external\b")
 
 
@@ -212,7 +213,7 @@ def log_turns(path, by_text=False):
 
 
 def quiet_turn(rows):
-    """Тихий ход: последняя в нём команда `claude-wt wait set|clear` — `set --kind external`."""
+    """Тихий ход: последняя в нём команда `claude-wt wait set|clear` — `set --kind external`, или `msg send --wait`."""
     from outcomes import shell_code  # стоп-хуку он не нужен
     for row in rows:
         content = row["message"].get("content")
@@ -224,7 +225,8 @@ def quiet_turn(rows):
                 continue
             calls = WAIT_CALL.findall(shell_code(command.replace("\\\n", " ")))
             if calls:
-                return calls[-1][0] == "set" and bool(EXTERNAL.search(calls[-1][1]))
+                verb, rest, send = calls[-1]
+                return bool(send) or (verb == "set" and bool(EXTERNAL.search(rest)))
     return False
 
 
