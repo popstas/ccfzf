@@ -3592,6 +3592,32 @@ The log (stderr, JSON lines, never the question text): `held-sent` and
 `held-failed` with `op`. A dropped record turns its op into `dropped` with the
 same `reason`, so the same OP_ID in `notify` answers `dropped`.
 
+### Limits and snoozed sessions
+
+The bot is also the one process on pc-virt that watches the five-hour limits
+([ADR 0013](adr/0013-agent-limits-in-bot.md)): in the loop of the held queue,
+once a minute (once with `--once`), apart from it, so a failure here is logged
+as `"event":"limits-failed"` and the queue goes on.
+
+- **Levels.** From `claude-usage.json`, `codex-usage.json` and
+  `agy-usage/agy-gemini-usage.json` in `CCFZF_USAGE_DIR` (`~/log`), field
+  `fiveHour` and `updated_at`, it writes `~/.ccfzf/limits/<agent>.json`
+  (`CCFZF_LIMITS_DIR`) with the text of the [limit hint](hooks.md#limit-hint),
+  or removes the file when there is no level. A reset in the past is 100% left;
+  data older than 15 minutes counts only when it is at or under the threshold.
+  The pace for `soon` needs 3 samples at least 10 minutes apart, so it is
+  unknown for the first minutes after a restart.
+- **Wake.** For each `limits/waiting/<id>.json` past its `until` with no `stop`
+  level left, it puts one notice letter in the bus mailbox of the session
+  («Лимит <agent> вернулся…») and removes the record. The record is dropped
+  without a letter when the session is closed or already working, and for
+  `agy` when the human has written to it (`humanAt` after `at`). Still no
+  letter a day after `at` — the record is dropped with `limit-wake-dropped`.
+- **Snoozed.** It writes `~/.ccfzf/hints/snoozed.json`
+  `{"<id>": {until, seen}}` from `<id>.snooze.json` and the `snoozed` map of the
+  tracker files, keeping an entry 7 days after it was last seen; the
+  [reply hint](hooks.md#reply-hint) reads it.
+
 ### Bot texts
 
 | When | Text |
