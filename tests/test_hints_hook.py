@@ -145,6 +145,21 @@ def test_codex_outside_bus_gets_text_alone_and_no_waiting(w):
     assert w.waiting() is None
 
 
+def test_waiting_not_written_gives_text_alone(w):
+    w.level("codex")
+    w.member()
+    (w.limits / "waiting").write_text("не каталог")
+    assert w.said("codex") == ALONE
+
+
+@pytest.mark.parametrize("over", [{"textAlone": ""}, {"textAlone": None}])
+def test_waiting_not_written_and_no_text_alone_is_silent(w, over):
+    w.level("codex", **over)
+    w.member()
+    (w.limits / "waiting").write_text("не каталог")
+    assert w.run("codex") == ""
+
+
 def test_soon_does_not_ask_to_be_woken(w):
     w.level("codex", level="soon")
     w.member()

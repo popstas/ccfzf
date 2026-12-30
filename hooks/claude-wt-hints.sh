@@ -112,9 +112,13 @@ fi
 printf '{"stop":%d,"soon":%d}\n' "$stop_mark" "$soon_mark" >"$mark.tmp" && mv -f -- "$mark.tmp" "$mark" || none
 
 if [ "$level" = stop ] && [ -n "$member" ]; then
-  mkdir -p "$limits/waiting" &&
+  if ! { mkdir -p "$limits/waiting" &&
     printf '{"agent":"%s","until":%d,"at":%d}\n' "$agent" "$until" "$now" >"$waiting.tmp" &&
-    mv -f -- "$waiting.tmp" "$waiting"
+    mv -f -- "$waiting.tmp" "$waiting"; }; then
+    # Записи нет - будить некому: не обещать письмо.
+    text=$alone
+    [ -n "$text" ] && [ "$text" != null ] || none
+  fi
 fi
 
 stats=$HOME/.ccfzf/stats

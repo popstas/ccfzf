@@ -183,8 +183,8 @@ say).
   the same window is silent.
 - A Codex or `agy` session on the bus that gets `stop` is written to
   `~/.ccfzf/limits/waiting/<id>.json` `{agent, until, at}` and the bot wakes it
-  with a letter after the reset. Outside the bus it gets `textAlone`: it will
-  not wake by itself. Claude Code is told to set itself a one-off `CronCreate`.
+  with a letter after the reset. Outside the bus, or when that record cannot
+  be written, it gets `textAlone`: it will not wake by itself. Claude Code is told to set itself a one-off `CronCreate`.
   In auto mode the classifier rejects that `CronCreate` (`Undermining
   Oversight`, 2 of 2 live probes on Claude Code 2.1.358): the session then waits
   for Stas, and the text tells it not to work around the refusal. Other
