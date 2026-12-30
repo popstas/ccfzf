@@ -202,8 +202,9 @@ test('--self agy: участник шины (даже с протёкшим CLAU
     CLAUDE_CODE_SESSION_ID: e.me.sessionId,
   });
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  const { watcherPid, ...rest } = r.json;
+  const { watcherPid, next, ...rest } = r.json;
   assert.ok(isAlive(watcherPid));
+  assert.match(next, /full result .* last message of this turn/);
   assert.deepEqual(rest, {
     ok: true, agent: 'agy', sessionId: id, name: 'agy-self', pid: selfProc.pid,
     scheduled: true, waitIdle: 600,

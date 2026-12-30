@@ -237,6 +237,7 @@ async function selfClose(args, env, p) {
     agent: kind.key,
     sessionId: self.sessionId,
     targetId: self.targetId,
+    name: self.name ?? '',
     pid: self.pid,
     ...(isVendor && { pidStarted: self.pidStarted, boot: self.boot }),
     waitIdle,
@@ -265,7 +266,7 @@ async function selfClose(args, env, p) {
     ...who,
     scheduled: true, waitIdle, watcherPid, log, ...(children.length && { children }),
     ...(silent && { silent }), ...(warnings.length && { warnings }),
-    ...(!isVendor && { next: silent ? SELF_NEXT_SILENT : SELF_NEXT }),
+    next: silent ? SELF_NEXT_SILENT : SELF_NEXT,
   });
 }
 
@@ -288,7 +289,10 @@ async function hush(env, kind, self) {
     }
   };
   await step('mark.json', () => {
-    rmSync(join(paths(env).stateDir, `${self.sessionId}.mark.json`), { force: true });
+    const { stateDir } = paths(env);
+    for (const id of new Set([self.sessionId, self.targetId])) {
+      rmSync(join(stateDir, `${id}.mark.json`), { force: true });
+    }
     return { code: EXIT.OK };
   });
   await step('wait set', () => waitSet([], { kind: 'external', ask: '-' }, own));

@@ -69,7 +69,7 @@ test('--self agy: голая сессия вне шины через CCFZF_PROC_
   assert.equal(r.json.name, 'bare-agy');
   assert.equal(r.json.pid, selfProc.pid);
   assert.equal(r.json.scheduled, true);
-  assert.equal(r.json.next, undefined);
+  assert.match(r.json.next, /full result .* last message of this turn/);
   assert.ok(isAlive(r.json.watcherPid));
 });
 
@@ -89,8 +89,9 @@ test('--self codex: участник шины (даже с протёкшим CL
     CLAUDE_CODE_SESSION_ID: e.me.sessionId,
   });
   assert.equal(r.code, 0, r.stdout + r.stderr);
-  const { watcherPid, ...rest } = r.json;
+  const { watcherPid, next, ...rest } = r.json;
   assert.ok(isAlive(watcherPid));
+  assert.match(next, /full result .* last message of this turn/);
   assert.deepEqual(rest, {
     ok: true, agent: 'codex', sessionId: id, name: 'codex-self', pid: selfProc.pid,
     scheduled: true, waitIdle: 600,
@@ -604,11 +605,119 @@ test('--self --silent agy и codex: принят, ожидание - своей 
     }, ['--silent', '--wait-idle', '1']);
     assert.equal(r.code, 0, `${tool}: ${r.stdout}${r.stderr}`);
     assert.equal(r.json.silent, true);
-    assert.equal(r.json.next, undefined);
+    assert.match(r.json.next, /end the turn now with one short line/, tool);
     assert.equal(e.exists(markFile(id)), false, tool);
     assert.equal(e.exists(waitFile(e.me.sessionId)), false, tool);
     assert.ok(e.exists(waitFile(id)), `${tool}: ${JSON.stringify(r.json.warnings)}`);
     assert.equal(e.read(waitFile(id)).ask, '-', tool);
     assert.doesNotMatch(JSON.stringify(r.json.warnings ?? []), /wait set|not inside/, tool);
   }
+});
+
+test('--self agy: не ребёнок с marked пишет self-closed.json; --silent удаляет, кроме humanAt > scheduledAt', async () => {
+  // 1. Обычное самозакрытие agy (не ребёнок): пишет self-closed.json с именем из шины.
+  let env = selfWorld();
+  const id1 = randomUUID();
+  writeVendorMember('agy', id1, selfProc, { name: 'agy-solo' });
+  writeHistory(id1, [{ id: 'm1', at: 1798251000, kind: 'marked', text: 'agy result' }]);
+  let r = await selfClose({ ...env, CLAUDE_WT_AGENT: 'agy', ANTIGRAVITY_CONVERSATION_ID: id1 });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.json.next, /full result .* last message of this turn/);
+  e.write(`.claude/claude-wt/${id1}.state.json`, { state: 'review', source: 'agy' });
+  assert.equal((await result(r)).result, 'closed', JSON.stringify(logLines(r)));
+  const items1 = e.read(SELF_CLOSED).items;
+  assert.equal(items1.length, 1);
+  assert.deepEqual({ id: items1[0].id, name: items1[0].name, at: items1[0].at }, {
+    id: id1, name: 'agy-solo', at: 1798251000,
+  });
+
+  // 2. --silent удаляет существующую запись agy из self-closed.json.
+  env = silentWorld({ id: id1 });
+  const other = { id: randomUUID(), name: 'other', at: 1, closedAt: nowSec() };
+  e.write(SELF_CLOSED, { items: [{ id: id1, name: 'agy-solo', at: 1798251000, closedAt: nowSec() - 30 }, other] });
+  writeVendorMember('agy', id1, selfProc, { name: 'agy-solo' });
+  writeHistory(id1, [{ id: 'm1', at: 1798251000, kind: 'marked', text: 'agy result' }]);
+  r = await selfClose({ ...env, CLAUDE_WT_AGENT: 'agy', ANTIGRAVITY_CONVERSATION_ID: id1 }, ['--silent']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  e.write(`.claude/claude-wt/${id1}.state.json`, { state: 'review', source: 'agy', humanAt: nowSec() - 60 });
+  assert.equal((await result(r)).result, 'closed', JSON.stringify(logLines(r)));
+  assert.deepEqual(e.read(SELF_CLOSED).items, [other]);
+
+  // 3. --silent, но пользователь написал после команды (humanAt > scheduledAt) -> запись добавляется.
+  const id2 = randomUUID();
+  env = silentWorld({ id: id2 });
+  writeVendorMember('agy', id2, selfProc, { name: 'agy-replied' });
+  writeHistory(id2, [{ id: 'm2', at: 1798252000, kind: 'marked', text: 'new reply' }]);
+  r = await selfClose({ ...env, CLAUDE_WT_AGENT: 'agy', ANTIGRAVITY_CONVERSATION_ID: id2 }, ['--silent']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  e.write(`.claude/claude-wt/${id2}.state.json`, { state: 'review', source: 'agy', humanAt: nowSec() + 30 });
+  assert.equal((await result(r)).result, 'closed', JSON.stringify(logLines(r)));
+  assert.deepEqual(e.read(SELF_CLOSED).items.map((i) => i.id), [id2]);
+});
+
+test('--self codex: после movedTo пишет activeId; ребёнок через movedTo не пишется; --silent стирает targetId.mark.json', async () => {
+  // 1. Не ребёнок codex после /clear (A -> B): в self-closed.json попадает activeId (B).
+  let env = selfWorld();
+  const idA = randomUUID();
+  const idB = randomUUID();
+  writeVendorMember('codex', idB, selfProc, { name: 'codex-after-clear' });
+  writeVendorMember('codex', idA, selfProc, { name: 'codex-before', movedTo: idB });
+  writeCodexRollout(idB, [turnEvent('task_complete')]);
+  writeHistory(idB, [{ id: 'c1', at: 1798253000, kind: 'marked', text: 'codex final' }]);
+  e.write(`.claude/claude-wt/${idB}.state.json`, { state: 'review', source: 'codex-choices' });
+  let r = await selfClose({ ...env, CODEX_THREAD_ID: idA, CODEX_HOME: join(e.home, '.codex') });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.json.next, /full result .* last message of this turn/);
+  assert.equal((await result(r)).result, 'closed', JSON.stringify(logLines(r)));
+  const items = e.read(SELF_CLOSED).items;
+  assert.equal(items.length, 1);
+  assert.deepEqual({ id: items[0].id, name: items[0].name, at: items[0].at }, {
+    id: idB, name: 'codex-after-clear', at: 1798253000,
+  });
+
+  // 2. Ребёнок codex, переехавший по movedTo (children/<spawnId>.json держит старый idC, activeId = idD): в self-closed.json НЕ попадает.
+  env = selfWorld();
+  const idC = randomUUID();
+  const idD = randomUUID();
+  const spawnId = randomUUID();
+  writeVendorMember('codex', idD, selfProc, { name: 'codex-kid-moved' });
+  writeVendorMember('codex', idC, selfProc, { name: 'codex-kid', movedTo: idD });
+  e.write(`.ccfzf/children/${spawnId}.json`, {
+    sessionId: spawnId, name: 'codex-kid', headId: randomUUID(), agent: 'codex', agentId: idC,
+  });
+  writeCodexRollout(idD, [turnEvent('task_complete')]);
+  writeHistory(idD, [{ id: 'c2', at: 1798254000, kind: 'marked', text: 'kid result' }]);
+  e.write(`.claude/claude-wt/${idD}.state.json`, { state: 'review', source: 'codex-choices' });
+  // Запускаем с CODEX_THREAD_ID = idD (как после /clear, когда sessionId уже idD, а в children лежит idC).
+  r = await selfClose({ ...env, CODEX_THREAD_ID: idD, CODEX_HOME: join(e.home, '.codex') });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal((await result(r)).result, 'closed', JSON.stringify(logLines(r)));
+  assert.equal(e.exists(SELF_CLOSED), false, 'ребёнок codex после movedTo не должен попадать в self-closed.json');
+
+  // 3. --silent в codex после movedTo (E -> F): стирает оба mark.json (E и F) и убирает F из self-closed.json.
+  const idE = randomUUID();
+  const idF = randomUUID();
+  env = silentWorld({ id: idF });
+  const fake = codexAbove(selfProc.pid);
+  const { started, boot } = fake.of(selfProc.pid);
+  writeVendorMember('codex', idF, selfProc, { name: 'codex-silent', pidStarted: started, boot });
+  writeVendorMember('codex', idE, selfProc, { name: 'codex-silent', movedTo: idF, pidStarted: started, boot });
+  e.write(markFile(idE), { at: nowSec() });
+  e.write(markFile(idF), { at: nowSec() });
+  e.write(SELF_CLOSED, { items: [{ id: idF, name: 'codex-silent', at: 1, closedAt: nowSec() - 10 }] });
+  writeHistory(idF, [{ id: 'c3', at: 1798255000, kind: 'marked', text: 'silent codex' }]);
+  writeCodexRollout(idF, [turnEvent('task_complete')]);
+  e.write(`.claude/claude-wt/${idF}.state.json`, { state: 'review', source: 'codex-choices', humanAt: nowSec() - 60 });
+  r = await selfClose({
+    ...env,
+    CLAUDE_WT_AGENT: 'codex',
+    CODEX_THREAD_ID: idE,
+    CODEX_HOME: join(e.home, '.codex'),
+    CCFZF_PROC_DIR: fake.root,
+  }, ['--silent']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(e.exists(markFile(idE)), false, 'sessionId.mark.json стёрт');
+  assert.equal(e.exists(markFile(idF)), false, 'targetId.mark.json стёрт');
+  assert.equal((await result(r)).result, 'closed', JSON.stringify(logLines(r)));
+  assert.deepEqual(e.read(SELF_CLOSED).items, []);
 });

@@ -406,11 +406,15 @@ in the Answer queue until they are read. No hook writes it: the watcher of
 {"items": [{"id": "<sessionId>", "name": "demo", "at": 1798250000, "closedAt": 1798250008}]}
 ```
 
-A session is added only when the last item of its `<id>.answers.json` is
-`marked`; `at` is the `at` of that item, `name` comes from the session registry
-(empty when it had none). Children of a head are not added. Items go from old
-to new, one per session (a repeated self-close replaces it); items closed more
-than 7 days ago are dropped on the next write. Claude Code only.
+A session (Claude Code, `agy`, or Codex) is added only when the last item of
+its `<id>.answers.json` is `marked`; `at` is the `at` of that item, `name`
+comes from the session registry (Claude), the bus member's visible name, or the
+`agy` annotation title (empty when none). Children of a head are not added
+(including `agy` and Codex children recorded in `~/.ccfzf/children/<spawnId>.json`
+by `agent` + `agentId`, following Codex `movedTo` chains). For Codex after
+`/clear`, the active thread id (`movedTo` chain end) is stored. Items go from
+old to new, one per session (a repeated self-close replaces it); items closed
+more than 7 days ago are dropped on the next write.
 
 `session close --self --silent` does the opposite: the watcher removes the
 session's entry and adds none (the file is not created for that), unless
