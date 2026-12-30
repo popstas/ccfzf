@@ -50,6 +50,10 @@ Commands:
   snapshot restore <id|last> [--sessions a,b]
                                          restore a snapshot of your own sessions
   session open <session>                 open a window for your session that has none (never a second one)
+  session snooze --until HH:MM|--for <dur>|--clear [<session>]
+                                         ask the picker to hide your session until then: it leaves the Answer
+                                         window and the taskbar and comes back unseen. 1 minute to 24 hours;
+                                         --clear drops your request; a human prompt drops it too
   session unread <session>               mark your session unseen for the picker (no window is raised)
   session seen <session>                 mark your session seen: clears unread, puts the taskbar light out
   session type <child> <text> [--enter]  type into the input box of your child session, as if typed by hand
@@ -376,7 +380,7 @@ telegram-resender service and its exchange folder, CLAUDE_WT_TELEGRAM_DIR in
                                          letters (letters already in the mailbox still arrive)
   telegram status                        chat, topic and delay of this session
 
-<session> is a sessionId, a unique prefix of it (6+ chars) or a name; wait set/clear/show and steps default to this session.
+<session> is a sessionId, a unique prefix of it (6+ chars) or a name; wait set/clear/show, session snooze and steps default to this session.
 Only your own sessions can be acted on: this session and its descendants. Exception: msg send writes to any
 member of the bus.
 
@@ -385,7 +389,7 @@ Options:
   --url URL         send to this manager instead of the window's tracker
   --machine HOST    use the tracker of this machine
   --clear           window icon/badge: drop what was set, back to the automatic one;
-                    notify-card: take the card off
+                    notify-card: take the card off; session snooze: drop your request
   --tree            waiting: group by head -> children
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
@@ -394,7 +398,7 @@ Options:
                     events on or after this day (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data;
                     advisor, durations, deploy, tasks, calls: 7 days);
                     stats cost: the same, or YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone, unix seconds
-  --until DATE      same commands: only events before this day (YYYY-MM-DD, exclusive: the period is
+  --until DATE      stats: the commands of --since, only events before this day (YYYY-MM-DD, exclusive: the period is
                     [since, until)); stats cost: also the longer forms of --since
   --by day|project  stats models: a table by day or by project (main repo of a worktree);
                     stats decisions: also tree (by the root head); stats codex: also kind;
@@ -411,7 +415,9 @@ Options:
   --to MEMBER       msg send: a recipient; repeat for more
   --stdin           msg send: read the letter from stdin; say, notify-desktop, notify-card, kb add: read the text from stdin
   --type T          notify-card: alert (nb is needed), busy (being used), success (free again)
-  --for DUR         notify-card: how long the card stays: 30s, 5m, 1h (default 30m)
+  --for DUR         notify-card: how long the card stays: 30s, 5m, 1h (default 30m); session snooze: how long:
+                    40m, 2h, 1h30m
+  --until HH:MM     session snooze: the next such local time (passed today - tomorrow)
   --id ID           say: the id the manager logs (default: this session's id)
   --voice NAME      say: try a Silero ru voice once (aidar, baya, kseniya, eugene, xenia); unknown
                     voice or failed synthesis - exit 1, nothing spoken (no SAPI fallback)
@@ -461,6 +467,7 @@ const GROUP_FLAGS = {
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
   telegram: { value: ['--topic', '--delay'], list: [], bool: [] },
   steps: { value: ['--session', '--forecast'], list: [], bool: [] },
+  'session snooze': { value: ['--until', '--for'], list: [], bool: [] },
   stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra', '--cap-wait'], list: [], bool: [] },
   decision: { value: ['--self', '--up', '--veto', '--consultant', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },
@@ -479,7 +486,8 @@ const NO_GROUP = { value: [], list: [], bool: [] };
 function parseArgs(argv) {
   const pos = [];
   const opts = {};
-  const group = () => (Object.hasOwn(GROUP_FLAGS, pos[0] ?? '') ? GROUP_FLAGS[pos[0]] : NO_GROUP);
+  // Ключ из двух слов - флаги одной команды группы. С пробелом: имён прототипа среди таких нет.
+  const group = () => GROUP_FLAGS[`${pos[0]} ${pos[1]}`] ?? (Object.hasOwn(GROUP_FLAGS, pos[0] ?? '') ? GROUP_FLAGS[pos[0]] : NO_GROUP);
   const takesValue = (f) => VALUE_FLAGS.has(f) || group().value.includes(f) || group().list.includes(f);
   const set = (f, v) => {
     const k = f.slice(2);
@@ -544,6 +552,7 @@ const COMMANDS = {
   'snapshot list': cmd('snapshot', 'list'),
   'snapshot restore': cmd('snapshot', 'restore'),
   'session open': cmd('session-open'),
+  'session snooze': cmd('session-snooze', 'run'),
   'session unread': cmd('session-mark', 'unread'),
   'session seen': cmd('session-mark', 'seen'),
   'session type': cmd('session-type'),

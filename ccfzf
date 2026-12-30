@@ -6329,6 +6329,22 @@ def waits_all(path=None):
     return out
 
 
+def snoozes_all(path=None):
+    """{id сессии: просьба отложить} из `<id>.snooze.json` хукового каталога.
+
+    Пишет файл `claude-wt session snooze`, стирают хуки на промпте человека —
+    см. docs/claude-wt.md. Наружу уходят только `until` и `at` (секунды);
+    `until: 0` — просьба снята. Запись с неположительным `at` или не с целыми
+    числами пропускается.
+    """
+    out = {}
+    for sid, o in _sid_json(path or STATUS_DIR, ".snooze.json").items():
+        until, at = o.get("until"), o.get("at")
+        if type(until) is int and until >= 0 and type(at) is int and at > 0:
+            out[sid] = {"until": until, "at": at}
+    return out
+
+
 def is_step(s):
     """Годный шаг: непустое имя, целый процент не меньше 1, done строго булев."""
     if not isinstance(s, dict) or not isinstance(s.get("name"), str) or not s["name"].strip():
@@ -9032,6 +9048,7 @@ elif mode == "state":
     limit = int(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] else DUMP_SESSIONS
     comments = read_comments(sys.argv[7] if len(sys.argv) > 7 else "")
     waits = waits_all()
+    snoozes = snoozes_all()
     steps = steps_all(default_types=sys.argv[12] if len(sys.argv) > 12 else "")
     children_dir = sys.argv[8] if len(sys.argv) > 8 else ""
     if_changed = sys.argv[9] if len(sys.argv) > 9 else ""
@@ -9204,6 +9221,9 @@ elif mode == "state":
             # Ожидание, объявленное агентом (`claude-wt wait set`): чего он
             # ждёт и чем снять. Ключа нет, когда не объявлено; в дамп не едет.
             **({"wait": waits[sid]} if sid in waits else {}),
+            # Просьба агента отложить сессию (`claude-wt session snooze`): её
+            # применяет пикер. Ключа нет, когда не просил; в дамп не едет.
+            **({"snooze": snoozes[sid]} if sid in snoozes else {}),
             # Шаги выполнения и их время (`claude-wt steps`): пикер рисует их
             # полосой и строкой. Ключей нет без списка; в дамп не едут.
             **steps.get(sid, {}),
@@ -9288,6 +9308,8 @@ elif mode == "state":
             r["comment"] = comments[r["id"]]["text"]
         if r["id"] in waits:
             r["wait"] = waits[r["id"]]
+        if r["id"] in snoozes:
+            r["snooze"] = snoozes[r["id"]]
         task = pick_task(vault_tasks.get(r["title"])) or saved_task(saved_tasks.get(r["id"]))
         if task:
             r["task"] = task

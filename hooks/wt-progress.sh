@@ -1047,6 +1047,14 @@ save_state() {
   esac
   [ "$choices" = null ] && [ "$free_question" = true ] || free_question=false
 
+  # Тихо кончать отложенный ход (quiet_verdict) нельзя, если ответ спрашивает: вопрос надо услышать.
+  # Упавший разбор - неизвестно, есть ли вопрос, и это тоже «громко».
+  if [ "$event" = stop ] && [ "$quiet" = true ] \
+      && { [ "$new_free" = true ] || { [ "$from_parse" = true ] && [ "$choices" != null ]; } \
+           || { [ -n "$in_answer" ] && [ -z "$parsed" ]; }; } && snooze_requested; then
+    quiet=false
+  fi
+
   # Статус задачи и метка «что делать человеку» (task_status_auto). Метку спрашивают, только если ход
   # иначе был бы громким; она ставит лишь quiet=true - `carry` уже посчитан, прежние вопросы остаются.
   # Пустой `parsed` - разбор не отработал: есть ли в ответе вопрос, неизвестно.
@@ -1322,16 +1330,43 @@ prune_state() {
 # снимает ответ на него: промпт человека или сообщение своего head (turnFrom
 # human / head, см. turn_origin ниже). Отчёт субагента, сообщение чужой сессии
 # или потомка и прочие вставки харнесса — не ответ.
+#
+# Просьбу отложить сессию (`<id>.snooze.json`) снимает только человек: пикер,
+# поднявшийся после его промпта, не должен применить старую.
 wait_clear_on_prompt() {
-  local sid file
+  local sid file snooze origin
   sid="$in_session_id"
   [ -n "$sid" ] || return 0
   file="$state_dir/$sid.wait.json"
-  [ -f "$file" ] || return 0
-  case "${TURN_ORIGIN:-$(turn_origin)}" in
+  snooze="$state_dir/$sid.snooze.json"
+  [ -f "$file" ] || [ -f "$snooze" ] || return 0
+  origin="${TURN_ORIGIN:-$(turn_origin)}"
+  case "$origin" in
     human | head) rm -f -- "$file" 2>/dev/null || true ;;
   esac
+  [ "$origin" = human ] && ! is_handback && { rm -f -- "$snooze" 2>/dev/null || true; }
   return 0
+}
+
+# Просьба отложиться (`claude-wt session snooze`), оставленная в этом ходе и ещё не истёкшая.
+snooze_requested() {
+  local file="$state_dir/$in_session_id.snooze.json"
+  [ -f "$file" ] || return 1
+  jq -e --slurpfile s "$state_dir/$in_session_id.state.json" \
+    '.turnOver != true and (.until | type) == "number" and .until > now
+     and (.at | type) == "number" and .at >= ($s[0].turnAt // 0)' "$file" >/dev/null 2>&1
+}
+
+# Ход по `<task-notification>` не двигает `turnAt`, а просьба принадлежит прошлому: без пометки он
+# кончился бы тихо, и отчёт фоновой задачи прождал бы до срока. Вставка в идущий ход не в счёт.
+# Зовётся до записи start: прошлое состояние ещё на месте.
+snooze_turn_over() {
+  local file="$state_dir/$in_session_id.snooze.json" prev tmp
+  [[ $in_prompt == '<task-notification>'* ]] && [ -f "$file" ] || return 0
+  prev="$(prev_state "$in_session_id")"
+  case "${prev%% *}" in review | idle) ;; *) return 0 ;; esac
+  tmp="$file.$$"
+  if jq -c '.turnOver = true' "$file" >"$tmp" 2>/dev/null; then mv -f -- "$tmp" "$file"; else rm -f -- "$tmp"; fi
 }
 
 # Учёт slash-команд для выученных списков доски (dock-skills.json, см.
@@ -1773,15 +1808,25 @@ quiet_verdict() {
   sid="$in_session_id"
   [ -n "$sid" ] || { echo false; return 0; }
   case "$end_state" in question | fail) echo false; return 0 ;; esac
+  # Сессия отложила себя в этом ходе: громкий конец тут же разбудил бы её (loudAt позже просьбы).
+  # Это бьёт пометку и письмо; новый вопрос ответа вернёт громкость в save_state.
+  local snoozed=false
+  snooze_requested && snoozed=true
   local marked="$state_dir/$sid.marked"
   if [ "$end_state" = review ]; then
     # Второй stop того же хода (Stop-хук вернул его в работу) пометки уже не находит.
     # Ход с письмом извне громкий так же, как помеченный (решение Стаса 29.12): и при своём external.
     if turn_marked || [ -e "$state_dir/$sid.mailturn" ] || { [ -n "$in_stop_again" ] && [ -e "$marked" ]; }; then
       : >"$marked" 2>/dev/null || true
-      echo false; return 0
+      [ "$snoozed" = true ] || { echo false; return 0; }
+    elif [ -e "$marked" ]; then
+      rm -f -- "$marked" 2>/dev/null || true
     fi
-    [ -e "$marked" ] && { rm -f -- "$marked" 2>/dev/null || true; }
+  fi
+  # Уведомлению о простое тихо только вслед за тихим stop: ход с вопросом уже прозвенел.
+  if [ "$snoozed" = true ] && { [ "$end_state" = review ] \
+       || jq -e '.quiet == true' "$state_dir/$sid.state.json" >/dev/null 2>&1; }; then
+    echo true; return 0
   fi
   [ "$end_state" = idle ] && [ -e "$marked" ] && { echo false; return 0; }
   # Без файла прежний вызов jq падал впустую - результат тот же, пустой.
@@ -2181,6 +2226,7 @@ case "$event" in
       sidecar_clear answer || true
       sidecar_clear attention || true
     fi
+    [ "$event" = start ] && { snooze_turn_over || true; }
     save_state active || true
     [ "$event" = "tool-start" ] && { dialog_write || true; }
     if [ "$event" = "start" ]; then

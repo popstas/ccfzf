@@ -46,6 +46,13 @@ def is_subagent(sid: str, agy_dir: Path) -> bool:
     return bool(row and row.get("parent"))
 
 
+def snoozed_now(path: Path, turn_at, now: int) -> bool:
+    """Просьба отложить сессию (`claude-wt session snooze`) этого хода, ещё не истёкшая."""
+    req = read_json_dict(path)
+    until, at = req.get("until"), req.get("at")
+    return type(until) is int and until > now and type(at) is int and at >= int(turn_at)
+
+
 def handle(payload: dict) -> None:
     if not isinstance(payload, dict):
         return
@@ -64,6 +71,7 @@ def handle(payload: dict) -> None:
     state_path = state_dir / f"{sid}.state.json"
     status_path = state_dir / f"{sid}.status.json"
     wait_path = state_dir / f"{sid}.wait.json"
+    snooze_path = state_dir / f"{sid}.snooze.json"
     asked_path = state_dir / f"{sid}.asked.json"
     answer_path = state_dir / f"{sid}.answer.json"
     mark_path = state_dir / f"{sid}.mark.json"
@@ -133,6 +141,7 @@ def handle(payload: dict) -> None:
                 if inv_num in (0, None):
                     human_at = now
                     _unlink(mark_path)
+                    _unlink(snooze_path)
                 _unlink(wait_path)
                 turn_id = ""
                 choices = None
@@ -171,10 +180,13 @@ def handle(payload: dict) -> None:
 
         wait_rec = read_json_dict(wait_path)
         quiet = wait_rec.get("kind") == "external" and not (is_marked and bool(answer_text.strip()) and not api_error)
+        carry = (turn_from == "bus") and (not quiet or wait_rec.get("ask") == "-")
+        # Ход, в котором сессия отложила себя, тихий: громкий тут же разбудил бы её. Новый вопрос - громко.
+        # На carry выше не влияет: прошлые вопросы решает только ожидание.
+        if not api_error and snoozed_now(snooze_path, turn_at, now):
+            quiet = not (analyze(answer_text, "")[0] or free_question(answer_text))
         if not quiet:
             loud_at = now
-
-        carry = (turn_from == "bus") and (not quiet or wait_rec.get("ask") == "-")
         # Вопросы прошлого хода переживают Stop только переносом (carry).
         kept = (choices, free_question_flag, turn_id)
         choices, free_question_flag, turn_id = None, False, ""

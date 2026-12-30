@@ -16,6 +16,7 @@ claude-wt waiting [--tree] [--json]      live sessions waiting for something, an
 claude-wt wait set --kind decision|review|external --ask "..." [--clear-by "..."] [<session>]
 claude-wt wait clear [<session>]         drop the declared wait
 claude-wt wait show [<session>]          the declared wait, if any
+claude-wt session snooze --until HH:MM|--for <dur>|--clear [<session>]   the picker hides your session until then
 claude-wt steps set|add "<percent> <name>"... [--forecast <min>] [--session <s>]   execution steps of your session, shown by the picker
 claude-wt steps done|undo N... [--session <s>]                  mark or unmark steps; done prints plan vs fact
 claude-wt steps forecast <min> [--session <s>]                  change the forecast, minutes for the whole task
@@ -183,6 +184,24 @@ agent sessions.
   mid-turn does not start a prompt and clears nothing; neither does the end
   of a session: the file of a closed session is ignored by `waiting` and
   pruned with its state after a week.
+- **`session snooze --until HH:MM|--for <dur>|--clear [<session>]`** — the agent
+  asks the picker to hide its session until a time: it leaves the Answer window
+  and the taskbar and comes back unseen. `--until` is the next such local time
+  (one that has passed today means tomorrow), `--for` takes `40m`, `2h` or
+  `1h30m`; the time is from 1 minute to 24 hours away. `--clear` drops the
+  request (a snooze the user set by hand stays). Exactly one of the three, else
+  the command refuses and writes nothing. The session defaults to the caller,
+  another one must be your own, as with `wait set`. The request is
+  `<id>.snooze.json` next to the wait file: `{sessionId, until, at, setBy}`,
+  Unix seconds, `until: 0` for `--clear`. `ccfzf --state` passes `{until, at}`
+  on as the session's `snooze` (not into the dump), and the picker applies each
+  new `at` once: unsnoozing by hand is not undone by the same request. A prompt
+  of the human removes the file (in Codex any prompt that is not a bus mail
+  wake); a head's message and a child's report do not. The turn that set it ends
+  quiet, or its own end would wake the session
+  ([hooks.md](hooks.md#snooze-request)). Without `--json` the answer is
+  `snoozed <id8> until 16:15 (40m)`, with the date (`31.12 00:30`) when it is
+  not today.
 - **`steps set|add|done|undo|forecast|show|clear [--session <s>]`** — the execution
   steps of a task, so the picker can show where it is and how much is left. The
   session defaults to the caller; `--session` names another of your own (the
@@ -3081,6 +3100,7 @@ letter is READY without `--reply-to`, and Claude's flags are refused. The differ
   cycles through vendor `agentId`.
 - `wait set`, `wait show` and `wait clear` work as in Claude Code, an `external` wait
   makes the end of the turn quiet.
+- `session snooze` works as in Claude Code, the turn that set it ends quiet.
 - `steps` works as in Claude Code.
 
 ### Known limitations
