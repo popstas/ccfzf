@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJson, checkId } from './store.mjs';
 import { claimHookMail } from './core.mjs';
@@ -17,6 +18,17 @@ export function saveHookState(bus, member, state) {
   writeJson(file(bus, member), { ...state, generation: generation(bus, member) }, { fsync: true });
 }
 
+// Под members, после проверки процесса и ящика. Истёкшую резервацию
+// подбирает и обычный deliver, если отдельный процесс повтора не выжил.
+export async function reserveWake(bus, member, previous = null) {
+  const state = hookState(bus, member);
+  if (!state?.idle) return null;
+  if (previous ? state.wake?.token !== previous : state.wake?.until > bus.now()) return null;
+  const token = '[claude-wt wake ' + randomUUID() + ']';
+  saveHookState(bus, member, { ...state, wake: { token, until: bus.now() + 90000 } });
+  return token;
+}
+
 // Резервирование (под members) хранит в wake.token первую строку целиком.
 // Маркер подавления звонка, если есть, не меняет токен.
 export function wakeToken(event) {
@@ -33,7 +45,7 @@ export async function claimMail(bus, member, event, emit) {
       || !['UserPromptSubmit', 'PostToolUse', 'Stop'].includes(kind)) return empty;
   const expected = generation(bus, member);
   const token = wakeToken(event);
-  return claimHookMail(bus, member, (current, read) => {
+  const result = await claimHookMail(bus, member, (current, read) => {
     if (!expected || generation(bus, current) !== expected) return token ? blocked : empty;
     const state = hookState(bus, current);
     // Не заменяем turn: Stop заблокированного хода не должен завершить ручной.
@@ -45,9 +57,14 @@ export async function claimMail(bus, member, event, emit) {
       return blocked;
     }
     const idle = kind === 'Stop' && !letters.length;
-    if (state?.turn !== turn || state.idle !== idle) saveHookState(bus, current, { turn, idle });
+    const accept = () => saveHookState(bus, current, { turn, idle });
+    // При EPIPE оставляем резерв и idle, чтобы повтор дошёл до хука.
+    if (token) return { letters, idle, accept };
+    if (state?.turn !== turn || state.idle !== idle) accept();
     return { letters, idle };
   }, emit);
+  if (token && !result.letters.length) return blocked;
+  return result.accept ? { letters: result.letters, idle: result.idle } : result;
 }
 
 // Оставляем место под оформление TUI. Для широких символов берём верхнюю оценку.

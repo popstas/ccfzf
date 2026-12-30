@@ -73,7 +73,14 @@ async function nextStep(bus, run, held) {
   if (!group) return {};
   const { letter, to } = group;
   if (!liveProc(bus, member)) return failed(bus, member, letter, 'process gone');
-  if (adapter.hookState?.(bus, member)) return { reason: 'waiting for mail hook' };
+  const state = adapter.hookState?.(bus, member);
+  if (state) {
+    const token = state.idle && await adapter.reserveWake(bus, member);
+    return {
+      reason: 'waiting for mail hook',
+      wake: token ? () => adapter.wakeIdle(bus, member, letter, token) : null,
+    };
+  }
   // Процесс получателя другой (или это первый шаг): работать можно только под его блокировкой.
   const lock = deliverLock(member);
   if (lock !== held) return { lock };
@@ -205,7 +212,8 @@ export async function claimHookMail(bus, member, select, emit) {
     for (const letter of letters) {
       if (!letter.notice) markStarted(bus, current.id, letter);
     }
-    if (letters.length && emit) await emit(letters);
+    if (emit) await emit(letters);
+    result.accept?.();
     const run = { delivered: [] };
     for (const letter of letters) {
       journal(bus, { ev: 'hand', ...aboutLetter(letter), to: current.id, result: 'ok' });
@@ -267,6 +275,9 @@ async function deliverAll(bus, id, waitMs) {
       next = { reason: e?.message === 'lock timeout' ? 'delivery busy' : errorText(e) };
     }
   }
+  // В том числе при смене маршрута внутри drain: queue не должна
+  // удерживать ни members, ни блокировку доставки, нужную самому хуку.
+  if (next.wake) await next.wake();
   return { handed: run.handed, delivered: run.delivered, reason: next.reason };
 }
 

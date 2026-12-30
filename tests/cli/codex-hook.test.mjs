@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { fakeBus, fakeProc, gate, journalLines } from './bus-fake.mjs';
+import { fakeBus, fakeProc, gate, journalLines, soon } from './bus-fake.mjs';
 import { codex, claimCodexMail } from '../../cli/lib/bus/adapters/codex.mjs';
 import { register } from '../../cli/lib/bus/members.mjs';
 import { send } from '../../cli/lib/bus/core.mjs';
@@ -19,9 +19,10 @@ const stop = event('Stop');
 
 async function setup(t) {
   const { bus, procs, calls, cleanup } = fakeBus();
+  const retries = [];
   t.after(cleanup);
   bus.env.CLAUDE_WT_AGENT = 'codex';
-  bus.adapters.codex = { ...codex, deliver: bus.adapters.fake.deliver };
+  bus.adapters.codex = { ...codex, deliver: bus.adapters.fake.deliver, spawnRetry: (args, env) => retries.push({ args, env }) };
   const join = async (pid) => {
     const proc = fakeProc(pid, { comm: 'codex', argv: ['codex', '--no-daemon'] });
     procs.set(pid, proc);
@@ -35,7 +36,7 @@ async function setup(t) {
     const r = await hook(['codex'], {}, bus.env, { bus, startPid: 20, readStdin: () => JSON.stringify(input), writeMail });
     return JSON.parse(r.text || '{}');
   };
-  return { bus, member, calls, join, mail, run };
+  return { bus, member, calls, join, mail, run, retries };
 }
 
 test('две выдачи делят одну очередь, Stop переходит в простой только без писем', async (t) => {
@@ -123,4 +124,168 @@ test('холодный старт CLI доходит до адаптера да�
   });
   assert.equal(result.status, 0);
   assert.ok(journalLines(bus).some(e => e.ev === 'hook-failed' && e.error === 'bad retry input'));
+});
+
+const wake = (prompt, turn) => ({ ...event('UserPromptSubmit', turn), prompt });
+
+async function idle(t) {
+  const w = await setup(t);
+  await w.run(submit);
+  await w.run(stop);
+  const retry = async (index = 0) => {
+    const { args, env } = w.retries[index];
+    assert.deepEqual(args, ['msg', 'hook', 'codex']);
+    await codex.hook({ ...w.bus, env }, {}, { sleep: async () => {} });
+  };
+  return { ...w, retry };
+}
+
+test('одна queue на пачку, успех queue не подтверждает письма', async (t) => {
+  const { bus, mail, calls, run, retry } = await idle(t);
+  const a = await mail('тело а');
+  const now = bus.now();
+  bus.now = () => now + 1;
+  const b = await mail('тело б');
+  assert.equal(calls.length, 1);
+  const token = calls[0].text;
+  assert.match(token, /^\[claude-wt wake [a-f0-9-]{36}\]$/);
+  assert.deepEqual([a, b].map(r => r.results[0].status), ['stored', 'stored']);
+  assert.deepEqual(journalLines(bus).filter(e => e.ev === 'hand'), []);
+  assert.deepEqual(peek(bus, id).letters.map(l => l.id), [a.id, b.id]);
+  const context = (await run(wake(token, 'wake'))).hookSpecificOutput.additionalContext;
+  assert.deepEqual([...context.matchAll(/\[claude-wt mail ([^\]]+)\]/g)].map(m => m[1]), [a.id, b.id]);
+  assert.deepEqual(await run(wake(token, 'duplicate')), { decision: 'block', reason: 'Stale wake token' });
+  await retry();
+  assert.equal(calls.length, 1);
+});
+
+test('queue отпускает обе блокировки, ввод человека опережает сигнал', async (t) => {
+  const { bus, mail, run, retry } = await idle(t);
+  const started = gate(), finish = gate();
+  bus.adapters.codex.deliver = async (_, token) => {
+    started.open(token);
+    await finish.opened;
+    return { ok: true };
+  };
+  const sending = mail('ручной');
+  try {
+    const token = await soon(started.opened);
+    assert.equal((await soon(mail('ещё'))).results[0].status, 'stored');
+    const result = await soon(run(wake('MANUAL', 'manual')));
+    assert.match(result.hookSpecificOutput.additionalContext, /ручной/);
+    assert.equal((await run(wake(token, 'late'))).decision, 'block');
+  } finally { finish.open(); }
+  assert.equal((await sending).results[0].status, 'handed');
+  await retry();
+  assert.deepEqual(peek(bus, id).letters, []);
+});
+
+for (const reason of ['cannot run codex: ENOENT', 'codex queue timed out', null]) {
+  test('повтор без подтверждения хука: ' + (reason ?? 'queue приняла сигнал'), async (t) => {
+    const { bus, mail, retry, run } = await idle(t);
+    const calls = [];
+    bus.adapters.codex.deliver = async (_, token) => {
+      calls.push(token);
+      if (calls.length === 1) return reason ? { ok: false, reason } : { ok: true };
+      return { ok: true };
+    };
+    const a = await mail('повтор');
+    assert.equal(a.results[0].status, 'stored');
+    assert.equal(calls.length, 1);
+    await retry();
+    assert.notEqual(calls[0], calls[1]);
+    assert.equal((await run(wake(calls[0], 'late'))).decision, 'block');
+    assert.deepEqual(peek(bus, id).letters.map(l => l.id), [a.id]);
+    assert.match((await run(wake(calls[1], 'ok'))).hookSpecificOutput.additionalContext, /повтор/);
+    assert.deepEqual(peek(bus, id).letters, []);
+    await retry(1);
+    assert.equal(calls.length, 2);
+  });
+}
+
+test('после resume повтор не будит нового получателя', async (t) => {
+  const { bus, mail, join, calls, retry } = await idle(t);
+  const a = await mail('ожидает');
+  await join(21);
+  await retry();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(peek(bus, id).letters.map(l => l.id), [a.id]);
+});
+
+test('ошибка вывода хука оставляет резерв для повтора', async (t) => {
+  const { bus, calls, mail, run, retry } = await idle(t);
+  const a = await mail('ещё раз');
+  await run(wake(calls[0].text, 'broken'), () => { throw Error('EPIPE'); });
+  await retry();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(peek(bus, id).letters.map(l => l.id), [a.id]);
+  assert.match((await run(wake(calls[1].text, 'ok'))).hookSpecificOutput.additionalContext, /ещё раз/);
+});
+
+test('последний сигнал остаётся действительным до конца ожидания', async (t) => {
+  const { RETRY_PAUSES_MS } = await import('../../cli/lib/bus/adapters/common.mjs');
+  const { calls, mail, retry, run } = await idle(t);
+  await mail('последнее');
+  for (let i = 0; i < RETRY_PAUSES_MS.length; i++) await retry(i);
+  assert.equal(calls.length, RETRY_PAUSES_MS.length + 1);
+  assert.match((await run(wake(calls.at(-1).text, 'last'))).hookSpecificOutput.additionalContext, /последнее/);
+});
+
+test('помеченное пробуждение активирует mute по точному тексту только на принятом ходе', async (t) => {
+  const { bus, calls, mail, run } = await idle(t);
+  const requests = [];
+  bus.adapters.codex.syncWakeMute = request => requests.push(request);
+  const a = await mail('сигнал');
+  const attempt = '11111111-2222-4333-8444-555555555555';
+  const prompt = calls[0].text + '\n[claude-wt bell-mail ' + attempt + ']';
+  await run(wake(prompt, 'accepted'));
+  await run(wake(prompt, 'late'));
+  const { createHash } = await import('node:crypto');
+  assert.deepEqual(requests, [{
+    operation: 'activate', sessionId: id, turnId: 'accepted', letterId: a.id,
+    attemptId: attempt, promptHash: createHash('sha256').update(prompt).digest('hex'),
+  }]);
+});
+
+test('поздний токен в прежнем процессе после resume блокируется без ответа', async (t) => {
+  const { calls, mail, join, run } = await idle(t);
+  await mail('до resume');
+  await join(21);
+  assert.deepEqual(await run(wake(calls[0].text, 'late')), { decision: 'block', reason: 'Stale wake token' });
+});
+
+test('повтор не теряется при временной ошибке members', async (t) => {
+  const { bus, calls, mail, retry, retries } = await idle(t);
+  await mail('подождёт');
+  const { withLock } = await import('../../cli/lib/bus/store.mjs');
+  retries[0].env.CCFZF_BUS_LOCK_WAIT_MS = '30';
+  await withLock(bus, 'members', () => retry());
+  assert.equal(calls.length, 1);
+  assert.equal(retries.length, 2);
+  await retry(1);
+  assert.equal(calls.length, 2);
+});
+
+test('адаптер queue передаёт только токен, повторная сверка отсекает уже принятый сигнал', async (t) => {
+  const { writeFileSync, readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { bus, member, mail, run } = await idle(t);
+  const proc = bus.procOf(member.pid);
+  proc.exe = join(bus.dir, 'queue-stub');
+  const log = join(bus.dir, 'queue.jsonl');
+  writeFileSync(proc.exe, `#!${process.execPath}
+require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+`, { mode: 0o700 });
+  bus.adapters.codex.deliver = codex.deliver;
+  const a = await mail('секретное тело');
+  assert.equal(a.results[0].status, 'stored');
+  const [letter] = peek(bus, id).letters;
+  const args = JSON.parse(readFileSync(log, 'utf8'));
+  const token = args.at(-1);
+  assert.deepEqual(args.slice(0, -1), ['queue', '--thread', id, '--message']);
+  assert.match(token, /^\[claude-wt wake [a-f0-9-]{36}\]$/);
+  await run(wake('MANUAL', 'manual'));
+  const result = await codex.deliver(member, token, { env: bus.env, bus, proc, letter, token });
+  assert.equal(result.ok, false);
+  assert.deepEqual(JSON.parse(readFileSync(log, 'utf8')), args);
 });
