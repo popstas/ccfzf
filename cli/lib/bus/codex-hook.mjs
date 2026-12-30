@@ -76,16 +76,14 @@ export async function claimMail(bus, member, event, emit) {
     return { letters, idle };
   };
   let result;
-  let failedStop = false;
+  let emitted = false;
   try {
     result = await claimHookMail(bus, member, select, kind === 'Stop' && emit ? async (letters) => {
-      try { await emit(letters); } catch (error) {
-        failedStop = true;
-        throw error;
-      }
+      await emit(letters);
+      emitted = true;
     } : emit);
   } catch (error) {
-    if (failedStop) {
+    if (kind === 'Stop' && !emitted) {
       // Пока возвращали блокировки, окно могло сменить ход или поколение.
       const recovered = await claimHookMail(bus, member, (current) => {
         if (generation(bus, current) !== expected) return empty;

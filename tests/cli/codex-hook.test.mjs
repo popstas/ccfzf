@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { fakeBus, fakeProc, gate, journalLines, soon } from './bus-fake.mjs';
 import { codex, claimCodexMail } from '../../cli/lib/bus/adapters/codex.mjs';
 import { register } from '../../cli/lib/bus/members.mjs';
-import { send } from '../../cli/lib/bus/core.mjs';
+import { memberFile, writeJson } from '../../cli/lib/bus/store.mjs';
+import { deliver, send } from '../../cli/lib/bus/core.mjs';
 import { preview, saveHookState } from '../../cli/lib/bus/codex-hook.mjs';
 import { peek } from '../../cli/lib/bus/mailbox.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
@@ -179,6 +180,39 @@ async function idle(t) {
   };
   return { ...w, retry };
 }
+
+test('ошибка чтения ящика до выдачи Stop не оставляет окно занятым', async (t) => {
+  const { bus, member, run, mail, calls } = await setup(t);
+  await run(submit);
+  const letter = await mail('после восстановления');
+  const box = join(bus.dir, 'mail', id);
+  renameSync(box, box + '.saved');
+  writeFileSync(box, '');
+  await assert.rejects(claimCodexMail(bus, member, stop, assert.fail), { code: 'ENOTDIR' });
+  rmSync(box);
+  renameSync(box + '.saved', box);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(peek(bus, id).letters.map(l => l.id), [letter.id]);
+  await deliver(bus, member);
+  assert.equal(calls.length, 1);
+  const result = await run(wake(calls[0].text, 'retry'));
+  assert.ok(result.hookSpecificOutput.additionalContext.includes(letter.id));
+});
+
+test('сбой Stop не завершает одноимённый ход нового поколения', async (t) => {
+  const { bus, member, run, mail, calls } = await setup(t);
+  await run(submit);
+  const letter = await mail('новому поколению');
+  await assert.rejects(claimCodexMail(bus, member, stop, () => {
+    const next = { ...member, bellGeneration: codex.mailGeneration(member) + 1 };
+    writeJson(memberFile(bus, id), next, { fsync: true });
+    saveHookState(bus, next, { turn: stop.turn_id, idle: false });
+    throw new Error('EPIPE');
+  }), /EPIPE/);
+  assert.equal(calls.length, 0);
+  const result = await run(post);
+  assert.ok(result.hookSpecificOutput.additionalContext.includes(letter.id));
+});
 
 test('EPIPE на Stop будит окно и оставляет письмо до принятия wake', async (t) => {
   const { bus, run, mail, calls } = await setup(t);
