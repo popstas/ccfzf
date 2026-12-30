@@ -184,8 +184,8 @@ const letterId = (sid, name, part) => `tg-${createHash('sha256').update(`${sid}/
 // Пачки участника id в его ящик, старые первыми; эхо отправленного сессией выброшено. Сколько файлов ушло целиком. Никогда не бросает: ошибка
 // чтения data/connect не должна ронять приёмник. В ящике уже BOX_MAX писем, put отказал или бросил, или в пачке
 // есть своё незнакомое сообщение, а вызов инструмента ещё идёт (toolOpen) - файл остаётся до следующего прохода,
-// и более новые тоже (порядок). Битый файл - в .bad.
-export async function importBatches(bus, id) {
+// и более новые тоже (порядок). Битый файл - в .bad. wait: false - конца вызова не ждать (disconnect).
+export async function importBatches(bus, id, { wait = true } = {}) {
   const dir = batchDir(bus.env, id);
   if (!dir) return 0;
   const note = (error) => journalOnce(bus, { ev: 'telegram-failed', to: id, error }, `box-${id}`);
@@ -203,7 +203,7 @@ export async function importBatches(bus, id) {
     try {
       const text = readFileSync(file, 'utf8');
       // Метку смотрим до .tgsent: хук пишет id раньше, чем снимает её.
-      const busy = toolOpen(bus.env, id);
+      const busy = wait && toolOpen(bus.env, id);
       const sent = sentIds(bus.env, id);
       let batch;
       let parts;

@@ -61,7 +61,9 @@ listed, that message would be lost from the letter. A send the hook does not see
 (`forward`, a send to a folder, a `run_in_background` call, a failed command,
 output reshaped by `jq` or a script) brings one extra letter. So can a send
 followed by more than the batch delay of work in the same command of a subagent:
-only a call of the main thread makes the receiver wait.
+only a call of the main thread makes the receiver wait. The mark of that call is
+one per session, so a parallel call of the main thread that ends first (a quick
+`Read` next to `send … && sleep 30`) removes it, and the echo can get through.
 
 ## Clarification forks
 

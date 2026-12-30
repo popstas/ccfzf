@@ -3193,8 +3193,10 @@ topic, `--delay` (1..120) is how many seconds of silence in the chat end a batch
 `msg join`, writes the subscription and waits 15 s for the resender: it prints
 `подключено: <title>` (`, топик N` for a topic), or removes the subscription and exits with code 1 (the
 resender's error, or no answer). A second `connect` replaces the chat.
-`disconnect` also drops the batch files not yet turned into letters (letters
-already in the mailbox still arrive); without a subscription it is code 0. `status` shows the resender's error if it refused the subscription
+`disconnect` first turns the batch files already there into letters, also those
+waiting for the end of a tool call, and drops what did not fit (the mailbox limit
+below); letters already in the mailbox still arrive. Without a subscription it is
+code 0. `status` shows the resender's error if it refused the subscription
 later.
 
 The receiver of the session (see [Delivery and holding](#delivery-and-holding))

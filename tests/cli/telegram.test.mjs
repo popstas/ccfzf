@@ -503,6 +503,22 @@ test('connect: вступает, пишет подписку, печатает �
   assert.equal((await telegram.status([], {}, w.bus.env, w.ctx)).connected, false);
 });
 
+test('disconnect: пачка, ждавшая конца вызова, доходит письмом - сам disconnect тоже вызов', async (t) => {
+  const w = session(t);
+  const run = telegram.connect(['@chat'], {}, w.bus.env, w.ctx);
+  await w.answer({});
+  await soon(run, 30000);
+  w.turn('active', 'toolu_1');
+  w.sent('100 6');
+  w.file('100-6.json', batch([own(6, 'эхо'), own(7, 'своё'), msg(8, 'чужое')]));
+  assert.equal(await importBatches(w.bus, A), 0);
+  assert.equal((await telegram.disconnect([], {}, w.bus.env, w.ctx)).code, 0);
+  const [letter, ...rest] = w.letters();
+  assert.equal(rest.length, 0);
+  assert.deepEqual(letter?.body.match(/^> .*$/gm), ['> своё', '> чужое']);
+  assert.equal(existsSync(w.out), false);
+});
+
 test('connect: чужой requestId и тайм-аут, ошибка resender - код 1, подписки нет, пачки на месте', async (t) => {
   const w = session(t);
   w.file('100-1.json', batch([msg(1, 'из прежнего чата')]));
