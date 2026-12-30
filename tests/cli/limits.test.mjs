@@ -104,7 +104,7 @@ test('тексты stop: claude ставит себе CronCreate', () => {
   const t = limitTexts('claude', verdict('stop', { left: 1.6 }));
   assert.equal(t.text, t.textAlone);
   assert.match(t.text, /осталось 1% пятичасового окна/);
-  assert.ok(t.text.endsWith(`и закончи ход. До этого поставь себе разовый CronCreate на ${UNTIL} с текстом «Лимит вернулся, продолжай с места остановки».`), t.text);
+  assert.ok(t.text.endsWith(`и закончи ход. До этого поставь себе разовый CronCreate на ${UNTIL} с текстом «Лимит вернулся, продолжай с места остановки». Откажут в CronCreate - не обходи отказ, скажи Стасу, что продолжить можно после ${UNTIL}.`), t.text);
 });
 
 test('текст soon один у всех', () => {
