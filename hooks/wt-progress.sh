@@ -635,7 +635,7 @@ save_state() {
   # остаются при своих начальных значениях, как и раньше без файла.
   local snap="" s_summary_at s_last_summary s_prompt s_question s_turn_at s_branch
   local s_pr_url s_turn_from s_quiet s_state s_choices s_turn_asked s_loud_at
-  local s_free_question s_api_error s_fresh s_turn_command s_cb_command s_model s_asked_at
+  local s_free_question s_api_error s_fresh s_turn_command s_cb_command s_model s_asked_at s_human_first
   local s_choices_fast=0
   load_snap() {
     [ -z "$snap" ] || return 0
@@ -649,6 +649,7 @@ save_state() {
       s_question r '.question // empty' '' \
       s_turn_at r '.turnAt // 0' 0 \
       s_human_at r '.humanAt // 0' 0 \
+      s_human_first r 'if .humanFirst == true then "true" else "false" end' false \
       s_branch r '.branch // empty' '' \
       s_pr_url r '.pr_url // empty' '' \
       s_turn_from r '.turnFrom // empty' '' \
@@ -812,16 +813,27 @@ save_state() {
   # сдвигает и ответ субагента (`[Subagent hand-back]`, turnFrom у него human).
   # Происхождение — сырое (`turn_origin`), а не turn_from, пониженный до
   # прошлого хода. turnFrom и turnAt этим не меняются.
-  local human_at=0
+  # humanFirst — этот humanAt поставил первый промпт сессии: его мог прислать
+  # inbox, а не человек, поэтому присутствие по нему не считают (away.py).
+  local human_at=0 human_first=false prev_human=0
+  if [ "$snap" = 1 ]; then
+    prev_human="$s_human_at"
+    case "$prev_human" in '' | *[!0-9]*) prev_human=0 ;; esac
+    human_first="$s_human_first"
+  fi
   if [ "$event" = "start" ] && [ -n "$raw_prompt" ]; then
     case "${TURN_ORIGIN:-$(turn_origin)}" in
       human | head) is_handback || human_at="$now" ;;
     esac
   fi
-  if [ "$human_at" = 0 ] && [ "$snap" = 1 ]; then
-    human_at="$s_human_at"
-    case "$human_at" in '' | *[!0-9]*) human_at=0 ;; esac
+  if [ "$human_at" = 0 ]; then
+    human_at="$prev_human"
+  elif [ "$prev_human" = 0 ]; then
+    human_first=true
+  else
+    human_first=false
   fi
+  [ "$human_first" = true ] || human_first=false
 
   # Ветка и PR стоят столько же, сколько чтение хвоста, поэтому считаются ровно
   # там, где хвост уже прочитан. В остальное время переносятся из прошлой
@@ -1228,6 +1240,7 @@ save_state() {
       --argjson summary_at "$summary_at" \
       --argjson turn_at "$turn_at" \
       --argjson human_at "$human_at" \
+      --argjson human_first "$human_first" \
       --argjson updated "$stamp" \
       --arg turn_from "$turn_from" \
       --argjson quiet "$quiet" \
@@ -1249,7 +1262,7 @@ save_state() {
         | if type == "array" then . else [] end) as $code_blocks
        | {sessionId: $id, state: $state, event: $event, message: $message,
         summary: $summary, lastSummary: $last_summary, summaryAt: $summary_at,
-        turnAt: $turn_at, humanAt: $human_at, turnFrom: $turn_from, quiet: $quiet,
+        turnAt: $turn_at, humanAt: $human_at, humanFirst: $human_first, turnFrom: $turn_from, quiet: $quiet,
         loudAt: $loud_at, turnAsked: $turn_asked, askedAt: $asked_at, mailAt: $mail_at,
         prompt: $prompt, question: $question, choices: $choices,
         freeQuestion: $free_question, apiError: $api_error, fresh: $fresh,
@@ -2036,6 +2049,22 @@ consult_block() {
   printf '%s\n' "$out"
 }
 
+# Стас ответит не скоро - вернуть ход с вопросом один раз (away.py). Любой сбой - ход кончается как обычно.
+# $1 - "1", когда этот ход уже вернул consult.py (считается до consult_block: он снимает свою отметку).
+away_block() {
+  local out re_number='[0-9]+(\*\*)?\\?[.)]' re_option='[a-zA-Z](\*\*)?[).:]'
+  [ -z "$in_agent_id" ] && [ -n "$in_session_id" ] || return 1
+  case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) return 1 ;; esac
+  # Без номеров и букв вариантов вопросов в ответе нет: python не запускаем. Кроме хода после возврата -
+  # ему надо закрыть отметку.
+  { [[ $in_answer =~ $re_number && $in_answer =~ $re_option ]] \
+    || { [ -n "$in_stop_again" ] && [ -f "$state_dir/$in_session_id.away.json" ]; }; } || return 1
+  out="$(printf '%s' "$in_answer" | timeout 2 python3 -I -S "$(hook_dir)/away.py" "$in_session_id" "$state_dir" \
+    "$in_stop_again" "$1" 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
+
 # PostToolUse Bash с telegram-assistant: строки «<чат> <id>» отправленного, для tgsent_note. Только из
 # результата отправки - `is_service_command` (messages send) или `kind` (send-poll и соседи): react, edit,
 # pin, transcribe и download отдают id уже существующего сообщения, по нему пропало бы сообщение человека.
@@ -2315,7 +2344,12 @@ case "$event" in
       { mv -f -- "$state_dir/$in_session_id.mailin" "$state_dir/$in_session_id.mailturn" 2>/dev/null || true; }
     # Возвращённый ход не кончился: ни записи, ни бара, ни звонка.
     scratchpad_block && exit 0
+    consult_returned=""
+    [ -n "$in_stop_again" ] && [ -f "$state_dir/$in_session_id.consult.json" ] \
+      && [ "$(jq -r '.open == true' "$state_dir/$in_session_id.consult.json" 2>/dev/null)" = true ] \
+      && consult_returned=1
     consult_block && exit 0
+    away_block "$consult_returned" && exit 0
     snooze_turn_over || true
     # Работа закончена, результат ещё никто не смотрел. Тихий ли это конец
     # (quiet), решается до записи: менеджер звонит и мигает по первой же
