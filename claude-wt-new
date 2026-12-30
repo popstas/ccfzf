@@ -22,9 +22,9 @@
 #   - $CCFZF_HEADS_DIR/<headId>.json (default ~/.ccfzf/heads) exists and its
 #     sessionId is headId — the head session writes that mark when it starts;
 #   - headId is live where its mark's `tool` says: with no `tool` (or `claude`)
-#     in Claude agents; a Codex or agy mark (`codex`, `agy`) on the bus, and
-#     such a head opens only children of its own agent. A mark with any other
-#     `tool` is refused;
+#     in Claude agents; a Codex or agy mark (`codex`, `agy`) on the bus (such a
+#     head may open children of its own agent or Claude children). A mark with
+#     any other `tool` is refused;
 #   - sessionId is not a running session: a record must never overwrite a live
 #     session's own;
 #   - sessionId is not an ancestor of the head in the children records, dead or
@@ -288,6 +288,7 @@ if [[ -d $side_dir ]] && side_dir=$(phys "$side_dir"); then
     fi
   fi
   # CCFZF_CODEX_SANDBOX_V1
+  # CCFZF_CROSS_AGENT_SPAWN_V1
   if side sandbox; then
     agent_sandbox "$agent" || die "sandbox file requires a Codex child: $f"
     side_readable "sandbox file"
@@ -414,7 +415,7 @@ mark, children, head_id, sid, agent = sys.argv[1:]
 def no(msg):
     print(msg)
     sys.exit(1)
-# Heads that live on the bus and open only children of their own agent.
+# Heads that live on the bus (may open children of their own agent or Claude).
 LABELS = {"codex": "Codex", "agy": "agy"}
 try:
     with open(mark, encoding="utf-8") as fh:
@@ -431,8 +432,6 @@ if sid.lower() == head_id.lower():
 tool = rec.get("tool")
 if isinstance(tool, str) and tool in LABELS:
     label = LABELS[tool]
-    if agent != tool:
-        no("a %s head can only open %s children" % (label, label))
     try:
         wt = os.environ.get("CCFZF_CLAUDE_WT_COMMAND") or "claude-wt"
         data = subprocess.check_output([wt, "msg", "members", "--json"],
@@ -446,6 +445,17 @@ if isinstance(tool, str) and tool in LABELS:
         no("%s head session %s is not running" % (label, head_id))
     agents = [{"sessionId": m.get("id")} for m in members
               if isinstance(m, dict) and m.get("state") == "alive"]
+    if not agent:
+        # Launching a Claude child from a bus head: best-effort check against live Claude sessions.
+        try:
+            command = os.environ.get("CCFZF_CLAUDE_COMMAND") or "claude"
+            cdata = subprocess.check_output(["bash", "-c", command + " agents --json"],
+                                            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            cagents = json.loads(cdata)
+            if isinstance(cagents, list):
+                agents.extend(cagents)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
 elif tool in (None, "", "claude"):
     try:
         command = os.environ.get("CCFZF_CLAUDE_COMMAND") or "claude"
@@ -470,19 +480,39 @@ if any(isinstance(a, dict) and str(a.get("sessionId", "")).lower() == sid.lower(
        for a in agents):
     no("session %s is already running" % sid)
 # A dead ancestor passes the check above, and a record with its id would close
-# the chain of headId. Walk up from the head; a loop already in the records
-# (they get edited by hand) stops the walk instead of hanging it.
+# the chain of headId. Walk up from the head (following both sessionId and
+# known vendor agentId); a loop already in the records stops the walk instead
+# of hanging it.
+parent_by_id = {}
+try:
+    for fn in os.listdir(children):
+        if not fn.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(children, fn), encoding="utf-8") as fh:
+                c = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(c, dict):
+            continue
+        up = c.get("headId")
+        if not isinstance(up, str) or not up:
+            continue
+        up_l = up.lower()
+        cid = c.get("sessionId")
+        parent_by_id[(cid if isinstance(cid, str) and cid else fn[:-5]).lower()] = up_l
+        aid = c.get("agentId")
+        if c.get("agent") in LABELS and isinstance(aid, str) and aid:
+            parent_by_id[aid.lower()] = up_l
+except OSError:
+    pass
 cur, seen = head_id.lower(), set()
 while cur not in seen:
     seen.add(cur)
-    try:
-        with open(os.path.join(children, cur + ".json"), encoding="utf-8") as fh:
-            up = json.load(fh).get("headId")
-    except (OSError, ValueError, AttributeError):
+    up = parent_by_id.get(cur)
+    if not up:
         break
-    if not isinstance(up, str):
-        break
-    cur = up.lower()
+    cur = up
     if cur == sid.lower():
         no("session %s is an ancestor of head %s: its record would make the chain of heads loop"
            % (sid, head_id))

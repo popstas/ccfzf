@@ -392,11 +392,49 @@ test('Codex head refuses invalid launches before HTTP', async t => {
   const launch = (...extra) => runAsync(SPAWN, ['--url', m.url, '--task', 'check', '--cwd', e.home, ...extra], env);
   assert.equal((await launch()).code, 1);
   assert.equal(run(['head', 'mark'], [], env).code, 0);
-  for (const args of [['--agent=claude'], ['--agent='], ['--agent', 'claude'], ['--agent'], ['--model', 'Bad Model']])
+  for (const args of [['--agent=claude'], ['--agent='], ['--agent', 'gemini'], ['--agent'], ['--model', 'Bad Model']])
     assert.equal((await launch(...args)).code, 1);
   codexHead(e, { pidStarted: -1 });
   assert.equal((await launch()).code, 1);
   assert.deepEqual(m.bodies, []);
+});
+
+test('Codex head: --agent claude запускает Claude-консультанта по шине, отказывает на --fork и старую обёртку', async t => {
+  e.write('bin/claude-wt-new', readFileSync(join(import.meta.dirname, '../../claude-wt-new'), 'utf8'));
+  chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
+  const env = codexHead(e);
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+  const m = await mockManager();
+  t.after(() => m.close());
+
+  const base = ['--agent', 'claude', '--task', 'consult', '--cwd', e.home, '--model', 'opus',
+    '--no-advisor', '--permission-mode', 'auto', '--prompt-file', promptFile, '--url', m.url, '--session-id', SID];
+  const d = run(SPAWN, [...base, '--dry-run', '--full'], env);
+  assert.equal(d.code, 0, d.stdout + d.stderr);
+  assert.equal(d.json.agent, undefined);
+  assert.equal(d.json.model, 'opus');
+  assert.equal(d.json.noAdvisor, true);
+  assert.equal(d.json.body.permissionMode, 'auto');
+  assert.match(d.json.intro, new RegExp(`claude-wt msg send --to ${env.CODEX_THREAD_ID}`));
+  assert.match(d.json.intro, /SendMessage не используй/);
+  assert.doesNotMatch(d.json.intro, /SendMessage на "/);
+
+  const live = await runAsync(SPAWN, base, env);
+  assert.equal(live.code, 0, live.stdout + live.stderr);
+  assert.equal(live.json.agent, undefined);
+  assert.match(live.json.next, new RegExp(`claude-wt msg send --to ${SID} --file`));
+  assert.deepEqual(prompts(), [`${SID}.md`, `${SID}.model`, `${SID}.no-advisor`, `${SID}.task.md`]);
+
+  // --fork из codex head запрещён.
+  const rFork = run(SPAWN, [...base, '--fork', '--dry-run'], env);
+  assert.equal(rFork.code, 1, rFork.stdout);
+  assert.match(rFork.json.error, /--fork/);
+
+  // Старая обёртка без CCFZF_CROSS_AGENT_SPAWN_V1 отказывает.
+  wtNew(true, true, true, true, true, true, true, false);
+  const rOld = run(SPAWN, [...base, '--dry-run'], env);
+  assert.equal(rOld.code, 1, rOld.stdout);
+  assert.match(rOld.json.why, /CCFZF_CROSS_AGENT_SPAWN_V1/);
 });
 
 function assertCodexNext(json) {

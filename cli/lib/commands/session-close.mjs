@@ -83,11 +83,13 @@ export default async function sessionClose(argv, env) {
   if (kind.key === 'unknown') out(false, { sessionId, closed: false, why: `unknown agent: ${kind.word}` });
   if (kind.liveFrom === 'bus') await closeVendor(kind.key, p, env, args, me, sessionId, record);
 
-  if (codex) out(false, { sessionId, closed: false, why: 'expected a Codex child launch ID' });
-  if (agy) out(false, { sessionId, closed: false, why: 'expected an agy child launch ID' });
-
-  // --- цель: живая, своя, свободная ---
-  const live = liveAgents(p, env);
+  // --- цель: живая, своя, свободная (для Claude-ребёнка любого head) ---
+  let live;
+  try {
+    live = liveAgents(p, env);
+  } catch (e) {
+    out(false, { sessionId, closed: false, why: `cannot query live Claude sessions: ${String(e.stderr || e.message).trim().slice(0, 200)}` });
+  }
   const target = live.find((s) => s.sessionId === sessionId);
   if (!target) out(false, { sessionId, closed: false, why: NOT_RUNNING, sideRemoved: dropStaleSide(p, sessionId, me) });
   const name = target.name;

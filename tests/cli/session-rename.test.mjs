@@ -4,7 +4,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { legacyWorld, run } from './legacy-world.mjs';
+import { agyHead, codexHead, legacyWorld, run } from './legacy-world.mjs';
 import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 
 const RENAME = ['session', 'rename'];
@@ -119,4 +119,27 @@ test('codex-ребёнок чужой head не переименовываетс
   assert.equal(h.code, 1, h.stdout + h.stderr);
   assert.equal(h.json.error, 'expected a live child of this session');
   assert.equal(e.read(`.ccfzf/bus/members/${agentId}.json`).name, 'kid-codex');
+});
+
+test('agy и codex head ставят в очередь и отменяют переименование своего Claude-ребёнка (next про msg send)', () => {
+  for (const make of [agyHead, codexHead]) {
+    const env = make(e);
+    const headId = env.ANTIGRAVITY_CONVERSATION_ID ?? env.CODEX_THREAD_ID;
+    // Чужой Claude (без записи ребёнка) -> отказ.
+    const rForeign = run(RENAME, ['--session-id', X, '--to', 'new-kid'], env);
+    assert.equal(rForeign.code, 1, rForeign.stdout);
+
+    e.write(`.ccfzf/children/${X}.json`, { sessionId: X, name: 'kid', headId, cwd: '/p/x' });
+    const r = run(RENAME, ['--session-id', X, '--to', 'consult-2'], env);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.json.queued, true);
+    assert.equal(r.json.to, 'consult-2');
+    assert.match(r.json.next, new RegExp(`claude-wt msg send --to ${X}`));
+    assert.equal(readFileSync(join(queueDir(), X), 'utf8'), 'consult-2\n');
+
+    const c = run(RENAME, ['--session-id', X, '--cancel'], env);
+    assert.equal(c.code, 0, c.stdout + c.stderr);
+    assert.equal(c.json.cancelled, true);
+    assert.ok(!existsSync(join(queueDir(), X)));
+  }
 });

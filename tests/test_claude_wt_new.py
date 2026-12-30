@@ -1039,21 +1039,45 @@ def test_codex_head_self_parent():
 
 
 def test_codex_head_requires_live_bus_member_and_codex_child():
-    e = Env()
-    e.mark(HEAD_ID, tool="codex")
-    e.alive()
-    out, extra = codex_env(e)
-    def launch(state):
-        member = dict(id=HEAD_ID, state=state, tool="codex")
-        return e.run(*e.good(), extra_env=dict(extra, FAKE_MEMBERS=json.dumps(dict(members=[member]))))
-    assert launch("alive").returncode != 0
-    agent_file(e)
-    assert launch("gone").returncode != 0
-    assert not out.exists()
-    e.fake.unlink()
-    r = launch("alive")
-    assert r.returncode == 0, r.stderr
-    assert e.record()["headId"] == HEAD_ID
+    # Живой codex/agy head может открывать и своих детей, и Claude-детей (без .agent),
+    # но отказывает при неживом head, живом sid в claude agents или предке по agentId.
+    for tool in ("codex", "agy"):
+        e = Env()
+        e.mark(HEAD_ID, tool=tool)
+        e.alive()
+        out, extra = codex_env(e)
+        def launch(state, sid=SID):
+            member = dict(id=HEAD_ID, state=state, tool=tool)
+            return e.run(*e.good(sid=sid), extra_env=dict(extra, FAKE_MEMBERS=json.dumps(dict(members=[member]))))
+        # Мёртвый head отказывает и для Claude, и для vendor-ребёнка.
+        assert launch("gone").returncode == 3
+        assert e.called() is None
+        # Живой sid в claude agents отказывает.
+        e.alive(SID)
+        assert launch("alive").returncode == 3
+        assert e.called() is None
+        e.alive()
+        # Предок по agentId (цепочка vendor-записей) отказывает.
+        spawn_parent = "aaaaaaaa-0000-4000-8000-000000000099"
+        e.children.mkdir(parents=True, exist_ok=True)
+        (e.children / f"{spawn_parent}.json").write_text(json.dumps(
+            dict(sessionId=spawn_parent, agent=tool, agentId=HEAD_ID, headId=OTHER)
+        ), encoding="utf-8")
+        assert launch("alive", sid=OTHER).returncode == 3
+        # Живой head запускает Claude-ребёнка без .agent: запись без agent, запускается claude.
+        r_claude = launch("alive")
+        assert r_claude.returncode == 0, (tool, r_claude.stderr)
+        rec = e.record()
+        assert rec["headId"] == HEAD_ID and "agent" not in rec
+        assert e.called() is not None and not out.exists()
+        # И vendor-ребёнка с .agent без бинарника claude.
+        agent_file(e, f"{tool}\n")
+        assert launch("gone").returncode == 3
+        assert not out.exists()
+        e.fake.unlink()
+        r_vendor = launch("alive")
+        assert r_vendor.returncode == 0, (tool, r_vendor.stderr)
+        assert e.record()["headId"] == HEAD_ID and e.record()["agent"] == tool
 
 
 def test_agent_codex_runs_claude_wt_agent():

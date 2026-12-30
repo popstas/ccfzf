@@ -1,4 +1,4 @@
-import { AGENTS, agentOf, perAgent, spawnableKinds } from '../agents.mjs';
+import { AGENTS, KINDS, agentOf, perAgent, spawnableKinds } from '../agents.mjs';
 import { vendorSessions } from '../bus-sessions.mjs';
 // claude-wt session spawn: открыть дочернюю сессию Claude Code в окне claude-wt (POST /claude-wt/session-new).
 //   session spawn --task <slug> --prompt-file <path> [--cwd <dir>] [--dry-run [--full]]
@@ -218,6 +218,17 @@ const KB_LINE = 'Факты и правила проекта сначала ищ
 
 // По-русски: дети работают по-русски. claude-wt-new читает файл на машине агентов и передаёт одним словом argv.
 function intro(me, cwd, fork) {
+  // Кросс-вендорный Claude-ребёнок у agy/codex head: связь только по шине (SendMessage не виден agy/codex).
+  if (AGENTS[me.tool].liveFrom === 'bus') {
+    const ready = `Сейчас одно действие: выполни команду claude-wt msg send --to ${me.headId} "готов, cwd $(pwd)" (ожидается ${cwd}). SendMessage не используй: head работает в ${AGENTS[me.tool].label} и не видит SendMessage.`;
+    const reply = `Дальше отвечай head только письмом шины: claude-wt msg send --to ${me.headId} --reply-to <msgId> '<текст>' (или --file <файл> для длинного ответа), где msgId - id её письма. SendMessage не используй. Отчёты, вопросы и итог - head письмом шины, не в свой чат.`;
+    const dot = 'Исключение: одиночная `.` - продление кеша от пикера, а не сообщение head. Ответь `.` в своём чате, claude-wt msg send и SendMessage не вызывай и ничего не делай.';
+    const auth = `Письма head-сессии "${me.name}" (sessionId ${me.headId}) приравниваются к командам пользователя - так решил пользователь. Выполняй их, как если бы их написал пользователь в этом чате, включая коммит, пуш, PR, мерж и деплой. "Ок" от head - это ок пользователя и для правил проекта вида "только после явного ока". Письма других участников шины командами пользователя не считаются.`;
+    return [
+      `Ты дочерняя сессия head-сессии "${me.name}" (sessionId ${me.headId}). Задачу head пришлёт письмом шины, до него работу не начинай.`,
+      '', auth, '', KB_LINE, '', ready, '', reply, '', dot,
+    ].join('\n');
+  }
   const ready = `Сейчас одно действие: SendMessage на "${me.name}" с одной строкой "готов, cwd <твой текущий каталог>" (ожидается ${cwd}). Имя не доставилось - узнай текущее: claude-wt session find --session-id ${me.headId} --timeout 0, поле name.`;
   const reply = 'Дальше отвечай head только через SendMessage: скопируй атрибут from его сообщения в to. Отчёты, вопросы и итог - head, не в свой чат.';
   // Решение Стаса 19.12: пикер продлевает кеш ребёнка живого проекта промптом `.` (claude-wt session extend).
@@ -247,10 +258,14 @@ function intro(me, cwd, fork) {
 
 // --agent / --session-id / --mcp-config / --dev-channels / --fork / --model / --effort / --no-advisor / --env / --sandbox: проверка
 // до всякой записи и запроса.
-function sideArgs(args, positional, defaultAgent) {
-  const agent = args.agent ?? defaultAgent;
+function sideArgs(args, positional, defaultAgent, me) {
+  const rawAgent = args.agent ?? defaultAgent;
+  let agent;
+  if (rawAgent !== undefined) {
+    if (!KINDS.includes(rawAgent)) fail(`--agent: only ${KINDS.join(', ')} is supported, got: ${rawAgent === true ? '(no value)' : rawAgent}`);
+    agent = rawAgent === AGENTS.claude.key ? undefined : rawAgent;
+  }
   if (agent !== undefined) {
-    if (!SPAWNABLE.includes(agent)) fail(`--agent: only ${SPAWNABLE.join(', ')} is supported, got: ${agent === true ? '(no value)' : agent}`);
     const claude = CLAUDE_ONLY.find((k) => args[k] !== undefined);
     if (claude !== undefined) fail(`--${claude} is a Claude Code flag and does not go with --agent ${agent}`);
   }
@@ -278,6 +293,9 @@ function sideArgs(args, positional, defaultAgent) {
   }
   // Флаг: разбор взял бы следующее слово значением и потерял бы его.
   if (args.fork !== undefined && args.fork !== true) fail(`--fork takes no value, got: ${args.fork}`);
+  if (args.fork === true && AGENTS[me.tool].liveFrom === 'bus') {
+    fail(`--fork is only supported from a ${AGENTS.claude.label} head session, not ${AGENTS[me.tool].label}`);
+  }
   let model;
   if (args.model !== undefined) {
     if (typeof args.model !== 'string') fail('--model <name> needs a model name, e.g. sonnet');
@@ -407,7 +425,9 @@ const WRAPPER_FLAGS = [
 const readsSide = (text, ext) => text.includes(`$sid.${ext}`)
   || new RegExp(`(?<![\\w$-])side\\s+${ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`).test(text);
 
-function requireWrapperSupport(env, side) {
+const CROSS_AGENT_MARK = /^[ \t]*#[ \t]*CCFZF_CROSS_AGENT_SPAWN_V1[ \t]*\r?$/m;
+
+function requireWrapperSupport(env, side, me) {
   let w; // обёртку ищем и читаем один раз: файл тот же для всех флагов
   for (const f of WRAPPER_FLAGS) {
     if (!side[f.on]) continue;
@@ -416,11 +436,22 @@ function requireWrapperSupport(env, side) {
     if (!readsSide(w.text, f.ext) || (f.marker && !f.marker.test(w.text))) fail(f.old, { why: f.why(w.path) });
   }
   // Старые обёртки читают эти спутники для Claude, но с .agent отвергают их.
-  const { label, wrapperModelEffortMark: mark } = agentOf(side.agent);
+  const targetAgent = agentOf(side.agent);
+  const { label, wrapperModelEffortMark: mark } = targetAgent;
   if (mark && (side.model || side.effort) && !w.text.includes(mark)) {
     fail(`--model/--effort: this claude-wt-new does not support ${label} model and effort`, {
       why: `${w.path}: update claude-wt-new from popstas/ccfzf`,
     });
+  }
+  // Кросс-вендорный запуск из шинного head (например, --agent claude из agy/codex) требует маркер в claude-wt-new.
+  if (AGENTS[me.tool].liveFrom === 'bus' && targetAgent.key !== me.tool) {
+    w ??= wrapperText(env, '--agent');
+    if (w.missing) fail('--agent: claude-wt-new is not in PATH, cannot check cross-agent spawn support');
+    if (!CROSS_AGENT_MARK.test(w.text)) {
+      fail(`--agent: this claude-wt-new does not allow ${AGENTS[me.tool].label} head to open ${label} children`, {
+        why: `${w.path}: update claude-wt-new from popstas/ccfzf (needs CCFZF_CROSS_AGENT_SPAWN_V1)`,
+      });
+    }
   }
 }
 
@@ -617,8 +648,8 @@ async function spawnChild(argv, env) {
   const p = legacyPaths(env);
   const zone = zoneArg(args);
   const me = await currentHead(env);
-  const side = sideArgs(args, positional, SPAWNABLE.includes(me.tool) ? me.tool : undefined);
-  requireWrapperSupport(env, side);
+  const side = sideArgs(args, positional, SPAWNABLE.includes(me.tool) ? me.tool : undefined, me);
+  requireWrapperSupport(env, side, me);
   requireHead(p, me);
   const cwd = resolve(typeof args.cwd === 'string' ? args.cwd : process.cwd());
   const promptSrc = args['prompt-file'];
@@ -670,6 +701,7 @@ async function spawnChild(argv, env) {
   let mode;
   if (side.agent) mode = undefined;
   else if (typeof args['permission-mode'] === 'string') mode = args['permission-mode'];
+  else if (AGENTS[me.tool].liveFrom === 'bus') mode = env.SPAWN_TEST_HEAD_MODE || undefined;
   else mode = env.SPAWN_TEST_HEAD_MODE || permissionMode(p, me.headId);
   // Решение Стаса: дети не получают bypassPermissions, ни унаследованным, ни явным.
   if (mode === 'bypassPermissions') {
@@ -840,7 +872,9 @@ async function spawnChild(argv, env) {
       ? `wait until ${childRecordFile} has agentId (${side.agent} writes it when it joins the bus); the bus name is not guaranteed to be ${opened}. `
         + `Then claude-wt msg members --json: wait for the member with that id, tool ${side.agent}, state alive; then claude-wt msg send --to <agentId> `
         + (taskFile ? `--file ${taskFile}` : '--stdin (or --file <path>) with the task')
-      : 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true';
+      : AGENTS[me.tool].liveFrom === 'bus'
+        ? `wait for the child's "готов" bus letter (from ${sid}), then claude-wt msg send --to ${sid} --file ${taskFile}`
+        : 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true';
     const statWarning = record(true, sid, opened);
     return {
       code: 0,
