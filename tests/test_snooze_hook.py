@@ -9,6 +9,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_autoextend_hook import ExtendWorld
 from test_hooks import SID, SUPPORTED
 from test_quiet_hook import CHILD_PID, HEAD_PID, IDLE_NOTICE, OTHER_PID, World, peer
 
@@ -160,4 +161,29 @@ def test_only_a_human_prompt_removes_the_request():
             stop(w)
         w.start("привет")
         assert not path(w).exists()
+    check(body)
+
+
+def test_the_cache_extension_dot_keeps_the_request_and_does_not_ring():
+    """Точка `claude-wt session extend` поглощается целиком: ни стирания просьбы, ни громкого хода."""
+    w = ExtendWorld()
+    try:
+        assert turn(w)["quiet"] is True
+        before, request = w.record(), path(w).read_text()
+        w.journal()
+        w.dot()
+        w.end()
+        w.notice()
+        assert w.record() == before, w.record()
+        assert path(w).read_text() == request
+    finally:
+        w.close()
+
+
+def test_a_background_report_without_a_request_creates_no_file():
+    def body(w):
+        turn(w, request="none")
+        w.start(NOTIFICATION)
+        assert not path(w).exists()
+        assert not list(w.state_dir.glob(SID + ".snooze*"))
     check(body)

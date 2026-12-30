@@ -196,8 +196,8 @@ agent sessions.
   Unix seconds, `until: 0` for `--clear`. `ccfzf --state` passes `{until, at}`
   on as the session's `snooze` (not into the dump), and the picker applies each
   new `at` once: unsnoozing by hand is not undone by the same request. A prompt
-  of the human removes the file (in Codex any prompt that is not a bus mail
-  wake); a head's message and a child's report do not. The turn that set it ends
+  of the human removes the file (in Codex any prompt that is not a bus letter or
+  notice); a head's message and a child's report do not. The turn that set it ends
   quiet, or its own end would wake the session
   ([hooks.md](hooks.md#snooze-request)). Without `--json` the answer is
   `snoozed <id8> until 16:15 (40m)`, with the date (`31.12 00:30`) when it is

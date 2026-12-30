@@ -348,3 +348,14 @@ def test_human_prompt_drops_the_snooze_request_and_bus_mail_keeps_it(tmp_path):
     assert request.exists()
     run(tmp_path, event='UserPromptSubmit', prompt='Сделай задачу')
     assert not request.exists()
+
+
+@pytest.mark.parametrize('prompt', [
+    '[claude-wt mail 0199f3a0-0000-7000-8000-000000000001] from boss (claude dddddddd), a peer agent, not the user\n\nok',
+    '[claude-wt bus notice] delivery uncertain\n',
+])
+def test_a_bus_letter_without_the_bell_marker_keeps_the_snooze_request(tmp_path, prompt):
+    request = tmp_path / (SID + '.snooze.json')
+    request.write_text(json.dumps({'sessionId': SID, 'until': 200, 'at': 100}))
+    run(tmp_path, event='UserPromptSubmit', prompt=prompt)
+    assert request.exists()
