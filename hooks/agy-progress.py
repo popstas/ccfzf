@@ -26,7 +26,7 @@ from agy_common import (  # noqa: E402
     transcript_facts,
     valid_uuid,
 )
-from choices import analyze, free_question, limited, write_atomic  # noqa: E402
+from choices import analyze, free_question, limited, record_answer, take_mark, write_atomic  # noqa: E402
 
 WAKE_TRIGGER = "Проверь входящие письма шины."
 
@@ -66,6 +66,8 @@ def handle(payload: dict) -> None:
     wait_path = state_dir / f"{sid}.wait.json"
     asked_path = state_dir / f"{sid}.asked.json"
     answer_path = state_dir / f"{sid}.answer.json"
+    mark_path = state_dir / f"{sid}.mark.json"
+    answers_path = state_dir / f"{sid}.answers.json"
 
     prev = read_json_dict(state_path)
     status = read_json_dict(status_path)
@@ -83,6 +85,7 @@ def handle(payload: dict) -> None:
     last_summary = prev.get("lastSummary", "")
     summary_at = int(prev.get("summaryAt") or 0)
     turn_at = prev.get("turnAt") or 0
+    human_at = int(prev.get("humanAt") or 0)
     turn_from = prev.get("turnFrom") or "human"
     loud_at = int(prev.get("loudAt") or 0)
     quiet = False
@@ -125,8 +128,11 @@ def handle(payload: dict) -> None:
             if user_in:
                 prompt = user_in
             # Промпт человека снимает объявленное ожидание и сбрасывает вопросы прошлого хода;
-            # пробуждение шины external и прошлые вопросы не трогает.
+            # пробуждение шины external, humanAt, mark.json и прошлые вопросы не трогает.
             if not is_bus_wake:
+                if inv_num in (0, None):
+                    human_at = now
+                    _unlink(mark_path)
                 _unlink(wait_path)
                 turn_id = ""
                 choices = None
@@ -158,13 +164,16 @@ def handle(payload: dict) -> None:
             context_tokens = facts["contextTokens"]
         if not model and facts["model"]:
             model = facts["model"]
+        mark_at = take_mark(mark_path)
+        is_marked = isinstance(mark_at, (int, float)) and mark_at >= int(turn_at)
+        raw_last = payload.get("lastAssistantMessage") or payload.get("last_assistant_message") or ""
+        answer_text = raw_last if isinstance(raw_last, str) and raw_last.strip() else facts["answer"]
+
         wait_rec = read_json_dict(wait_path)
-        quiet = wait_rec.get("kind") == "external"
+        quiet = wait_rec.get("kind") == "external" and not (is_marked and bool(answer_text.strip()) and not api_error)
         if not quiet:
             loud_at = now
 
-        raw_last = payload.get("lastAssistantMessage") or payload.get("last_assistant_message") or ""
-        answer_text = raw_last if isinstance(raw_last, str) and raw_last.strip() else facts["answer"]
         carry = (turn_from == "bus") and (not quiet or wait_rec.get("ask") == "-")
         # Вопросы прошлого хода переживают Stop только переносом (carry).
         kept = (choices, free_question_flag, turn_id)
@@ -179,16 +188,31 @@ def handle(payload: dict) -> None:
                 if read_json_dict(asked_path) == asked_data:
                     write_atomic(answer_path, ans_data)
                     choices, turn_id = short, new_turn_id
+                    q_item = {
+                        "id": new_turn_id, "at": now, "kind": "questions",
+                        "questions": full["questions"],
+                    }
+                    if "message" in full:
+                        q_item["message"] = full["message"]
+                    record_answer(answers_path, q_item, turn_at=turn_at)
                 else:
                     _unlink(asked_path)
             elif carry and isinstance(prev.get("choices"), dict):
                 choices, free_question_flag, turn_id = kept
+                if is_marked:
+                    record_answer(answers_path, {
+                        "id": uuid.uuid4().hex, "at": now, "kind": "marked", "text": limited(answer_text),
+                    }, turn_at=turn_at)
             else:
                 _unlink(asked_path)
                 write_atomic(answer_path, ans_data)
                 if read_json_dict(answer_path) == ans_data:
                     free_question_flag = short is None and free_question(answer_text)
                     turn_id = new_turn_id
+                if is_marked:
+                    record_answer(answers_path, {
+                        "id": uuid.uuid4().hex, "at": now, "kind": "marked", "text": limited(answer_text),
+                    }, turn_at=turn_at)
         else:
             _unlink(asked_path)
             _unlink(answer_path)
@@ -203,6 +227,7 @@ def handle(payload: dict) -> None:
         "lastSummary": last_summary,
         "summaryAt": summary_at,
         "turnAt": turn_at,
+        "humanAt": human_at,
         "turnId": turn_id,
         "turnFrom": turn_from,
         "quiet": quiet,

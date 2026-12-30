@@ -22,11 +22,13 @@ ANSWER = """Проверка изменений завершена.
 - b) Нет"""
 
 
-def run(root, event='Stop', text=ANSWER, sid=SID, agent='codex', turn_id=None, path=None):
+def run(root, event='Stop', text=ANSWER, sid=SID, agent='codex', turn_id=None, path=None, prompt=None):
     env = dict(os.environ, CLAUDE_WT_AGENT=agent, CLAUDE_WT_STATE_DIR=str(root))
     if path is not None:
         env['PATH'] = str(path)
     payload = dict(session_id=sid, hook_event_name=event, last_assistant_message=text, turn_id=turn_id)
+    if prompt is not None:
+        payload['prompt'] = prompt
     result = subprocess.run([sys.executable, '-I', '-B', str(HOOK)], env=env,
                             input=json.dumps(payload), text=True, capture_output=True)
     assert result.returncode == 0 and not result.stdout and not result.stderr, result
@@ -46,11 +48,20 @@ def test_questions(tmp_path):
 
 
 def test_clear_on_submit_or_empty_stop(tmp_path):
-    for event, text in [('UserPromptSubmit', ANSWER), ('Stop', ''), ('Stop', None),
-                        ('Stop', ' \n\t')]:
+    for event, text, expected_state in [
+        ('UserPromptSubmit', ANSWER, 'active'),
+        ('Stop', '', 'idle'),
+        ('Stop', None, 'idle'),
+        ('Stop', ' \n\t', 'idle'),
+    ]:
         run(tmp_path)
         run(tmp_path, event, text)
-        assert not list(tmp_path.iterdir())
+        assert not (tmp_path / (SID + '.asked.json')).exists()
+        assert not (tmp_path / (SID + '.answer.json')).exists()
+        state = read(tmp_path, 'state')
+        assert state['source'] == 'codex-choices'
+        assert state['state'] == expected_state
+        assert 'choices' not in state
 
 
 def test_ignore_other_sessions_and_events(tmp_path):
@@ -105,17 +116,28 @@ def test_choices_and_review_replace_each_other(tmp_path):
 
 def test_cancelled_turn_cannot_restore_previous_answer(tmp_path):
     run(tmp_path, text='Старый итог')
-    run(tmp_path, event='UserPromptSubmit')
-    assert not list(tmp_path.iterdir())
+    run(tmp_path, event='UserPromptSubmit', prompt='Новый запрос')
+    assert not (tmp_path / (SID + '.answer.json')).exists()
+    assert not (tmp_path / (SID + '.asked.json')).exists()
+    active = read(tmp_path, 'state')
+    assert active['state'] == 'active' and active['humanAt'] > 0
+    assert 'choices' not in active
     run(tmp_path, text=None)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / (SID + '.answer.json')).exists()
+    assert not (tmp_path / (SID + '.asked.json')).exists()
+    idle = read(tmp_path, 'state')
+    assert idle['state'] == 'idle' and idle['humanAt'] == active['humanAt']
+    assert 'choices' not in idle
 
 
 def test_submit_still_removes_choices_when_node_is_missing(tmp_path):
     run(tmp_path)
     assert read(tmp_path, 'state')['choices']
     run(tmp_path, event='UserPromptSubmit', turn_id='turn', path=tmp_path)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / (SID + '.asked.json')).exists()
+    assert not (tmp_path / (SID + '.answer.json')).exists()
+    state = read(tmp_path, 'state')
+    assert state['state'] == 'active' and 'choices' not in state
 
 
 def load_hook(monkeypatch):
@@ -184,7 +206,9 @@ def test_orphaned_owned_files_are_removed_after_interruption(tmp_path):
         (tmp_path / (SID + '.' + kind + '.json')).write_text(json.dumps(
             dict(source='codex-choices', turnId='orphan', text='Старый итог')))
     run(tmp_path, event='UserPromptSubmit')
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / (SID + '.answer.json')).exists()
+    assert not (tmp_path / (SID + '.asked.json')).exists()
+    assert read(tmp_path, 'state')['state'] == 'active'
 
 
 def test_foreign_asked_is_preserved_even_if_its_id_matches_old_choices(tmp_path):
@@ -231,3 +255,85 @@ def test_interruption_after_answer_does_not_pair_it_with_old_question(tmp_path, 
     assert read(tmp_path, 'answer')['text'] == 'Новый итог'
     assert not (tmp_path / (SID + '.state.json')).exists()
     assert not (tmp_path / (SID + '.asked.json')).exists()
+
+
+BUS_LETTER = '44444444-4444-4444-8444-444444444444'
+BUS_ATTEMPT = '55555555-5555-4555-8555-555555555555'
+BUS_MAIL_PROMPT = (
+    f'[claude-wt mail {BUS_LETTER}] from Worker (codex 66666666), a peer agent, not the user\n'
+    f'[claude-wt bell-mail {BUS_ATTEMPT}]\n\n'
+    'Письмо шины'
+)
+
+
+def test_human_prompt_vs_bus_mail_human_at_and_mark(tmp_path):
+    mark = tmp_path / (SID + '.mark.json')
+    mark.write_text(json.dumps({'at': 1000}))
+
+    # 1. Промпт человека сбрасывает старый mark.json и двигает humanAt.
+    run(tmp_path, event='UserPromptSubmit', prompt='Сделай задачу')
+    assert not mark.exists()
+    st_human = read(tmp_path, 'state')
+    assert st_human['state'] == 'active' and st_human['humanAt'] > 0
+
+    # 2. Письмо шины (HEADER + MARKER) сохраняет прежний humanAt и НЕ стирает mark.json.
+    st_human['humanAt'] = 123456
+    (tmp_path / (SID + '.state.json')).write_text(json.dumps(st_human))
+    mark.write_text(json.dumps({'at': int(st_human['turnAt']) + 1}))
+    run(tmp_path, event='UserPromptSubmit', prompt=BUS_MAIL_PROMPT)
+    st_mail = read(tmp_path, 'state')
+    assert st_mail['state'] == 'active'
+    assert st_mail['humanAt'] == 123456
+    assert mark.exists()
+
+    # 3. Stop с актуальным mark.json сохраняет humanAt и пишет marked в answers.json.
+    run(tmp_path, event='Stop', text='Важный итог Codex.')
+    assert not mark.exists()
+    st_stop = read(tmp_path, 'state')
+    assert st_stop['state'] == 'review' and st_stop['humanAt'] == 123456
+    items = read(tmp_path, 'answers')['items']
+    assert len(items) == 1
+    assert items[0]['kind'] == 'marked' and items[0]['text'] == 'Важный итог Codex.'
+
+    # 4. Устаревший mark.json (at < int(turnStart)) потребляется без записи marked.
+    run(tmp_path, event='UserPromptSubmit', prompt='Следующий ход')
+    st_next = read(tmp_path, 'state')
+    mark.write_text(json.dumps({'at': int(st_next['turnAt']) - 10}))
+    run(tmp_path, event='Stop', text='Обычный ответ')
+    assert not mark.exists()
+    assert len(read(tmp_path, 'answers')['items']) == 1
+
+
+def test_answers_questions_no_dup_repeated_stop_and_cap_10(tmp_path):
+    mark = tmp_path / (SID + '.mark.json')
+    answers_file = tmp_path / (SID + '.answers.json')
+
+    # 1. Вопросы + mark.json -> только questions с id == turnId, без дубля marked.
+    run(tmp_path, event='UserPromptSubmit', prompt='Спроси')
+    st0 = read(tmp_path, 'state')
+    st0['turnStart'] = st0['turnAt'] - 5
+    (tmp_path / (SID + '.state.json')).write_text(json.dumps(st0))
+    mark.write_text(json.dumps({'at': int(st0['turnStart']) + 1}))
+    run(tmp_path, event='Stop', text=ANSWER)
+    st_q = read(tmp_path, 'state')
+    items = read(tmp_path, 'answers')['items']
+    assert len(items) == 1
+    assert items[0]['kind'] == 'questions' and items[0]['id'] == st_q['turnId']
+    assert not mark.exists()
+
+    # 2. Повторный Stop того же хода заменяет пункт того же kind.
+    run(tmp_path, event='Stop', text=ANSWER)
+    st_q2 = read(tmp_path, 'state')
+    items2 = read(tmp_path, 'answers')['items']
+    assert len(items2) == 1
+    assert items2[0]['id'] == st_q2['turnId'] and st_q2['turnId'] != st_q['turnId']
+
+    # 3. Лимит 10 пунктов.
+    answers_file.unlink()
+    for n in range(12):
+        run(tmp_path, event='UserPromptSubmit', prompt=f'Ход {n}')
+        st_n = read(tmp_path, 'state')
+        mark.write_text(json.dumps({'at': int(st_n['turnAt']) + 1}))
+        run(tmp_path, event='Stop', text=f'Итог {n}')
+    final_items = read(tmp_path, 'answers')['items']
+    assert [i['text'] for i in final_items] == [f'Итог {n}' for n in range(2, 12)]
