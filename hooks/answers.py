@@ -29,6 +29,7 @@ import time
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I его не добавляет
+import away  # noqa: E402
 import choices  # noqa: E402
 import consult  # noqa: E402
 
@@ -287,8 +288,8 @@ def stop(args, last):
         texts, start = read_turn(args.transcript, args.turn_at)
     except OSError:
         texts, start = [], None
-    # Ответ, который вернул хук consult.py, адресован консультанту, а не человеку.
-    skip = consult.returned(args.dir, args.session)
+    # Ответ, который вернул хук consult.py или away.py, человек не увидел.
+    skip = consult.returned(args.dir, args.session) + away.returned(args.dir, args.session)
     texts = [t for t in texts if consult.digest(t[0]) not in skip]
     if last:
         now = time.time()

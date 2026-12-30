@@ -852,7 +852,8 @@ def test_choices_through_symlink():
 # --- установщик ------------------------------------------------------------
 
 HOOK_FILES = ["wt-progress.sh", "claude-wt-statusline.sh",
-              "claude-wt-agent-state.sh", "ccfzf-dump.sh", "claude-wt-neighbors.sh"]
+              "claude-wt-agent-state.sh", "ccfzf-dump.sh", "claude-wt-neighbors.sh",
+              "claude-wt-hints.sh"]
 
 
 def plain_clone(root):
@@ -888,8 +889,7 @@ def test_install_links_every_hook():
             link = h.home / ".claude" / "hooks" / f
             assert link.is_symlink(), f
             assert os.path.realpath(link) == str((clone / "hooks" / f).resolve())
-        start = res.stdout.index("{")
-        fragment = json.loads(res.stdout[start:res.stdout.rindex("}") + 1])
+        fragment = printed_fragment(res.stdout)
         commands = json.dumps(fragment)
         for f in HOOK_FILES:
             assert f in commands, "%s нет во фрагменте настроек" % f
@@ -1030,8 +1030,8 @@ BUS_CODEX = "~/bin/claude-wt msg hook codex"
 
 
 def printed_fragment(stdout):
-    """Фрагмент settings.json из вывода установщика: от первой { до последней }."""
-    return json.loads(stdout[stdout.index("{"):stdout.rindex("}") + 1])
+    """Фрагмент settings.json из вывода установщика: первый объект JSON; дальше - фрагменты codex и agy."""
+    return json.JSONDecoder().raw_decode(stdout, stdout.index("{"))[0]
 
 
 def test_install_prints_bus_hooks():
@@ -1055,6 +1055,30 @@ def test_install_prints_bus_hooks():
         toml = tail[tail.index("[[hooks.SessionStart]]"):]
         assert tomllib.loads(toml) == {"hooks": {"SessionStart": [{"hooks": [
             {"type": "command", "command": BUS_CODEX, "timeout": 30}]}]}}
+    finally:
+        h.close()
+
+
+def test_install_prints_limit_hint_for_codex_and_agy():
+    """Подсказка о лимите: у claude два события в settings.json, у codex и agy свои фрагменты hooks.json."""
+    h = Home()
+    try:
+        out = install(h, plain_clone(h.root), "--dry-run").stdout
+        claude = printed_fragment(out)["hooks"]
+        with_hint = sorted(e for e, groups in claude.items()
+                           if any("claude-wt-hints.sh claude" in c["command"] for g in groups for c in g["hooks"]))
+        assert with_hint == ["PostToolUse", "UserPromptSubmit"]
+
+        def fragment(header):
+            return json.JSONDecoder().raw_decode(out, out.index("{", out.index(header)))[0]
+
+        script = "bash %s/.claude/hooks/claude-wt-hints.sh" % h.home
+        codex = fragment("codex, ~/.codex/hooks.json")["hooks"]
+        assert sorted(codex) == ["PostToolUse", "UserPromptSubmit"]
+        for groups in codex.values():
+            assert groups == [{"hooks": [{"type": "command", "command": script + " codex", "timeout": 5}]}]
+        assert fragment("agy, ~/.gemini/config/hooks.json") == {"claude-wt-hints": {"PreInvocation": [
+            {"type": "command", "command": script + " agy", "timeout": 5}]}}
     finally:
         h.close()
 
@@ -1112,7 +1136,7 @@ def test_docs_fragment_matches_installer():
     h = Home()
     try:
         res = install(h, plain_clone(h.root), "--dry-run")
-        printed = json.loads(res.stdout[res.stdout.index("{"):res.stdout.rindex("}") + 1])
+        printed = printed_fragment(res.stdout)
         doc = (ROOT / "docs" / "hooks.md").read_text(encoding="utf-8")
         block = doc.split("```json\n", 1)[1].split("```", 1)[0]
         assert json.loads(block) == printed

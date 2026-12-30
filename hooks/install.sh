@@ -12,6 +12,7 @@
 #
 # settings.json не правит: печатает фрагмент, который туда надо влить руками.
 # Слить его с чужими хуками и statusLine надёжно может только человек.
+# Подсказка о лимите (claude-wt-hints.sh) у codex и agy - свои фрагменты hooks.json.
 # Хуки шины писем (claude-wt msg hook) - в том же фрагменте; для codex отдельный
 # фрагмент TOML, ~/.codex/config.toml и hooks.json установщик тоже не трогает.
 #
@@ -27,11 +28,11 @@ dry=0
 case "${1:-}" in
   "") ;;
   --dry-run|-n) dry=1 ;;
-  -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "install.sh: unknown argument: $1" >&2; exit 2 ;;
 esac
 
-FILES="wt-progress.sh claude-wt-statusline.sh claude-wt-agent-state.sh ccfzf-dump.sh claude-wt-neighbors.sh"
+FILES="wt-progress.sh claude-wt-statusline.sh claude-wt-agent-state.sh ccfzf-dump.sh claude-wt-neighbors.sh claude-wt-hints.sh"
 
 self="$(readlink -f "${BASH_SOURCE[0]}")"
 src_dir="$(dirname "$self")"
@@ -122,7 +123,8 @@ don't use bus mail:
       { "hooks": [
         { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh start" },
         { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-statusline.sh --hook" },
-        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 }
+        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 },
+        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-hints.sh claude", "timeout": 5 }
       ] }
     ],
     "PreToolUse": [
@@ -135,7 +137,8 @@ don't use bus mail:
     ],
     "PostToolUse": [
       { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh tool-done" } ] },
-      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 } ] }
+      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 } ] },
+      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-hints.sh claude", "timeout": 5 } ] }
     ],
     "Notification": [
       { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh attention" } ] }
@@ -160,6 +163,38 @@ don't use bus mail:
     ]
   }
 }
+EOF
+
+cat <<EOF
+
+limit hint for codex and agy: the installer edits neither file. Back each up
+and add the entry by hand next to your own hooks.
+
+codex, ~/.codex/hooks.json (then trust the hook in codex with /hooks):
+
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "bash $dst_dir/claude-wt-hints.sh codex", "timeout": 5 } ] }
+    ],
+    "PostToolUse": [
+      { "hooks": [ { "type": "command", "command": "bash $dst_dir/claude-wt-hints.sh codex", "timeout": 5 } ] }
+    ]
+  }
+}
+
+agy, ~/.gemini/config/hooks.json:
+
+{
+  "claude-wt-hints": {
+    "PreInvocation": [
+      { "type": "command", "command": "bash $dst_dir/claude-wt-hints.sh agy", "timeout": 5 }
+    ]
+  }
+}
+EOF
+
+cat <<'EOF'
 
 codex bus hook: ~/.codex/config.toml and ~/.codex/hooks.json are not edited
 either. Only for bus mail with codex: back up config.toml, add this to it by

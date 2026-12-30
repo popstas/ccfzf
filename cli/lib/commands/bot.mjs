@@ -12,7 +12,8 @@
 // Очередь `notify --when-away` (held/, bot/held.mjs) обходится раз в SWEEP_EVERY_MS
 // отдельно от long-poll (тот держит запрос до 50 с); обходы не накладываются. С --once
 // - один обход после опроса. SIGTERM не рвёт отправку на середине: бот доходит до
-// конца текущего обхода и выходит.
+// конца текущего обхода и выходит. В том же цикле раз в LIMITS_EVERY_MS - обход
+// лимитов (limits-sweep.mjs, ADR 0013); его сбой очереди не мешает.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
@@ -32,10 +33,13 @@ import { sendNotification } from '../bot/send.mjs';
 import { heldPeer } from '../bot/peer.mjs';
 import { alive } from './notify.mjs';
 import { sttLoader } from '../bot/stt.mjs';
+import { createLimits } from '../limits-sweep.mjs';
+import { createSnoozed } from '../snoozed.mjs';
 import { realSleep } from '../bus/adapters/common.mjs';
 
 const ALLOWED_UPDATES = ['message', 'callback_query'];
 const SWEEP_EVERY_MS = 10 * 1000;
+const LIMITS_EVERY_MS = 60 * 1000;
 
 export function liveDeps(env, config) {
   const p = paths(env);
@@ -119,12 +123,28 @@ export default async function bot(args, opts, env) {
 
   const held = heldDeps(env, { api, store, config });
   const retryAt = new Map();
+  const minutely = [createLimits(env, { log }), createSnoozed(env)];
+  let limitsAt = 0;
+  const sweepLimits = async () => {
+    if (stopping || Date.now() - limitsAt < LIMITS_EVERY_MS) return;
+    limitsAt = Date.now();
+    for (const job of minutely) {
+      try {
+        await job.sweep();
+      } catch (e) {
+        log({ event: 'limits-failed', error: api.redact(e?.message ?? String(e)) });
+      }
+    }
+  };
   const sweep = async () => {
     sweeping = true;
     try {
-      await sweepHeld({ store, ...held, log, retryAt, stopping: () => stopping });
-    } catch (e) {
-      log({ event: 'sweep-failed', error: api.redact(e?.message ?? String(e)) });
+      try {
+        await sweepHeld({ store, ...held, log, retryAt, stopping: () => stopping });
+      } catch (e) {
+        log({ event: 'sweep-failed', error: api.redact(e?.message ?? String(e)) });
+      }
+      await sweepLimits();
     } finally {
       sweeping = false;
       if (stopping && polling) process.exit(0);

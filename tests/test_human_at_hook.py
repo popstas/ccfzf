@@ -130,3 +130,30 @@ def test_without_a_previous_record_human_at_is_zero():
         assert w.start(BARE_HANDBACK)["humanAt"] == 0
     finally:
         w.close()
+
+
+def test_human_first_marks_only_the_first_prompt_of_the_session():
+    w = World()
+    try:
+        first = w.start("сделай X")
+        assert first["humanFirst"] is True
+        # Прочие события переносят: конец хода, письмо соседа.
+        assert w.stop()["humanFirst"] is True
+        assert w.start(peer(OTHER_PID))["humanFirst"] is True
+        second = w.start("ещё Y")
+        assert second["humanFirst"] is False
+        assert w.stop()["humanFirst"] is False
+        assert w.start(peer(OTHER_PID))["humanFirst"] is False
+    finally:
+        w.close()
+
+
+def test_human_first_stays_false_without_a_human_prompt():
+    w = World()
+    try:
+        assert w.start(peer(OTHER_PID))["humanFirst"] is False
+        preset(w)
+        # Запись без поля: humanAt уже есть - следующий промпт не первый.
+        assert w.start("сделай X")["humanFirst"] is False
+    finally:
+        w.close()
