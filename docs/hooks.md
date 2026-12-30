@@ -1218,7 +1218,8 @@ skills widget, which fills its cache only from `ccstatusline --hook`.
       { "hooks": [
         { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh start" },
         { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-statusline.sh --hook" },
-        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 }
+        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 },
+        { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-hints.sh claude", "timeout": 5 }
       ] }
     ],
     "PreToolUse": [
@@ -1231,7 +1232,8 @@ skills widget, which fills its cache only from `ccstatusline --hook`.
     ],
     "PostToolUse": [
       { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh tool-done" } ] },
-      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 } ] }
+      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-neighbors.sh", "timeout": 15 } ] },
+      { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/claude-wt-hints.sh claude", "timeout": 5 } ] }
     ],
     "Notification": [
       { "hooks": [ { "type": "command", "command": "bash ~/.claude/hooks/wt-progress.sh attention" } ] }

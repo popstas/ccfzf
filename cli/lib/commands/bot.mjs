@@ -34,6 +34,7 @@ import { heldPeer } from '../bot/peer.mjs';
 import { alive } from './notify.mjs';
 import { sttLoader } from '../bot/stt.mjs';
 import { createLimits } from '../limits-sweep.mjs';
+import { createSnoozed } from '../snoozed.mjs';
 import { realSleep } from '../bus/adapters/common.mjs';
 
 const ALLOWED_UPDATES = ['message', 'callback_query'];
@@ -122,15 +123,17 @@ export default async function bot(args, opts, env) {
 
   const held = heldDeps(env, { api, store, config });
   const retryAt = new Map();
-  const limits = createLimits(env, { log });
+  const minutely = [createLimits(env, { log }), createSnoozed(env)];
   let limitsAt = 0;
   const sweepLimits = async () => {
     if (stopping || Date.now() - limitsAt < LIMITS_EVERY_MS) return;
     limitsAt = Date.now();
-    try {
-      await limits.sweep();
-    } catch (e) {
-      log({ event: 'limits-failed', error: api.redact(e?.message ?? String(e)) });
+    for (const job of minutely) {
+      try {
+        await job.sweep();
+      } catch (e) {
+        log({ event: 'limits-failed', error: api.redact(e?.message ?? String(e)) });
+      }
     }
   };
   const sweep = async () => {

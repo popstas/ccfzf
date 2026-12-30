@@ -832,9 +832,11 @@ test('bot --once пишет уровень лимита; сбой лимитов
   writeFileSync(join(s.dir, 'log', 'codex-usage.json'), JSON.stringify({
     fiveHour: { remainingPercent: 3, resetsAtUnix: now() + 3600 }, updated_at: new Date().toISOString(),
   }));
+  writeFileSync(join(s.stateDir, `${HEAD}.snooze.json`), JSON.stringify({ until: now() + 600, at: now() }));
   const r = await s.run(['bot', '--once']);
   assert.equal(r.status, 0);
   assert.equal(JSON.parse(readFileSync(join(s.dir, '.ccfzf', 'limits', 'codex.json'), 'utf8')).level, 'stop');
+  assert.ok(HEAD in JSON.parse(readFileSync(join(s.dir, '.ccfzf', 'hints', 'snoozed.json'), 'utf8')));
   // Каталог уровней занят файлом: лимиты падают, бот - нет.
   rmSync(join(s.dir, '.ccfzf', 'limits'), { recursive: true });
   writeFileSync(join(s.dir, '.ccfzf', 'limits'), 'x');
