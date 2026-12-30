@@ -334,8 +334,8 @@ an unknown flag is refused with exit 1 before anything is done):
   task jev-key --save | --test           --save: TypeSafe key from stdin into ~/.config/claude-wt-jev.env (0600),
                                          prints the last 4 characters only; --test: one request with that key
   head mark                              mark this session as a head
-  head autopilot on|off                  set the autopilot flag in this head's mark, shown by the picker (Claude only;
-                                         exit 2 on any other word)
+  head autopilot on|off                  set the autopilot flag in this head's mark, shown by the picker (exit 2 on
+                                         any other word)
   head adopt [--release] <name|id>...    take live sessions in as children (or let them go)
 
 Bus mail between agent sessions (Claude Code and codex), run from inside a session:
