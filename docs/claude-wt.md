@@ -1505,8 +1505,8 @@ claude-wt stats deploy [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by target|ho
 Where the deploy queues are, from the [journal of `deploy`](#deploy-who-holds-a-deploy-target). By default the
 targets, the last 7 days.
 
-* `waits` — stays in a queue (longer ones and second-long ones alike), `refused` — claims turned down without
-  `--wait`, `queue` — all the time in queues (two sessions waiting at once count twice), `median` and `max` of one
+* `waits` — stays in a queue (longer ones and second-long ones alike), `refused` — claims turned down
+  instead of queueing (no `--wait`, or [a free stand](#deploy-who-holds-a-deploy-target) suggested), `queue` — all the time in queues (two sessions waiting at once count twice), `median` and `max` of one
   wait, cut to the period.
 * `lost` — [`queue_s`](#stats-durations-time-per-task) of the tasks, counted for each target on its own, so the
   rows may add up to more than the total; the total has no double counting. A session outside any task of the
@@ -1786,7 +1786,7 @@ branch is on a target, another session doesn't deploy there and gets the holder'
 name instead ([ADR 0002](adr/0002-deploy-claim.md)).
 
 ```
-claude-wt deploy claim   --target <t> --branch <b> [--pr N] [--session <id>] [--wait [--timeout S]]
+claude-wt deploy claim   --target <t> --branch <b> [--pr N] [--session <id>] [--wait [--timeout S]] [--here]
 claude-wt deploy claim   --stand <repo> --branch <b> [--pr N] [--session <id>]
 claude-wt deploy release --target <t> [--session <id>] [--force]
 claude-wt deploy check   --target <t> --branch <b> [--session <id>] [--no-remote]
@@ -1852,6 +1852,28 @@ claude-wt deploy claim --stand ccfzf-picker --branch feat/x
 # {"code":0,"target":"minipc:ccfzf-picker","host":"minipc.popstas.pro",...}
 TARGET_HOST=minipc.popstas.pro BRANCH=feat/x ./data/scripts/deploy-win.sh
 ```
+
+**A free stand instead of the queue.** `claim --target` of a `minipc` or
+`popstas-pc` stand (with `--wait` or without) checks the other one of the two
+first, when the branch is not `master` or `main` and the target is held by another
+live session or has someone else's live queue. If the other stand is free by the
+rules of `--stand` above, the answer is exit 1 at once, nothing claimed or queued,
+with `free` (`<machine>:<repo>`), the usual `holder` and `queue`, and the command
+to run:
+
+```
+minipc:ccfzf-picker is held by co-x (...); popstas-pc:ccfzf-picker is free: deploy claim --stand ccfzf-picker --branch feat/y (or add --here to wait for minipc)
+```
+
+- `--here` waits for (or is refused by) this very machine, as before the
+  suggestion; it goes only with `--target`, and changes nothing for other targets.
+- `nb` is neither suggested nor redirected from: `master` and whatever shows only
+  there go onto it.
+- No suggestion, and the old answer, when the caller already holds a stand of that
+  repo (`--stand` would return that one), already waits in the target's queue, or
+  the other stand cannot be checked.
+- ssh is used only when the target is busy that way: a free target, your own, a
+  descendant's or a dead holder's is claimed as before.
 
 - **The caller** is `--session`, else `CLAUDE_CODE_SESSION_ID`, else a codex session
   found by the process tree (the bus's `whoAmI`: the nearest agent process is a codex
@@ -1989,7 +2011,7 @@ TARGET_HOST=minipc.popstas.pro BRANCH=feat/x ./data/scripts/deploy-win.sh
   `{queuedAt, outcome}`, the outcome `claimed` (also when the session meanwhile took the target itself with a plain
   `claim`), `timeout`, `interrupted`, `gone` (the waiter's own session died)
   or `dead` (a killed waiter: written by whoever drops its entry, `at` is its last `renewed`); `refused` (a
-  `claim` without `--wait` turned down) `{holder}` (`claim --stand`: a stand skipped on the way to a free one
+  `claim` without `--wait` turned down, or any `claim --target` answered with the free stand) `{holder}` (`claim --stand`: a stand skipped on the way to a free one
   is no refusal; with no free stand it is one line for the command, on the target the answer says to queue for,
   and none when no stand answers); `claimed` (a new claim, not an update of your own)
   `{branch, pr}`; `released` `{since, how}`, `how` is `released`, `taken` (by an ancestor), `replaced` (a dead

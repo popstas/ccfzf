@@ -28,6 +28,8 @@
 // Ждущему держатель мёртв только на втором опросе подряд (один неполный снимок claude agents не в счёт).
 // Обычный claim свободной цели при живой очереди — отказ: иначе он обходил бы ждущих в окне между
 // release и их опросом.
+// Стенды (claim --stand): claim --target стенда minipc или popstas-pc, занятого чужой сессией или очередью,
+// при свободном втором из них не встаёт в очередь, а отказывает с подсказкой --stand (--here - ждать).
 import { mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -77,6 +79,9 @@ export const TARGETS = {
 // <машина>:<репо> из TARGETS. Приложения стенда делят один экран машины.
 export const STANDS = ['minipc', 'popstas-pc', 'nb'];
 const STAND_REPOS = ['ccfzf-picker', 'windows11-manager'];
+// Пара, где один стенд заменяет другой в подсказке claim --target. nb не в ней: туда катят master и то,
+// что видно только там.
+const SPARE_STANDS = ['minipc', 'popstas-pc'];
 export const MANUAL = 'manual';
 const CODEX = 'codex';
 const AGY = 'agy';
@@ -87,7 +92,7 @@ const GIT_REPO_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT
 
 // Флаги каждого действия: чужой флаг (release --dry-run, claim --force) — отказ до любых изменений.
 const FLAGS = {
-  claim: ['target', 'stand', 'branch', 'pr', 'session', 'wait', 'timeout'],
+  claim: ['target', 'stand', 'branch', 'pr', 'session', 'wait', 'timeout', 'here'],
   release: ['target', 'session', 'force'],
   check: ['target', 'branch', 'session', 'no-remote'],
   merge: ['target', 'branch', 'pr', 'session'],
@@ -522,6 +527,11 @@ async function claimAs(args, opts, env, stop) {
   if (w.fail) return w.fail;
   const { me } = w;
   const fields = { target, branch, pr };
+  if (opts.here !== true) {
+    const log = [];
+    const spare = suggestStand(env, target, branch, me, ctx, log);
+    if (spare) return journaled(env, spare, log);
+  }
   if (!wait) {
     const log = [];
     return journaled(env, await locked(env, target, () => step(env, target, me, ctx, claimKids(target, me, ctx), fields, null, log)), log);
@@ -556,8 +566,19 @@ function connected(host, env) {
   return m ? { user: m[2], session: m[1] } : {};
 }
 
+// Причины пропуска стенда (их же в skipped): unreachable, connected, error - про машину, screen, held,
+// queue - про захваты. Машина: null или {target, reason, ...}.
+function hostBlock(env, target) {
+  const { host, personal } = TARGETS[target];
+  if (!reachable(host, env)) return { target, reason: 'unreachable' };
+  if (!personal) return null;
+  const c = connected(host, env);
+  if (c.error) return { target, reason: 'error', error: c.error };
+  return c.user ? { target, reason: 'connected', ...c } : null;
+}
+
 // Чужой живой держатель другого приложения на той же машине: его клики идут по тому же экрану.
-// {target, holder} занятой цели соседа или null.
+// null или причина screen: screen - занятая цель соседа.
 function screenHolder(env, target, me, ctx) {
   const [machine, repo] = target.split(':');
   for (const other of STAND_REPOS.filter((x) => x !== repo)) {
@@ -565,9 +586,68 @@ function screenHolder(env, target, me, ctx) {
     const cur = readClaim(env, t);
     if (!cur) continue;
     const live = liveness(cur, ctx);
-    if (live.alive && !isMine(cur, me, live)) return { target: t, holder: holderOf(cur, live) };
+    if (live.alive && !isMine(cur, me, live)) return { target, reason: 'screen', holder: holderOf(cur, live), screen: t };
   }
   return null;
+}
+
+const liveQueue = (env, target, ctx) => readQueue(env, target).filter((e) => waiterAlive(e, ctx));
+
+// Проверка стенда без захвата теми же условиями, что у --stand: null - свободен. Свой захват здесь тоже
+// held: свои стенды вызывающий смотрит раньше (ownStand).
+function standBlock(env, target, me, ctx) {
+  const block = hostBlock(env, target) ?? screenHolder(env, target, me, ctx);
+  if (block) return block;
+  const cur = readClaim(env, target);
+  const live = cur ? liveness(cur, ctx) : null;
+  if (live?.alive) return { target, reason: 'held', holder: holderOf(cur, live) };
+  return liveQueue(env, target, ctx).length ? { target, reason: 'queue' } : null;
+}
+
+// Стенд этого репо, который вызывающий уже держит, или undefined; нечитаемый захват - не свой.
+function ownStand(env, repo, me, ctx) {
+  return STANDS.map((m) => `${m}:${repo}`).find((target) => {
+    try {
+      const cur = readClaim(env, target);
+      return Boolean(cur) && isMine(cur, me, liveness(cur, ctx));
+    } catch (e) {
+      if (e instanceof ClaimUnreadable) return false;
+      throw e;
+    }
+  });
+}
+
+// claim --target занятого стенда из SPARE_STANDS, ветка не master/main: второй свободен - отказ с
+// подсказкой --stand вместо очереди. null - вести себя как обычно (цель берётся сразу, свободного второго
+// нет, проверка не вышла). Без блокировок и без записи захватов и очередей; ssh - только когда цель занята
+// чужой живой сессией или чужой очередью.
+function suggestStand(env, target, branch, me, ctx, log) {
+  const [machine, repo] = target.split(':');
+  if (!SPARE_STANDS.includes(machine) || !STAND_REPOS.includes(repo) || DEFAULT_BRANCHES.includes(branch)) return null;
+  try {
+    // Очередь раньше захвата, как в status.
+    const queue = liveQueue(env, target, ctx);
+    const cur = readClaim(env, target);
+    const live = cur ? liveness(cur, ctx) : null;
+    // Свой ждущий в очереди, свой захват или потомка - ответит обычный путь.
+    if (queue.some((e) => e.sessionId === me.id)) return null;
+    if (cur && (isMine(cur, me, live) || isKid(cur, claimKids(target, me, ctx), live))) return null;
+    const holder = live?.alive ? holderOf(cur, live) : null;
+    if (!holder && !queue.length) return null;
+    // Уже есть свой стенд этого репо: --stand вернул бы его, а не второй.
+    if (ownStand(env, repo, me, ctx)) return null;
+    const free = `${SPARE_STANDS.find((m) => m !== machine)}:${repo}`;
+    if (standBlock(env, free, me, ctx)) return null;
+    const busy = holder ? `is held by ${heldBy(holder)}`
+      : `is free, but ${queue.length} session(s) wait in its queue, first ${queue[0].name ?? '?'} (${queue[0].sessionId})`;
+    log.push(logEvent('refused', target, me.id, nameOf(me, ctx), new Date().toISOString(), { holder: holder ? logHolder(holder) : null }));
+    return {
+      code: EXIT.REFUSED, error: `${target} ${busy}; ${free} is free: deploy claim --stand ${repo} --branch ${branch} (or add --here to wait for ${machine})`,
+      target, holder, queue: queue.map((e) => waiterOf(e)), free,
+    };
+  } catch {
+    return null;
+  }
 }
 
 const skipText = (s) => `${s.target} ${{
@@ -590,6 +670,7 @@ async function claimStand(args, opts, env, log) {
   const no = (error, code = EXIT.REFUSED) => ({ code, error: `${error}; nothing changed` });
   if (opts.target !== undefined) return no('--stand picks the target itself and does not go with --target');
   if (opts.wait === true || opts.timeout !== undefined) return no('--stand does not queue: --wait and --timeout go only with --target');
+  if (opts.here !== undefined) return no('--here goes only with --target');
   if (!STAND_REPOS.includes(repo)) return no(`unknown stand repo ${repo}; known: ${STAND_REPOS.join(', ')}`, EXIT.NOT_FOUND);
   const f = claimFields(opts);
   if (f.error) return no(f.error);
@@ -608,15 +689,7 @@ async function claimStand(args, opts, env, log) {
     return r;
   });
   const taken = (target, r) => ({ ...r, host: TARGETS[target].host });
-  const own = targets.find((target) => {
-    try {
-      const cur = readClaim(env, target);
-      return Boolean(cur) && isMine(cur, me, liveness(cur, ctx));
-    } catch (e) {
-      if (e instanceof ClaimUnreadable) return false;
-      throw e;
-    }
-  });
+  const own = ownStand(env, repo, me, ctx);
   // Свой захват остаётся своим, но за машиной Стаса сторож стенд уже погасил: катить туда нечего.
   if (own) {
     const c = TARGETS[own].personal ? connected(TARGETS[own].host, env) : {};
@@ -625,22 +698,17 @@ async function claimStand(args, opts, env, log) {
 
   const skipped = [];
   for (const target of targets) {
-    if (!reachable(TARGETS[target].host, env)) {
-      skipped.push({ target, reason: 'unreachable' });
+    const host = hostBlock(env, target);
+    if (host) {
+      skipped.push(host);
       continue;
-    }
-    if (TARGETS[target].personal) {
-      const c = connected(TARGETS[target].host, env);
-      if (c.error) skipped.push({ target, reason: 'error', error: c.error });
-      else if (c.user) skipped.push({ target, reason: 'connected', ...c });
-      if (c.error || c.user) continue;
     }
     const r = await locked(env, 'deploy-stand', async () => {
       const screen = screenHolder(env, target, me, ctx);
       return screen ? { code: EXIT.REFUSED, screen } : take(target);
     });
     if (r.code === EXIT.OK) return { ...taken(target, r), ...(skipped.length ? { skipped } : {}) };
-    if (r.screen) skipped.push({ target, reason: 'screen', holder: r.screen.holder, screen: r.screen.target });
+    if (r.screen) skipped.push(r.screen);
     else if (r.holder && r.holder.alive !== false) skipped.push({ target, reason: 'held', holder: r.holder });
     else if (r.queue?.length) skipped.push({ target, reason: 'queue' });
     else skipped.push({ target, reason: 'error', error: r.error });
