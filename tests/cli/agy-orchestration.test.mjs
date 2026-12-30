@@ -276,14 +276,29 @@ with open(${JSON.stringify(logFile)}, "a", encoding="utf-8") as fh:
   const settings = JSON.parse(tail[settingsIdx + 1]);
   assert.ok(settings.trustedWorkspaces.includes(work));
 
-  // Отказ, если agy head пытается запустить не-agy ребёнка (без .agent).
-  const badSid = '33333333-4444-4555-8666-777777777777';
-  const badPrompt = join(prompts, `${badSid}.md`);
-  writeFileSync(badPrompt, 'hi\n', 'utf8');
-  const rBadAgent = spawnSync(WT_NEW, [work, 'bad', badSid, badPrompt, '-', 'boss-agy', headId], {
-    env: wtEnv, encoding: 'utf8',
+  // agy head может запустить и Claude-ребёнка (без .agent), записав children/<sid>.json без поля agent.
+  const claudeSid = '33333333-4444-4555-8666-777777777777';
+  const claudePrompt = join(prompts, `${claudeSid}.md`);
+  writeFileSync(claudePrompt, 'hi\n', 'utf8');
+  const fakeClaudeLog = join(e.home, 'claude-calls.jsonl');
+  const fakeClaude = join(e.home, 'bin', 'fake-claude');
+  writeFileSync(fakeClaude, `#!/usr/bin/env python3
+import json, sys
+if sys.argv[1:3] == ["agents", "--json"]:
+    print("[]")
+    sys.exit(0)
+with open(${JSON.stringify(fakeClaudeLog)}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+`, 'utf8');
+  chmodSync(fakeClaude, 0o755);
+  const rCrossClaude = spawnSync(WT_NEW, [work, 'consult', claudeSid, claudePrompt, 'auto', 'boss-agy', headId], {
+    env: { ...wtEnv, CCFZF_CLAUDE_COMMAND: fakeClaude }, encoding: 'utf8',
   });
-  assert.equal(rBadAgent.status, 3, rBadAgent.stderr);
+  assert.equal(rCrossClaude.status, 0, rCrossClaude.stderr);
+  const claudeRec = e.read(`.ccfzf/children/${claudeSid}.json`);
+  assert.equal(claudeRec.headId, headId);
+  assert.equal(claudeRec.agent, undefined);
+  assert.equal(existsSync(fakeClaudeLog), true);
 
   // Отказ при конфликте суффикса .model и .effort для agy.
   const conflictSid = '44444444-5555-4666-8777-888888888888';
@@ -321,6 +336,7 @@ with open(${JSON.stringify(logFile)}, "a", encoding="utf-8") as fh:
 });
 
 test('Task 5: session find в agy ищет по --list, --name, spawnId и agentId, и возвращает placement окна', () => {
+  e.agents([]);
   const env = agyHead(e);
   const headId = env.ANTIGRAVITY_CONVERSATION_ID;
   const spawnId = '22222222-3333-4444-8555-666666666666';
@@ -644,4 +660,65 @@ test('Stage B fix: session close после session rename возвращает 
   assert.equal(rClose.json.ok, true);
   assert.equal(rClose.json.closed, true);
   assert.equal(rClose.json.name, 'co-cifra-done');
+});
+
+test('Cross-vendor: agy head запускает Claude-ребёнка (--agent claude) по шине, отказывает на --fork и старую обёртку', async (t) => {
+  const env = agyHead(e);
+  symlinkSync(WT_NEW, join(e.home, 'bin', 'claude-wt-new'));
+  e.tracker('nb', { projects: ['/p/demo'] });
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+  const taskSrc = join(e.home, 'consult.md');
+  writeFileSync(taskSrc, 'Задача консультанту\n', 'utf8');
+
+  const d = run([
+    'session', 'spawn', '--agent', 'claude', '--task', 'consult', '--cwd', '/p/demo',
+    '--model', 'opus', '--no-advisor', '--permission-mode', 'auto', '--prompt-file', taskSrc,
+    '--dry-run', '--full',
+  ], [], env);
+  assert.equal(d.code, 0, d.stdout + d.stderr);
+  assert.equal(d.json.agent, undefined);
+  assert.equal(d.json.agentFile, undefined);
+  assert.equal(d.json.model, 'opus');
+  assert.equal(d.json.noAdvisor, true);
+  assert.equal(d.json.body.permissionMode, 'auto');
+  assert.match(d.json.intro, new RegExp(`claude-wt msg send --to ${env.ANTIGRAVITY_CONVERSATION_ID}`));
+  assert.match(d.json.intro, /SendMessage не используй/);
+  assert.doesNotMatch(d.json.intro, /SendMessage на "/);
+
+  // Живой запуск через mock-менеджер возвращает bus handshake в next и не пишет .agent.
+  const mgr = await mockManager((_path, body) => ({
+    status: 200,
+    body: { ok: true, sessionId: body.sessionId, name: body.name },
+  }));
+  t.after(() => mgr.close());
+  const live = await runAsync([
+    'session', 'spawn', '--agent', 'claude', '--task', 'consult', '--cwd', '/p/demo',
+    '--model', 'opus', '--no-advisor', '--permission-mode', 'auto', '--prompt-file', taskSrc,
+    '--url', mgr.url,
+  ], [], env);
+  assert.equal(live.code, 0, live.stdout + live.stderr);
+  assert.equal(live.json.agent, undefined);
+  assert.match(live.json.next, new RegExp(`claude-wt msg send --to ${live.json.sessionId} --file`));
+  assert.doesNotMatch(live.json.next, /SendMessage/);
+
+  // --fork из agy head отказывает даже с --agent claude.
+  const rFork = run([
+    'session', 'spawn', '--agent', 'claude', '--task', 'consult', '--cwd', '/p/demo',
+    '--fork', '--prompt-file', taskSrc, '--dry-run',
+  ], [], env);
+  assert.equal(rFork.code, 1, rFork.stdout);
+  assert.match(rFork.json.error, /--fork/);
+
+  // Без маркера CCFZF_CROSS_AGENT_SPAWN_V1 в claude-wt-new — отказ до запуска.
+  const oldBin = join(e.home, 'old-bin');
+  mkdirSync(oldBin, { recursive: true });
+  const oldWt = join(oldBin, 'claude-wt-new');
+  writeFileSync(oldWt, '#!/bin/sh\n# f=$side_dir/$sid.model f=$side_dir/$sid.no-advisor\n', 'utf8');
+  chmodSync(oldWt, 0o755);
+  const rOld = run([
+    'session', 'spawn', '--agent', 'claude', '--task', 'consult', '--cwd', '/p/demo',
+    '--model', 'opus', '--no-advisor', '--prompt-file', taskSrc, '--dry-run',
+  ], [], { ...env, PATH: `${oldBin}:/usr/bin:/bin` });
+  assert.equal(rOld.code, 1, rOld.stdout);
+  assert.match(rOld.json.why, /CCFZF_CROSS_AGENT_SPAWN_V1/);
 });

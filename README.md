@@ -309,9 +309,11 @@ It also carries the session commands of the `session-*` and `head-session` skill
 
 Codex children accept independent, optional model and effort flags, for example
 `claude-wt session spawn --task terra --agent codex --model gpt-6.1-terra --effort high`
-or `--model gpt-6.2-sol --effort high` for Sol. A Codex head defaults to
-Codex children even without `--agent codex`. Omitted flags add no overrides;
-the selected flags are saved in the Codex journal and reused on resume.
+or `--model gpt-6.2-sol --effort high` for Sol. A Codex or `agy` head defaults
+to its own agent even without `--agent`, and can also open Claude children with
+`--agent claude` (communicating over `claude-wt msg`). Omitted flags add no
+overrides; the selected Codex flags are saved in the Codex journal and reused on
+resume.
 
 Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown, `4` `deploy claim --wait` timed out; `review` has its own (`1` findings, `2` reviewer failed), `inbox open` too (`1` spec refused, `2` file gone). `hooks/install.sh` links it into `~/bin/`.
 

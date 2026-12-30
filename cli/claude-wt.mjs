@@ -304,9 +304,11 @@ an unknown flag is refused with exit 1 before anything is done):
                                          {kind: review|choices|dialog|none, text}, one row of
                                          ~/.ccfzf/stats/false-calls.jsonl, the same text once; Claude Code, codex and
                                          agy; JSON {ok, duplicate?} or {ok:false, error: usage|failed, why}
-  session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run [--full]] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex|agy] ...
+  session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run [--full]] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent claude|codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
                                          --dry-run: without intro and statLine, --full shows them
+                                         Codex/agy heads default to their own agent and accept --agent claude
+                                         (no --fork; child talks over claude-wt msg, needs CCFZF_CROSS_AGENT_SPAWN_V1)
                                          Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
                                          independently or together; launch flags are saved for resume
                                          --agent codex [--sandbox workspace-write|danger-full-access]
@@ -336,7 +338,7 @@ an unknown flag is refused with exit 1 before anything is done):
   head mark                              mark this session as a head
   head autopilot on|off                  set the autopilot flag in this head's mark, shown by the picker (exit 2 on
                                          any other word)
-  head adopt [--release] <name|id>...    take live sessions in as children (or let them go)
+  head adopt [--release] <name|id>...    take live sessions (Claude, Codex or agy) in as children (or let them go)
 
 Bus mail between agent sessions (Claude Code and codex), run from inside a session:
   msg join [--name <n>]                  join the bus (a Claude session also joins with its first msg send)

@@ -1,6 +1,7 @@
 // tree: вся картина одним вызовом, «свои» помечены.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { runCli, world, now } from './helpers.mjs';
 import { loadState, trackers, CHILDREN, HEADS, HEAD, CHILD1, CHILD2, GRAND, OTHER, CLOSED } from './fixtures.mjs';
 import { context, NO_CALLER } from '../../cli/lib/act.mjs';
@@ -27,27 +28,37 @@ test('без CLAUDE_CODE_SESSION_ID tree работает, own везде false'
   assert.ok(r.o.snapshots.every((s) => s.own === false));
 });
 
-test('Codex thread ID сам по себе не даёт ownership в tree и права на действия с окнами', (t) => {
-  const state = { sessions: [{ id: HEAD, title: 'codex-head', vendor: 'codex', live: true }] };
-  const w = world({ state, children: CHILDREN });
+test('Codex thread ID даёт ownership в tree (включая movedTo) и помечает isBusAgent', (t) => {
+  const OLD_HEAD = '11111111-0000-4000-8000-000000000090';
+  const NEW_HEAD = HEAD;
+  const state = {
+    sessions: [
+      { id: NEW_HEAD, title: 'codex-head', vendor: 'codex', live: true },
+      { id: CHILD1, title: 'codex-kid', live: true },
+      { id: OTHER, title: 'stranger', live: true },
+    ],
+  };
+  const w = world({ state, children: [{ sessionId: CHILD1, headId: OLD_HEAD, name: 'codex-kid' }] });
   t.after(w.cleanup);
-  const e = { ...w.env, CODEX_THREAD_ID: HEAD, CLAUDE_WT_AGENT: 'codex' };
+  const busDir = `${w.dir}/bus`;
+  mkdirSync(`${busDir}/members`, { recursive: true });
+  writeFileSync(`${busDir}/members/${OLD_HEAD}.json`, JSON.stringify({ id: OLD_HEAD, tool: 'codex', movedTo: NEW_HEAD }));
+  writeFileSync(`${busDir}/members/${NEW_HEAD}.json`, JSON.stringify({ id: NEW_HEAD, tool: 'codex', movedTo: null }));
+  const e = { ...w.env, CCFZF_BUS_DIR: busDir, CODEX_THREAD_ID: OLD_HEAD, CLAUDE_WT_AGENT: 'codex', CLAUDE_BIN: '/nonexistent/claude' };
 
   const pic = picture(e);
-  assert.equal(pic.caller, null);
-  assert.equal(pic.own.size, 0);
-  assert.equal(pic.sessions[0].own, false);
-  assert.deepEqual(context(e), { fail: { code: 1, error: NO_CALLER } });
+  assert.equal(pic.caller, NEW_HEAD);
+  assert.equal(pic.isBusAgent, true);
+  assert.equal(pic.own.has(NEW_HEAD), true);
+  assert.equal(pic.own.has(CHILD1), true);
+  assert.equal(pic.own.has(OTHER), false);
+  assert.equal(context(e).fail, undefined);
 
   const treeResult = runCli(['tree', '--json'], e);
   assert.equal(treeResult.status, 0, treeResult.stderr);
   const treeJson = JSON.parse(treeResult.stdout);
-  assert.equal(treeJson.caller, null);
-  assert.equal(treeJson.sessions[0].own, false);
-
-  const focus = runCli(['window', 'focus', HEAD, '--json'], e);
-  assert.equal(focus.status, 1, focus.stderr);
-  assert.deepEqual(JSON.parse(focus.stdout), { code: 1, error: NO_CALLER });
+  assert.equal(treeJson.caller, NEW_HEAD);
+  assert.deepEqual(treeJson.sessions.map((s) => [s.id, s.own]), [[NEW_HEAD, true], [CHILD1, true], [OTHER, false]]);
 });
 
 test('tree помечает своих и head', () => {
@@ -105,14 +116,20 @@ test('ccfzf --state упал — отказ с текстом stderr', () => {
   }
 });
 
-test('Claude-сессия из оболочки agy (оба id): tree тот же, что у Claude, act видит agy', (t) => {
+test('оба id (agy и протёкший Claude): приоритет у agy; с CLAUDE_WT_AGENT=claude побеждает Claude', (t) => {
   const w = world({ state: loadState(), trackers: trackers(now()), children: CHILDREN, heads: HEADS, caller: HEAD });
   t.after(w.cleanup);
-  const mixed = { ...w.env, ANTIGRAVITY_CONVERSATION_ID: '0a1b2c3d-0000-4000-8000-000000000000' };
+  const agyId = '0a1b2c3d-0000-4000-8000-000000000000';
+  const mixed = { ...w.env, ANTIGRAVITY_CONVERSATION_ID: agyId.toUpperCase() };
   const plain = runCli(['tree', '--json'], w.env);
   const r = runCli(['tree', '--json'], mixed);
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout), JSON.parse(plain.stdout));
+  assert.equal(JSON.parse(r.stdout).caller, agyId);
   assert.equal(picture(mixed).inAgy, true);
+  assert.equal(picture(mixed).isBusAgent, true);
   assert.equal(picture(w.env).inAgy, false);
+  assert.equal(picture(w.env).isBusAgent, false);
+  const explicitClaude = runCli(['tree', '--json'], { ...mixed, CLAUDE_WT_AGENT: 'claude' });
+  assert.equal(explicitClaude.status, 0, explicitClaude.stderr);
+  assert.deepEqual(JSON.parse(explicitClaude.stdout), JSON.parse(plain.stdout));
 });

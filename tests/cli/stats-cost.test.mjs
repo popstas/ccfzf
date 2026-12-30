@@ -127,12 +127,18 @@ test('stats cost: текст - строка на сессию, итог, про�
   assert.match(r.stdout, /^heads walked: .*11111111-0000-0000-0000-000000000002/m);
 });
 
-test('stats cost: по умолчанию - своя сессия; без неё и с мусорным --since - отказ', () => {
+test('stats cost: по умолчанию - своя сессия (Claude, agy, codex); без неё и с мусорным --since - отказ', () => {
   const h = home();
   try {
     const r = runCli(['stats', 'cost', '--json'], { ...h.env, CLAUDE_CODE_SESSION_ID: COORD });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(JSON.parse(r.stdout).root, COORD);
+    const rAgy = runCli(['stats', 'cost', '--json'], { ...h.env, CLAUDE_CODE_SESSION_ID: HEAD, ANTIGRAVITY_CONVERSATION_ID: COORD.toUpperCase() });
+    assert.equal(rAgy.status, 0, rAgy.stderr);
+    assert.equal(JSON.parse(rAgy.stdout).root, COORD);
+    const rCodex = runCli(['stats', 'cost', '--json'], { ...h.env, CLAUDE_CODE_SESSION_ID: HEAD, CODEX_THREAD_ID: COORD });
+    assert.equal(rCodex.status, 0, rCodex.stderr);
+    assert.equal(JSON.parse(rCodex.stdout).root, COORD);
     const none = runCli(['stats', 'cost'], h.env);
     assert.equal(none.status, 1);
     assert.match(none.stderr, /no session/);

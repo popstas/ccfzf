@@ -5,10 +5,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import {
-  CLOSE, e, proc, codexChild, isAlive, busyState, selfProc, watchers, SELF, sleepMs, setState, setReg, selfWorld, logLines, result, selfClose, writeVendorMember, watched,
+  CLOSE, e, proc, codexChild, liveChild, isAlive, busyState, selfProc, watchers, SELF, sleepMs, setState, setReg, selfWorld, logLines, result, selfClose, writeVendorMember, watched,
 } from './session-close-world.mjs';
-import { run } from './legacy-world.mjs';
-import { runAsync, liveProcess } from './legacy-world.mjs';
+import { agyHead, codexHead, run, runAsync, liveProcess } from './legacy-world.mjs';
 
 test('close codex: занят по хвосту rollout (state.json молчит) - отказ', async () => {
   const c = codexChild();
@@ -211,3 +210,31 @@ test('--self agy: участник шины (даже с протёкшим CLAU
     log: join(e.home, '.ccfzf', 'tmp', `self-close-${id}.log`),
   });
 });
+
+for (const [label, make] of [['agy', agyHead], ['codex', codexHead]]) {
+  test(`cross-vendor: ${label} head закрывает своего живого Claude-ребёнка и отказывает на чужого`, async () => {
+    const env = make(e);
+    const headId = env.ANTIGRAVITY_CONVERSATION_ID ?? env.CODEX_THREAD_ID;
+    assert.equal(run(['head', 'mark'], [], env).code, 0);
+
+    // Чужой Claude (принадлежит e.me.sessionId) -> отказ, процесс жив.
+    const foreignSid = liveChild();
+    const rForeign = await runAsync(CLOSE, ['--session-id', foreignSid, '--wait', '5'], env);
+    assert.equal(rForeign.code, 1, rForeign.stdout);
+    assert.match(rForeign.json.why, /not your child/);
+    assert.equal(isAlive(proc.pid), true);
+    proc.kill();
+
+    // Свой Claude-ребёнок -> SIGTERM, спутники удалены, .closed.json записан.
+    const mySid = liveChild({ head: `home-${label}`, headId });
+    e.write(`.ccfzf/prompts/${mySid}.md`, 'intro');
+    e.write(`.ccfzf/prompts/${mySid}.model`, 'opus\n');
+    const r = await runAsync(CLOSE, ['--session-id', mySid, '--wait', '5'], env);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(r.json.closed, true);
+    assert.equal(r.json.signal, 'SIGTERM');
+    assert.equal(e.exists(`.ccfzf/prompts/${mySid}.md`), false);
+    assert.equal(e.exists(`.ccfzf/prompts/${mySid}.model`), false);
+    assert.equal(e.exists(`.claude/claude-wt/${mySid}.closed.json`), true);
+  });
+}

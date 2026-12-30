@@ -1,18 +1,63 @@
 // claude-wt tree: сессии, окна, head/дети, снимки; «свои» помечены.
-import { inAgy } from '../agents.mjs';
+import { join } from 'node:path';
+import { AGENTS, agentOf, agentOfEnv, inAgy, inCodex } from '../agents.mjs';
+import { vendorAgentId } from '../lineage.mjs';
 import { EXIT } from '../out.mjs';
-import { paths, readState, readChildren, readHeads } from '../sources.mjs';
+import { paths, jsonFiles, readJson, readState, readChildren, readHeads } from '../sources.mjs';
 import { callerSessionId, ownSet } from '../own.mjs';
+
+// Текущий id треда после /clear по ~/.ccfzf/bus/members/*.json (без загрузки адаптеров шины: agents-startup.test.mjs).
+function movedToResolver(busDir) {
+  const membersDir = join(busDir, 'members');
+  const byId = new Map();
+  for (const f of jsonFiles(membersDir)) {
+    const m = readJson(join(membersDir, f));
+    if (m && typeof m.id === 'string' && AGENTS[m.tool]?.followsMovedTo) byId.set(m.id, m);
+  }
+  return (id) => {
+    let cur = id;
+    const seen = new Set();
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const m = byId.get(cur);
+      if (!m || m.movedTo == null) return cur;
+      if (typeof m.movedTo !== 'string' || !m.movedTo) return null;
+      cur = m.movedTo;
+    }
+    return null;
+  };
+}
 
 // Общая сборка картины: её же используют команды действия.
 export function picture(env, { callerId = callerSessionId(env) } = {}) {
   const p = paths(env);
   const state = readState({ bin: p.ccfzfBin });
   const children = readChildren(p.childrenDir);
-  const own = ownSet(callerId, p.childrenDir, children);
+  const agy = inAgy(env);
+  const codex = inCodex(env);
+  let resolvedCaller = callerId;
+  let lineage = children;
+  if (agentOfEnv(env)?.followsMovedTo && callerId) {
+    try {
+      const currentId = movedToResolver(p.busDir);
+      resolvedCaller = currentId(callerId) ?? callerId;
+      lineage = children.map((child) => ({
+        ...child,
+        headId: currentId(child.headId) ?? child.headId,
+        agentId: agentOf(child.agent).followsMovedTo ? (currentId(child.agentId) ?? child.agentId) : child.agentId,
+      }));
+    } catch { /* шина недоступна - оставляем исходные id */ }
+  }
+  const own = ownSet(resolvedCaller, p.childrenDir, lineage);
   const heads = readHeads(p.headsDir);
-  const parentOf = new Map(children.filter((c) => c.headId && c.headId !== c.sessionId).map((c) => [c.sessionId, c.headId]));
-  for (const c of children) if (parentOf.has(c.sessionId)) heads.add(parentOf.get(c.sessionId));
+  const parentOf = new Map();
+  for (const c of lineage) {
+    if (!c.headId || c.headId === c.sessionId) continue;
+    parentOf.set(c.sessionId, c.headId);
+    const aid = vendorAgentId(c);
+    if (aid && aid !== c.headId) parentOf.set(aid, c.headId);
+    heads.add(c.headId);
+  }
 
   const sessions = (state.sessions ?? []).map((s) => ({
     id: s.id,
@@ -28,7 +73,7 @@ export function picture(env, { callerId = callerSessionId(env) } = {}) {
     const ids = (x.sessions ?? []).map((s) => s.id).filter(Boolean);
     return { id: x.id, created: x.created ?? null, host: x.host ?? null, sessions: ids, own: ids.length > 0 && ids.every((id) => own.has(id)) };
   });
-  return { p, caller: callerId, inAgy: inAgy(env), state, children, own, sessions, snapshots };
+  return { p, caller: resolvedCaller, inAgy: agy, isBusAgent: agy || codex, state, children, own, sessions, snapshots };
 }
 
 // Для человека — только живые, свои и с окном: закрытых в --state сотни.
@@ -41,7 +86,7 @@ function human({ caller, sessions: all, snapshots }) {
     if (!byParent.has(k)) byParent.set(k, []);
     byParent.get(k).push(s);
   }
-  const lines = [`caller: ${caller ?? '(none: not inside Claude Code)'}`];
+  const lines = [`caller: ${caller ?? '(none: not inside an agent session)'}`];
   const walk = (parent, depth, seen) => {
     for (const s of byParent.get(parent) ?? []) {
       if (seen.has(s.id)) continue;

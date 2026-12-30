@@ -8,7 +8,7 @@ import { managerFor } from './manager.mjs';
 import { callerSessionId } from './own.mjs';
 
 export { callerSessionId };
-export const NO_CALLER = 'not inside a Claude Code session (CLAUDE_CODE_SESSION_ID is unset); only tree and snapshot list work';
+export const NO_CALLER = 'not inside an agent session (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID / ANTIGRAVITY_CONVERSATION_ID is unset); only tree and snapshot list work';
 
 // Картина + вызывающий; без вызывающего — отказ до чтения остального.
 export function context(env) {
@@ -22,7 +22,7 @@ export function ownTarget(arg, pic) {
   if (!arg) return { fail: { code: EXIT.REFUSED, error: 'missing <session>' } };
   const r = resolveSession(arg, {
     state: pic.state,
-    agents: () => (pic.inAgy ? [] : readAgents({ bin: pic.p.claudeBin })),
+    agents: () => (pic.isBusAgent || pic.inAgy ? [] : readAgents({ bin: pic.p.claudeBin })),
   });
   if (r.error === 'not found') return { fail: { code: EXIT.NOT_FOUND, error: resolveError(arg, r) } };
   if (r.error) return { fail: { code: EXIT.REFUSED, error: resolveError(arg, r), candidates: r.candidates } };

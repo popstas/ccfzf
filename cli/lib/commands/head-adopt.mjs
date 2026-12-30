@@ -7,14 +7,48 @@
 // Вывод и коды — как у head-adopt.mjs скилла head-session: {ok, results:[...]}; 0 — без отказов, 1 — отказ / не head.
 import { writeFileSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { AGENTS } from '../agents.mjs';
+import { vendorSessions } from '../bus-sessions.mjs';
+import { currentHead } from '../current-head.mjs';
 import { jsonFiles, readJson, UUID } from '../sources.mjs';
 import { ancestors } from '../lineage.mjs';
-import { exit, legacyPaths, liveAgents } from '../legacy.mjs';
+import { exit, legacyPaths, LegacyExit, liveAgents } from '../legacy.mjs';
 
 const NOT_HEAD = 'head-adopt только из head-сессии: вызови head-mark';
 const fail = (error, extra = {}) => exit(1, { ok: false, error, ...extra });
 // "@x", как пользователь пишет в /head-session; sessionId сравниваются в нижнем регистре.
 const norm = (t) => { const s = t.replace(/^@/, ''); return UUID.test(s) ? s.toLowerCase() : s; };
+
+// Все живые сессии (Claude + шина): для Claude-head сбой `claude agents` — отказ (старый контракт);
+// для bus-head сбой шины — отказ, `claude agents` fail-open (в песочнице claude может не быть).
+function allLive(p, env, toolRec) {
+  const seen = new Set();
+  const out = [];
+  const add = (list) => {
+    for (const s of list) {
+      const k = s.sessionId?.toLowerCase();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(s);
+    }
+  };
+  if (toolRec.liveFrom === 'bus') {
+    try {
+      add(vendorSessions(p, env));
+    } catch (e) {
+      fail('bus members read failed: nothing adopted or released', { why: String(e.message).trim().slice(0, 300) });
+    }
+    try { add(liveAgents(p, env, { pipe: true })); } catch { /* без claude доступны сессии шины */ }
+    return out;
+  }
+  try {
+    add(liveAgents(p, env, { pipe: true }));
+  } catch (e) {
+    fail('claude agents --json failed: nothing adopted or released', { why: String(e.stderr || e.message).trim().slice(0, 300) });
+  }
+  try { add(vendorSessions(p, env)); } catch { /* шина недоступна — остаются сессии Claude */ }
+  return out;
+}
 
 export default async function headAdopt(argv, env) {
   const p = legacyPaths(env);
@@ -23,25 +57,34 @@ export default async function headAdopt(argv, env) {
   const targets = argv.filter((a) => a !== '--release');
   if (!targets.length) fail('usage: claude-wt head adopt [--release] <name|sessionId>...');
 
-  // --- только head с живой меткой ---
-  const me = env.CLAUDE_CODE_SESSION_ID;
-  if (!me) fail(NOT_HEAD, { why: 'CLAUDE_CODE_SESSION_ID missing' });
-  if (readJson(join(p.headsDir, `${me}.json`))?.sessionId !== me) fail(NOT_HEAD, { why: 'no head mark' });
-  const registry = jsonFiles(p.sessionsDir).map((f) => readJson(join(p.sessionsDir, f))).filter(Boolean);
-  const self = registry.find((r) => r.sessionId === me);
-  if (!self) fail(NOT_HEAD, { why: 'head mark of a session that is not alive' });
-  const myName = self.name;
-
-  let live;
+  // --- только head с живой меткой (Claude, agy, codex) ---
+  let head;
   try {
-    live = liveAgents(p, env, { pipe: true });
+    head = await currentHead(env);
   } catch (e) {
-    fail('claude agents --json failed: nothing adopted or released', { why: String(e.stderr || e.message).trim().slice(0, 300) });
+    if (e instanceof LegacyExit) {
+      if (String(e.out?.error ?? '').startsWith('unknown agent:')) throw e;
+      fail(NOT_HEAD, { why: e.out?.error ?? 'not inside a head session' });
+    }
+    throw e;
   }
+  const me = head.headId;
+  const myName = head.name;
+  const toolRec = AGENTS[head.tool];
+  const mark = readJson(join(p.headsDir, `${me}.json`));
+  if (mark?.sessionId !== me || (toolRec.wire && mark.tool !== toolRec.wire)) fail(NOT_HEAD, { why: 'no head mark' });
+  if (toolRec.liveFrom === 'claude-agents') {
+    const registry = jsonFiles(p.sessionsDir).map((f) => readJson(join(p.sessionsDir, f))).filter(Boolean);
+    if (!registry.some((r) => r.sessionId === me)) fail(NOT_HEAD, { why: 'head mark of a session that is not alive' });
+  }
+
+  const live = allLive(p, env, toolRec);
 
   function findLive(raw) {
     const target = norm(raw);
-    const hits = live.filter((s) => (UUID.test(target) ? s.sessionId === target : s.name === target));
+    const hits = live.filter((s) => (UUID.test(target)
+      ? s.sessionId.toLowerCase() === target || s.agentId?.toLowerCase() === target
+      : s.name === target));
     if (!hits.length) return { why: `no live session ${target}` };
     if (hits.length > 1) return { why: `ambiguous name ${target}: ${hits.length} live sessions, pass sessionId` };
     return { session: hits[0] };
@@ -57,9 +100,14 @@ export default async function headAdopt(argv, env) {
   function adopt(target) {
     const { session: s, why } = findLive(target);
     if (!s) return { target, refused: true, why };
-    const base = { target, sessionId: s.sessionId, name: s.name, cwd: s.cwd };
-    if (s.sessionId === me) return { ...base, refused: true, why: 'cannot adopt self' };
-    if (ancestors(me, p.childrenDir).includes(s.sessionId)) {
+    const isBus = AGENTS[s.kind]?.liveFrom === 'bus';
+    const base = {
+      target, sessionId: s.sessionId, ...(isBus && { agent: s.kind, agentId: s.agentId }),
+      name: s.name, cwd: s.cwd,
+    };
+    if (s.sessionId === me || s.agentId === me) return { ...base, refused: true, why: 'cannot adopt self' };
+    const myAncestors = ancestors(me, p.childrenDir);
+    if (myAncestors.includes(s.sessionId) || (s.agentId && myAncestors.includes(s.agentId))) {
       return { ...base, refused: true, why: `cycle: ${s.name} is an ancestor of this head` };
     }
     const prev = readJson(join(p.childrenDir, `${s.sessionId}.json`));
@@ -73,19 +121,31 @@ export default async function headAdopt(argv, env) {
       headId: me,
       cwd: s.cwd,
       createdAt: Math.floor(Date.now() / 1000),
+      ...(isBus && { agent: s.kind, agentId: s.agentId }),
       adopted: true,
       ...rebound,
     });
     return { ...base, adopted: true, ...rebound };
   }
 
-  // Запись для --release ищется по sessionId, по живому имени или по имени в моих записях (сессии может уже не быть).
+  // Запись для --release ищется по sessionId, по живому имени или по имени/agentId в моих записях (сессии может уже не быть).
   function releaseOne(target) {
     const t = norm(target);
-    let sid = UUID.test(t) ? t : findLive(t).session?.sessionId;
+    let sid = findLive(t).session?.sessionId;
+    if (!sid && UUID.test(t)) {
+      if (readJson(join(p.childrenDir, `${t}.json`))) {
+        sid = t;
+      } else {
+        const byAgent = jsonFiles(p.childrenDir)
+          .map((f) => readJson(join(p.childrenDir, f)))
+          .find((c) => c?.agentId?.toLowerCase() === t);
+        sid = byAgent?.sessionId ?? t;
+      }
+    }
     if (!sid) {
       const mine = jsonFiles(p.childrenDir)
-        .map((f) => readJson(join(p.childrenDir, f))).filter((c) => c?.headId === me && c.name === t);
+        .map((f) => readJson(join(p.childrenDir, f)))
+        .filter((c) => c?.headId === me && c.name === t);
       if (mine.length === 1) sid = mine[0].sessionId;
       else return { target, refused: true, why: mine.length ? `ambiguous name ${target}: pass sessionId` : `no record for ${target}` };
     }

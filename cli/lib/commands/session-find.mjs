@@ -1,5 +1,8 @@
-import { inAgy, inCodex } from '../agents.mjs';
+import { AGENTS, inAgy, inCodex } from '../agents.mjs';
 import { vendorSessions } from '../bus-sessions.mjs';
+import { openBus } from '../bus/adapters/index.mjs';
+import { listMembers, visibleName } from '../bus/members.mjs';
+import { processState, procOf } from '../bus/proc.mjs';
 // claude-wt session find: живая сессия по sessionId (или имени) и её текущее имя.
 //   session find --session-id <uuid> [--timeout 45] [--interval 2]
 //   session find --name <name>
@@ -53,10 +56,53 @@ function describe(p, s, all) {
 }
 
 
-// Кого видит вызывающий. Из песочницы codex/agy - только участников шины (claude agents там не зовём). Claude -
-// свои сессии и участников шины; один sessionId - запись Claude. Шину не прочитать - только Claude, как раньше.
+// Запасной список живых Claude-сессий, когда claude agents недоступен (например, из песочницы):
+// участники шины с tool=claude + записи реестра ~/.claude/sessions/*.json, проверенные по /proc.
+function fallbackClaudeSessions(p, env) {
+  const out = [];
+  const seen = new Set();
+  try {
+    const bus = openBus(env);
+    for (const m of listMembers(bus)) {
+      if (m.tool !== AGENTS.claude.key || m.movedTo || processState(m, bus.procOf) !== 'alive') continue;
+      seen.add(m.id);
+      out.push({ sessionId: m.id, name: visibleName(bus, m), status: 'alive', kind: 'interactive', cwd: m.cwd, pid: m.pid });
+    }
+  } catch { /* шина нечитаема */ }
+  const procDir = env.CCFZF_PROC_DIR || '/proc';
+  for (const f of jsonFiles(p.sessionsDir)) {
+    const rec = readJson(join(p.sessionsDir, f));
+    if (!rec || typeof rec.sessionId !== 'string' || seen.has(rec.sessionId)) continue;
+    if (rec.kind !== undefined && rec.kind !== 'interactive') continue;
+    if (!Number.isInteger(rec.pid) || rec.pid <= 0) continue;
+    const started = rec.procStart;
+    if ((typeof started !== 'string' || started === '') && !(typeof started === 'number' && Number.isFinite(started))) continue;
+    let proc;
+    try { proc = procOf(rec.pid, procDir); } catch { continue; }
+    if (!proc || String(proc.started) !== String(started)) continue;
+    seen.add(rec.sessionId);
+    out.push({
+      sessionId: rec.sessionId,
+      name: rec.name ?? null,
+      status: rec.status ?? 'alive',
+      kind: rec.kind ?? 'interactive',
+      cwd: rec.cwd ?? null,
+      pid: rec.pid,
+    });
+  }
+  return out;
+}
+
+// Кого видит вызывающий. Из codex/agy - участников шины + живые сессии Claude (с fallback без бинарника claude).
+// Claude - свои сессии и участников шины; один sessionId - запись Claude. Шину не прочитать - только Claude.
 function visible(p, env) {
-  if (inAgy(env) || inCodex(env)) return vendorSessions(p, env);
+  if (inAgy(env) || inCodex(env)) {
+    const bus = vendorSessions(p, env);
+    let claude = [];
+    try { claude = liveAgents(p, env); } catch { claude = fallbackClaudeSessions(p, env); }
+    const known = new Set(bus.flatMap((s) => [s.sessionId, s.agentId].filter(Boolean)));
+    return [...bus, ...claude.filter((s) => !known.has(s.sessionId))];
+  }
   const live = liveAgents(p, env);
   let bus = [];
   try { bus = vendorSessions(p, env); } catch { /* шина не читается - её сессий не видно */ }

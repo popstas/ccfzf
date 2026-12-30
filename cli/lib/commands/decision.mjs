@@ -7,7 +7,11 @@
 // показывает их отдельно от тех же событий, записанных хуком, и не складывает.
 // --consultant - ответы консультанта head-session: строка `by: consultant` от сессии, которая его спросила.
 import { join } from 'node:path';
+import { agentOfEnv } from '../agents.mjs';
+import { openBus } from '../bus/adapters/index.mjs';
+import { currentMember } from '../bus/members.mjs';
 import { EXIT } from '../out.mjs';
+import { callerSessionId } from '../own.mjs';
 import { paths, readJson, UUID } from '../sources.mjs';
 import { appendDecisions, decisionRow, decisionsFile, readTree } from '../decisions.mjs';
 
@@ -24,9 +28,16 @@ export async function count(args, opts, env) {
     if (!COUNT.test(opts[k])) return refuse(`--${k} needs a whole number 0-9999, got: ${opts[k]}`);
     n[k] = Number(opts[k]);
   }
-  const session = opts.session ?? env.CLAUDE_CODE_SESSION_ID;
-  if (!session) return refuse('no session: give --session <sessionId> or run inside a Claude Code session (CLAUDE_CODE_SESSION_ID)');
+  let session = opts.session ?? callerSessionId(env);
+  if (!session) return refuse('no session: give --session <sessionId> or run inside an agent session (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID / ANTIGRAVITY_CONVERSATION_ID)');
   if (!UUID.test(session)) return refuse(`--session needs a session id (UUID), got: ${session}`);
+  const callerAgent = !opts.session ? agentOfEnv(env) : null;
+  if (callerAgent?.followsMovedTo) {
+    try {
+      const m = currentMember(openBus(env), session);
+      if (m?.tool === callerAgent.key && m.id && UUID.test(m.id)) session = m.id;
+    } catch { /* шина недоступна - пишем исходный id */ }
+  }
   const sid = session.toLowerCase();
 
   const p = paths(env);

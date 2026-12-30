@@ -2,10 +2,11 @@ import { updateCodexTitle } from '../codex-title.mjs';
 import { renameCodexSession } from '../bus/adapters/codex-sessions.mjs';
 import { persistAgyTitle, updateAgyTitle } from '../agy-sessions.mjs';
 import { vendorSessions } from '../bus-sessions.mjs';
-import { inAgy, inCodex, perAgent } from '../agents.mjs';
+import { AGENTS, inAgy, inCodex, perAgent } from '../agents.mjs';
 import { currentHead } from '../current-head.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { renameMember } from '../bus/members.mjs';
+import { readJson } from '../sources.mjs';
 // claude-wt session rename: поставить в очередь новое имя живой сессии Claude Code;
 // pending-title-hook.sh применит его на следующем промпте цели (хватит SendMessage).
 //   session rename --session-id <uuid> --to <new name> [--settings <file>]
@@ -78,8 +79,12 @@ export default async function sessionRename(argv, env) {
   const id = args['session-id'];
   if (typeof id !== 'string') fail('usage: claude-wt session rename --session-id <uuid> --to <new name> | --cancel');
   // Вызывающий из шины. Оба id сразу отклонит currentHead ниже.
-  const kind = inCodex(env) ? 'codex' : inAgy(env) ? 'agy' : null;
-  if (kind && args.cancel) fail(RENAME[kind].cancel);
+  const kind = inCodex(env) ? AGENTS.codex.key : inAgy(env) ? AGENTS.agy.key : null;
+  if (kind && args.cancel) {
+    let vendor;
+    try { vendor = findVendor(p, env, id); } catch { /* цель не из шины — может быть очередью Claude-ребёнка */ }
+    if (vendor) fail(RENAME[kind].cancel);
+  }
   const file = join(dir, id);
 
   if (args.cancel) { rmSync(file, { force: true }); return { code: 0, out: { ok: true, cancelled: true, sessionId: id } }; }
@@ -90,8 +95,39 @@ export default async function sessionRename(argv, env) {
   if (kind) {
     const me = await currentHead(env);
     const target = findVendor(p, env, id);
-    if (!target || (target.agentId !== me.headId && target.child?.headId !== me.headId)) fail(RENAME[kind].notChild);
-    return renameBus(target.kind, env, target, to);
+    if (target) {
+      if (target.agentId !== me.headId && target.child?.headId !== me.headId) fail(RENAME[kind].notChild);
+      return renameBus(target.kind, env, target, to);
+    }
+    // Кросс-вендорный Claude-ребёнок этого bus-head: очередь pending-title-hook + пинок по шине.
+    let live = [];
+    try { live = liveAgents(p, env); } catch { /* нет бинарника claude — как не найден */ }
+    const claudeTarget = live.find((s) => s.sessionId === id);
+    if (!claudeTarget) fail(RENAME[kind].notChild);
+    const child = readJson(join(p.childrenDir, `${id}.json`));
+    if (child?.headId !== me.headId) fail('expected a live child of this session');
+    const clash = live.find((s) => s.name === to && s.sessionId !== id);
+    if (clash) fail('name is taken by another live session', { name: to, takenBy: clash.sessionId });
+    if (!hookRegistered(p, args)) {
+      fail('pending-title-hook.sh is not registered in settings (hooks.UserPromptSubmit): nothing queued', {
+        hookRegistered: false,
+        sessionId: id,
+      });
+    }
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(file, `${to}\n`, { mode: 0o600 });
+    return {
+      code: 0,
+      out: {
+        ok: true,
+        queued: true,
+        sessionId: id,
+        from: claudeTarget.name,
+        to,
+        hookRegistered: true,
+        next: `claude-wt msg send --to ${id} "ping" (any short bus letter), then session-find --session-id ${id}`,
+      },
+    };
   }
 
   const live = liveAgents(p, env);

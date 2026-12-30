@@ -79,3 +79,23 @@ test('отказ старого менеджера на background доходи�
   assert.notEqual(r.status, 0);
   assert.match(r.o.error, /need hide, show or null/);
 });
+
+test('Codex caller управляет окном своего ребёнка без CLAUDE_CODE_SESSION_ID и без вызова claude agents', async () => {
+  const m = await mockManager(ok({ ok: true, id: CHILD1, taskbar: 'hide', applied: true }));
+  const t = trackers(now(), { port: m.port });
+  const w = world({ state: loadState(), trackers: t, children: CHILDREN, heads: HEADS });
+  try {
+    const r = await runCliAsync(['window', 'taskbar', CHILD1, 'hide'], {
+      ...w.env,
+      CODEX_THREAD_ID: HEAD,
+      CLAUDE_BIN: '/nonexistent/claude',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(m.requests.length, 1);
+    assert.deepEqual(m.requests[0].body, { id: CHILD1, taskbar: 'hide' });
+    assert.equal(r.stdout.trim(), 'taskbar hidden for └child-one on box-a');
+  } finally {
+    w.cleanup();
+    await m.close();
+  }
+});

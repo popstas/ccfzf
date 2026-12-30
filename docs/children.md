@@ -1,8 +1,13 @@
 # Child sessions: `claude-wt-new`
 
-A Codex head can open Codex children only. The spawn sessionId identifies
-the window. Wait for agentId in childRecordFile and check that the matching
-Codex bus member is alive before sending work to that agentId.
+A Codex or `agy` head opens children of its own agent by default, and can also
+open Claude Code children (`--agent claude`, no `.agent` side file; requires
+`# CCFZF_CROSS_AGENT_SPAWN_V1` in `claude-wt-new`, and the child communicates
+with its head over `claude-wt msg` instead of `SendMessage`). For Codex and
+`agy` children, the spawn `sessionId` identifies the child record while
+`agentId` identifies the bus member and window — wait for `agentId` in
+`childRecordFile` and check that the matching bus member is alive before
+sending work to it.
 
 One Claude Code session (the *head*) sometimes opens others for a task and
 then writes to them through `SendMessage`. To do that it needs to know, at the
@@ -39,14 +44,17 @@ started:
    `{sessionId, name, cwd, createdAt}` — when it takes the lead.
 2. Claude heads (a mark with no `tool`, an empty one or `claude`) must appear
    in `claude agents --json`. Marks with `tool: "codex"` or `"agy"` require a
-   child of the same agent and a matching live bus member in
-   `claude-wt msg members --json`. A mark with any other `tool` is refused,
+   matching live bus member in `claude-wt msg members --json`, and may open
+   children of their own agent or Claude Code children (no `.agent` file;
+   checked best-effort against `claude agents --json` so a live Claude session
+   is not overwritten). A mark with any other `tool` is refused,
    naming it: an unknown agent is never checked as Claude
    ([ADR 0006](adr/0006-agent-table.md)). A mark can outlive its session.
 3. `sessionId` is not a running session: the new record would otherwise
    overwrite the record of a live session, such as the head itself.
 4. `sessionId` is not an ancestor of the head, dead or alive: walking up
-   `headId` from the head through the children directory never meets it. A
+   `headId` from the head through the children directory (following both
+   `sessionId` and known vendor `agentId` links) never meets it. A
    record with that id would close the chain of heads into a loop. A loop
    already in the records (they can be edited by hand) ends the walk; it does
    not hang it.

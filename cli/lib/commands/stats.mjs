@@ -6,6 +6,7 @@ import { vendorSessions } from '../bus-sessions.mjs';
 import { alignTable, groupBy, pct } from '../report-table.mjs';
 import { homedir } from 'node:os';
 import { EXIT } from '../out.mjs';
+import { callerSessionId } from '../own.mjs';
 import { inPeriod, localDate, parsePeriod, periodLabel, readStats, statsFile, summarize } from '../stats.mjs';
 import { paths, readAgents, readChildren, readState, UUID } from '../sources.mjs';
 import { resolveSession, resolveError } from '../resolve.mjs';
@@ -93,8 +94,8 @@ export async function cost(args, opts, env, deps = {}) {
   const until = period.until == null ? null : period.until / 1000;
   const p = paths(env);
   const warnings = [];
-  const arg = args[0] ?? env.CLAUDE_CODE_SESSION_ID;
-  if (!arg) return { code: EXIT.REFUSED, error: 'no session: name one, or run inside a Claude Code session (CLAUDE_CODE_SESSION_ID)' };
+  const arg = args[0] ?? callerSessionId(env);
+  if (!arg) return { code: EXIT.REFUSED, error: 'no session: name one, or run inside an agent session (CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID / ANTIGRAVITY_CONVERSATION_ID)' };
   // Имена и открытость - необязательны: без них отчёт беднее, но сумма та же.
   let state = null;
   try { state = readState({ bin: p.ccfzfBin }); } catch (e) { warnings.push(`no names from ccfzf --state: ${e.message}`); }

@@ -45,3 +45,14 @@ test('reviewRow: ветка из ctx (снята до запуска codex), а 
   const none = reviewRow({ env: {}, ctx: { top: '/нет/такого', startMs: 1, endMs: 2, mode: 'branch', branch: null, stderrText: '' }, res: { code: 0 } });
   assert.equal(none.branch, null);
 });
+
+test('reviewRow: sessionId берётся из agy / codex / claude с приоритетом agy > codex > claude', () => {
+  const ctx = { top: '/нет/такого', startMs: 1, endMs: 2, mode: 'branch', branch: 'b', stderrText: '' };
+  const res = { code: 0 };
+  const A = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const T = 'bbbbbbbb-0000-4000-8000-000000000002';
+  const C = 'cccccccc-0000-4000-8000-000000000003';
+  assert.equal(reviewRow({ env: { ANTIGRAVITY_CONVERSATION_ID: A.toUpperCase(), CLAUDE_CODE_SESSION_ID: C }, ctx, res }).sessionId, A);
+  assert.equal(reviewRow({ env: { CODEX_THREAD_ID: T, CLAUDE_CODE_SESSION_ID: C }, ctx, res }).sessionId, T);
+  assert.equal(reviewRow({ env: { CLAUDE_CODE_SESSION_ID: C }, ctx, res }).sessionId, C);
+});
