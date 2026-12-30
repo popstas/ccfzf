@@ -246,7 +246,7 @@ test('PreInvocation: дорегистрирует при resume, инжекти�
     body: 'Второе письмо',
   });
 
-  writeFileSync(join(w.bus.env.CCFZF_CHILDREN_DIR, 'spawn-1.json'), JSON.stringify({ agentId: AGY_ID, headId: SENDER }));
+  writeFileSync(join(w.bus.env.CCFZF_CHILDREN_DIR, 'spawn-1.json'), JSON.stringify({ sessionId: 'spawn-1', agentId: AGY_ID, headId: SENDER }));
 
   const r1 = await msg.hook(['agy'], {}, w.bus.env, {
     bus: w.bus,

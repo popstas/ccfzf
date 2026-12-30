@@ -24,7 +24,7 @@ import {
 } from '../bus/members.mjs';
 import { PROC_UNKNOWN, processState } from '../bus/proc.mjs';
 import { checkId, listDir } from '../bus/store.mjs';
-import { renderFor } from '../bus/render.mjs';
+import { renderFor } from '../from-head.mjs';
 import { ALLOWED, MSG_FLAGS } from '../msg-flags.mjs';
 import { HOOK_INPUT_MAX, readCapped } from './msg-hook.mjs';
 import { askText, set as waitSet } from './wait.mjs';
@@ -137,10 +137,10 @@ async function declareWait(ask, env) {
 
 const statusLine = (r) => `${r.to}: ${r.status}${r.reason ? ` (${r.reason})` : ''}${r.candidates ? ` candidates: ${r.candidates.map((c) => `${c.id} ${c.name}`).join(', ')}` : ''}`;
 
-const lettersText = (env, member, letters, remaining) => {
+const lettersText = (bus, id, letters, remaining) => {
   if (letters.length === 0) return 'no letters';
   const more = remaining > 0 ? [`(${remaining} more in the mailbox)`] : [];
-  return [...letters.map((l) => renderFor(env, l, member)), ...more].join('\n\n');
+  return [...letters.map(renderFor(bus, id)), ...more].join('\n\n');
 };
 
 // --- команды ---
@@ -239,7 +239,7 @@ export async function read(rest, opts, env, ctx = {}) {
     timeoutMs = s * 1000;
   }
   const done = (r) => (r.error ? refused(r.error) : {
-    code: EXIT.OK, letters: r.value.letters, remaining: r.value.remaining, text: lettersText(bus.env, { id: who.id }, r.value.letters, r.value.remaining),
+    code: EXIT.OK, letters: r.value.letters, remaining: r.value.remaining, text: lettersText(bus, who.id, r.value.letters, r.value.remaining),
   });
   if (!opts.wait) {
     // Без --ack ничего не меняется. Ящик не перечислить - ошибка, а не пустой ответ.

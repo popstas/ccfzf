@@ -9,8 +9,9 @@ import {
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  renderLetter, renderUncertain, renderNotice, isHeadOf,
+  renderLetter, renderUncertain, renderNotice,
 } from '../../cli/lib/bus/render.mjs';
+import { headCheck } from '../../cli/lib/from-head.mjs';
 import {
   send, sendCode, deliver, waiterAlive,
 } from '../../cli/lib/bus/core.mjs';
@@ -126,31 +127,69 @@ test('renderLetter: строка тела, похожая на заголово�
   assert.equal(renderLetter({ ...l, from: null, notice: true }), l.body);
 });
 
-test('isHeadOf: только id из записи ребёнка этого получателя', (t) => {
+const childRecords = (bus) => {
+  const dir = join(bus.env.HOME, '.ccfzf', 'children');
+  mkdirSync(dir, { recursive: true });
+  return (file, value) => writeFileSync(join(dir, `${file}.json`), typeof value === 'string' ? value : JSON.stringify(value));
+};
+
+test('headCheck: только id из записи ребёнка этого получателя, имя файла равно sessionId', async (t) => {
   const f = fakeBus();
   t.after(f.cleanup);
-  const { env } = f.bus;
-  const dir = join(env.HOME, '.ccfzf', 'children');
   // Каталога нет.
-  assert.equal(isHeadOf(env, A, { id: B }), false);
-  mkdirSync(dir, { recursive: true });
-  const record = (file, value) => writeFileSync(join(dir, `${file}.json`), value);
+  assert.equal(headCheck(f.bus, B)(A), false);
+  const record = childRecords(f.bus);
   record('broken', '{');
-  assert.equal(isHeadOf(env, A, { id: B }), false);
-  // Claude-ребёнок: получатель - sessionId; без поля - имя файла.
-  record(B, JSON.stringify({ sessionId: B, headId: A }));
-  assert.equal(isHeadOf(env, A, { id: B }), true);
-  record(C, JSON.stringify({ headId: A }));
-  assert.equal(isHeadOf(env, A, { id: C }), true);
-  // Codex и agy: получатель - agentId, файл назван по spawn-id.
-  record('spawn-1', JSON.stringify({ sessionId: 'spawn-1', agentId: NEW, headId: A }));
-  assert.equal(isHeadOf(env, A, { id: NEW }), true);
-  // Чужой отправитель (имя head ничего не решает) и чужой получатель.
-  assert.equal(isHeadOf(env, C, { id: B }), false);
-  assert.equal(isHeadOf(env, A, { id: 'ffffff06-0000' }), false);
-  // Обратное направление - не head.
-  assert.equal(isHeadOf(env, B, { id: A }), false);
-  assert.equal(isHeadOf(env, undefined, { id: B }), false);
+  assert.equal(headCheck(f.bus, B)(A), false);
+  record(B, { sessionId: B, headId: A });
+  assert.equal(headCheck(f.bus, B)(A), true);
+  // Копия записи под чужим именем файла и запись без sessionId не в счёт.
+  record('copy', { sessionId: C, headId: A });
+  record(C, { headId: A });
+  assert.equal(headCheck(f.bus, C)(A), false);
+  // Получатель - agentId, файл назван по spawn-id.
+  record('spawn-1', { sessionId: 'spawn-1', agentId: NEW, headId: A });
+  assert.equal(headCheck(f.bus, NEW)(A), true);
+  // Чужой отправитель, чужой получатель, обратное направление, без отправителя.
+  assert.equal(headCheck(f.bus, B)(C), false);
+  assert.equal(headCheck(f.bus, 'ffffff06-0000')(A), false);
+  assert.equal(headCheck(f.bus, A)(B), false);
+  assert.equal(headCheck(f.bus, B)(undefined), false);
+});
+
+test('headCheck: head и ребёнок codex после /clear - по цепочке movedTo', async (t) => {
+  const f = await setup(t);
+  const HEAD2 = 'eeeeee07-0000';
+  const CHILD2 = 'eeeeee08-0000';
+  await f.join(B, 20, { tool: 'codex' });
+  await f.join(C, 30, { tool: 'codex' });
+  await f.join(HEAD2, 20, { tool: 'codex', reason: 'clear' }); // head B ушёл в HEAD2
+  await f.join(CHILD2, 30, { tool: 'codex', reason: 'clear' }); // ребёнок C ушёл в CHILD2
+  childRecords(f.bus)('spawn-1', {
+    sessionId: 'spawn-1', agentId: C, headId: B, agent: 'codex',
+  });
+  for (const [me, from] of [[CHILD2, HEAD2], [CHILD2, B], [C, HEAD2]]) {
+    assert.equal(headCheck(f.bus, me)(from), true, `${me} <- ${from}`);
+  }
+  assert.equal(headCheck(f.bus, CHILD2)(A), false);
+});
+
+test('записи детей читаются один раз на пачку', async (t) => {
+  const f = await setup(t);
+  await f.join(B, 20);
+  const record = childRecords(f.bus);
+  record(B, { sessionId: B, headId: A });
+  // Пачка из двух писем: после первого запись пропадает, второе помечено по прочитанному.
+  f.adapter.deliver = (member, text) => {
+    f.calls.push({ member, text });
+    record(B, { sessionId: B, headId: C });
+    return { ok: true };
+  };
+  await put(f.bus, letter('letter-1', B, { ts: 1 }));
+  await put(f.bus, letter('letter-2', B, { ts: 2 }));
+  await deliver(f.bus, { id: B });
+  assert.equal(f.calls.length, 2);
+  for (const c of f.calls) assert.match(c.text.split('\n')[0], /\), your head$/);
 });
 
 test('push: письмо head своему ребёнку помечено your head, чужое с тем же именем - нет; битая запись не мешает доставке', async (t) => {
