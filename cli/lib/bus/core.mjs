@@ -8,10 +8,10 @@ import {
 } from './store.mjs';
 import { sameProcess } from './proc.mjs';
 import {
-  busStopped, currentMember, getMember, isAlive, MEMBERS_UNREADABLE, prune, resolveMember, visibleName,
+  busStopped, currentMember, getMember, isAlive, MEMBERS_UNREADABLE, prune, resolveMember, servedBy, visibleName,
 } from './members.mjs';
 import {
-  LIMITS, put, firstGroup, ackCopies, findLetter, moveBox,
+  LIMITS, put, peek, firstGroup, ackCopies, findLetter, moveBox,
 } from './mailbox.mjs';
 import { expectReply, moveExpect, replied } from './expect.mjs';
 import { markStarted, markHanded } from './handed.mjs';
@@ -73,6 +73,7 @@ async function nextStep(bus, run, held) {
   if (!group) return {};
   const { letter, to } = group;
   if (!liveProc(bus, member)) return failed(bus, member, letter, 'process gone');
+  if (adapter.hookState?.(bus, member)) return { reason: 'waiting for mail hook' };
   // Процесс получателя другой (или это первый шаг): работать можно только под его блокировкой.
   const lock = deliverLock(member);
   if (lock !== held) return { lock };
@@ -177,8 +178,9 @@ function addDelivered(run, id, to) {
 }
 
 // members могли не получить: письмо уже отдано, но осталось в ящике и придёт ещё раз с тем же id.
-async function confirmLocked(bus, run, done) {
+async function confirmLocked(bus, run, done, membersHeld = false) {
   try {
+    if (membersHeld) return await confirm(bus, run, done);
     return await withLock(bus, 'members', () => confirm(bus, run, done));
   } catch (e) {
     journal(bus, {
@@ -186,6 +188,33 @@ async function confirmLocked(bus, run, done) {
     });
     return false;
   }
+}
+
+// Захват тот же, что у push. От снимка ящика до записи ответа и ack не отпускаем
+// members: ни переезд копий, ни resume, ни send между пустым Stop и idle невозможны.
+export async function claimHookMail(bus, member, select, emit) {
+  const empty = { letters: [], idle: false };
+  return withLock(bus, deliverLock(member), () => withLock(bus, 'members', async () => {
+    if (busStopped(bus)) return empty;
+    const proc = liveProc(bus, member);
+    const current = proc && servedBy(bus, member.tool, proc);
+    if (current?.id !== member.id) return empty;
+    const result = select(current, () => peek(bus, current.id, LIMITS.batch, { strict: true }).letters);
+    if (!result?.letters.length) return result ?? empty;
+    const { letters } = result;
+    for (const letter of letters) {
+      if (!letter.notice) markStarted(bus, current.id, letter);
+    }
+    if (letters.length && emit) await emit(letters);
+    const run = { delivered: [] };
+    for (const letter of letters) {
+      journal(bus, { ev: 'hand', ...aboutLetter(letter), to: current.id, result: 'ok' });
+      await confirmLocked(bus, run, {
+        member: current, letter, to: [letter.to], tracked: !letter.notice,
+      }, true);
+    }
+    return result;
+  }));
 }
 
 // Любой сбой шага - это причина, а не исключение: письма уже сохранены, и отправитель должен

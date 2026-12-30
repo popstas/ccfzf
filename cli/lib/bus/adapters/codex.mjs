@@ -1,4 +1,4 @@
-// Адаптер codex: письма доставляет отправитель (push) через `codex queue`, сроков ответа и своего канала у пары
+// Адаптер codex: до подключения хуков работает push через `codex queue`, сроков ответа и своего канала у пары
 // codex нет, удерживать нечего (письмо в занятый тред ждёт в очереди самого codex). В шину вступает только окно,
 // которое запустил claude-wt agent codex (метка CLAUDE_WT_AGENT=codex в окружении), и только SessionStart-хуком.
 // Какая это сессия в командах msg, говорит CODEX_THREAD_ID; CLAUDE_CODE_SESSION_ID codex не читает.
@@ -14,7 +14,8 @@ import { AUTO_ENV } from '../../calls.mjs';
 import {
   FLAGS_ENV, parseFlags, recordCodexSession, validFlags,
 } from './codex-sessions.mjs';
-import { currentMember, listMembers, register, servedBy } from '../members.mjs';
+import { claimMail as claimCodexMail, hookState, mailOutput } from '../codex-hook.mjs';
+import { sameServed, getMember, currentMember, listMembers, register, servedBy } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState, sameProcess } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
@@ -460,7 +461,11 @@ async function deliver(member, letterText, { env = process.env, proc, bus, lette
 // UUIDv7: версия 7 и вариант RFC.
 const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+export { claimCodexMail };
+
 export const codex = {
+  hookState,
+  mailGeneration: bellGeneration,
   tool: TOOL,
   onRegisterLocked,
   wake: 'push',
@@ -496,12 +501,23 @@ export const codex = {
 
   // Хук SessionStart (claude-wt msg hook codex), а с RETRY_ENV в окружении - отдельный процесс повтора (stdin
   // и процесс над ним тогда не нужны). opts (тесты и msg hook): sleep и pauses повтора, waitMs (members),
-  // spawn (запуск отдельных процессов). Код всегда 0, в stdout ничего.
+  // spawn (запуск отдельных процессов). Код всегда 0, при выдаче письма в stdout JSON.
   async hook(bus, { event, proc, at } = {}, opts = {}) {
     try {
       const raw = bus.env?.[RETRY_ENV];
       if (typeof raw === 'string' && raw !== '') return await retry(bus, raw, opts);
-      return await sessionStart(bus, { event, proc, at }, opts);
+      if (event?.hook_event_name === 'SessionStart') return await sessionStart(bus, { event, proc, at }, opts);
+      if (bus.env?.[AGENT_ENV] !== TOOL || !proc || proc === PROC_UNKNOWN) return QUIET;
+      const member = getMember(bus, event?.session_id);
+      if (!member || !sameServed(member, TOOL, proc)) return QUIET;
+      let stdout = '';
+      const result = await claimCodexMail(bus, member, event, async (letters) => {
+        const value = JSON.stringify(mailOutput(event, letters));
+        if (opts.writeMail) await opts.writeMail(value);
+        else stdout = value;
+      });
+      if (result.blocked) stdout = JSON.stringify({ decision: 'block', reason: 'Stale wake token' });
+      return stdout ? { code: 0, stdout } : QUIET;
     } catch (e) {
       journal(bus, { ev: 'hook-failed', error: errorCode(e) });
       return QUIET;

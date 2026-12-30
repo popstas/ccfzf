@@ -78,7 +78,24 @@ export async function hook(rest, opts, env, ctx = {}) {
         },
       };
     }
+    // Сначала реестр адаптеров через msg: прямой вход через claude замыкает цикл импорта.
     const { hook: full } = await import('./msg.mjs');
+    // При ошибке stdout письмо должно остаться в ящике. В тестах с подставной
+    // шиной можно получить JSON через text или передать свой писатель.
+    if (!ctx.bus && rest.length === 1 && rest[0] === 'codex') {
+      const { writeAll } = await import('../bus/adapters/claude.mjs');
+      // Не держать members бесконечно, если читатель перестал разбирать канал.
+      const writeMail = (value) => {
+        const until = Date.now() + 1000;
+        return writeAll(1, value + '\n', {
+          pause(ms) {
+            if (Date.now() >= until) throw new Error('hook stdout timeout');
+            return new Promise(resolve => setTimeout(resolve, ms));
+          },
+        });
+      };
+      next = { ...ctx, writeMail };
+    }
     return await full(rest, opts, env, next);
   } catch {
     return quiet;
