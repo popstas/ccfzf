@@ -46,7 +46,7 @@ the session sends itself comes from his account too. So on the PostToolUse of a
 `Bash` whose command names `telegram-assistant`, `wt-progress.sh` appends to
 `<id>.tgsent` in the state directory one line per message sent,
 `<telegram_chat_id> <telegram_message_id>` (mode 600, the last 200 lines, no
-text). The bus receiver reads it to drop the echo
+text), before it removes `<id>.toolpending`. The bus receiver reads it to drop the echo
 ([claude-wt.md](claude-wt.md#telegram-replies-into-a-session)). Sends of a
 subagent count, the session id is the same. The file is removed with the other
 marks after 7 days without a change.
@@ -59,7 +59,9 @@ id of another numbering). `react`, `edit`, `pin`, `unpin`, `transcribe` and
 already exists, one of Stas's own included, so their results must not count:
 listed, that message would be lost from the letter. A send the hook does not see
 (`forward`, a send to a folder, a `run_in_background` call, a failed command,
-output reshaped by `jq` or a script) brings one extra letter.
+output reshaped by `jq` or a script) brings one extra letter. So can a send
+followed by more than the batch delay of work in the same command of a subagent:
+only a call of the main thread makes the receiver wait.
 
 ## Clarification forks
 

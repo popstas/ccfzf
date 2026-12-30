@@ -3237,6 +3237,12 @@ same id stays, and so does an id sent to another chat, so a session that listens
 to a chat gets what another session sent into it. An id that was not recognized
 means one extra letter, never a lost message.
 
+The ids are written when the whole command ends, and the chat may fall silent
+before that (`send … && sleep 30`). So while a tool call of the main thread is
+open in a turn (`<sid>.toolpending`, state `active` or `question`), a batch with
+an own message that is not listed stays in `out/`, and the newer ones wait behind
+it. Such a letter would be held anyway; after the turn ends it arrives within 15 s.
+
 Every line of a message starts with `> `, names are one line and their round
 brackets become square: a message can't fake a header or the mark of an own
 message. `<system-reminder>` in any of it is defused (`‹`). A message over 20000

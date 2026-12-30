@@ -8,9 +8,10 @@ import json
 import os
 import stat
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_hooks import SID, SUPPORTED
+from test_hooks import PATH, SID, SUPPORTED
 from test_quiet_hook import World
 
 try:
@@ -39,8 +40,8 @@ def out(*results):
     return LOG + "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n" for r in results)
 
 
-def bash(w, command, stdout, **extra):
-    res = w.run("wt-progress.sh", "tool-done", env={"QUIET_RECHECK_MS": "0"}, stdin=w.stdin(
+def bash(w, command, stdout, env=None, **extra):
+    res = w.run("wt-progress.sh", "tool-done", env={"QUIET_RECHECK_MS": "0", **(env or {})}, stdin=w.stdin(
         hook_event_name="PostToolUse", tool_name="Bash", tool_use_id="toolu_b1",
         tool_input={"command": command},
         tool_response={"stdout": stdout, "stderr": "", "interrupted": False}, **extra))
@@ -170,6 +171,39 @@ def test_garbage_in_response():
         w.close()
 
 
+def test_written_before_tool_mark_removed():
+    """Приёмник читает .tgsent, как только метка открытого вызова снята: id должны быть уже там."""
+    w = World()
+    try:
+        shim = w.root / "shim"
+        shim.mkdir()
+        rm = shim / "rm"
+        rm.write_text('#!/bin/sh\ncase "$*" in *.toolpending*) cat "%s" >"%s" 2>/dev/null ;; esac\n'
+                      'exec /bin/rm "$@"\n' % (path(w), w.root / "seen"), encoding="utf-8")
+        rm.chmod(0o755)
+        (w.state_dir / (SID + ".toolpending")).write_text("toolu_b1")
+        bash(w, SEND, out(sent(101)), env={"PATH": "%s:%s" % (shim, PATH)})
+        assert not (w.state_dir / (SID + ".toolpending")).exists()
+        assert (w.root / "seen").read_text() == "%d 101\n" % CHAT
+    finally:
+        w.close()
+
+
+def test_parallel_sends_keep_every_id():
+    w = World()
+    try:
+        path(w).write_text("".join("%d %d\n" % (CHAT, i) for i in range(1, 201)), encoding="utf-8")
+        for round_ in range(3):
+            ids = [1000 * (round_ + 1) + i for i in range(12)]
+            with ThreadPoolExecutor(len(ids)) as pool:
+                list(pool.map(lambda i: bash(w, SEND, out(sent(i))), ids))
+            got = lines(w)
+            assert len(got) == 200
+            assert set("%d %d" % (CHAT, i) for i in ids) <= set(got)
+    finally:
+        w.close()
+
+
 def test_keeps_last_200_lines():
     w = World()
     try:
@@ -186,11 +220,13 @@ def test_old_file_pruned_on_start():
     w = World()
     try:
         old = w.state_dir / "99999999-2222-4333-8444-555555555555.tgsent"
-        old.write_text("1 1\n")
-        os.utime(old, (1, 1))
+        tmp = w.state_dir / (old.name + ".4321")  # хук убит до mv
+        for f in (old, tmp):
+            f.write_text("1 1\n")
+            os.utime(f, (1, 1))
         bash(w, SEND, out(sent(101)))
         w.start(prompt="дальше")
-        assert not old.exists()
+        assert not old.exists() and not tmp.exists()
         assert lines(w) == ["%d 101" % CHAT]
     finally:
         w.close()

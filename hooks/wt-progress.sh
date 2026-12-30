@@ -1313,8 +1313,8 @@ prune_state() {
   find "$state_dir" -maxdepth 1 \( -name '*.toolpending' -o -name '*.mailin' -o -name '*.mailturn' \
        -o -name '*.tgsent' \) \
        -mtime +7 -delete 2>/dev/null || true
-  # Временные `<цель>.json.<pid>` хуков, убитых до `mv`.
-  find "$state_dir" -maxdepth 1 -name '*.json.[0-9]*' -mtime +7 -delete 2>/dev/null || true
+  # Временные `<цель>.json.<pid>` и `<id>.tgsent.<pid>` хуков, убитых до `mv`.
+  find "$state_dir" -maxdepth 1 \( -name '*.json.[0-9]*' -o -name '*.tgsent.[0-9]*' \) -mtime +7 -delete 2>/dev/null || true
   return 0
 }
 
@@ -1587,14 +1587,17 @@ outcomes_msg() {
 # Отправленное самой сессией через telegram-assistant - в <id>.tgsent, строка «<чат> <id>», последние 200.
 # По нему приёмник шины выбрасывает эхо из пачки подключённого чата (cli/lib/bus/telegram-in.mjs, sentIds).
 tgsent_note() {
-  local file
+  [ -n "$in_tg_sent" ] && [ -n "$in_session_id" ] && [ -d "$state_dir" ] || return 0
+  local file="$state_dir/$in_session_id.tgsent"
   local -a lines
-  [ -n "$in_tg_sent" ] && [ -n "$in_session_id" ] || return 0
-  file="$state_dir/$in_session_id.tgsent"
-  ( umask 077; printf '%s\n' "$in_tg_sent" >>"$file" ) 2>/dev/null || return 0
-  mapfile -t lines <"$file" 2>/dev/null || return 0
-  [ "${#lines[@]}" -le 200 ] && return 0
-  ( umask 077; printf '%s\n' "${lines[@]: -200}" >"$file.$$" && mv -f "$file.$$" "$file" ) 2>/dev/null || true
+  # Замок на каталог: обрезка параллельной отправки не затирает дописанную строку.
+  (
+    umask 077
+    flock -w 2 9 || true
+    printf '%s\n' "$in_tg_sent" >>"$file" || exit 0
+    mapfile -t lines <"$file"
+    [ "${#lines[@]}" -le 200 ] || { printf '%s\n' "${lines[@]: -200}" >"$file.$$" && mv -f "$file.$$" "$file"; }
+  ) 2>/dev/null 9<"$state_dir" || true
 }
 
 # Head сессии по записи claude-wt-new (`<id>.json` в children): headId или пусто.
@@ -2077,6 +2080,8 @@ case "$event" in
     fi ;;
 esac
 
+# Раньше метки: приёмник шины, увидев, что вызов закрыт, читает .tgsent.
+tgsent_note || true
 tool_pending_mark || true
 case "$event" in
   compact)
@@ -2183,7 +2188,7 @@ case "$event" in
       decisions_on_prompt || true
       divergence_log || true
     fi
-    [ "$event" = "tool-done" ] && { tgsent_note || true; decisions_up || true; outcomes_pr || true; outcomes_msg || true; subscribe_log || true; }
+    [ "$event" = "tool-done" ] && { decisions_up || true; outcomes_pr || true; outcomes_msg || true; subscribe_log || true; }
     # Запись `question` придержана — и жёлтая полоса вкладки остаётся.
     [ -n "${HELD:-}" ] || emit "$BAR_BUSY"
     ;;

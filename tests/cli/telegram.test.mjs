@@ -58,6 +58,12 @@ function world(t, adapter = {}) {
     letters: () => peek(f.bus, A, 32).letters,
     // Строки, что пишет хук wt-progress.sh после отправки: «<чат> <id>».
     sent: (...lines) => writeFileSync(join(stateDir, `${A}.tgsent`), lines.map((l) => `${l}\n`).join('')),
+    // То, что пишут хуки: состояние хода и метка открытого вызова инструмента (null - снята).
+    turn: (st, tool = null) => {
+      writeFileSync(join(stateDir, `${A}.state.json`), JSON.stringify({ state: st }));
+      const mark = join(stateDir, `${A}.toolpending`);
+      if (tool) writeFileSync(mark, tool); else rmSync(mark, { force: true });
+    },
   };
   return w;
 }
@@ -178,6 +184,36 @@ test('importBatches: из письма убрано только эхо: чуж�
   assert.deepEqual([first[0], first[1], first.at(-1)], ['[telegram-connect] Чат «Тест»: 1 новое сообщение', OTHERS_LINE, '> чужое']);
   assert.deepEqual([second[0], second[1], second.at(-1)], ['[telegram-connect] Чат «Тест»: 1 новое сообщение', OWN_LINE, '> сам']);
   assert.ok(!w.letters().some((l) => l.body.includes('эхо')));
+});
+
+test('importBatches: пачка записана раньше конца команды (send && sleep) - своё ждёт, эхо не приходит', async (t) => {
+  const w = world(t);
+  await w.add();
+  w.turn('active', 'toolu_1');
+  w.file('100-7.json', batch([own(7, 'эхо')]));
+  w.file('200-8.json', batch([msg(8, 'чужое')]));
+  assert.equal(await importBatches(w.bus, A), 0); // и чужое за ним: порядок
+  assert.deepEqual(ls(w.out), ['100-7.json', '200-8.json']);
+  w.sent('100 7'); // хук: сперва id, потом снимает метку
+  w.turn('active');
+  assert.equal(await importBatches(w.bus, A), 2);
+  assert.deepEqual(w.letters().map((l) => l.body.split('\n').at(-1)), ['> чужое']);
+});
+
+test('importBatches: при открытом вызове не ждут чужие и уже записанные; вне хода метка ничего не держит', async (t) => {
+  const w = world(t);
+  await w.add();
+  w.turn('active', 'toolu_1');
+  w.sent('100 7');
+  w.file('100-7.json', batch([own(7, 'эхо'), msg(8, 'чужое')]));
+  assert.equal(await importBatches(w.bus, A), 1);
+  w.turn('question', 'toolu_1');
+  w.file('200-9.json', batch([own(9)]));
+  assert.equal(await importBatches(w.bus, A), 0);
+  // Метка осталась от упавшего вызова, а ход кончен: письмо ничто не держит.
+  w.turn('review', 'toolu_1');
+  assert.equal(await importBatches(w.bus, A), 1);
+  assert.equal(w.letters().length, 2);
 });
 
 test('importBatches: чужое с тем же id и своё из другого чата остаются', async (t) => {

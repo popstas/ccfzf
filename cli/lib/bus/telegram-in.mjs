@@ -3,7 +3,7 @@
 // subs/<sid>.json пишем мы (mtime - признак жизни), state/<sid>.json и out/<sid>/*.json - он.
 // Текст сообщений и сообщения ошибок разбора (в них кусок файла) в журнал не попадают.
 import {
-  chmodSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -78,6 +78,7 @@ export function writeSub(env, id, sub) {
 
 // telegram-assistant отдаёт чат голым id, пачка - помеченным (-100… у супергруппы и канала, -… у группы).
 const bareChat = (id) => { const n = Number(id); return n <= -1e12 ? -n - 1e12 : Math.abs(n); };
+const sentKey = (chat, id) => `${bareChat(chat)}:${id}`;
 
 // Что сессия отправила сама: <stateDir>/<sid>.tgsent пишет хук wt-progress.sh, строка «<чат> <id>». Нет файла
 // или строка не та - пусто: письмо придёт.
@@ -88,9 +89,18 @@ export function sentIds(env, sid) {
   try { text = readFileSync(join(paths(env).stateDir, `${sid}.tgsent`), 'utf8'); } catch { return sent; }
   for (const line of text.split('\n')) {
     const m = /^(-?\d+) (\d+)$/.exec(line);
-    if (m) sent.add(`${bareChat(m[1])}:${m[2]}`);
+    if (m) sent.add(sentKey(m[1], m[2]));
   }
   return sent;
+}
+
+// Идёт вызов инструмента: отправка в нём может быть ещё не в .tgsent - хук пишет после конца всей команды
+// (send && sleep 30), а resender к тому времени уже записал пачку. Считается только посреди хода: тогда письмо
+// всё равно держит hold, и ожидание ничего не задерживает. Метка упавшего вызова после конца хода не в счёт.
+function toolOpen(env, id) {
+  const dir = paths(env).stateDir;
+  const state = readJson(join(dir, `${id}.state.json`))?.state;
+  return (state === 'active' || state === 'question') && existsSync(join(dir, `${id}.toolpending`));
 }
 
 // --- вид письма ---
@@ -148,13 +158,12 @@ export function renderTelegram(batch, sent = new Set()) {
     '',
     items.map((i) => i.text).join('\n\n'),
   ].join('\n').replace(TAG, '‹');
-  const chat = bareChat(batch.chatId);
   const chunks = [];
   let items = [];
   for (const m of batch.messages) {
     const own = m?.own === true;
     const next = { text: block(m), own };
-    next.echo = own && sent.has(`${chat}:${m.id}`);
+    next.echo = own && sent.has(sentKey(batch.chatId, m.id));
     if (items.length > 0 && Buffer.byteLength(compose([...items, next]), 'utf8') > LIMITS.body) {
       chunks.push(items);
       items = [];
@@ -173,8 +182,9 @@ export function renderTelegram(batch, sent = new Set()) {
 const letterId = (sid, name, part) => `tg-${createHash('sha256').update(`${sid}/${name}/${part}`).digest('hex').slice(0, 32)}`;
 
 // Пачки участника id в его ящик, старые первыми; эхо отправленного сессией выброшено. Сколько файлов ушло целиком. Никогда не бросает: ошибка
-// чтения data/connect не должна ронять приёмник. В ящике уже BOX_MAX писем или put отказал или бросил - файл
-// остаётся до следующего прохода, и более новые тоже (порядок). Битый файл - в .bad.
+// чтения data/connect не должна ронять приёмник. В ящике уже BOX_MAX писем, put отказал или бросил, или в пачке
+// есть своё незнакомое сообщение, а вызов инструмента ещё идёт (toolOpen) - файл остаётся до следующего прохода,
+// и более новые тоже (порядок). Битый файл - в .bad.
 export async function importBatches(bus, id) {
   const dir = batchDir(bus.env, id);
   if (!dir) return 0;
@@ -192,14 +202,20 @@ export async function importBatches(bus, id) {
     const [, base, from = '0'] = BATCH.exec(name);
     try {
       const text = readFileSync(file, 'utf8');
+      // Метку смотрим до .tgsent: хук пишет id раньше, чем снимает её.
+      const busy = toolOpen(bus.env, id);
+      const sent = sentIds(bus.env, id);
+      let batch;
       let parts;
       try {
-        parts = renderTelegram(JSON.parse(text), sentIds(bus.env, id));
+        batch = JSON.parse(text);
+        parts = renderTelegram(batch, sent);
       } catch {
         renameSync(file, `${file}.bad`);
         journal(bus, { ev: 'telegram-bad', to: id, file: name });
         continue;
       }
+      if (busy && batch.messages.some((m) => m.own === true && !sent.has(sentKey(batch.chatId, m.id)))) return done;
       let i = Number(from);
       try {
         for (; i < parts.length; i += 1) {
