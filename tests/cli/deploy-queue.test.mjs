@@ -2,10 +2,10 @@
 // Часть 5 из 5: deploy.test.mjs, deploy-check.test.mjs, deploy-wait.test.mjs, deploy-wait-holder.test.mjs, deploy-queue.test.mjs. Общее - deploy-world.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  A, B, HEAD, KID, T, env, dep, OLD, qenv, waiter, SLOW, untilQueue, selfEntry,
+  A, B, HEAD, KID, T, env, dep, OLD, qenv, waiter, untilQueue, selfEntry,
 } from './deploy-world.mjs';
 import { until } from './bus-fake.mjs';
 
@@ -44,13 +44,24 @@ test('второй claim --wait той же сессии не берёт зах�
   const x = qenv({ children: [{ sessionId: KID, headId: B }] });
   try {
     dep(['claim', '--target', T, '--branch', 'feat/a'], x.as(A));
-    const b = waiter(x, B, 'feat/b', [], SLOW);
+    // Первый ждущий замирает на своём снимке claude agents (до блокировки цели), пока закрыта заслонка: иначе
+    // под нагрузкой он успевал взять захват потомка раньше, чем двойник стартовал, и двойник обновлял уже свой.
+    const gate = join(x.w.dir, 'gate');
+    const held = join(x.w.dir, 'held');
+    const gated = join(x.w.dir, 'bin', 'claude-gated');
+    writeFileSync(gated, `#!/bin/sh\nwhile [ -e '${gate}' ]; do : > '${held}'; sleep 0.05; done\ncat '${join(x.w.dir, 'agents.json')}'\n`);
+    chmodSync(gated, 0o755);
+    const b = waiter(x, B, 'feat/b', [], { CLAUDE_BIN: gated });
     await untilQueue(x, [B]);
+    writeFileSync(gate, '');
+    await until(() => existsSync(held), 15000);
     const now = new Date().toISOString();
     x.put({ sessionId: KID, name: 'kid', branch: 'feat/k', pr: null, since: now, updated: now });
     const twin = await waiter(x, B, 'feat/b').done;
     assert.equal(twin.status, 1, twin.stdout);
     assert.match(twin.json.error, /already waits in its queue/);
+    assert.equal(x.record().sessionId, KID, 'двойник захват потомка не взял');
+    rmSync(gate);
     const r = await b.done; // первый ждущий берёт захват потомка на своём опросе
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.equal(r.json.takenFrom.sessionId, KID);
