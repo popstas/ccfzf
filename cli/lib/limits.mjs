@@ -86,11 +86,12 @@ const RESUME = perAgent({
 
 // text - сессии, которую разбудят; textAlone - той, что сама не проснётся (codex и agy вне шины).
 export function limitTexts(agent, verdict) {
-  const reset = clock(verdict.resetsAt);
   if (verdict.level === 'soon') {
-    const text = `Лимит ${agent} кончится примерно в ${clock(verdict.hitAt)}, сброс в ${reset}. Новую большую работу не начинай, доведи текущий шаг до коммита.`;
+    // Без времени сброса и без «не начинай»: с ними агент ждал сброса при 35% остатка (31.12.2026).
+    const text = `Прогноз по лимиту ${agent}: при нынешнем темпе к ${clock(verdict.hitAt)} останется ${THRESHOLDS[agent]}%. Это прогноз, не остановка: продолжай, но небольшими шагами с коммитом после каждого. Останавливайся только по отдельной подсказке «Останови работу».`;
     return { text, textAlone: text };
   }
+  const reset = clock(verdict.resetsAt);
   const until = clock(verdict.until);
   const head = `Лимит ${agent} на исходе: осталось ${Math.floor(verdict.left)}% пятичасового окна, сброс в ${reset}. Останови работу и жди до ${until}: новых команд и детей не запускай, своё незакоммиченное закоммить в рабочую ветку, выполни \`claude-wt wait set --kind external --ask "лимит ${agent} до ${until}"\` и закончи ход.`;
   const { text, textAlone } = RESUME[agent](until);
