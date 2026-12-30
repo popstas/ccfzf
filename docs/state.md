@@ -121,11 +121,13 @@ and the choice is not manual. The dump does not carry it.
 
 `autopilot` is the autopilot flag of a head session: `true` or `false`, written
 into its head mark (`$CCFZF_HEADS_DIR/<id>.json`) by `claude-wt head autopilot
-on|off`. The key is present only on a Claude row with a head mark whose title
-does not start with `co-` (a coordinator), so unlike the other booleans `false`
-is sent: a missing key means "no such switch here". A broken mark or a value that
-is not a boolean reads as `false`; a mark naming another `sessionId` gives no
-key. The dump does not carry it.
+on|off`. The key is present on a Claude, Codex or `agy` row with a head mark
+whose title does not start with `co-` or `.co-` (a coordinator), so unlike the
+other booleans `false` is sent: a missing key means "no such switch here". The
+mark is matched by the row's own `id`, so a Codex `/clear` (`movedFrom`/`movedTo`)
+does not inherit an old thread's mark. A broken mark or a value that is not a
+boolean reads as `false`; a mark naming another `sessionId` gives no key. The
+dump does not carry it.
 
 `telegram` is the Telegram chat connected to the session by `claude-wt telegram
 connect` ([claude-wt.md](claude-wt.md#telegram-replies-into-a-session)):

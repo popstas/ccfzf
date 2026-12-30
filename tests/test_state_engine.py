@@ -192,6 +192,49 @@ def test_an_edited_head_mark_is_noticed(home):
         assert row(same(eng, home), A)["autopilot"] is want
 
 
+def test_an_edited_agy_head_mark_is_noticed(home, monkeypatch):
+    import sqlite3
+
+    agy_sid = "79f7a294-9a12-41cb-8a0c-cdf78582e273"
+    agy_dir = home / "agy"
+    for sub in ("annotations", "presence", "brain"):
+        (agy_dir / sub).mkdir(parents=True)
+    proj = home / "proj"
+    proj.mkdir(exist_ok=True)
+    conn = sqlite3.connect(agy_dir / "conversation_summaries.db")
+    conn.execute(
+        "CREATE TABLE conversation_summaries ("
+        "conversation_id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', "
+        "preview TEXT NOT NULL DEFAULT '', step_count INTEGER NOT NULL DEFAULT 0, "
+        "last_modified_time DATETIME NOT NULL, workspace_uris TEXT NOT NULL, "
+        "status TEXT NOT NULL DEFAULT '', parent_conversation_id TEXT NOT NULL DEFAULT '')"
+    )
+    conn.execute(
+        "INSERT INTO conversation_summaries VALUES (?, ?, '', 1, "
+        "'2026-12-13 16:00:00+00:00', ?, 'CASCADE_RUN_STATUS_IDLE', '')",
+        (agy_sid, "agy-head", json.dumps(["file://" + str(proj)])),
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("CCFZF_AGY_DIR", str(agy_dir))
+    monkeypatch.setenv("CCFZF_AGY_LIVE_WAIT", "0.05")
+    heads = home / ".ccfzf" / "heads"
+    heads.mkdir(parents=True)
+
+    def mark(autopilot):
+        tmp = heads / ".tmp"
+        tmp.write_text(json.dumps({"sessionId": agy_sid, "autopilot": autopilot}))
+        os.replace(tmp, heads / (agy_sid + ".json"))
+
+    mark(False)
+    eng = engine(home)
+    eng.state()
+    for want in (True, False):
+        mark(want)
+        assert eng.dirty()
+        assert row(same(eng, home), agy_sid)["autopilot"] is want
+
+
 def test_a_telegram_chat_is_noticed(home, monkeypatch):
     """Настройка и файлы папки обмена - входы прохода: служба отдаёт чат без FULL_EVERY."""
     monkeypatch.delenv("CLAUDE_WT_TELEGRAM_CONFIG", raising=False)
