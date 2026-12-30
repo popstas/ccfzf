@@ -2927,6 +2927,10 @@ def heads_dir():
             or os.path.join(os.path.expanduser("~"), ".ccfzf", "heads"))
 
 
+def is_coord_title(title):
+    return (title or "").startswith(("co-", ".co-"))
+
+
 def autopilot_marks(sids):
     """id → поле `autopilot` строки по метке head (`claude-wt head autopilot`).
     Без метки или с чужим sessionId внутри ключа нет; битая метка — False."""
@@ -9034,7 +9038,6 @@ elif mode == "state":
                               {sid_of(f) for f, _, _ in files})
     sids = {sid_of(p) for p, _, _ in picked} | {sid_of(r[0]) for r in extra}
     heads = read_children(children_dir, sids)
-    autopilot = autopilot_marks(sids)
     telegram = telegram_links(sids & live)
 
     cache = load_facts(FACTS_FILE)
@@ -9137,9 +9140,6 @@ elif mode == "state":
             # сессии-руководителя, `headId` — её id. Ключей нет у обычной
             # сессии. Не `parent`: тот у фоновых форков, см. read_children.
             **heads.get(sid, {}),
-            # Автопилот head-сессии; у coord (`co-…`) его нет. В дамп не едет.
-            **({"autopilot": autopilot[sid]}
-               if sid in autopilot and not (f["title"] or "").startswith("co-") else {}),
             # Чат Telegram, подключённый к открытой сессии: значок и подсказка в пикере. В дамп не едет.
             **({"telegram": telegram[sid]} if sid in telegram else {}),
             # Лист дерева сессий: живых детей нет (записи claude-wt-new с
@@ -9221,6 +9221,11 @@ elif mode == "state":
             r["task"] = task
         r.update(steps.get(r["id"], {}))
     sessions += extra_rows
+    # Автопилот head-сессии (Claude, Codex и agy); у coord (`co-…`, `.co-…`) его нет. В дамп не едет.
+    autopilot = autopilot_marks({r["id"] for r in sessions})
+    for r in sessions:
+        if r["id"] in autopilot and not is_coord_title(r.get("title")):
+            r["autopilot"] = autopilot[r["id"]]
     # Статус задачи по последнему ответу; в дамп не едет (DUMP_KEEP).
     put_task_status(sessions)
     # Цели выкатки, которые держат живые сессии (`claude-wt deploy`, ADR 0002):
