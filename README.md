@@ -163,6 +163,8 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_CLAUDE_WT_COMMAND` | `claude-wt` | `claude-wt`, for `--session` of a codex and `--codex-new` |
 | `CCFZF_AGY_PTY_STASH_RESTORE` | `1` | stash and restore a clean single-line draft across bus mail wake in `agy-pty.py` (`0` disables stash/restore) |
 | `CCFZF_AGY_PTY_RESTORE_WAIT_MS` | `2500` | how long `agy-pty.py` waits (ms) after wake Enter for `turnAt` / `active` in `state.json` before safely aborting draft restore |
+| `CCFZF_AGY_PTY_HANGUP_GRACE_MS` | `5000` | how long `agy-pty.py` waits (ms) after `SIGHUP` / outer TTY hangup before escalating to `SIGTERM` |
+| `CCFZF_AGY_PTY_TERM_GRACE_MS` | `5000` | how long `agy-pty.py` waits (ms) after `SIGTERM` during hangup shutdown before escalating to `SIGKILL` |
 | `CCFZF_SESSIONS_FILE` | `~/.ccfzf.sessions.json` | dump for a window tracker on another machine, `--limit` newest sessions; empty turns it off |
 | `CCFZF_FACTS_FILE` | `$XDG_CACHE_HOME/ccfzf/facts.json` | memo of per-transcript facts, so a fresh `--state` process does not recompute them; empty turns it off |
 | `CCFZF_PROJECTS_FILE` | `~/.ccfzf.projects.json` | dump of the project list; empty turns it off |
