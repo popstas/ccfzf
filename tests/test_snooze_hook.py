@@ -187,3 +187,38 @@ def test_a_background_report_without_a_request_creates_no_file():
         assert not path(w).exists()
         assert not list(w.state_dir.glob(SID + ".snooze*"))
     check(body)
+
+
+def test_a_turn_started_without_a_prompt_after_the_snoozed_one_is_loud():
+    """Пробуждение письмом (asyncRewake) не шлёт UserPromptSubmit: turnAt остаётся от отложенного хода."""
+    for tools in (False, True):
+        def body(w):
+            assert turn(w)["quiet"] is True
+            if tools:
+                w.hook("tool-start", hook_event_name="PreToolUse", tool_name="Bash")
+                w.hook("tool-done", hook_event_name="PostToolUse", tool_name="Bash")
+            s = stop(w, "PR смержен, выкатка прошла.")
+            assert s["quiet"] is False and s["loudAt"] == s["updated"], (tools, s)
+            assert idle(w)["quiet"] is False, tools
+        check(body)
+
+
+def test_a_second_request_in_a_turn_woken_by_mail_quiets_it():
+    def body(w):
+        turn(w)
+        w.hook("tool-start", hook_event_name="PreToolUse", tool_name="Bash")
+        snooze(w)
+        assert stop(w)["quiet"] is True
+    check(body)
+
+
+def test_tools_of_the_turn_and_of_a_background_subagent_keep_it_quiet():
+    def body(w):
+        w.start("напомни через 40 минут")
+        w.hook("tool-start", hook_event_name="PreToolUse", tool_name="Bash")
+        snooze(w)
+        w.hook("tool-done", hook_event_name="PostToolUse", tool_name="Bash")
+        assert stop(w)["quiet"] is True
+        w.hook("tool-start", hook_event_name="PreToolUse", tool_name="Bash", agent_id="a1")
+        assert "turnOver" not in json.loads(path(w).read_text())
+    check(body)

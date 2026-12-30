@@ -199,7 +199,11 @@ agent sessions.
   of the human removes the file (in Codex any prompt that is not a bus letter or
   notice); a head's message and a child's report do not. The turn that set it ends
   quiet, or its own end would wake the session
-  ([hooks.md](hooks.md#snooze-request)). Without `--json` the answer is
+  ([hooks.md](hooks.md#snooze-request)). Codex has two limits: nothing that
+  happens in the session wakes it, only the deadline or an unsnooze by hand
+  (its `--state` row carries neither `humanAt` nor question marks), and it has no
+  quiet turn end, so it leaves the Answer window but its taskbar button stays.
+  Without `--json` the answer is
   `snoozed <id8> until 16:15 (40m)`, with the date (`31.12 00:30`) when it is
   not today.
 - **`steps set|add|done|undo|forecast|show|clear [--session <s>]`** — the execution

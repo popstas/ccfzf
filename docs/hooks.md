@@ -855,9 +855,18 @@ letter. It stays loud when the answer asks a question of its own (`choices` or
 `freeQuestion`, or the parser failed), and on `question` and `fail`.
 
 A prompt of the human removes the file; a message of the head, a child's report,
-a subagent hand-back and harness wrappers do not. A `<task-notification>` does
-not move `turnAt`, so one that starts a turn after a finished one marks the file
-`turnOver: true`: the report of a background task rings as usual.
+a subagent hand-back and harness wrappers do not. The request belongs to the
+turn that made it, and the next turn does not always move `turnAt`: a
+`<task-notification>` leaves it, and a wake by a bus letter (`asyncRewake`) has
+no `UserPromptSubmit` at all. So the first `start`, `tool-start` or `stop` of
+the main thread after a finished turn (`review`, `idle`) marks the file
+`turnOver: true`, and that turn rings as usual. A turn returned by the hook's own
+checks ([scratchpad](#scratchpad-files), [consultant](#consultant-gate)) records
+no state and stays quiet; one returned by another blocking `Stop` hook ends loud.
+
+Codex rows of `--state` are built from the rollout and carry no `humanAt` or
+question marks, so nothing in the session wakes a snoozed Codex one, only the
+deadline or an unsnooze by hand (the same holds for a snooze set by hand).
 
 `agy-progress.py` applies the same rule on `Stop` and removes the file on a human
 prompt (not on a bus wake). Codex has no quiet turns: `codex-choices.py` only

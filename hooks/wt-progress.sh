@@ -1357,12 +1357,14 @@ snooze_requested() {
      and (.at | type) == "number" and .at >= ($s[0].turnAt // 0)' "$file" >/dev/null 2>&1
 }
 
-# Ход по `<task-notification>` не двигает `turnAt`, а просьба принадлежит прошлому: без пометки он
-# кончился бы тихо, и отчёт фоновой задачи прождал бы до срока. Вставка в идущий ход не в счёт.
-# Зовётся до записи start: прошлое состояние ещё на месте.
+# Просьба принадлежит ходу, в котором оставлена. Следующий ход не всегда двигает `turnAt`: отчёт
+# фоновой задачи (`<task-notification>`), а пробуждение письмом (asyncRewake) не шлёт UserPromptSubmit
+# вовсе. Без пометки такой ход кончился бы тихо и прождал бы до срока. Признак - событие главного
+# потока после уже конченного хода (review, idle): вставка в идущий ход и возврат stop своими
+# проверками (они состояние не пишут) не в счёт. Зовётся до записи: прошлое состояние ещё на месте.
 snooze_turn_over() {
   local file="$state_dir/$in_session_id.snooze.json" prev tmp
-  [[ $in_prompt == '<task-notification>'* ]] && [ -f "$file" ] || return 0
+  [ -f "$file" ] && [ -z "$in_agent_id" ] || return 0
   prev="$(prev_state "$in_session_id")"
   case "${prev%% *}" in review | idle) ;; *) return 0 ;; esac
   tmp="$file.$$"
@@ -2226,7 +2228,7 @@ case "$event" in
       sidecar_clear answer || true
       sidecar_clear attention || true
     fi
-    [ "$event" = start ] && { snooze_turn_over || true; }
+    [ "$event" != tool-done ] && { snooze_turn_over || true; }
     save_state active || true
     [ "$event" = "tool-start" ] && { dialog_write || true; }
     if [ "$event" = "start" ]; then
@@ -2314,6 +2316,7 @@ case "$event" in
     # Возвращённый ход не кончился: ни записи, ни бара, ни звонка.
     scratchpad_block && exit 0
     consult_block && exit 0
+    snooze_turn_over || true
     # Работа закончена, результат ещё никто не смотрел. Тихий ли это конец
     # (quiet), решается до записи: менеджер звонит и мигает по первой же
     # версии review, переправлять её поздно.
