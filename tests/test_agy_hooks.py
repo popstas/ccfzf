@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -719,3 +720,41 @@ def test_agy_progress_answers_questions_no_dup_repeated_stop_and_cap_10():
             assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
         final_items = json.loads(answers_path.read_text(encoding="utf-8"))["items"]
         assert [i["text"] for i in final_items] == [f"Итог {n}" for n in range(2, 12)]
+
+
+def test_agy_progress_snooze_request_quiets_its_turn_and_a_human_prompt_drops_it():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        agy = make_agy_dir(tmp)
+        state_dir = tmp / "claude-wt"
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/p"}
+        request = state_dir / f"{SID}.snooze.json"
+        answer = "Отложил сессию, напомню в срок."
+
+        def hook(event, **extra):
+            r = run_hook("agy-progress.py", {**base, "hookEventName": event, **extra}, env)
+            assert r.returncode == 0, r.stderr
+            return json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+
+        def turn(text=answer, until=2400, age=0, prompt="напомни через 40 минут", **stop):
+            hook("PreInvocation", invocationNum=0, lastUserInput=prompt)
+            now = int(time.time())
+            request.write_text(json.dumps({"sessionId": SID, "until": now + until, "at": now - age}))
+            return hook("Stop", lastAssistantMessage=text, **stop)
+
+        s = turn()
+        assert s["quiet"] is True and s["loudAt"] == 0, s
+        assert turn("Отложил. Напомнить ещё и про отчёт?")["quiet"] is False
+        asked = "Отложил сессию до срока, но сначала вопрос.\n\n**1.** Мержить?\n- a) Да (рекомендую)\n- b) Нет"
+        assert turn(asked)["quiet"] is False
+        assert turn(until=-1)["quiet"] is False
+        assert turn(age=100)["quiet"] is False, "просьба прошлого хода"
+        assert turn(terminationReason="ERROR")["quiet"] is False
+
+        # Пробуждение шины - не человек: просьба остаётся; промпт человека её стирает.
+        turn()
+        hook("PreInvocation", invocationNum=0, lastUserInput="Проверь входящие письма шины.")
+        assert request.exists()
+        hook("PreInvocation", invocationNum=0, lastUserInput="привет")
+        assert not request.exists()

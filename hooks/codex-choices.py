@@ -80,10 +80,14 @@ def main():
             human_at = prev_human_at
         else:
             human_at = int(at)
-            try:
-                mark.unlink(missing_ok=True)
-            except OSError:
-                pass
+            # Промпт человека снимает и просьбу отложить сессию (`claude-wt session snooze`). Письмо и
+            # уведомление шины без маркера bell-mail - не человек: просьбу они не трогают.
+            letter = str(event.get('prompt') or '').startswith(('[claude-wt mail ', '[claude-wt bus '))
+            for path in (mark,) if letter else (mark, root / (sid + '.snooze.json')):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_atomic(state, dict(
             source=SOURCE, state='active', updated=at, turnAt=at, turnStart=at, humanAt=human_at,
