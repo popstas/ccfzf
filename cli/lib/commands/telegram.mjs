@@ -13,7 +13,7 @@ import {
 import { cleanName, errorText, REASON_MAX } from '../bus/render.mjs';
 import { readJson } from '../bus/store.mjs';
 import {
-  SID, connectDir, dropConnect, hasSub, stateFile, subFile, writeSub,
+  SID, connectDir, dropConnect, hasSub, importBatches, stateFile, subFile, writeSub,
 } from '../bus/telegram-in.mjs';
 import { telegramConfigPath } from '../telegram-config.mjs';
 
@@ -92,6 +92,8 @@ export async function disconnect(rest, opts, env, ctx = {}) {
   const { result, bus, who } = setup(rest, 0, env, ctx);
   if (result) return result;
   const was = hasSub(bus.env, who.id);
+  // Пачка могла ждать конца вызова (importBatches), а disconnect сам вызов: сперва в ящик, потом стираем.
+  await importBatches(bus, who.id, { wait: false });
   try {
     dropConnect(bus.env, who.id, { batches: true });
   } catch (e) {
