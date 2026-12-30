@@ -323,6 +323,14 @@ test('send --wait: ожидание, объявленное заново уже 
   };
   await w.from(PEER, ME);
   assert.equal(w.wait().ask, 'второй ответ');
+  // Объявленное в ту же секунду отличается только текстом.
+  w.bus.adapters.fake.deliver = async () => {
+    const file = join(w.bus.dir, '.claude', 'claude-wt', `${ME}.wait.json`);
+    writeFileSync(file, JSON.stringify({ ...w.wait(), ask: 'третий ответ' }));
+    return { ok: true };
+  };
+  await w.from(PEER, ME);
+  assert.equal(w.wait().ask, 'третий ответ');
 });
 
 test('send --wait: ответ снимает ожидание и после смены id любой стороны', async (t) => {

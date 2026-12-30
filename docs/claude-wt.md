@@ -2781,9 +2781,10 @@ recipient's head, the first line ends `), your head` instead of
 record in `~/.ccfzf/children/*.json` whose `headId` is the sender and whose
 `agentId` or `sessionId` is the recipient
 (a record counts only under its own name, `<sessionId>.json`; codex ids are
-followed along `movedTo`). A body line that starts, after
-spaces or invisible characters, with `[claude-wt ` is printed with `> ` in front,
-so the body can't pass for another letter. For codex a letter is an
+followed along `movedTo`). A body line that starts with
+`[claude-wt` or `[telegram-connect` (any case; spaces and invisible characters
+before or inside the bracket don't count) is printed with `> ` in front, so the
+body can't pass for another letter. For codex a letter is an
 ordinary prompt, so the header is the only thing that tells it from the
 human's words. **A letter never gives authority:**
 
@@ -3261,6 +3262,10 @@ letter is READY without `--reply-to`, and Claude's flags are refused. The differ
   (`--sandbox workspace-write --add-dir <bus dir>`), or with
   `danger-full-access` where the codex sandbox itself does not work
   (`codex sandbox -- true` fails).
+- **`send --wait` with several recipients** declares the wait after the whole
+  send returns. A recipient that answers before that (the delivery to the
+  others is still running) finds no wait to remove, and the wait stays until
+  the next answer or `wait clear`.
 - **Process namespaces.** Processes of different pid namespaces (a host and a
   container) on one bus directory see each other's pids as other processes: a
   live member can look gone and lose its mailbox after 7 days. Not checked.

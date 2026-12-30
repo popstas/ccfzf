@@ -35,7 +35,8 @@ export function replyWaits(env) {
 // Удалить ожидание, если в файле всё ещё запись seen: объявленное заново не трогаем.
 export function dropReplyWait(env, id, seen) {
   const now = readJson(fileOf(env, id));
-  if (now?.setAt !== seen.setAt || String(now?.replyFrom) !== String(seen.replyFrom)) return;
+  // setAt - в секундах: объявленное в ту же секунду отличает только текст.
+  if (now?.setAt !== seen.setAt || now.ask !== seen.ask || String(now.replyFrom) !== String(seen.replyFrom)) return;
   rmSync(fileOf(env, id), { force: true });
 }
 
