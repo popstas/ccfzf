@@ -106,6 +106,7 @@ ccfzf --codex-new <dir>     open a new codex (claude-wt agent codex) in <dir>
 ccfzf --agy-new <dir>       open a new Antigravity CLI (agy) in <dir>
   --name <name>             with --codex-new or --agy-new: the session name
   --prompt-b64 <base64>     with them: its first message, as base64 of UTF-8
+  --spawn-id <uuid>         with them: window launch ID for the session dump
 ccfzf --limit <n>           how many newest sessions to look at at all (500)
 ccfzf --tree-cost <id> [--since <unix>]
                             cost of a session's tree (itself and every descendant), json
@@ -162,6 +163,8 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_CLAUDE_WT_COMMAND` | `claude-wt` | `claude-wt`, for `--session` of a codex and `--codex-new` |
 | `CCFZF_AGY_PTY_STASH_RESTORE` | `1` | stash and restore a clean single-line draft across bus mail wake in `agy-pty.py` (`0` disables stash/restore) |
 | `CCFZF_AGY_PTY_RESTORE_WAIT_MS` | `2500` | how long `agy-pty.py` waits (ms) after wake Enter for `turnAt` / `active` in `state.json` before safely aborting draft restore |
+| `CCFZF_AGY_PTY_HANGUP_GRACE_MS` | `5000` | how long `agy-pty.py` waits (ms) after `SIGHUP` / outer TTY hangup before escalating to `SIGTERM` |
+| `CCFZF_AGY_PTY_TERM_GRACE_MS` | `5000` | how long `agy-pty.py` waits (ms) after `SIGTERM` during hangup shutdown before escalating to `SIGKILL` |
 | `CCFZF_SESSIONS_FILE` | `~/.ccfzf.sessions.json` | dump for a window tracker on another machine, `--limit` newest sessions; empty turns it off |
 | `CCFZF_FACTS_FILE` | `$XDG_CACHE_HOME/ccfzf/facts.json` | memo of per-transcript facts, so a fresh `--state` process does not recompute them; empty turns it off |
 | `CCFZF_PROJECTS_FILE` | `~/.ccfzf.projects.json` | dump of the project list; empty turns it off |
@@ -181,6 +184,10 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_DOCK_SKILLS_FILE` | `~/.claude/claude-wt/dock-skills.json` | the board's learned skill lists, written by `ccfzf --dock-skills` ([hooks.md](docs/hooks.md#learned-skill-lists)) and read by `ccfzf --skills` for its order; empty turns it off |
 | `CCFZF_SUGGEST_CONFIG` | `~/.config/claude-wt-suggest.json` | what `ccfzf --skills` offers for `@` after which command (`mentions`, see [Machine-readable output](#machine-readable-output)); empty turns it off |
 | `CCFZF_DOCK_SKILLS_LOG` | `~/.ccfzf/dock-skills.jsonl` | journal of slash commands, appended by `wt-progress.sh` on each human prompt; empty turns logging off |
+| `CCFZF_LIMITS_DIR` | `~/.ccfzf/limits` | the five-hour limit levels written by `claude-wt bot` and the sessions waiting for a reset ([hooks.md](docs/hooks.md#limit-hint)) |
+| `CCFZF_HINTS_DIR` | `~/.ccfzf/hints` | what each session was already told and `snoozed.json` ([hooks.md](docs/hooks.md#limit-hint)) |
+| `CCFZF_USAGE_DIR` | `~/log` | where `claude-wt bot` reads what is left of the limits: `claude-usage.json`, `codex-usage.json`, `agy-usage/agy-gemini-usage.json` |
+| `CCFZF_HINTS_CONF` | `~/.ccfzf/hints.conf` | `limits=on`, `away=on`: the [limit hint](docs/hooks.md#limit-hint) and the [reply hint](docs/hooks.md#reply-hint); any other value is off |
 | `CCFZF_DIVERGENCE_LOG` | `~/.ccfzf/decisions/divergence.jsonl` | the human's answers to numbered questions against the recommended option, appended by `wt-progress.sh` ([hooks.md](docs/hooks.md#divergence-log)); empty turns logging off |
 | `CCFZF_LOKI_URL` | `http://127.0.0.1:33100` | Loki of the claude-otel stack: where `claude-wt stats cost`, `stats spend` and `stats outcomes` read Claude's money (`api_request` events, `cost_usd`); down — `stats cost` falls back to `status.json` (an open period) or shows `?`, `stats spend` shows `?`, exit 0 |
 | `CCFZF_DECISIONS_LOG` | `~/.ccfzf/decisions/decisions.jsonl` | journal of decisions: questions up, heads' answers, vetoes (`wt-progress.sh`), ADRs (`claude-wt notify`), `claude-wt decision count`; read by `claude-wt stats decisions` ([hooks.md](docs/hooks.md#decisions-journal)); empty turns writing off |
@@ -279,7 +286,7 @@ claude-wt telegram connect @chat        # replies from a Telegram chat come into
 claude-wt task status --session-id <id> --detect --write  # the session's task in tasks.md: whose move it is, by its last answer (stdin {text}; TypeSafe Jev)
 claude-wt task summary --session-id <id>  # totals of a session's task for the picker's card: steps, time, money, PRs, decisions, models (read-only)
 claude-wt task statuses --table        # the list of task statuses (task jev-key --save: the TypeSafe key)
-claude-wt mark important                # keep this turn's report in the Answer window, end the turn loud (Claude Code only)
+claude-wt mark important                # keep this turn's report in the Answer window, end the turn loud (Claude, agy, Codex)
 claude-wt deploy claim --target nb:windows11-manager --branch <b>  # hold a deploy target until merge
 claude-wt deploy claim --target nb:windows11-manager --branch <b> --wait  # queue for a held one (run in background)
 claude-wt deploy claim --stand ccfzf-picker --branch <b>  # the first free test stand (minipc, popstas-pc, nb)
@@ -308,9 +315,11 @@ It also carries the session commands of the `session-*` and `head-session` skill
 
 Codex children accept independent, optional model and effort flags, for example
 `claude-wt session spawn --task terra --agent codex --model gpt-6.1-terra --effort high`
-or `--model gpt-6.2-sol --effort high` for Sol. A Codex head defaults to
-Codex children even without `--agent codex`. Omitted flags add no overrides;
-the selected flags are saved in the Codex journal and reused on resume.
+or `--model gpt-6.2-sol --effort high` for Sol. A Codex or `agy` head defaults
+to its own agent even without `--agent`, and can also open Claude children with
+`--agent claude` (communicating over `claude-wt msg`). Omitted flags add no
+overrides; the selected Codex flags are saved in the Codex journal and reused on
+resume.
 
 Exit codes: `0` done (or accepted, `pending`), `1` refused, `2` not found, `3` outcome unknown, `4` `deploy claim --wait` timed out; `review` has its own (`1` findings, `2` reviewer failed), `inbox open` too (`1` spec refused, `2` file gone). `hooks/install.sh` links it into `~/bin/`.
 

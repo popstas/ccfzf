@@ -29,6 +29,7 @@ import time
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I его не добавляет
+import away  # noqa: E402
 import choices  # noqa: E402
 import consult  # noqa: E402
 
@@ -38,7 +39,8 @@ KEEP = 10
 TAIL_MAX = 8 << 20
 CHUNK = 1 << 18
 LOG_KEEP = 50
-WAIT_CALL = re.compile(r"claude-wt\s+wait\s+(set|clear)\b([^\n;&|]*)")
+# `msg send … --wait` объявляет то же внешнее ожидание (третья группа). Строки и heredoc убирает shell_code.
+WAIT_CALL = re.compile(r"claude-wt\s+(?:wait\s+(set|clear)\b([^\n;&|]*)|msg\s+send\b[^\n;&|]*\s(--wait)(?=[\s=]|$))", re.M)
 EXTERNAL = re.compile(r"--kind[\s=]+external\b")
 
 
@@ -211,7 +213,7 @@ def log_turns(path, by_text=False):
 
 
 def quiet_turn(rows):
-    """Тихий ход: последняя в нём команда `claude-wt wait set|clear` — `set --kind external`."""
+    """Тихий ход: последняя в нём команда `claude-wt wait set|clear` — `set --kind external`, или `msg send --wait`."""
     from outcomes import shell_code  # стоп-хуку он не нужен
     for row in rows:
         content = row["message"].get("content")
@@ -223,7 +225,8 @@ def quiet_turn(rows):
                 continue
             calls = WAIT_CALL.findall(shell_code(command.replace("\\\n", " ")))
             if calls:
-                return calls[-1][0] == "set" and bool(EXTERNAL.search(calls[-1][1]))
+                verb, rest, send = calls[-1]
+                return bool(send) or (verb == "set" and bool(EXTERNAL.search(rest)))
     return False
 
 
@@ -287,8 +290,8 @@ def stop(args, last):
         texts, start = read_turn(args.transcript, args.turn_at)
     except OSError:
         texts, start = [], None
-    # Ответ, который вернул хук consult.py, адресован консультанту, а не человеку.
-    skip = consult.returned(args.dir, args.session)
+    # Ответ, который вернул хук consult.py или away.py, человек не увидел.
+    skip = consult.returned(args.dir, args.session) + away.returned(args.dir, args.session)
     texts = [t for t in texts if consult.digest(t[0]) not in skip]
     if last:
         now = time.time()

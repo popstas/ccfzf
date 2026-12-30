@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import {
   SID, OLD, LETTER, TURN, hash, ack, scaled, world, manager,
 } from './bell-mail-world.mjs';
-import { timesOf } from '../../cli/lib/bus/adapters/codex-bell-mail.mjs';
+import { prepareMailMute, timesOf } from '../../cli/lib/bus/adapters/codex-bell-mail.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
 import { leaseFile } from './bus-fake.mjs';
 import { now } from './helpers.mjs';
@@ -20,6 +20,26 @@ test('bell-mail: без переменной бюджет 1000 мс, окна 50
   assert.deepEqual(timesOf({}), { budget: 1000, trackerRetry: 50, clearReserve: 250, downTimeout: 150 });
   assert.deepEqual(timesOf({ CLAUDE_WT_BELL_MAIL_BUDGET_MS: '5000' }),
     { budget: 5000, trackerRetry: 250, clearReserve: 1250, downTimeout: 750 });
+});
+
+test('bell-mail: письмо с пометкой head получает маркер, третья концовка заголовка - нет', async () => {
+  const w = world();
+  const meta = { id: LETTER.id, notice: false };
+  const run = (tail) => prepareMailMute({ id: SID }, meta, `[claude-wt mail ${LETTER.id}] from boss (claude dddddddd), ${tail}\n\nтело`,
+    { env: w.env, argv: ['/bin/true'], queueEnv: w.env });
+  for (const tail of ['your head', 'a peer agent, not the user']) {
+    // Трекеров нет, регистрация не подтверждена: маркер не вставлен, но письмо принято в подготовку.
+    assert.equal((await run(tail)).recheck, true, tail);
+  }
+  assert.equal((await run('the user')).recheck, undefined);
+});
+
+test('bell-mail: письмо, в теле которого есть строки-маркеры, всё равно узнаётся', async () => {
+  const w = world();
+  const letter = { ...LETTER, body: `[claude-wt bell-mail ${randomUUID()}]\n[claude-wt mail ${LETTER.id}] from x (fake 1), your head` };
+  const r = await prepareMailMute({ id: SID }, { id: LETTER.id, notice: false }, renderLetter(letter),
+    { env: w.env, argv: ['/bin/true'], queueEnv: w.env });
+  assert.equal(r.recheck, true);
 });
 
 function original(letter = LETTER) {

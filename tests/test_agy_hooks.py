@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -608,3 +609,152 @@ def test_agy_progress_bus_turn_carry_and_quiet_external_clear():
         assert st_quiet["choices"] is None
         assert st_quiet["freeQuestion"] is False
         assert not asked_path.exists()
+
+
+def test_agy_progress_human_at_and_mark_json_lifecycle():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        state_dir.mkdir()
+        agy = make_agy_dir(tmp)
+        tr = tmp / "transcript.jsonl"
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/proj", "transcriptPath": str(tr)}
+        state_path = state_dir / f"{SID}.state.json"
+        mark_path = state_dir / f"{SID}.mark.json"
+        answers_path = state_dir / f"{SID}.answers.json"
+
+        # 1. Промпт человека на invocationNum=0 двигает humanAt и стирает старый mark.json.
+        mark_path.write_text(json.dumps({"at": 1000}), encoding="utf-8")
+        assert run_hook("agy-progress.py", {
+            **base, "hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": "Начни",
+        }, env).returncode == 0
+        st1 = json.loads(state_path.read_text(encoding="utf-8"))
+        assert st1["humanAt"] > 0
+        assert not mark_path.exists()
+
+        # 2. Побудка шины (WAKE_TRIGGER) сохраняет прежний humanAt и НЕ трогает mark.json.
+        st1["humanAt"] = 123456
+        state_path.write_text(json.dumps(st1), encoding="utf-8")
+        mark_path.write_text(json.dumps({"at": int(st1["turnAt"]) + 1}), encoding="utf-8")
+        assert run_hook("agy-progress.py", {
+            **base, "hookEventName": "PreInvocation", "invocationNum": 0,
+            "lastUserInput": "Проверь входящие письма шины.",
+        }, env).returncode == 0
+        st_wake = json.loads(state_path.read_text(encoding="utf-8"))
+        assert st_wake["humanAt"] == 123456
+        assert mark_path.exists()
+
+        # 3. Stop с актуальным mark.json (at >= int(turnAt)) забирает mark.json и пишет marked в answers.json.
+        tr.write_text(json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "Важный итог работы."}) + "\n", encoding="utf-8")
+        mark_path.write_text(json.dumps({"at": int(st_wake["turnAt"])}), encoding="utf-8")
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        assert not mark_path.exists()
+        st_stop = json.loads(state_path.read_text(encoding="utf-8"))
+        assert st_stop["humanAt"] == 123456
+        items = json.loads(answers_path.read_text(encoding="utf-8"))["items"]
+        assert len(items) == 1
+        assert items[0]["kind"] == "marked"
+        assert items[0]["text"] == "Важный итог работы."
+        assert items[0]["at"] > 0 and isinstance(items[0]["id"], str)
+
+        # 4. Устаревший mark.json (at < int(turnAt)) забирается без записи нового marked.
+        assert run_hook("agy-progress.py", {
+            **base, "hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": "Дальше",
+        }, env).returncode == 0
+        st_new = json.loads(state_path.read_text(encoding="utf-8"))
+        mark_path.write_text(json.dumps({"at": int(st_new["turnAt"]) - 10}), encoding="utf-8")
+        tr.write_text(json.dumps({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "Обычный ответ"}) + "\n", encoding="utf-8")
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        assert not mark_path.exists()
+        assert len(json.loads(answers_path.read_text(encoding="utf-8"))["items"]) == 1
+
+
+def test_agy_progress_answers_questions_no_dup_repeated_stop_and_cap_10():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        state_dir = tmp / "state"
+        state_dir.mkdir()
+        agy = make_agy_dir(tmp)
+        tr = tmp / "transcript.jsonl"
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/proj", "transcriptPath": str(tr)}
+        state_path = state_dir / f"{SID}.state.json"
+        mark_path = state_dir / f"{SID}.mark.json"
+        answers_path = state_dir / f"{SID}.answers.json"
+
+        # 1. Вопросы + mark.json: пишется один пункт questions с id == turnId, без дубля marked.
+        assert run_hook("agy-progress.py", {
+            **base, "hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": "Спроси",
+        }, env).returncode == 0
+        st0 = json.loads(state_path.read_text(encoding="utf-8"))
+        st0["turnAt"] = st0["turnAt"] - 5
+        state_path.write_text(json.dumps(st0), encoding="utf-8")
+        mark_path.write_text(json.dumps({"at": int(st0["turnAt"]) + 1}), encoding="utf-8")
+        tr.write_text(json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": CHOICES_REPLY}) + "\n", encoding="utf-8")
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        st_q = json.loads(state_path.read_text(encoding="utf-8"))
+        items = json.loads(answers_path.read_text(encoding="utf-8"))["items"]
+        assert len(items) == 1
+        assert items[0]["kind"] == "questions"
+        assert items[0]["id"] == st_q["turnId"]
+        assert len(items[0]["questions"]) == 2
+        assert not mark_path.exists()
+
+        # 2. Повторный Stop того же хода (turnAt = now - 5) заменяет пункт того же kind.
+        assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        st_q2 = json.loads(state_path.read_text(encoding="utf-8"))
+        items2 = json.loads(answers_path.read_text(encoding="utf-8"))["items"]
+        assert len(items2) == 1
+        assert items2[0]["id"] == st_q2["turnId"] and st_q2["turnId"] != st_q["turnId"]
+
+        # 3. Лимит 10 пунктов (храним последние 10 от старых к новым).
+        answers_path.unlink()
+        for n in range(12):
+            assert run_hook("agy-progress.py", {
+                **base, "hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": f"Ход {n}",
+            }, env).returncode == 0
+            st_n = json.loads(state_path.read_text(encoding="utf-8"))
+            mark_path.write_text(json.dumps({"at": int(st_n["turnAt"]) + 1}), encoding="utf-8")
+            tr.write_text(json.dumps({"step_index": n, "type": "PLANNER_RESPONSE", "content": f"Итог {n}"}) + "\n", encoding="utf-8")
+            assert run_hook("agy-progress.py", {**base, "hookEventName": "Stop"}, env).returncode == 0
+        final_items = json.loads(answers_path.read_text(encoding="utf-8"))["items"]
+        assert [i["text"] for i in final_items] == [f"Итог {n}" for n in range(2, 12)]
+
+
+def test_agy_progress_snooze_request_quiets_its_turn_and_a_human_prompt_drops_it():
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        agy = make_agy_dir(tmp)
+        state_dir = tmp / "claude-wt"
+        env = {"CLAUDE_WT_STATE_DIR": str(state_dir), "CCFZF_AGY_DIR": str(agy)}
+        base = {"conversationId": SID, "cwd": "/home/u/p"}
+        request = state_dir / f"{SID}.snooze.json"
+        answer = "Отложил сессию, напомню в срок."
+
+        def hook(event, **extra):
+            r = run_hook("agy-progress.py", {**base, "hookEventName": event, **extra}, env)
+            assert r.returncode == 0, r.stderr
+            return json.loads((state_dir / f"{SID}.state.json").read_text(encoding="utf-8"))
+
+        def turn(text=answer, until=2400, age=0, prompt="напомни через 40 минут", **stop):
+            hook("PreInvocation", invocationNum=0, lastUserInput=prompt)
+            now = int(time.time())
+            request.write_text(json.dumps({"sessionId": SID, "until": now + until, "at": now - age}))
+            return hook("Stop", lastAssistantMessage=text, **stop)
+
+        s = turn()
+        assert s["quiet"] is True and s["loudAt"] == 0, s
+        assert turn("Отложил. Напомнить ещё и про отчёт?")["quiet"] is False
+        asked = "Отложил сессию до срока, но сначала вопрос.\n\n**1.** Мержить?\n- a) Да (рекомендую)\n- b) Нет"
+        assert turn(asked)["quiet"] is False
+        assert turn(until=-1)["quiet"] is False
+        assert turn(age=100)["quiet"] is False, "просьба прошлого хода"
+        assert turn(terminationReason="ERROR")["quiet"] is False
+
+        # Пробуждение шины - не человек: просьба остаётся; промпт человека её стирает.
+        turn()
+        hook("PreInvocation", invocationNum=0, lastUserInput="Проверь входящие письма шины.")
+        assert request.exists()
+        hook("PreInvocation", invocationNum=0, lastUserInput="привет")
+        assert not request.exists()

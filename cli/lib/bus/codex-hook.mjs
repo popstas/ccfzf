@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { readJson, writeJson, checkId } from './store.mjs';
 import { claimHookMail } from './core.mjs';
-import { cleanName, renderLetter } from './render.mjs';
+import { renderFor } from '../from-head.mjs';
+import { cleanName } from './render.mjs';
 
 const generation = (bus, member) => bus.adapters[member.tool].mailGeneration(member);
 const file = (bus, member) => join(bus.dir, 'mail-hooks', checkId(member.id) + '.json');
@@ -86,8 +87,8 @@ export function preview(sender, body) {
   return name + ' → ' + shorten(line, 48);
 }
 
-export function mailOutput(event, letters) {
-  const full = letters.map(renderLetter).join('\n\n');
+export function mailOutput(bus, event, letters) {
+  const full = letters.map(renderFor(bus, event.session_id)).join('\n\n');
   const hookEventName = event.hook_event_name;
   if (hookEventName === 'Stop') return { decision: 'block', reason: full };
   const output = { hookSpecificOutput: { hookEventName, additionalContext: full } };

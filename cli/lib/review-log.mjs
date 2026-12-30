@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { appendJsonl } from './journal.mjs';
 import { findRolloutById, rolloutsDir } from './codex-rollouts.mjs';
 import { readJsonl } from './decisions.mjs';
+import { callerSessionId } from './own.mjs';
 import { projectOf } from './stats.mjs';
 
 // Пустая переменная - журнал выключен (как у CCFZF_DECISIONS_LOG).
@@ -102,7 +103,7 @@ export function reviewRow({ env, ctx, res }) {
     at: new Date(startMs).toISOString(),
     durationMs: Math.max(0, endMs - startMs),
     mode,
-    sessionId: env.CLAUDE_CODE_SESSION_ID || null,
+    sessionId: callerSessionId(env),
     cwd: top,
     project: projectOf(top),
     repo: repoOf(top),

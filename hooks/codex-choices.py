@@ -10,7 +10,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from choices import analyze, free_question, limited, write_atomic
+from choices import analyze, free_question, limited, record_answer, take_mark, write_atomic
 
 SOURCE = 'codex-choices'
 CLI = Path(__file__).resolve().parents[1] / 'cli' / 'claude-wt.mjs'
@@ -36,6 +36,13 @@ def mail_result(event: dict) -> dict:
         return data if isinstance(data, dict) else {}
     except ValueError:
         return {}
+
+
+def _is_bus_mail(prompt) -> bool:
+    try:
+        return import_module('codex-bell-mail').match_bell_mail(prompt) is not None
+    except Exception:
+        return False
 
 
 def main():
@@ -64,11 +71,6 @@ def main():
         # сигнал должны сохранить предыдущий итог вместе с кнопками.
         if kind == 'PostToolUse' or result.get('decision') == 'block':
             return
-        # У заблокированного хода нет ответа. Настоящий ввод уже убрал
-        # прежние файлы на UserPromptSubmit.
-        text = event.get('last_assistant_message')
-        if kind == 'Stop' and event.get('turn_id') and not (isinstance(text, str) and text.strip()):
-            return
     # Для принятого wake звук синхронизировал JS по id первого письма.
     if kind == 'UserPromptSubmit' and not wake:
         try:
@@ -80,17 +82,39 @@ def main():
     state = root / (sid + '.state.json')
     asked = root / (sid + '.asked.json')
     answer = root / (sid + '.answer.json')
+    mark = root / (sid + '.mark.json')
+    answers = root / (sid + '.answers.json')
     # Запись хука важнее дампа. Убираем только свою, чтобы старые кнопки
     # не остались на новом ходу и не перекрыли обычный статус Codex.
     previous_id = None
+    prev_human_at = 0
+    prev_turn_start = 0
+    text = event.get('last_assistant_message')
+    turn = event.get('turn_id')
+    empty_stop = kind == 'Stop' and not (isinstance(text, str) and text.strip())
     if state.exists():
         previous = json.loads(state.read_text(encoding='utf-8'))
         if not isinstance(previous, dict) or previous.get('source') != SOURCE:
             return
+        # Stop заблокированного wake не должен завершить чужой ход или убрать кнопки.
+        if mail and turn and empty_stop and previous.get('codexTurnId') != turn:
+            return
         previous_choices = previous.get('choices')
         if isinstance(previous_choices, dict):
             previous_id = previous_choices.get('id')
+        h = previous.get('humanAt')
+        if isinstance(h, (int, float)) and not isinstance(h, bool):
+            prev_human_at = int(h)
+        ts = previous.get('turnStart')
+        if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+            prev_turn_start = ts
+        elif previous.get('state') == 'active':
+            ta = previous.get('turnAt')
+            if isinstance(ta, (int, float)) and not isinstance(ta, bool):
+                prev_turn_start = ta
         state.unlink()
+    elif mail and turn and empty_stop:
+        return
     # После обрыва state уже может отсутствовать. Чужие данные не трогаем;
     # старый asked без source узнаём по id удалённого собственного state.
     for path in (asked, answer):
@@ -101,15 +125,43 @@ def main():
                 path == asked and 'source' not in data and previous_id
                 and data.get('id') == previous_id)):
             path.unlink()
-    text = event.get('last_assistant_message')
-    if event['hook_event_name'] != 'Stop' or not isinstance(text, str) or not text.strip():
+    if event['hook_event_name'] == 'UserPromptSubmit':
+        at = time.time()
+        if wake or _is_bus_mail(prompt):
+            human_at = prev_human_at
+        else:
+            human_at = int(at)
+            # Промпт человека снимает и просьбу отложить сессию (`claude-wt session snooze`). Письмо и
+            # уведомление шины без маркера bell-mail - не человек: просьбу они не трогают.
+            letter = str(event.get('prompt') or '').startswith(('[claude-wt mail ', '[claude-wt bus '))
+            for path in (mark,) if letter else (mark, root / (sid + '.snooze.json')):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        active = dict(
+            source=SOURCE, state='active', updated=at, turnAt=at, turnStart=at, humanAt=human_at,
+        )
+        if mail and turn:
+            active['codexTurnId'] = turn
+        write_atomic(state, active)
+        return
+    if empty_stop:
+        take_mark(mark)
+        at = time.time()
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_atomic(state, dict(source=SOURCE, state='idle', updated=at, humanAt=prev_human_at))
         return
     turn_id = uuid.uuid4().hex
     at = time.time()
     short, full = analyze(text, turn_id)
     record = dict(source=SOURCE, state='review', updated=at, turnAt=at,
                   turnId=turn_id, summary=text.strip().splitlines()[0][:200],
-                  freeQuestion=short is None and free_question(text))
+                  freeQuestion=short is None and free_question(text),
+                  humanAt=prev_human_at)
+    if prev_turn_start > 0:
+        record['turnStart'] = prev_turn_start
     if short:
         if full is None:
             return
@@ -126,6 +178,17 @@ def main():
     # state публиковать нельзя, иначе читатель получит чужой итог или вопрос.
     if not path.exists() or json.loads(path.read_text(encoding='utf-8')) != data:
         return
+    mark_at = take_mark(mark)
+    is_marked = isinstance(mark_at, (int, float)) and mark_at >= int(prev_turn_start)
+    if short and full is not None:
+        q_item = {'id': turn_id, 'at': int(at), 'kind': 'questions', 'questions': full['questions']}
+        if 'message' in full:
+            q_item['message'] = full['message']
+        record_answer(answers, q_item, turn_at=prev_turn_start)
+    elif is_marked:
+        record_answer(answers, {
+            'id': uuid.uuid4().hex, 'at': int(at), 'kind': 'marked', 'text': limited(text),
+        }, turn_at=prev_turn_start)
     write_atomic(state, record)
 
 

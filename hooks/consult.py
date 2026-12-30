@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stop: head на автопилоте спрашивает человека мимо консультанта - вернуть ход (docs/hooks.md, "Consultant gate").
 
-argv: id сессии, каталог state-файлов, "1" при stop_hook_active; stdin - последний ответ агента, stdout -
+argv: id сессии, каталог state-файлов, "1" при stop_hook_active, "1" - ход уже вернул away.py; stdin - последний
+ответ агента, stdout -
 решение хука Stop или пусто. Кому это адресовано (head верхнего уровня на автопилоте) - решает wt-progress.sh.
 
 Один возврат на ход - по `<id>.consult.json` `{open, returned}`, а не по stop_hook_active: тот стоит и у хода,
@@ -54,8 +55,8 @@ def main():
     path = os.path.join(state_dir, sid + ".consult.json")
     old = decisions.read_json(path)
     past = returned(state_dir, sid)
-    # Ход уже возвращали: второй раз не держать, что бы в нём ни было.
-    repeat = again == "1" and isinstance(old, dict) and old.get("open") is True
+    # Ход уже возвращали (сами или away.py - четвёртый аргумент): второй раз не держать, что бы в нём ни было.
+    repeat = sys.argv[4:5] == ["1"] or (again == "1" and isinstance(old, dict) and old.get("open") is True)
     if repeat:
         choices.write_atomic(path, {"open": False, "returned": past})
     text = sys.stdin.buffer.read().decode("utf-8", "replace")

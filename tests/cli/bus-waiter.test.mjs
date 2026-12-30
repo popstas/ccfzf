@@ -120,6 +120,17 @@ async function dueExpect(w, msgId, owner = A, recipients = [C]) {
 
 // --- Тесты из плана ---
 
+test('письмо head своему ребёнку приходит с пометкой your head', async (t) => {
+  const w = await world(t);
+  const stored = await w.put('letter-1');
+  const dir = join(w.bus.env.HOME, '.ccfzf', 'children');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${A}.json`), JSON.stringify({ sessionId: A, headId: S }));
+  assert.deepEqual(await done(w.run()), { code: 2 });
+  assert.match(w.writes[0], /\), your head\n/);
+  assert.deepEqual(w.writes, [renderLetter(stored, { fromHead: true })]);
+});
+
 test('письмо: write(renderLetter), потом ack, код 2', async (t) => {
   const w = await world(t);
   const stored = await w.put('letter-1');

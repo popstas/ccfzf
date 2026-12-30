@@ -15,6 +15,7 @@
 // не подменяется SAPI, неизвестное имя - ошибка со списком голосов.
 import { readFileSync } from 'node:fs';
 import { EXIT } from '../out.mjs';
+import { callerSessionId } from '../own.mjs';
 import { paths, readState, readTrackers } from '../sources.mjs';
 import { managerFor, post, answer, timeoutMs } from '../manager.mjs';
 import { windowHosts } from '../hosts.mjs';
@@ -70,7 +71,7 @@ export default async function say(args, opts, env, { readStdin, synth = silero }
   // Предупреждения на момент ответа: список дополняется по ходу.
   const warn = () => (warnings.length ? warnings : undefined);
   let callerHosts = [];
-  const caller = env.CLAUDE_CODE_SESSION_ID || null;
+  const caller = callerSessionId(env);
   const needCaller = opts.url === undefined && opts.machine === undefined && !env.CLAUDE_WT_MACHINE && caller;
   if (needCaller) {
     try {

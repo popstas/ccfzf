@@ -1,4 +1,7 @@
 // Часть 3 из 3: session-spawn.test.mjs, session-spawn-launch.test.mjs, session-spawn-codex.test.mjs. Общее - session-spawn-world.mjs.
+import { runLegacy } from '../../cli/lib/legacy.mjs';
+import headMark from '../../cli/lib/commands/head-mark.mjs';
+import sessionSpawn from '../../cli/lib/commands/session-spawn.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -389,11 +392,49 @@ test('Codex head refuses invalid launches before HTTP', async t => {
   const launch = (...extra) => runAsync(SPAWN, ['--url', m.url, '--task', 'check', '--cwd', e.home, ...extra], env);
   assert.equal((await launch()).code, 1);
   assert.equal(run(['head', 'mark'], [], env).code, 0);
-  for (const args of [['--agent=claude'], ['--agent='], ['--agent', 'claude'], ['--agent'], ['--model', 'Bad Model']])
+  for (const args of [['--agent=claude'], ['--agent='], ['--agent', 'gemini'], ['--agent'], ['--model', 'Bad Model']])
     assert.equal((await launch(...args)).code, 1);
   codexHead(e, { pidStarted: -1 });
   assert.equal((await launch()).code, 1);
   assert.deepEqual(m.bodies, []);
+});
+
+test('Codex head: --agent claude запускает Claude-консультанта по шине, отказывает на --fork и старую обёртку', async t => {
+  e.write('bin/claude-wt-new', readFileSync(join(import.meta.dirname, '../../claude-wt-new'), 'utf8'));
+  chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
+  const env = codexHead(e);
+  assert.equal(run(['head', 'mark'], [], env).code, 0);
+  const m = await mockManager();
+  t.after(() => m.close());
+
+  const base = ['--agent', 'claude', '--task', 'consult', '--cwd', e.home, '--model', 'opus',
+    '--no-advisor', '--permission-mode', 'auto', '--prompt-file', promptFile, '--url', m.url, '--session-id', SID];
+  const d = run(SPAWN, [...base, '--dry-run', '--full'], env);
+  assert.equal(d.code, 0, d.stdout + d.stderr);
+  assert.equal(d.json.agent, undefined);
+  assert.equal(d.json.model, 'opus');
+  assert.equal(d.json.noAdvisor, true);
+  assert.equal(d.json.body.permissionMode, 'auto');
+  assert.match(d.json.intro, new RegExp(`claude-wt msg send --to ${env.CODEX_THREAD_ID}`));
+  assert.match(d.json.intro, /SendMessage не используй/);
+  assert.doesNotMatch(d.json.intro, /SendMessage на "/);
+
+  const live = await runAsync(SPAWN, base, env);
+  assert.equal(live.code, 0, live.stdout + live.stderr);
+  assert.equal(live.json.agent, undefined);
+  assert.match(live.json.next, new RegExp(`claude-wt msg send --to ${SID} --file`));
+  assert.deepEqual(prompts(), [`${SID}.md`, `${SID}.model`, `${SID}.no-advisor`, `${SID}.task.md`]);
+
+  // --fork из codex head запрещён.
+  const rFork = run(SPAWN, [...base, '--fork', '--dry-run'], env);
+  assert.equal(rFork.code, 1, rFork.stdout);
+  assert.match(rFork.json.error, /--fork/);
+
+  // Старая обёртка без CCFZF_CROSS_AGENT_SPAWN_V1 отказывает.
+  wtNew(true, true, true, true, true, true, true, false);
+  const rOld = run(SPAWN, [...base, '--dry-run'], env);
+  assert.equal(rOld.code, 1, rOld.stdout);
+  assert.match(rOld.json.why, /CCFZF_CROSS_AGENT_SPAWN_V1/);
 });
 
 function assertCodexNext(json) {
@@ -413,7 +454,7 @@ test('agent codex: dry-run - имя ".<slug>" как у Claude, agent в выв�
   assert.equal(r.json.agent, 'codex');
   assert.equal(r.json.agentFile, join(e.home, `.ccfzf/prompts/${SID}.agent`));
   assert.ok(!('taskFile' in r.json), 'без --prompt-file задачи нет');
-  assert.ok(!('agent' in r.json.body), 'тело session-new не меняется');
+  assert.equal(r.json.body.agent, 'codex');
   assert.deepEqual(prompts(), [], 'dry-run ничего не пишет');
 });
 
@@ -480,7 +521,7 @@ test('agent codex: успех с --prompt-file - спутник "codex\\n" 600, 
     assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.agent`), 'utf8'), 'codex\n');
     assert.equal(mode(`.ccfzf/prompts/${SID}.agent`), 0o600);
     assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.task.md`), 'utf8'), 'задание');
-    assert.deepEqual(Object.keys(m.bodies[0]).sort(), ['cwd', 'head', 'headCwd', 'headId', 'name', 'promptFile', 'sessionId']);
+    assert.deepEqual(Object.keys(m.bodies[0]).sort(), ['agent', 'cwd', 'head', 'headCwd', 'headId', 'name', 'promptFile', 'sessionId']);
     assert.equal(r.json.ok, true);
     assert.equal(r.json.name, '.review-x');
     assert.equal(r.json.agent, 'codex');
@@ -795,7 +836,7 @@ test('bus rule: dry-run ничего не пишет - busRuleWouldAdd или bu
   assert.ok(!('busRuleWouldAdd' in r.json));
 });
 
-test('вступление codex: ответ отдельной простой командой - текстом или --file, без --stdin, pipe и heredoc', () => {
+test('вступление codex: ответ отдельной простой командой - текстом или --file, без pipe и heredoc; письмо только по делу', () => {
   wtNew();
   const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run', '--full'], e.env);
   const intro = r.json.intro;
@@ -803,7 +844,10 @@ test('вступление codex: ответ отдельной простой �
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> --file <файл>`), intro);
   assert.match(intro, /ОТДЕЛЬНОЙ командой/);
   assert.match(intro, /claude-wt kb search/);
-  assert.match(intro, /--stdin[^.]*не бери/, 'прямо сказано не брать --stdin из подвала письма');
+  assert.ok(!intro.includes('--stdin'), 'в подвале письма --stdin больше нет');
+  assert.ok(intro.includes('--wait "<чего ждёшь>"'), intro);
+  assert.ok(intro.includes('Вопрос отпал или ответ пришёл не письмом - сними ожидание: claude-wt wait clear'), intro);
+  assert.ok(intro.includes('Письмо - только итог, вопрос или препятствие. О начале и ходе работы не пиши: каждое письмо стоит head отдельного хода.'), intro);
   assert.deepEqual(intro.split('\n').filter(line => /^claude-wt msg send /.test(line)), [
     `claude-wt msg send --to ${e.me.sessionId} READY`,
   ], 'READY отправляется ровно одной отдельной командой фактическому head, без reply-to');
@@ -1069,4 +1113,24 @@ test('profileCwd: head Claude под codex head - cwd из участника ш
   const r = dry();
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.equal(r.json.body.profileCwd, '/p/demo');
+});
+
+test('session-new agent: Claude без поля', () => {
+  wtNew();
+  const r = dry();
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(!Object.hasOwn(r.json.body, 'agent'));
+});
+
+test('session-new agent: явный выбор важнее унаследованного для codex и agy', async () => {
+  wtNew();
+  for (const [agent, makeEnv, other] of [['codex', codexHead, 'agy'], ['agy', agyHead, 'codex']]) {
+    const env = makeEnv(e);
+    assert.equal((await runLegacy(headMark, [], env)).code, 0);
+    for (const flags of [[], ['--agent', other]]) {
+      const r = await runLegacy(sessionSpawn, ['--task', 'worker', '--dry-run', ...flags], env);
+      assert.equal(r.code, 0, r.out.error);
+      assert.equal(r.out.body.agent, flags[1] ?? agent);
+    }
+  }
 });

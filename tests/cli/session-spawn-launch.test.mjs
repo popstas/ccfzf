@@ -405,7 +405,7 @@ test('dry-run без --full: без вступления и строки жур�
 test('dry-run --full целиком: тело, вступление, taskFile', () => {
   const r = dry('--session-id', SID, '--full');
   assert.equal(r.code, 0, r.stdout);
-  assert.deepEqual(Object.keys(r.json), ['dryRun', 'url', 'urlSource', 'nameRequested', 'sessionId', 'body', 'intro', 'taskFile', 'taskBytes', 'statLine']);
+  assert.deepEqual(Object.keys(r.json), ['dryRun', 'url', 'urlSource', 'nameRequested', 'sessionId', 'body', 'intro', 'handshake', 'taskFile', 'taskBytes', 'statLine']);
   assert.equal(r.json.url, 'http://box-a.test:9722/claude-wt/session-new');
   assert.equal(r.json.nameRequested, '.t');
   assert.equal(r.json.taskBytes, Buffer.byteLength('задание'));
@@ -426,8 +426,20 @@ test('успех: ответ целиком — sessionId, name, head, headId, u
       ok: true, sessionId: SID, name: '.t', head: 'boss', headId: e.me.sessionId,
       url: `${m.url}/claude-wt/session-new`,
       promptFile: join(e.home, `.ccfzf/prompts/${SID}.md`), taskFile: join(e.home, `.ccfzf/prompts/${SID}.task.md`),
-      next: 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true',
+      handshake: false,
+      next: 'the child already has the task; SendMessage to its name with notify_when_idle: true and no message, then wait for its report',
     });
+    assert.ok(readFileSync(r.json.promptFile, 'utf8').includes(r.json.taskFile), 'во вступлении - путь к заданию');
+  } finally { m.close(); }
+});
+
+test('успех с --handshake: прежний next про «готов»', async () => {
+  const m = await mockManager();
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--handshake'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.handshake, true);
+    assert.equal(r.json.next, 'session-find --session-id, wait for the child\'s "готов" message, then SendMessage the taskFile text to its from, notify_when_idle: true');
   } finally { m.close(); }
 });
 
@@ -489,4 +501,78 @@ test('обрыв после соединения: код 3, копии оста�
   const r = await runAsync(SPAWN, ['--task', 't', '--prompt-file', promptFile, '--url', 'http://127.0.0.1:9', '--session-id', SID], fetchThrows({ code: 'UND_ERR_SOCKET' }));
   assert.equal(r.code, 3, r.stdout);
   assert.deepEqual(prompts(), [`${SID}.md`, `${SID}.task.md`]);
+});
+
+// --- spawn дожидается окна и возвращает ответ session find ---
+
+const childAgent = () => ({ pid: 4321, cwd: '/p/demo', kind: 'interactive', sessionId: SID, name: '.t-child', status: 'idle' });
+
+test('find: окно появилось - в ответе session find; по умолчанию spawn ждёт', async () => {
+  const m = await mockManager();
+  e.agents([e.meAgent, childAgent()]);
+  const env = { ...e.env };
+  delete env.SPAWN_TEST_FIND_TIMEOUT;
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(m.url), env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.deepEqual([r.json.find.found, r.json.find.name, r.json.find.status], [true, '.t-child', 'idle']);
+  } finally { m.close(); }
+});
+
+test('find: окно не появилось за срок - ok, found false с hint, код 0, один запрос менеджеру', async () => {
+  const m = await mockManager();
+  try {
+    const started = Date.now();
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--find-timeout', '1'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.ok(Date.now() - started >= 1000);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.find.found, false);
+    assert.equal(r.json.find.sessionId, SID);
+    assert.ok(r.json.find.hint, r.stdout);
+    assert.equal(m.bodies.length, 1);
+  } finally { m.close(); }
+});
+
+test('find: --find-timeout 0 - не ждать и не искать', async () => {
+  const m = await mockManager();
+  e.agents([e.meAgent, childAgent()]);
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(m.url, '--find-timeout', '0'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.ok(!('find' in r.json), r.stdout);
+  } finally { m.close(); }
+});
+
+test('find: поиск бросил ошибку - запуск остаётся успешным', async () => {
+  // Список агентов ломается уже после запроса менеджеру.
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      e.write('agents.json', 'not json');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const r = await runAsync(SPAWN, spawnArgs(`http://127.0.0.1:${srv.address().port}`, '--find-timeout', '5'), e.env);
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.find.found, false);
+    assert.ok(r.json.find.error, r.stdout);
+  } finally { srv.close(); }
+});
+
+test('find: плохой --find-timeout - отказ до записи и запроса', async () => {
+  const m = await mockManager();
+  try {
+    for (const extra of [['--find-timeout'], ['--find-timeout', 'x'], ['--find-timeout', '-1'], ['--find-timeout', 'Infinity']]) {
+      const r = await runAsync(SPAWN, spawnArgs(m.url, ...extra), e.env);
+      assert.equal(r.code, 1, `${extra}: ${r.stdout}`);
+      assert.match(r.json.error, /--find-timeout/);
+    }
+    assert.equal(m.bodies.length, 0);
+    assert.deepEqual(prompts(), []);
+  } finally { m.close(); }
 });

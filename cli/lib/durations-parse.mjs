@@ -9,11 +9,17 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { SERVICE_PREFIXES } from './advisor-usage.mjs';
+import { shellCode } from './outcomes-history.mjs';
 import { writeJson } from './bus/store.mjs';
 
 export const CACHE_VERSION = 5;
 const ASK_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
 const WAIT_SET = /claude-wt\s+wait\s+set\b[^\n]*?--kind[ =]+["']?(decision|review|external)\b/g;
+// `msg send … --wait` - тоже внешнее ожидание. Ищется в коде команды без строк и heredoc: «--wait» в тексте
+// письма не в счёт. Последним объявленным считается то, что стоит в команде позже (группа 1 - это send).
+const LAST_WAIT = /claude-wt\s+(?:wait\s+set\b|msg\s+send\b[^\n;&|]*\s(--wait)(?=[\s=]|$))/gm;
+const sendWaits = (command) => command.includes('--wait')
+  && Boolean([...shellCode(command.replace(/\\\n/g, ' ')).matchAll(LAST_WAIT)].at(-1)?.[1]);
 // Команда Bash вызывает `claude-wt deploy claim --wait`, а не упоминает его (grep, echo, heredoc, комментарий).
 // Команда стоит в начале строки или после ; & | ( { do then; claude-wt - по имени, пути или переменной.
 const HEREDOC = /<<-?\s*(["']?)([A-Za-z_]\w*)\1[^\n]*\n[\s\S]*?\n\t*\2(?=\n|$)/g;
@@ -140,6 +146,7 @@ export function parseTranscript(text) {
         if (b.name === 'Skill' && b.input?.skill === 'close-task') out.closes.push(t);
         const cmd = b.name === 'Bash' ? String(b.input?.command ?? '') : '';
         for (const m of cmd.matchAll(WAIT_SET)) cur.wait = m[1] === 'review' ? 'read' : m[1];
+        if (sendWaits(cmd)) cur.wait = 'external';
       }
     } else if (isToolResult(d)) {
       for (const b of d.message.content) {

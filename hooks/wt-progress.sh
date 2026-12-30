@@ -635,7 +635,7 @@ save_state() {
   # остаются при своих начальных значениях, как и раньше без файла.
   local snap="" s_summary_at s_last_summary s_prompt s_question s_turn_at s_branch
   local s_pr_url s_turn_from s_quiet s_state s_choices s_turn_asked s_loud_at
-  local s_free_question s_api_error s_fresh s_turn_command s_cb_command s_model s_asked_at
+  local s_free_question s_api_error s_fresh s_turn_command s_cb_command s_model s_asked_at s_human_first
   local s_choices_fast=0
   load_snap() {
     [ -z "$snap" ] || return 0
@@ -649,6 +649,7 @@ save_state() {
       s_question r '.question // empty' '' \
       s_turn_at r '.turnAt // 0' 0 \
       s_human_at r '.humanAt // 0' 0 \
+      s_human_first r 'if .humanFirst == true then "true" else "false" end' false \
       s_branch r '.branch // empty' '' \
       s_pr_url r '.pr_url // empty' '' \
       s_turn_from r '.turnFrom // empty' '' \
@@ -812,16 +813,27 @@ save_state() {
   # сдвигает и ответ субагента (`[Subagent hand-back]`, turnFrom у него human).
   # Происхождение — сырое (`turn_origin`), а не turn_from, пониженный до
   # прошлого хода. turnFrom и turnAt этим не меняются.
-  local human_at=0
+  # humanFirst — этот humanAt поставил первый промпт сессии: его мог прислать
+  # inbox, а не человек, поэтому присутствие по нему не считают (away.py).
+  local human_at=0 human_first=false prev_human=0
+  if [ "$snap" = 1 ]; then
+    prev_human="$s_human_at"
+    case "$prev_human" in '' | *[!0-9]*) prev_human=0 ;; esac
+    human_first="$s_human_first"
+  fi
   if [ "$event" = "start" ] && [ -n "$raw_prompt" ]; then
     case "${TURN_ORIGIN:-$(turn_origin)}" in
       human | head) is_handback || human_at="$now" ;;
     esac
   fi
-  if [ "$human_at" = 0 ] && [ "$snap" = 1 ]; then
-    human_at="$s_human_at"
-    case "$human_at" in '' | *[!0-9]*) human_at=0 ;; esac
+  if [ "$human_at" = 0 ]; then
+    human_at="$prev_human"
+  elif [ "$prev_human" = 0 ]; then
+    human_first=true
+  else
+    human_first=false
   fi
+  [ "$human_first" = true ] || human_first=false
 
   # Ветка и PR стоят столько же, сколько чтение хвоста, поэтому считаются ровно
   # там, где хвост уже прочитан. В остальное время переносятся из прошлой
@@ -1047,6 +1059,14 @@ save_state() {
   esac
   [ "$choices" = null ] && [ "$free_question" = true ] || free_question=false
 
+  # Тихо кончать отложенный ход (quiet_verdict) нельзя, если ответ спрашивает: вопрос надо услышать.
+  # Упавший разбор - неизвестно, есть ли вопрос, и это тоже «громко».
+  if [ "$event" = stop ] && [ "$quiet" = true ] \
+      && { [ "$new_free" = true ] || { [ "$from_parse" = true ] && [ "$choices" != null ]; } \
+           || { [ -n "$in_answer" ] && [ -z "$parsed" ]; }; } && snooze_requested; then
+    quiet=false
+  fi
+
   # Статус задачи и метка «что делать человеку» (task_status_auto). Метку спрашивают, только если ход
   # иначе был бы громким; она ставит лишь quiet=true - `carry` уже посчитан, прежние вопросы остаются.
   # Пустой `parsed` - разбор не отработал: есть ли в ответе вопрос, неизвестно.
@@ -1220,6 +1240,7 @@ save_state() {
       --argjson summary_at "$summary_at" \
       --argjson turn_at "$turn_at" \
       --argjson human_at "$human_at" \
+      --argjson human_first "$human_first" \
       --argjson updated "$stamp" \
       --arg turn_from "$turn_from" \
       --argjson quiet "$quiet" \
@@ -1241,7 +1262,7 @@ save_state() {
         | if type == "array" then . else [] end) as $code_blocks
        | {sessionId: $id, state: $state, event: $event, message: $message,
         summary: $summary, lastSummary: $last_summary, summaryAt: $summary_at,
-        turnAt: $turn_at, humanAt: $human_at, turnFrom: $turn_from, quiet: $quiet,
+        turnAt: $turn_at, humanAt: $human_at, humanFirst: $human_first, turnFrom: $turn_from, quiet: $quiet,
         loudAt: $loud_at, turnAsked: $turn_asked, askedAt: $asked_at, mailAt: $mail_at,
         prompt: $prompt, question: $question, choices: $choices,
         freeQuestion: $free_question, apiError: $api_error, fresh: $fresh,
@@ -1310,10 +1331,11 @@ prune_state() {
     printf '%s\n' "$alive" | grep -qxF -- "$sid" || rm -f -- "$f" 2>/dev/null || true
   done
   # Метки убитых сессий: снять их было уже некому.
-  find "$state_dir" -maxdepth 1 \( -name '*.toolpending' -o -name '*.mailin' -o -name '*.mailturn' \) \
+  find "$state_dir" -maxdepth 1 \( -name '*.toolpending' -o -name '*.mailin' -o -name '*.mailturn' \
+       -o -name '*.tgsent' \) \
        -mtime +7 -delete 2>/dev/null || true
-  # Временные `<цель>.json.<pid>` хуков, убитых до `mv`.
-  find "$state_dir" -maxdepth 1 -name '*.json.[0-9]*' -mtime +7 -delete 2>/dev/null || true
+  # Временные `<цель>.json.<pid>` и `<id>.tgsent.<pid>` хуков, убитых до `mv`.
+  find "$state_dir" -maxdepth 1 \( -name '*.json.[0-9]*' -o -name '*.tgsent.[0-9]*' \) -mtime +7 -delete 2>/dev/null || true
   return 0
 }
 
@@ -1321,16 +1343,45 @@ prune_state() {
 # снимает ответ на него: промпт человека или сообщение своего head (turnFrom
 # human / head, см. turn_origin ниже). Отчёт субагента, сообщение чужой сессии
 # или потомка и прочие вставки харнесса — не ответ.
+#
+# Просьбу отложить сессию (`<id>.snooze.json`) снимает только человек: пикер,
+# поднявшийся после его промпта, не должен применить старую.
 wait_clear_on_prompt() {
-  local sid file
+  local sid file snooze origin
   sid="$in_session_id"
   [ -n "$sid" ] || return 0
   file="$state_dir/$sid.wait.json"
-  [ -f "$file" ] || return 0
-  case "${TURN_ORIGIN:-$(turn_origin)}" in
+  snooze="$state_dir/$sid.snooze.json"
+  [ -f "$file" ] || [ -f "$snooze" ] || return 0
+  origin="${TURN_ORIGIN:-$(turn_origin)}"
+  case "$origin" in
     human | head) rm -f -- "$file" 2>/dev/null || true ;;
   esac
+  [ "$origin" = human ] && ! is_handback && { rm -f -- "$snooze" 2>/dev/null || true; }
   return 0
+}
+
+# Просьба отложиться (`claude-wt session snooze`), оставленная в этом ходе и ещё не истёкшая.
+snooze_requested() {
+  local file="$state_dir/$in_session_id.snooze.json"
+  [ -f "$file" ] || return 1
+  jq -e --slurpfile s "$state_dir/$in_session_id.state.json" \
+    '.turnOver != true and (.until | type) == "number" and .until > now
+     and (.at | type) == "number" and .at >= ($s[0].turnAt // 0)' "$file" >/dev/null 2>&1
+}
+
+# Просьба принадлежит ходу, в котором оставлена. Следующий ход не всегда двигает `turnAt`: отчёт
+# фоновой задачи (`<task-notification>`), а пробуждение письмом (asyncRewake) не шлёт UserPromptSubmit
+# вовсе. Без пометки такой ход кончился бы тихо и прождал бы до срока. Признак - событие главного
+# потока после уже конченного хода (review, idle): вставка в идущий ход и возврат stop своими
+# проверками (они состояние не пишут) не в счёт. Зовётся до записи: прошлое состояние ещё на месте.
+snooze_turn_over() {
+  local file="$state_dir/$in_session_id.snooze.json" prev tmp
+  [ -f "$file" ] && [ -z "$in_agent_id" ] || return 0
+  prev="$(prev_state "$in_session_id")"
+  case "${prev%% *}" in review | idle) ;; *) return 0 ;; esac
+  tmp="$file.$$"
+  if jq -c '.turnOver = true' "$file" >"$tmp" 2>/dev/null; then mv -f -- "$tmp" "$file"; else rm -f -- "$tmp"; fi
 }
 
 # Учёт slash-команд для выученных списков доски (dock-skills.json, см.
@@ -1583,6 +1634,22 @@ outcomes_msg() {
   return 0
 }
 
+# Отправленное самой сессией через telegram-assistant - в <id>.tgsent, строка «<чат> <id>», последние 200.
+# По нему приёмник шины выбрасывает эхо из пачки подключённого чата (cli/lib/bus/telegram-in.mjs, sentIds).
+tgsent_note() {
+  [ -n "$in_tg_sent" ] && [ -n "$in_session_id" ] && [ -d "$state_dir" ] || return 0
+  local file="$state_dir/$in_session_id.tgsent"
+  local -a lines
+  # Замок на каталог: обрезка параллельной отправки не затирает дописанную строку.
+  (
+    umask 077
+    flock -w 2 9 || true
+    printf '%s\n' "$in_tg_sent" >>"$file" || exit 0
+    mapfile -t lines <"$file"
+    [ "${#lines[@]}" -le 200 ] || { printf '%s\n' "${lines[@]: -200}" >"$file.$$" && mv -f "$file.$$" "$file"; }
+  ) 2>/dev/null 9<"$state_dir" || true
+}
+
 # Head сессии по записи claude-wt-new (`<id>.json` в children): headId или пусто.
 head_of() {
   [ -n "${1:-}" ] || return 0
@@ -1756,15 +1823,25 @@ quiet_verdict() {
   sid="$in_session_id"
   [ -n "$sid" ] || { echo false; return 0; }
   case "$end_state" in question | fail) echo false; return 0 ;; esac
+  # Сессия отложила себя в этом ходе: громкий конец тут же разбудил бы её (loudAt позже просьбы).
+  # Это бьёт пометку и письмо; новый вопрос ответа вернёт громкость в save_state.
+  local snoozed=false
+  snooze_requested && snoozed=true
   local marked="$state_dir/$sid.marked"
   if [ "$end_state" = review ]; then
     # Второй stop того же хода (Stop-хук вернул его в работу) пометки уже не находит.
     # Ход с письмом извне громкий так же, как помеченный (решение Стаса 29.12): и при своём external.
     if turn_marked || [ -e "$state_dir/$sid.mailturn" ] || { [ -n "$in_stop_again" ] && [ -e "$marked" ]; }; then
       : >"$marked" 2>/dev/null || true
-      echo false; return 0
+      [ "$snoozed" = true ] || { echo false; return 0; }
+    elif [ -e "$marked" ]; then
+      rm -f -- "$marked" 2>/dev/null || true
     fi
-    [ -e "$marked" ] && { rm -f -- "$marked" 2>/dev/null || true; }
+  fi
+  # Уведомлению о простое тихо только вслед за тихим stop: ход с вопросом уже прозвенел.
+  if [ "$snoozed" = true ] && { [ "$end_state" = review ] \
+       || jq -e '.quiet == true' "$state_dir/$sid.state.json" >/dev/null 2>&1; }; then
+    echo true; return 0
   fi
   [ "$end_state" = idle ] && [ -e "$marked" ] && { echo false; return 0; }
   # Без файла прежний вызов jq падал впустую - результат тот же, пустой.
@@ -1959,6 +2036,7 @@ scratchpad_block() {
 }
 
 # Head верхнего уровня на автопилоте спросил человека мимо консультанта - вернуть ход один раз.
+# $1 - "1", когда этот ход уже вернул away.py.
 # Режим, журнал и один возврат на ход - в consult.py. Любой сбой - ход кончается как обычно.
 consult_block() {
   local out
@@ -1967,10 +2045,46 @@ consult_block() {
     >/dev/null 2>&1 || return 1
   [ -z "$(head_of "$in_session_id")" ] || return 1
   out="$(printf '%s' "$in_answer" | timeout 2 python3 -I "$(hook_dir)/consult.py" "$in_session_id" "$state_dir" \
-    "$in_stop_again" 2>/dev/null)" || return 1
+    "$in_stop_again" "$1" 2>/dev/null)" || return 1
   [ -n "$out" ] || return 1
   printf '%s\n' "$out"
 }
+
+# Отметка `{open: true}`: этот ход уже вернула проверка, которой принадлежит файл.
+mark_open() {
+  [ -f "$1" ] && [ "$(jq -r '.open == true' "$1" 2>/dev/null)" = true ]
+}
+
+# Стас ответит не скоро - вернуть ход с вопросом один раз (away.py). Любой сбой - ход кончается как обычно.
+# $1 - "1", когда этот ход уже вернул consult.py или scratchpad.py.
+away_block() {
+  local out re_number='[0-9]+(\*\*)?\\?[.)]' re_option='[a-zA-Z](\*\*)?[).:]'
+  [ -z "$in_agent_id" ] && [ -n "$in_session_id" ] || return 1
+  case "${CLAUDE_CODE_ENTRYPOINT:-}" in sdk-*) return 1 ;; esac
+  # Без номеров и букв вариантов вопросов в ответе нет: python не запускаем. Кроме хода после возврата -
+  # ему надо закрыть отметку.
+  { [[ $in_answer =~ $re_number && $in_answer =~ $re_option ]] \
+    || { [ -n "$in_stop_again" ] && [ -f "$state_dir/$in_session_id.away.json" ]; }; } || return 1
+  out="$(printf '%s' "$in_answer" | timeout 2 python3 -I -S "$(hook_dir)/away.py" "$in_session_id" "$state_dir" \
+    "$in_stop_again" "$1" 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
+
+# PostToolUse Bash с telegram-assistant: строки «<чат> <id>» отправленного, для tgsent_note. Только из
+# результата отправки - `is_service_command` (messages send) или `kind` (send-poll и соседи): react, edit,
+# pin, transcribe и download отдают id уже существующего сообщения, по нему пропало бы сообщение человека.
+# У отложенной отправки (`scheduled`) id из другой нумерации. Не распознано - придёт лишнее письмо.
+heredoc tg_sent_program <<'JQ'
+if .tool_name == "Bash" and ((.tool_input.command | strings) // "" | contains("telegram-assistant")) then
+  [ (.tool_response | objects | .stdout | strings) | split("\n")[] | select(startswith("{"))
+    | (fromjson? // empty) | objects
+    | select((has("is_service_command") or has("kind")) and .scheduled != true)
+    | (.telegram_chat_id | numbers) as $chat
+    | ((.telegram_message_ids | arrays) // [.telegram_message_id]) | .[] | numbers | "\($chat) \(.)"
+  ] | join("\n")
+else "" end
+JQ
 
 # Поля stdin - одним запуском jq на всё событие (jq_fields). Запрос человека и
 # вопрос AskUserQuestion приводятся (normalize_prompt) тем же запуском; где
@@ -1983,6 +2097,7 @@ consult_block() {
 in_session_id="" in_transcript="" in_cwd="" in_prompt="" in_tool_name="" in_agent_id="" in_tool_use_id=""
 in_hook="" in_trigger="" in_message="" in_answer="" in_question="" in_command=""
 in_prompt_norm="" in_question_norm="" in_source="" in_pr_create="" in_send_ok="" in_subscribe="" in_stop_again=""
+in_tg_sent=""
 JF_SLOW=""
 answer_at=""
 jq_fields "" \
@@ -2002,6 +2117,7 @@ jq_fields "" \
   in_source r '.source // empty' '' \
   in_stop_again r 'if .stop_hook_active == true then "1" else "" end' '' \
   in_pr_create r 'if .tool_name == "Bash" and ((.tool_input.command | strings) // "" | test("gh\\s+pr\\s+create")) and (.tool_response | tojson | contains("/pull/")) then "1" else "" end' '' \
+  in_tg_sent r "$tg_sent_program" '' \
   in_send_ok r 'if .tool_name == "SendMessage" and ((.tool_response | objects | .success) // false) == true then "1" else "" end' '' \
   in_subscribe r 'if .tool_name == "SendMessage" and (.tool_input.notify_when_idle | tostring) == "true" then ({to: .tool_input.to, at: (now | floor)} | tojson) else "" end' '' \
   in_prompt_norm n "def norm(\$p): $normalize_prompt_program; _jf_r(.prompt // empty) | if . == null or . == \"\" then . elif utf8bytelength > 16384 then null else norm(.) end" '' \
@@ -2046,6 +2162,8 @@ case "$event" in
     fi ;;
 esac
 
+# Раньше метки: приёмник шины, увидев, что вызов закрыт, читает .tgsent.
+tgsent_note || true
 tool_pending_mark || true
 case "$event" in
   compact)
@@ -2145,6 +2263,7 @@ case "$event" in
       sidecar_clear answer || true
       sidecar_clear attention || true
     fi
+    [ "$event" != tool-done ] && { snooze_turn_over || true; }
     save_state active || true
     [ "$event" = "tool-start" ] && { dialog_write || true; }
     if [ "$event" = "start" ]; then
@@ -2230,8 +2349,20 @@ case "$event" in
     [ -n "$in_session_id" ] && [ -f "$state_dir/$in_session_id.mailin" ] &&
       { mv -f -- "$state_dir/$in_session_id.mailin" "$state_dir/$in_session_id.mailturn" 2>/dev/null || true; }
     # Возвращённый ход не кончился: ни записи, ни бара, ни звонка.
-    scratchpad_block && exit 0
-    consult_block && exit 0
+    if scratchpad_block; then
+      { mkdir -p "$state_dir" && echo '{"open":true}' >"$state_dir/$in_session_id.scratch.json"; } 2>/dev/null || true
+      exit 0
+    fi
+    # Подсказка о долгом ответе не добавляет ходу второго возврата. Отметки читаем до их снятия.
+    held="" held_away=""
+    if [ -n "$in_stop_again" ]; then
+      mark_open "$state_dir/$in_session_id.away.json" && held_away=1
+      { [ -f "$state_dir/$in_session_id.scratch.json" ] || mark_open "$state_dir/$in_session_id.consult.json"; } && held=1
+    fi
+    [ -f "$state_dir/$in_session_id.scratch.json" ] && rm -f -- "$state_dir/$in_session_id.scratch.json" 2>/dev/null
+    consult_block "$held_away" && exit 0
+    away_block "$held" && exit 0
+    snooze_turn_over || true
     # Работа закончена, результат ещё никто не смотрел. Тихий ли это конец
     # (quiet), решается до записи: менеджер звонит и мигает по первой же
     # версии review, переправлять её поздно.

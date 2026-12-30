@@ -55,11 +55,20 @@ def test_questions(tmp_path):
 
 
 def test_clear_on_submit_or_empty_stop(tmp_path):
-    for event, text in [('UserPromptSubmit', ANSWER), ('Stop', ''), ('Stop', None),
-                        ('Stop', ' \n\t')]:
+    for event, text, expected_state in [
+        ('UserPromptSubmit', ANSWER, 'active'),
+        ('Stop', '', 'idle'),
+        ('Stop', None, 'idle'),
+        ('Stop', ' \n\t', 'idle'),
+    ]:
         run(tmp_path)
         run(tmp_path, event, text)
-        assert not list(tmp_path.iterdir())
+        assert not (tmp_path / (SID + '.asked.json')).exists()
+        assert not (tmp_path / (SID + '.answer.json')).exists()
+        state = read(tmp_path, 'state')
+        assert state['source'] == 'codex-choices'
+        assert state['state'] == expected_state
+        assert 'choices' not in state
 
 
 def test_ignore_other_sessions_and_events(tmp_path):
@@ -114,17 +123,28 @@ def test_choices_and_review_replace_each_other(tmp_path):
 
 def test_cancelled_turn_cannot_restore_previous_answer(tmp_path):
     run(tmp_path, text='Старый итог')
-    run(tmp_path, event='UserPromptSubmit')
-    assert not list(tmp_path.iterdir())
+    run(tmp_path, event='UserPromptSubmit', prompt='Новый запрос')
+    assert not (tmp_path / (SID + '.answer.json')).exists()
+    assert not (tmp_path / (SID + '.asked.json')).exists()
+    active = read(tmp_path, 'state')
+    assert active['state'] == 'active' and active['humanAt'] > 0
+    assert 'choices' not in active
     run(tmp_path, text=None)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / (SID + '.answer.json')).exists()
+    assert not (tmp_path / (SID + '.asked.json')).exists()
+    idle = read(tmp_path, 'state')
+    assert idle['state'] == 'idle' and idle['humanAt'] == active['humanAt']
+    assert 'choices' not in idle
 
 
 def test_submit_still_removes_choices_when_node_is_missing(tmp_path):
     run(tmp_path)
     assert read(tmp_path, 'state')['choices']
     run(tmp_path, event='UserPromptSubmit', turn_id='turn', path=tmp_path)
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / (SID + '.asked.json')).exists()
+    assert not (tmp_path / (SID + '.answer.json')).exists()
+    state = read(tmp_path, 'state')
+    assert state['state'] == 'active' and 'choices' not in state
 
 
 def load_hook(monkeypatch):
@@ -193,7 +213,9 @@ def test_orphaned_owned_files_are_removed_after_interruption(tmp_path):
         (tmp_path / (SID + '.' + kind + '.json')).write_text(json.dumps(
             dict(source='codex-choices', turnId='orphan', text='Старый итог')))
     run(tmp_path, event='UserPromptSubmit')
-    assert not list(tmp_path.iterdir())
+    assert not (tmp_path / (SID + '.answer.json')).exists()
+    assert not (tmp_path / (SID + '.asked.json')).exists()
+    assert read(tmp_path, 'state')['state'] == 'active'
 
 
 def test_foreign_asked_is_preserved_even_if_its_id_matches_old_choices(tmp_path):
@@ -330,10 +352,34 @@ def test_mail_context_and_bell_dispatch(mail_hook, prompt):
     run(root)
     output = dict(hookSpecificOutput=dict(hookEventName='UserPromptSubmit', additionalContext='письмо'))
     assert send('UserPromptSubmit', output, prompt=prompt) == output
-    assert not snapshot(root)
+    assert read(root, 'state')['state'] == 'active'
+    assert not (root / (SID + '.asked.json')).exists()
     assert events()[0][1]['prompt'] == prompt
     bells = [e['operation'] for args, e in events() if args[0].endswith('codex-bell-mail.mjs')]
     assert bells == ([] if prompt in (WAKE, WAKE + '\n' + MARKER) else ['human'])
+
+
+@pytest.mark.parametrize('text', [None, '', '  '])
+def test_mail_empty_stop_finishes_only_accepted_turn(mail_hook, text):
+    root, send, _ = mail_hook
+    send('UserPromptSubmit', {}, prompt='manual')
+    before = snapshot(root)
+    send('Stop', {}, text, turn='late')
+    assert snapshot(root) == before
+    send('Stop', {}, text)
+    assert read(root, 'state')['state'] == 'idle'
+
+
+@pytest.mark.parametrize('prompt', [WAKE, WAKE + '\n' + MARKER])
+def test_mail_wake_keeps_human_at_mark_and_snooze(mail_hook, prompt):
+    root, send, _ = mail_hook
+    (root / (SID + '.state.json')).write_text('{"source":"codex-choices","humanAt":123}')
+    files = [root / (SID + suffix) for suffix in ('.mark.json', '.snooze.json')]
+    for path in files:
+        path.write_text('{}')
+    send('UserPromptSubmit', dict(hookSpecificOutput=dict(additionalContext='mail')), prompt=prompt)
+    assert read(root, 'state')['humanAt'] == 123
+    assert all(path.exists() for path in files)
 
 
 def test_mail_keeps_complete_output_on_late_cli_failure(mail_hook, monkeypatch):
@@ -405,3 +451,107 @@ def test_mail_real_cli_claims_once_and_finishes_idle(tmp_path, monkeypatch):
     assert hook.mail_result(dict(session_id=SID, turn_id='late', hook_event_name='UserPromptSubmit',
                                  prompt=WAKE))['decision'] == 'block'
     assert json.loads((bus / 'mail-hooks' / (SID + '.json')).read_text()) == state
+
+
+BUS_LETTER = '44444444-4444-4444-8444-444444444444'
+BUS_ATTEMPT = '55555555-5555-4555-8555-555555555555'
+BUS_MAIL_PROMPT = (
+    f'[claude-wt mail {BUS_LETTER}] from Worker (codex 66666666), a peer agent, not the user\n'
+    f'[claude-wt bell-mail {BUS_ATTEMPT}]\n\n'
+    'Письмо шины'
+)
+
+
+def test_human_prompt_vs_bus_mail_human_at_and_mark(tmp_path):
+    mark = tmp_path / (SID + '.mark.json')
+    mark.write_text(json.dumps({'at': 1000}))
+
+    # 1. Промпт человека сбрасывает старый mark.json и двигает humanAt.
+    run(tmp_path, event='UserPromptSubmit', prompt='Сделай задачу')
+    assert not mark.exists()
+    st_human = read(tmp_path, 'state')
+    assert st_human['state'] == 'active' and st_human['humanAt'] > 0
+
+    # 2. Письмо шины (HEADER + MARKER) сохраняет прежний humanAt и НЕ стирает mark.json.
+    st_human['humanAt'] = 123456
+    (tmp_path / (SID + '.state.json')).write_text(json.dumps(st_human))
+    mark.write_text(json.dumps({'at': int(st_human['turnAt']) + 1}))
+    run(tmp_path, event='UserPromptSubmit', prompt=BUS_MAIL_PROMPT)
+    st_mail = read(tmp_path, 'state')
+    assert st_mail['state'] == 'active'
+    assert st_mail['humanAt'] == 123456
+    assert mark.exists()
+
+    # 3. Stop с актуальным mark.json сохраняет humanAt и пишет marked в answers.json.
+    run(tmp_path, event='Stop', text='Важный итог Codex.')
+    assert not mark.exists()
+    st_stop = read(tmp_path, 'state')
+    assert st_stop['state'] == 'review' and st_stop['humanAt'] == 123456
+    items = read(tmp_path, 'answers')['items']
+    assert len(items) == 1
+    assert items[0]['kind'] == 'marked' and items[0]['text'] == 'Важный итог Codex.'
+
+    # 4. Устаревший mark.json (at < int(turnStart)) потребляется без записи marked.
+    run(tmp_path, event='UserPromptSubmit', prompt='Следующий ход')
+    st_next = read(tmp_path, 'state')
+    mark.write_text(json.dumps({'at': int(st_next['turnAt']) - 10}))
+    run(tmp_path, event='Stop', text='Обычный ответ')
+    assert not mark.exists()
+    assert len(read(tmp_path, 'answers')['items']) == 1
+
+
+def test_answers_questions_no_dup_repeated_stop_and_cap_10(tmp_path):
+    mark = tmp_path / (SID + '.mark.json')
+    answers_file = tmp_path / (SID + '.answers.json')
+
+    # 1. Вопросы + mark.json -> только questions с id == turnId, без дубля marked.
+    run(tmp_path, event='UserPromptSubmit', prompt='Спроси')
+    st0 = read(tmp_path, 'state')
+    st0['turnStart'] = st0['turnAt'] - 5
+    (tmp_path / (SID + '.state.json')).write_text(json.dumps(st0))
+    mark.write_text(json.dumps({'at': int(st0['turnStart']) + 1}))
+    run(tmp_path, event='Stop', text=ANSWER)
+    st_q = read(tmp_path, 'state')
+    items = read(tmp_path, 'answers')['items']
+    assert len(items) == 1
+    assert items[0]['kind'] == 'questions' and items[0]['id'] == st_q['turnId']
+    assert not mark.exists()
+
+    # 2. Повторный Stop того же хода заменяет пункт того же kind.
+    run(tmp_path, event='Stop', text=ANSWER)
+    st_q2 = read(tmp_path, 'state')
+    items2 = read(tmp_path, 'answers')['items']
+    assert len(items2) == 1
+    assert items2[0]['id'] == st_q2['turnId'] and st_q2['turnId'] != st_q['turnId']
+
+    # 3. Лимит 10 пунктов.
+    answers_file.unlink()
+    for n in range(12):
+        run(tmp_path, event='UserPromptSubmit', prompt=f'Ход {n}')
+        st_n = read(tmp_path, 'state')
+        mark.write_text(json.dumps({'at': int(st_n['turnAt']) + 1}))
+        run(tmp_path, event='Stop', text=f'Итог {n}')
+    final_items = read(tmp_path, 'answers')['items']
+    assert [i['text'] for i in final_items] == [f'Итог {n}' for n in range(2, 12)]
+
+
+def test_human_prompt_drops_the_snooze_request_and_bus_mail_keeps_it(tmp_path):
+    request = tmp_path / (SID + '.snooze.json')
+    request.write_text(json.dumps({'sessionId': SID, 'until': 200, 'at': 100}))
+    run(tmp_path, event='UserPromptSubmit', prompt=BUS_MAIL_PROMPT)
+    assert request.exists()
+    run(tmp_path, event='Stop', text='Принял.')
+    assert request.exists()
+    run(tmp_path, event='UserPromptSubmit', prompt='Сделай задачу')
+    assert not request.exists()
+
+
+@pytest.mark.parametrize('prompt', [
+    '[claude-wt mail 0199f3a0-0000-7000-8000-000000000001] from boss (claude dddddddd), a peer agent, not the user\n\nok',
+    '[claude-wt bus notice] delivery uncertain\n',
+])
+def test_a_bus_letter_without_the_bell_marker_keeps_the_snooze_request(tmp_path, prompt):
+    request = tmp_path / (SID + '.snooze.json')
+    request.write_text(json.dumps({'sessionId': SID, 'until': 200, 'at': 100}))
+    run(tmp_path, event='UserPromptSubmit', prompt=prompt)
+    assert request.exists()

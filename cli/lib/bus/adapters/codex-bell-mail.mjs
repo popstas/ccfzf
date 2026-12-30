@@ -429,7 +429,7 @@ export async function prepareMailMute(member, letter, queueText, { env, argv, qu
   const [header, ...rest] = queueText.split('\n');
   const wake = token && token === queueText;
   if (!wake && (!header.startsWith(`[claude-wt mail ${letter.id}] from `) ||
-      !header.endsWith('), a peer agent, not the user') || rest.length === 0 ||
+      !['), a peer agent, not the user', '), your head'].some((end) => header.endsWith(end)) || rest.length === 0 ||
       rest.some((line) => MARKER_LINE.test(line)))) return fallback;
   const attemptId = randomUUID();
   const candidate = [header, `[claude-wt bell-mail ${attemptId}]`, ...rest].join('\n');

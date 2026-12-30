@@ -11,6 +11,9 @@
 
 `kind`: `match` — выбран рекомендованный, `diverge` — другая буква, `norec` —
 рекомендации не было, `free` — номер без буквы («1 - своё»), текст в `comment`.
+В строке `askedAt` — время файла `--asked` (секунды: последний повтор вопроса), по нему
+away.py считает, сколько ждали; `snoozed: true` — сессию откладывали, пока ждали ответа
+(hints/snoozed.json от claude-wt-bot: `seen` не раньше `askedAt`).
 Буква и ниже `1 - своё` на тот же номер (окно Answer пикера) — вариант вместе со
 своим текстом: `plus`, текст в `comment`. Свой текст на заданный вопрос может
 быть в несколько строк, см. `own_end`.
@@ -84,7 +87,17 @@ def parse_answer(prompt, asked=()):
     return answers, (cut(prompt[pos:]) if answers else None)
 
 
-def lines(prompt, asked, session, cwd, now=None):
+def snoozed_since(session, asked_at):
+    """Видел ли claude-wt-bot эту сессию отложенной после вопроса."""
+    hints = os.environ.get("CCFZF_HINTS_DIR") or os.path.join(os.path.expanduser("~"), ".ccfzf", "hints")
+    try:
+        with open(os.path.join(hints, "snoozed.json"), encoding="utf-8") as f:
+            return json.load(f)[session]["seen"] >= asked_at
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def lines(prompt, asked, session, cwd, now=None, asked_at=None):
     questions = {}
     for q in asked["questions"]:
         if not isinstance(q["n"], int) or not isinstance(q.get("options"), dict):
@@ -121,6 +134,10 @@ def lines(prompt, asked, session, cwd, now=None):
             row["ok"] = True
         if auto:
             row["auto"] = True
+        if asked_at is not None:
+            row["askedAt"] = asked_at
+            if snoozed_since(session, asked_at):
+                row["snoozed"] = True
         out.append(row)
     return out
 
@@ -146,7 +163,8 @@ def main(argv):
             prompt = f.read()
     with open(args["--asked"], encoding="utf-8") as f:
         asked = json.load(f)
-    rows = lines(prompt, asked, args.get("--session"), args.get("--cwd"))
+        asked_at = int(os.fstat(f.fileno()).st_mtime)
+    rows = lines(prompt, asked, args.get("--session"), args.get("--cwd"), asked_at=asked_at)
     if rows:
         append(args["--log"], rows)
     os.unlink(args["--asked"])

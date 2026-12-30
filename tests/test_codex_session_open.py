@@ -34,7 +34,8 @@ FLAGS = ["--sandbox", "workspace-write", "--add-dir", "/b u s", "-a", "never"]
 STUB = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["STUB_LOG"], "a") as fh:
-    fh.write(json.dumps({"bin": os.path.basename(sys.argv[0]), "args": sys.argv[1:], "cwd": os.getcwd()}) + "\\n")
+    fh.write(json.dumps({"bin": os.path.basename(sys.argv[0]), "args": sys.argv[1:], "cwd": os.getcwd(),
+                         **({"spawn": os.environ["CLAUDE_WT_SPAWN_ID"]} if "CLAUDE_WT_SPAWN_ID" in os.environ else {})}) + "\\n")
 """
 
 
@@ -288,6 +289,20 @@ TASK_B64 = base64.b64encode(TASK.encode()).decode()
 
 
 @with_env
+def test_new_agent_spawn_id(e):
+    for vendor in ("codex", "agy"):
+        args = [f"--{vendor}-new", e.cwd, "--prompt-b64", TASK_B64]
+        r = e.run(*args, "--spawn-id", SPAWN)
+        assert r.returncode == 0, r.stderr
+        assert e.calls()[-1]["spawn"] == SPAWN
+        assert e.run(*args, "--spawn-id", "bad").returncode == 2
+        assert e.run(*args).returncode == 0
+        assert "spawn" not in e.calls()[-1]
+    assert e.run("--spawn-id", SPAWN).returncode == 2
+    assert e.run("--session", X, "--prompt-b64", TASK_B64, "--spawn-id", SPAWN).returncode == 2
+
+
+@with_env
 def test_codex_new_with_a_name_and_a_prompt_hands_them_to_claude_wt(e):
     # Пустой HOME: каталога ~/.ccfzf ещё нет.
     home = os.path.join(e.tmp, "empty-home")
@@ -387,3 +402,68 @@ def test_a_member_without_journal_record_is_refused_for_lack_of_flags(e):
         json.dump({"id": X, "tool": "codex", "name": "old", "cwd": e.cwd, "pid": None}, fh)
     r = e.run("--session", X)
     assert r.returncode == 1 and "no saved launch flags" in r.stderr, r.stderr
+
+
+@with_env
+def test_codex_session_resume_forwards_prompt_before_flags_and_validates_args(e):
+    import shlex
+    import stat
+
+    prompt = "continue work\nwith -dash and $var"
+    prompt_b64 = base64.b64encode(prompt.encode("utf-8")).decode("ascii")
+    prompts_dir = os.path.join(e.home, ".ccfzf", "prompts")
+
+    # 1. Codex с сохранёнными флагами: --prompt-file строго ДО `-- -a never`.
+    e.journal(X, flags=["-a", "never"])
+    r = e.run("--session", X, "--print", "--", "--", prompt)
+    assert r.returncode == 0, r.stderr
+    tokens = shlex.split(r.stdout.strip())
+    assert tokens[:3] == ["cd", e.cwd, "&&"], tokens
+    assert tokens[3:10] == ["claude-wt", "agent", "codex", "--resume", X, "--name", "proj-codex"], tokens
+    assert tokens[10] == "--prompt-file" and tokens[12:] == ["--", "-a", "never"], tokens
+    pfile = tokens[11]
+    assert os.path.dirname(pfile) == prompts_dir and os.path.basename(pfile).startswith("resume-")
+    assert stat.S_IMODE(os.stat(pfile).st_mode) == 0o600
+    with open(pfile, encoding="utf-8") as fh:
+        assert fh.read() == prompt
+
+    # 2. --prompt-b64 с сохранёнными флагами -> --prompt-file ДО `--`.
+    r2 = e.run("--session", X, "--prompt-b64", prompt_b64, "--print")
+    assert r2.returncode == 0, r2.stderr
+    tokens2 = shlex.split(r2.stdout.strip())
+    assert tokens2[10] == "--prompt-file" and tokens2[12:] == ["--", "-a", "never"], tokens2
+    with open(tokens2[11], encoding="utf-8") as fh:
+        assert fh.read() == prompt
+
+    # 3. Codex с пустыми флагами (`flags=[]`): без `--`, только `--prompt-file <file>`.
+    e.journal(N, name="plain-codex", flags=[])
+    r3 = e.run("--session", N, "--print", "--", "--", "continue work")
+    assert r3.returncode == 0, r3.stderr
+    tokens3 = shlex.split(r3.stdout.strip())
+    assert tokens3[3:11] == ["claude-wt", "agent", "codex", "--resume", N, "--name", "plain-codex", "--prompt-file"]
+    assert len(tokens3) == 12, tokens3
+    with open(tokens3[11], encoding="utf-8") as fh:
+        assert fh.read() == "continue work"
+
+    # 4. Лишние флаги или пустой/пробельный промпт -> exit 2.
+    bad_b64 = base64.b64encode(b" \t\n").decode("ascii")
+    for bad in (
+        ("--session", X, "--print", "--", "--model", "foo"),
+        ("--session", X, "--print", "--", "--", ""),
+        ("--session", X, "--print", "--", "--", "   \n"),
+        ("--session", X, "--prompt-b64", bad_b64, "--print"),
+    ):
+        rb = e.run(*bad)
+        assert rb.returncode == 2, (bad, rb.returncode, rb.stdout, rb.stderr)
+        assert rb.stderr.strip(), bad
+    assert e.calls() == []
+
+
+@with_env
+def test_claude_session_resume_with_prompt_is_unchanged_and_writes_no_temp_file(e):
+    e.claude_transcript()
+    prompts_dir = os.path.join(e.home, ".ccfzf", "prompts")
+    r = e.run("--session", CLAUDE, "--print", "--", "--", "- text")
+    assert r.returncode == 0, r.stderr
+    assert f"claude --resume {CLAUDE} -- -\\ text" in r.stdout or f"claude --resume {CLAUDE} -- '- text'" in r.stdout, r.stdout
+    assert not os.path.exists(prompts_dir), "путь Claude не создаёт временный файл промпта"

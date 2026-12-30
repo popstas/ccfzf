@@ -16,8 +16,9 @@ import {
 import { expectReply, moveExpect, replied } from './expect.mjs';
 import { markStarted, markHanded } from './handed.mjs';
 import {
-  cleanName, errorText, REASON_MAX, renderLetter,
+  cleanName, errorText, REASON_MAX,
 } from './render.mjs';
+import { renderFor } from '../from-head.mjs';
 
 // Один вызов адаптера длится до 60 с, поэтому чужую доставку ждём дольше.
 const DELIVER_WAIT_MS = 120000;
@@ -104,10 +105,10 @@ function failed(bus, member, letter, reason) {
 // Вызов адаптера без members и box-*. Ответ, который не говорит ok: true, и исключение - это отказ.
 // В сообщении об ошибке запуска бывает вся команда вместе с письмом, а причина идёт в журнал,
 // поэтому текст письма из неё вырезаем.
-async function callAdapter(bus, { adapter, member, letter }) {
+async function callAdapter(bus, { adapter, member, letter }, render) {
   const proc = liveProc(bus, member);
   if (!proc) return { ok: false, reason: 'process gone' };
-  const text = renderLetter(letter);
+  const text = render(letter);
   let reason;
   try {
     const r = await adapter.deliver(member, text, { env: bus.env, proc, bus, letter });
@@ -243,7 +244,7 @@ async function drain(bus, run, held) {
     if (!next.letter) return next;
     const { letter, member } = next;
     run.tried.add(triedKey(member, letter));
-    const r = await callAdapter(bus, next);
+    const r = await callAdapter(bus, next, run.render);
     if (!r.ok) return failed(bus, member, letter, r.reason);
     run.handed.push(letter.id);
     addDelivered(run, letter.id, next.to); // ещё до ack: его сбой не отменяет передачу
@@ -259,7 +260,7 @@ async function drain(bus, run, held) {
 // копий, которые считаются отданными, reason - почему остановились.
 async function deliverAll(bus, id, waitMs) {
   const run = {
-    id, handed: [], delivered: [], tried: new Set(),
+    id, handed: [], delivered: [], tried: new Set(), render: renderFor(bus, id),
   };
   let next = await step(bus, run, null);
   for (let taken = 0; next.lock; taken += 1) {

@@ -3,7 +3,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { codexHead, legacyWorld, run } from './legacy-world.mjs';
+import { agyHead, codexHead, legacyWorld, run } from './legacy-world.mjs';
 
 const MARK = ['head', 'mark'];
 let e;
@@ -120,13 +120,40 @@ test('autopilot: другое слово, лишнее слово или без 
   assert.deepEqual(e.read(markFile()), before);
 });
 
-test('autopilot из Codex: явный отказ, метка не тронута', () => {
-  const env = codexHead(e);
-  assert.equal(run(MARK, [], env).code, 0);
-  const file = `.ccfzf/heads/${env.CODEX_THREAD_ID}.json`;
-  const before = e.read(file);
-  const r = run(AUTOPILOT, ['on'], env);
-  assert.equal(r.code, 1, r.stdout + r.stderr);
-  assert.match(r.json.error, /Claude Code sessions only/);
-  assert.deepEqual(e.read(file), before);
-});
+for (const [label, makeEnv, idOf] of [
+  ['codex', () => codexHead(e), (env) => env.CODEX_THREAD_ID],
+  ['agy', () => agyHead(e), (env) => env.ANTIGRAVITY_CONVERSATION_ID],
+  ['agy (UPPERCASE)', () => {
+    const env = agyHead(e);
+    env.ANTIGRAVITY_CONVERSATION_ID = env.ANTIGRAVITY_CONVERSATION_ID.toUpperCase();
+    return env;
+  }, (env) => env.ANTIGRAVITY_CONVERSATION_ID.toLowerCase()],
+]) {
+  test(`autopilot из ${label}: без метки отказ, с меткой on/off и повторный mark`, () => {
+    const env = makeEnv();
+    const id = idOf(env);
+    const file = `.ccfzf/heads/${id}.json`;
+
+    // Без метки — отказ 1 с подсказкой claude-wt head mark.
+    const missing = run(AUTOPILOT, ['on'], env);
+    assert.equal(missing.code, 1, missing.stdout + missing.stderr);
+    assert.match(missing.json.error, /claude-wt head mark/);
+    assert.ok(!e.exists(file));
+
+    // С меткой — on/off пишут autopilot, сохраняют tool и прочие поля, без .tmp.
+    assert.equal(run(MARK, [], env).code, 0);
+    const before = e.read(file);
+    assert.equal(before.tool, label.startsWith('agy') ? 'agy' : 'codex');
+    for (const [word, autopilot] of [['on', true], ['off', false]]) {
+      const r = run(AUTOPILOT, [word], env);
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+      assert.deepEqual(r.json, { ok: true, sessionId: id, autopilot });
+      assert.deepEqual(e.read(file), { ...before, autopilot });
+      assert.deepEqual(readdirSync(join(e.home, '.ccfzf/heads')), [`${id}.json`], 'без .tmp');
+
+      // Повторный head mark сохраняет autopilot.
+      assert.equal(run(MARK, [], env).code, 0);
+      assert.equal(e.read(file).autopilot, autopilot);
+    }
+  });
+}

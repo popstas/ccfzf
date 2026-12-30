@@ -84,6 +84,47 @@ test('decision count: head по метке, executor, сессия из CLAUDE_C
   assert.equal(rows[0].cwd, w.dir);
 }));
 
+test('decision count: agy (с протёкшим CLAUDE_CODE_SESSION_ID) и codex (с movedTo) + vendor agentId в readTree', () => withWorld((w, log) => {
+  const AGY_SPAWN = '11111111-0000-4000-8000-000000000010';
+  const AGY_REAL = '11111111-0000-4000-8000-000000000011';
+  const CODEX_OLD = '22222222-0000-4000-8000-000000000020';
+  const CODEX_NEW = '22222222-0000-4000-8000-000000000021';
+  const CODEX_SPAWN = '22222222-0000-4000-8000-000000000022';
+  writeFileSync(join(w.childrenDir, `${AGY_SPAWN}.json`), JSON.stringify({
+    sessionId: AGY_SPAWN, name: 'co-agy', headId: ROOT, cwd: '/p/agy', agent: 'agy', agentId: AGY_REAL,
+  }));
+  writeFileSync(join(w.childrenDir, `${CODEX_SPAWN}.json`), JSON.stringify({
+    sessionId: CODEX_SPAWN, name: 'co-codex', headId: ROOT, cwd: '/p/codex', agent: 'codex', agentId: CODEX_NEW,
+  }));
+  const busDir = join(w.dir, 'bus');
+  mkdirSync(join(busDir, 'members'), { recursive: true });
+  writeFileSync(join(busDir, 'members', `${CODEX_OLD}.json`), JSON.stringify({ id: CODEX_OLD, tool: 'codex', movedTo: CODEX_NEW }));
+  writeFileSync(join(busDir, 'members', `${CODEX_NEW}.json`), JSON.stringify({ id: CODEX_NEW, tool: 'codex', movedTo: null }));
+
+  const rAgy = runCli(['decision', 'count', '--self', '1', '--json'], {
+    ...w.env,
+    CLAUDE_CODE_SESSION_ID: EXEC,
+    ANTIGRAVITY_CONVERSATION_ID: AGY_REAL.toUpperCase(),
+  });
+  assert.equal(rAgy.status, 0, rAgy.stderr);
+  assert.equal(json(rAgy).role, 'coord');
+
+  const rCodex = runCli(['decision', 'count', '--self', '2', '--json'], {
+    ...w.env,
+    CCFZF_BUS_DIR: busDir,
+    CLAUDE_CODE_SESSION_ID: EXEC,
+    CODEX_THREAD_ID: CODEX_OLD,
+  });
+  assert.equal(rCodex.status, 0, rCodex.stderr);
+  assert.equal(json(rCodex).role, 'coord');
+
+  const rows = lines(log);
+  assert.deepEqual(rows.map((x) => [x.sessionId, x.headId, x.rootHead, x.by, x.cwd, x.n]), [
+    [AGY_REAL, ROOT, ROOT, 'coord', '/p/agy', 1],
+    [CODEX_NEW, ROOT, ROOT, 'coord', '/p/codex', 2],
+  ]);
+}));
+
 test('decision count: отказы - без чисел, кривое число, без сессии, лишний аргумент; все нули - без записи', () => withWorld((w, log) => {
   const env = { ...w.env, CLAUDE_CODE_SESSION_ID: '' };
   for (const args of [[], ['--self', '-1'], ['--self', 'x'], ['--self', '2.5'], ['--self', '1', 'extra']]) {

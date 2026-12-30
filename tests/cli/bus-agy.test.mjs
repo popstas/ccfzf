@@ -183,6 +183,7 @@ test('SessionStart: регистрирует в шине, линкует spawnId
   assert.equal(m?.name, 'co-test');
   assert.equal(m?.cwd, '/work/repo');
 
+  assert.equal(m.spawnId, SPAWN_ID);
   const linked = JSON.parse(readFileSync(childFile, 'utf8'));
   assert.equal(linked.agentId, AGY_ID);
 
@@ -245,6 +246,8 @@ test('PreInvocation: дорегистрирует при resume, инжекти�
     body: 'Второе письмо',
   });
 
+  writeFileSync(join(w.bus.env.CCFZF_CHILDREN_DIR, 'spawn-1.json'), JSON.stringify({ sessionId: 'spawn-1', agentId: AGY_ID, headId: SENDER }));
+
   const r1 = await msg.hook(['agy'], {}, w.bus.env, {
     bus: w.bus,
     startPid: HOOK_PID,
@@ -258,6 +261,7 @@ test('PreInvocation: дорегистрирует при resume, инжекти�
   const sysMsg = parsed.injectSteps[0].systemMessage.systemMessage;
   assert.match(sysMsg, /Первое письмо/);
   assert.match(sysMsg, /Второе письмо/);
+  assert.equal(sysMsg.match(/\), your head$/gm)?.length, 2);
   assert.deepEqual(letterIds(w.bus, AGY_ID), []);
 
   const hands = journalLines(w.bus).filter((l) => l.ev === 'hand' && l.to === AGY_ID && l.result === 'ok');

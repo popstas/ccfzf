@@ -83,11 +83,13 @@ export default async function sessionClose(argv, env) {
   if (kind.key === 'unknown') out(false, { sessionId, closed: false, why: `unknown agent: ${kind.word}` });
   if (kind.liveFrom === 'bus') await closeVendor(kind.key, p, env, args, me, sessionId, record);
 
-  if (codex) out(false, { sessionId, closed: false, why: 'expected a Codex child launch ID' });
-  if (agy) out(false, { sessionId, closed: false, why: 'expected an agy child launch ID' });
-
-  // --- цель: живая, своя, свободная ---
-  const live = liveAgents(p, env);
+  // --- цель: живая, своя, свободная (для Claude-ребёнка любого head) ---
+  let live;
+  try {
+    live = liveAgents(p, env);
+  } catch (e) {
+    out(false, { sessionId, closed: false, why: `cannot query live Claude sessions: ${String(e.stderr || e.message).trim().slice(0, 200)}` });
+  }
   const target = live.find((s) => s.sessionId === sessionId);
   if (!target) out(false, { sessionId, closed: false, why: NOT_RUNNING, sideRemoved: dropStaleSide(p, sessionId, me) });
   const name = target.name;
@@ -237,6 +239,7 @@ async function selfClose(args, env, p) {
     agent: kind.key,
     sessionId: self.sessionId,
     targetId: self.targetId,
+    name: self.name ?? '',
     pid: self.pid,
     ...(isVendor && { pidStarted: self.pidStarted, boot: self.boot }),
     waitIdle,
@@ -265,7 +268,7 @@ async function selfClose(args, env, p) {
     ...who,
     scheduled: true, waitIdle, watcherPid, log, ...(children.length && { children }),
     ...(silent && { silent }), ...(warnings.length && { warnings }),
-    ...(!isVendor && { next: silent ? SELF_NEXT_SILENT : SELF_NEXT }),
+    next: silent ? SELF_NEXT_SILENT : SELF_NEXT,
   });
 }
 
@@ -288,7 +291,10 @@ async function hush(env, kind, self) {
     }
   };
   await step('mark.json', () => {
-    rmSync(join(paths(env).stateDir, `${self.sessionId}.mark.json`), { force: true });
+    const { stateDir } = paths(env);
+    for (const id of new Set([self.sessionId, self.targetId])) {
+      rmSync(join(stateDir, `${id}.mark.json`), { force: true });
+    }
     return { code: EXIT.OK };
   });
   await step('wait set', () => waitSet([], { kind: 'external', ask: '-' }, own));

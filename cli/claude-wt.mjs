@@ -4,7 +4,7 @@
 import { EXIT, emit } from './lib/out.mjs';
 import { runLegacy, emitLegacy } from './lib/legacy.mjs';
 import { parseLegacyArgs } from './lib/args.mjs';
-import { MSG_GROUP_FLAGS } from './lib/msg-flags.mjs';
+import { MSG_GROUP_FLAGS, MSG_SEND_FLAGS } from './lib/msg-flags.mjs';
 import { logCall } from './lib/calls.mjs';
 
 const USAGE = `usage: claude-wt <group> <action> [args] [--json] [--url URL] [--machine HOST]
@@ -50,6 +50,10 @@ Commands:
   snapshot restore <id|last> [--sessions a,b]
                                          restore a snapshot of your own sessions
   session open <session>                 open a window for your session that has none (never a second one)
+  session snooze --until HH:MM|--for <dur>|--clear [<session>]
+                                         ask the picker to hide your session until then: it leaves the Answer
+                                         window and the taskbar and comes back unseen. 1 minute to 24 hours;
+                                         --clear drops your request; a human prompt drops it too
   session unread <session>               mark your session unseen for the picker (no window is raised)
   session seen <session>                 mark your session seen: clears unread, puts the taskbar light out
   session type <child> <text> [--enter]  type into the input box of your child session, as if typed by hand
@@ -177,6 +181,10 @@ Deploy claims (docs/claude-wt.md, "deploy"; one JSON line on stdout, always; sta
                                          in the background (Bash run_in_background): the harness wakes you on
                                          exit. --timeout default 3600 s - exit 4, "timedOut": true; SIGINT or
                                          SIGTERM - exit 1, "interrupted"; either way you leave the queue
+                                         A minipc or popstas-pc stand busy with another session or its queue,
+                                         the other one free, the branch not master/main: claim (with --wait too)
+                                         is exit 1 at once with "free" and the --stand to run, nothing queued;
+                                         --here waits for this very machine
   deploy claim --stand <repo> --branch <b> [--pr N] [--session <id>]
                                          claim the first free test stand for ccfzf-picker or windows11-manager:
                                          minipc, popstas-pc, nb (the answer has "target" and "host"). Free: no live
@@ -304,9 +312,20 @@ an unknown flag is refused with exit 1 before anything is done):
                                          {kind: review|choices|dialog|none, text}, one row of
                                          ~/.ccfzf/stats/false-calls.jsonl, the same text once; Claude Code, codex and
                                          agy; JSON {ok, duplicate?} or {ok:false, error: usage|failed, why}
-  session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run [--full]] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent codex|agy] ...
+  session context [--session-id <id>]    current context usage of this session (or <id>): JSON
+                                         {ok, sessionId, agent, contextTokens, contextPct, compactPct, source}
+                                         (claude: status.json→state.json; agy: state.json; codex: rollout→state.json).
+                                         No id in --session-id or env: exit 2
+  session spawn --task <slug> | --name <n> --prompt-file <f> [--cwd d] [--dry-run [--full]] [--fork] [--model <name>] [--effort <level>] [--no-advisor] [--env KEY=VAL]... [--agent claude|codex|agy] ...
                                          open a child session; 3 = outcome unknown, never resend
+                                         then waits for its window (--find-timeout s, 45; 0 - no wait) and
+                                         answers with find: what session find would say
+                                         a Claude child of a Claude head with --prompt-file gets the task in its
+                                         first prompt (handshake: false); --handshake, --fork, --effort, a permission
+                                         mode other than auto: "готов"
                                          --dry-run: without intro and statLine, --full shows them
+                                         Codex/agy heads default to their own agent and accept --agent claude
+                                         (no --fork; child talks over claude-wt msg, needs CCFZF_CROSS_AGENT_SPAWN_V1)
                                          Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
                                          independently or together; launch flags are saved for resume
                                          --agent codex [--sandbox workspace-write|danger-full-access]
@@ -334,15 +353,16 @@ an unknown flag is refused with exit 1 before anything is done):
   task jev-key --save | --test           --save: TypeSafe key from stdin into ~/.config/claude-wt-jev.env (0600),
                                          prints the last 4 characters only; --test: one request with that key
   head mark                              mark this session as a head
-  head autopilot on|off                  set the autopilot flag in this head's mark, shown by the picker (Claude only;
-                                         exit 2 on any other word)
-  head adopt [--release] <name|id>...    take live sessions in as children (or let them go)
+  head autopilot on|off                  set the autopilot flag in this head's mark, shown by the picker (exit 2 on
+                                         any other word)
+  head adopt [--release] <name|id>...    take live sessions (Claude, Codex or agy) in as children (or let them go)
 
 Bus mail between agent sessions (Claude Code and codex), run from inside a session:
   msg join [--name <n>]                  join the bus (a Claude session also joins with its first msg send)
   msg leave                              leave the bus: your mailbox and your reply deadlines are deleted
   msg members [--json]                   members of the bus: id, name, tool, process state (exit 1: list incomplete)
   msg send --to <member> [--to ...] (<text> | --stdin | --file <path>) [--reply-to <msgId>] [--reply-within <min>]
+      [--wait "<what you wait for>"]     and declare that wait, as wait set --kind external
                                          send a letter to any member of the bus, not only your own sessions.
                                          <member> is a full id, a unique prefix (6+ chars) or a name; on
                                          "ambiguous", send again with the full id from "candidates". Status per
@@ -374,7 +394,7 @@ telegram-resender service and its exchange folder, CLAUDE_WT_TELEGRAM_DIR in
                                          letters (letters already in the mailbox still arrive)
   telegram status                        chat, topic and delay of this session
 
-<session> is a sessionId, a unique prefix of it (6+ chars) or a name; wait set/clear/show and steps default to this session.
+<session> is a sessionId, a unique prefix of it (6+ chars) or a name; wait set/clear/show, session snooze and steps default to this session.
 Only your own sessions can be acted on: this session and its descendants. Exception: msg send writes to any
 member of the bus.
 
@@ -383,7 +403,7 @@ Options:
   --url URL         send to this manager instead of the window's tracker
   --machine HOST    use the tracker of this machine
   --clear           window icon/badge: drop what was set, back to the automatic one;
-                    notify-card: take the card off
+                    notify-card: take the card off; session snooze: drop your request
   --tree            waiting: group by head -> children
   --enter           session type: press Enter after the text (sends it)
   --check           session type: only read the child's input box
@@ -392,7 +412,7 @@ Options:
                     events on or after this day (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data;
                     advisor, durations, deploy, tasks, calls: 7 days);
                     stats cost: the same, or YYYY-MM-DD[THH:MM[:SS]] (local time), ISO with a zone, unix seconds
-  --until DATE      same commands: only events before this day (YYYY-MM-DD, exclusive: the period is
+  --until DATE      stats: the commands of --since, only events before this day (YYYY-MM-DD, exclusive: the period is
                     [since, until)); stats cost: also the longer forms of --since
   --by day|project  stats models: a table by day or by project (main repo of a worktree);
                     stats decisions: also tree (by the root head); stats codex: also kind;
@@ -409,7 +429,9 @@ Options:
   --to MEMBER       msg send: a recipient; repeat for more
   --stdin           msg send: read the letter from stdin; say, notify-desktop, notify-card, kb add: read the text from stdin
   --type T          notify-card: alert (nb is needed), busy (being used), success (free again)
-  --for DUR         notify-card: how long the card stays: 30s, 5m, 1h (default 30m)
+  --for DUR         notify-card: how long the card stays: 30s, 5m, 1h (default 30m); session snooze: how long:
+                    40m, 2h, 1h30m
+  --until HH:MM     session snooze: the next such local time (passed today - tomorrow)
   --id ID           say: the id the manager logs (default: this session's id)
   --voice NAME      say: try a Silero ru voice once (aidar, baya, kseniya, eugene, xenia); unknown
                     voice or failed synthesis - exit 1, nothing spoken (no SAPI fallback)
@@ -417,6 +439,7 @@ Options:
   --reply-within M  msg send: tell me if no reply comes in M minutes
   --ack             msg read: take the letters out of the mailbox
   --wait            msg read: wait for letters and take them; deploy claim: queue for a held target
+  --here            deploy claim --target: this very stand, no suggestion of the free one
   --timeout S       msg read --wait: give up after S seconds (empty list, exit 0); deploy claim --wait:
                     give up after S seconds (default 3600, exit 4)
   --name N          msg join, agent codex: the name other members see (Claude shows its own session name first)
@@ -456,9 +479,11 @@ const VALUE_FLAGS = new Set(['--url', '--machine', '--sessions', '--zone', '--ki
 // list — флаг повторяется и даёт массив.
 const GROUP_FLAGS = {
   msg: MSG_GROUP_FLAGS,
+  'msg send': MSG_SEND_FLAGS,
   agent: { value: ['--name', '--resume', '--prompt-file'], list: [], bool: [] },
   telegram: { value: ['--topic', '--delay'], list: [], bool: [] },
   steps: { value: ['--session', '--forecast'], list: [], bool: [] },
+  'session snooze': { value: ['--until', '--for'], list: [], bool: [] },
   stats: { value: ['--since', '--until', '--by', '--file', '--spawns-extra', '--cap-wait'], list: [], bool: [] },
   decision: { value: ['--self', '--up', '--veto', '--consultant', '--session'], list: [], bool: [] },
   notify: { value: ['--session', '--op', '--file'], list: [], bool: ['--stdin', '--when-away'] },
@@ -467,7 +492,7 @@ const GROUP_FLAGS = {
   neighbors: { value: [], list: [], bool: ['--hook'] },
   'notify-desktop': { value: [], list: [], bool: ['--stdin'] },
   'notify-card': { value: ['--type', '--for'], list: [], bool: ['--stdin'] },
-  deploy: { value: ['--target', '--stand', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait'] },
+  deploy: { value: ['--target', '--stand', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait', '--here'] },
   kb: { value: ['--project', '--group', '--limit', '--tags', '--source', '--replace'], list: [], bool: ['--scope', '--all-kinds', '--context', '--stdin', '--rebuild'], alias: { '-p': '--project', '-g': '--group' } },
 };
 // Группы, чей вывод — JSON-строка всегда, без --json: их читают скрипты выкатки.
@@ -477,7 +502,8 @@ const NO_GROUP = { value: [], list: [], bool: [] };
 function parseArgs(argv) {
   const pos = [];
   const opts = {};
-  const group = () => (Object.hasOwn(GROUP_FLAGS, pos[0] ?? '') ? GROUP_FLAGS[pos[0]] : NO_GROUP);
+  // Ключ из двух слов - флаги одной команды группы. С пробелом: имён прототипа среди таких нет.
+  const group = () => GROUP_FLAGS[`${pos[0]} ${pos[1]}`] ?? (Object.hasOwn(GROUP_FLAGS, pos[0] ?? '') ? GROUP_FLAGS[pos[0]] : NO_GROUP);
   const takesValue = (f) => VALUE_FLAGS.has(f) || group().value.includes(f) || group().list.includes(f);
   const set = (f, v) => {
     const k = f.slice(2);
@@ -542,6 +568,7 @@ const COMMANDS = {
   'snapshot list': cmd('snapshot', 'list'),
   'snapshot restore': cmd('snapshot', 'restore'),
   'session open': cmd('session-open'),
+  'session snooze': cmd('session-snooze', 'run'),
   'session unread': cmd('session-mark', 'unread'),
   'session seen': cmd('session-mark', 'seen'),
   'session type': cmd('session-type'),
@@ -600,6 +627,7 @@ const LEGACY = {
   'session end': cmd('session-end'),
   'session clarify': cmd('session-clarify'),
   'session false-call': cmd('session-false-call'),
+  'session context': cmd('session-context'),
   'head adopt': cmd('head-adopt'),
   'session spawn': cmd('session-spawn'),
   'steps types': cmd('step-types'),
@@ -624,16 +652,17 @@ const LEGACY_FLAGS = {
   'session end': 'session-id',
   'session clarify': 'session-id',
   'session false-call': 'session-id',
+  'session context': 'session-id',
   'task status': 'session-id detect auto force write min-confidence set undo',
   'steps types': 'save reset',
   'task statuses': 'table save reset',
   'task summary': 'session-id',
   'task jev-key': 'save test',
   'session spawn': 'cwd name task prompt-file url machine zone agent session-id mcp-config dev-channels fork model '
-    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run full timeout',
+    + 'sandbox effort no-advisor env permission-mode terminal cursor dry-run full timeout find-timeout handshake',
 };
 // Флаги без значения: слово с дефисом после них - ещё один флаг, а не значение.
-const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run', '--full',
+const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run', '--full', '--handshake',
   '--table', '--save', '--reset', '--test',
   '--detect', '--write', '--set', '--undo']);
 

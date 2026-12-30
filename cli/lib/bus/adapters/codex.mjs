@@ -284,7 +284,7 @@ async function sessionStart(bus, { event, proc, at }, opts) {
   let error;
   let r;
   try {
-    r = await register(bus, { ...args, proc }, { waitMs: opts.waitMs });
+    r = await register(bus, { ...args, spawnId, proc }, { waitMs: opts.waitMs });
   } catch (e) {
     error = errorCode(e);
   }
@@ -390,7 +390,7 @@ async function retry(bus, raw, opts) {
     }
     let r;
     try {
-      r = await register(bus, { ...args, proc: seen.proc }, { waitMs: opts.waitMs });
+      r = await register(bus, { ...args, spawnId, proc: seen.proc }, { waitMs: opts.waitMs });
     } catch (e) {
       error = errorCode(e);
     }
@@ -575,7 +575,7 @@ export const codex = {
       if (!member || !sameServed(member, TOOL, proc)) return token ? BLOCK_WAKE : QUIET;
       let stdout = '';
       const result = await claimCodexMail(bus, member, event, async (letters) => {
-        const value = JSON.stringify(mailOutput(event, letters));
+        const value = JSON.stringify(mailOutput(bus, event, letters));
         if (opts.writeMail) await opts.writeMail(value);
         else stdout = value;
       });

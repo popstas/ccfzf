@@ -111,6 +111,10 @@ cold. A new mark alone does not force a rewrite: `--state` replaces the file
 only once it is older than `CCFZF_STATE_DUMP_MAX_AGE` (30 s), and when nothing
 calls `--state` or `--dump`, the mark in the file does not move.
 
+For codex and agy, optional `spawnId` is the launch UUID from `--spawn-id` or
+`session spawn`. It lets the window manager match the new session to its
+window before the final session ID is known, even without a child record.
+
 A codex row (`vendor: "codex"`, a codex member of the claude-wt bus, see
 [codex in ccfzf](claude-wt.md#codex-in-ccfzf)) and an Antigravity row
 (`vendor: "agy"`) have every field above — for codex, `title` is its bus name

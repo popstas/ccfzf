@@ -172,6 +172,18 @@ def with_world(fn):
 
 
 @with_world
+def test_dump_spawn_without_child(w):
+    w.journal(X, spawn=SPAWN)
+    w.member(X)
+    w.journal(N)
+    rows = w.dump()
+    assert rows[X]["spawnId"] == SPAWN
+    w.journal(X)
+    assert "spawnId" not in w.dump()[X]
+    assert "spawnId" not in rows[N]
+
+
+@with_world
 def test_live_member_with_a_turn_running(w):
     w.journal(X, name="bus-smoke-codex", flags=["-a", "never"])
     m = w.member(X, name="bus-smoke-codex")

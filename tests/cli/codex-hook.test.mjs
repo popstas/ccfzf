@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -92,6 +94,19 @@ test('msg hook codex: полное письмо, короткое превью, 
   assert.deepEqual(await run(event('UserPromptSubmit', 'turn2')), {
     hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: context },
   });
+});
+
+test('письма head в контексте и Stop сохраняют пометку отправителя', async (t) => {
+  const { bus, run, mail } = await setup(t);
+  bus.env.CCFZF_CHILDREN_DIR = bus.dir;
+  writeFileSync(join(bus.dir, id + '.json'), JSON.stringify({ sessionId: id, headId: 'aaaaaa01-0000' }));
+  await run(submit);
+  for (const input of [post, stop]) {
+    await mail('письмо');
+    const full = renderLetter(peek(bus, id).letters[0], { fromHead: true });
+    const output = await run(input);
+    assert.equal(output.reason ?? output.hookSpecificOutput.additionalContext, full);
+  }
 });
 
 test('превью без заголовков, переносов и оборванных символов', () => {

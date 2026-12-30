@@ -14,7 +14,9 @@
 #   ccfzf --codex-new <dir>     open a new codex (claude-wt agent codex) in <dir>
 #   ccfzf --agy-new <dir>       open a new Antigravity CLI (agy) in <dir>
 #     --name <name>             with --codex-new or --agy-new: the session name
-#     --prompt-b64 <base64>     with them: its first message, as base64 of UTF-8
+#     --prompt-b64 <base64>     with --codex-new, --agy-new or --session (agy/codex):
+#                               its first message, as base64 of UTF-8
+#     --spawn-id <uuid>         with --codex-new or --agy-new: window launch ID for the session dump
 #   ccfzf --dump                rewrite the sessions/projects json dumps and exit
 #   ccfzf --dock-skills         recount the board's learned skill lists
 #                               (dock-skills.json) from the hook's journal
@@ -214,6 +216,8 @@ codex_new=""
 agy_new=""
 new_name=""
 new_prompt_b64=""
+new_spawn_id=""
+uuid_re='^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
 # --answers <id>: прошлые ответы сессии из лога, для окна Answer пикера.
 answers_only=0
 answers_id=""
@@ -291,6 +295,7 @@ while (($#)); do
     --codex-new) codex_new="${2-}"; [[ -n $codex_new && $codex_new != -* ]] || { echo "ccfzf: --codex-new requires a directory" >&2; exit 2; }; shift 2 ;;
     --agy-new) agy_new="${2-}"; [[ -n $agy_new && $agy_new != -* ]] || { echo "ccfzf: --agy-new requires a directory" >&2; exit 2; }; shift 2 ;;
     --name) new_name="${2-}"; [[ -n $new_name && $new_name != -* ]] || { echo "ccfzf: --name requires a value" >&2; exit 2; }; shift 2 ;;
+    --spawn-id) new_spawn_id="${2-}"; [[ $new_spawn_id =~ $uuid_re ]] || { echo "ccfzf: --spawn-id requires a UUID" >&2; exit 2; }; shift 2 ;;
     --prompt-b64) new_prompt_b64="${2-}"; [[ $new_prompt_b64 =~ ^[A-Za-z0-9+/]+={0,2}$ ]] || { echo "ccfzf: --prompt-b64 requires base64" >&2; exit 2; }; shift 2 ;;
     --limit) limit="${2-}"; [[ -n $limit ]] || { echo "ccfzf: --limit requires a positive integer" >&2; exit 2; }; shift 2 ;;
     --limit=*) limit="${1#*=}"; shift ;;
@@ -341,7 +346,8 @@ other=$((kiosk + print_mode + ${#session_id} + ${#project} + ${#codex_new} + ${#
 }
 ((${#codex_new} && (${#session_id} || ${#project} || ${#agy_new}))) && { echo "ccfzf: --codex-new takes no session or project" >&2; exit 2; }
 ((${#agy_new} && (${#session_id} || ${#project} || ${#codex_new}))) && { echo "ccfzf: --agy-new takes no session or project" >&2; exit 2; }
-(((${#new_name} || ${#new_prompt_b64}) && !(${#codex_new} || ${#agy_new}))) && { echo "ccfzf: --name and --prompt-b64 go only with --codex-new or --agy-new" >&2; exit 2; }
+(((${#new_name} || ${#new_spawn_id}) && !(${#codex_new} || ${#agy_new}))) && { echo "ccfzf: --name and --spawn-id go only with --codex-new or --agy-new" >&2; exit 2; }
+((${#new_prompt_b64} && !(${#codex_new} || ${#agy_new} || ${#session_id}))) && { echo "ccfzf: --prompt-b64 goes only with --codex-new, --agy-new or --session" >&2; exit 2; }
 
 # A command is started through an *interactive* shell, and the cd into the
 # project happens inside it. `$SHELL -c` reads no rc file (zsh takes only
@@ -386,18 +392,67 @@ launch_in_dir() {
 # его читает claude-wt, а командная строка $SHELL -ic остаётся короткой.
 new_session_args() {
   new_args=""
+  # После rc-файла интерактивной оболочки, как в claude-wt-new.
+  [[ -z $new_spawn_id ]] || CLAUDE_WT_CMD="CLAUDE_WT_SPAWN_ID=$new_spawn_id $CLAUDE_WT_CMD"
   [[ -z $new_name ]] || new_args+=" --name $(printf '%q' "$new_name")"
   [[ -n $new_prompt_b64 ]] || return 0
   local dir="$HOME/.ccfzf/prompts" file
-  mkdir -p "$dir" && file=$(mktemp "$dir/new-XXXXXX") && printf %s "$new_prompt_b64" | base64 --decode >"$file" ||
+  mkdir -p "$dir" && file=$(umask 077 && mktemp "$dir/new-XXXXXX") && printf %s "$new_prompt_b64" | base64 --decode >"$file" ||
     { echo "ccfzf: cannot write the prompt file" >&2; exit 1; }
   new_args+=" --prompt-file $(printf '%q' "$file")"
+}
+
+# Первый промпт при возобновлении закрытой сессии agy/codex (`--session <id>`):
+# из `--prompt-b64` либо из хвоста `claude_args` (`-- "<prompt>"` как у
+# windows11-manager `resumePromptLaunch`, либо одиночный не-флаг `"<prompt>"`).
+# Пишет дословно в файл 0600 и отдаёт ` --prompt-file <q>` в $resume_parg.
+resume_prompt_arg() {
+  resume_parg=""
+  local dir="$HOME/.ccfzf/prompts" file
+  if [[ -n $new_prompt_b64 ]]; then
+    ((${#claude_args[@]})) && { echo "ccfzf: --prompt-b64 cannot be combined with trailing arguments" >&2; exit 2; }
+    mkdir -p "$dir" || { echo "ccfzf: cannot create $dir" >&2; exit 1; }
+    file=$(umask 077 && mktemp "$dir/resume-XXXXXX") || { echo "ccfzf: cannot write the prompt file" >&2; exit 1; }
+    if ! printf %s "$new_prompt_b64" | base64 --decode >"$file" 2>/dev/null; then
+      rm -f -- "$file"
+      echo "ccfzf: --prompt-b64: invalid base64" >&2
+      exit 2
+    fi
+    if [[ -z $(LC_ALL=C tr -d '[:space:]' <"$file") ]]; then
+      rm -f -- "$file"
+      echo "ccfzf: resume prompt must not be empty" >&2
+      exit 2
+    fi
+    resume_parg=" --prompt-file $(printf '%q' "$file")"
+    return 0
+  fi
+  ((${#claude_args[@]})) || return 0
+  local prompt=""
+  if ((${#claude_args[@]} == 2)) && [[ ${claude_args[0]} == "--" ]]; then
+    prompt="${claude_args[1]}"
+  elif ((${#claude_args[@]} == 1)) && [[ ${claude_args[0]} != -* ]]; then
+    prompt="${claude_args[0]}"
+  else
+    echo "ccfzf: --session for agy/codex accepts only a single prompt after --" >&2
+    exit 2
+  fi
+  if [[ -z ${prompt//[[:space:]]/} ]]; then
+    echo "ccfzf: resume prompt must not be empty" >&2
+    exit 2
+  fi
+  mkdir -p "$dir" || { echo "ccfzf: cannot create $dir" >&2; exit 1; }
+  file=$(umask 077 && mktemp "$dir/resume-XXXXXX") || { echo "ccfzf: cannot write the prompt file" >&2; exit 1; }
+  if ! printf '%s' "$prompt" >"$file"; then
+    rm -f -- "$file"
+    echo "ccfzf: cannot write the prompt file" >&2
+    exit 1
+  fi
+  resume_parg=" --prompt-file $(printf '%q' "$file")"
 }
 
 # --- прошлые ответы сессии ---------------------------------------------------
 # Только чтение и без fzf: пикер зовёт это по ssh на первом Ctrl+Up в Answer.
 if ((answers_only)); then
-  uuid_re='^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
   [[ $answers_id =~ $uuid_re ]] || { echo "ccfzf: --answers requires a session id (UUID)" >&2; exit 2; }
   command -v python3 >/dev/null 2>&1 || { echo "ccfzf: python3 not found" >&2; exit 127; }
   transcript=""
@@ -2927,6 +2982,10 @@ def heads_dir():
             or os.path.join(os.path.expanduser("~"), ".ccfzf", "heads"))
 
 
+def is_coord_title(title):
+    return (title or "").startswith(("co-", ".co-"))
+
+
 def autopilot_marks(sids):
     """id → поле `autopilot` строки по метке head (`claude-wt head autopilot`).
     Без метки или с чужим sessionId внутри ключа нет; битая метка — False."""
@@ -3765,7 +3824,8 @@ def read_codex_journal(path=None, firsts=None):
         spawn = rec.get("spawnId") if isinstance(rec.get("spawnId"), str) and UUID_RE.match(rec["spawnId"]) \
             else (out.get(sid) or {}).get("spawnId")
         out.pop(sid, None)
-        out[sid] = dict(rec, movedFrom=moved[sid], spawnId=spawn)
+        # Для окна нужен только текущий запуск, для головы — вся история.
+        out[sid] = dict(rec, movedFrom=moved[sid], spawnId=spawn, launchId=rec.get("spawnId"))
     return out
 
 
@@ -3783,7 +3843,7 @@ def read_bus_members(bus, tools=("codex",)):
         try:
             with open(os.path.join(d, name), encoding="utf-8") as fh:
                 rec = json.load(fh)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if isinstance(rec, dict) and rec.get("tool") in tools and rec.get("id") == name[:-5]:
             if not bus_id(rec.get("movedTo")):
@@ -4119,7 +4179,7 @@ def codex_text_field(*vals):
 
 
 def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", limit=DUMP_SESSIONS,
-                   bus=None, started_of=None, journal_file=None, shells=None):
+                   bus=None, started_of=None, journal_file=None, shells=None, members=None):
     """Строки codex-участников шины по форме строк Claude.
 
     Открытый codex — участник с живым процессом и концом цепочки movedTo
@@ -4133,7 +4193,8 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
     """
     bus = bus or bus_dir()
     journal = read_codex_journal(journal_file)
-    members = read_bus_members(bus)
+    if members is None:
+        members = read_bus_members(bus)
     moved = set()
     for rec in journal.values():
         moved.update(rec.get("movedFrom") or [])
@@ -4230,6 +4291,7 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
             **(heads.get(spawns[sid], {}) if sid in spawns else by_agent.get(sid, {})),
             "mtime": mtime, "age": ago(mtime, now) if mtime else "",
             "live": sid in live, "kind": "interactive", "parent": "", "vendor": "codex",
+            "spawnId": m.get("spawnId") or rec.get("launchId"),
             "createdAt": created,
             "activityAt": int(num(mtime)), "shell": shell, "shellCmd": shell_cmd,
             **({"pid": m["pid"]} if sid in live else {}),
@@ -4238,6 +4300,16 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
     open_rows = [r for r in rows if r["live"]]
     closed_rows = sorted((r for r in rows if not r["live"]), key=lambda r: -r["mtime"])
     return open_rows + closed_rows
+
+
+def vendor_rows(now, cache, facts, marks, projects, children_dir, limit):
+    # Один проход по каталогу участников для обоих агентов.
+    members = read_bus_members(bus_dir(), NAMED_BUS_TOOLS)
+    args = (now, cache, facts, marks, projects)
+    codex = {sid: m for sid, m in members.items() if m["tool"] == AGENTS["codex"]["bus_tool"]}
+    agy = {sid: m for sid, m in members.items() if m["tool"] == AGENTS["agy"]["bus_tool"]}
+    return (rows_safe(codex_sessions, *args, children_dir, limit, members=codex)
+            + rows_safe(agy_sessions, *args, limit, children_dir=children_dir, members=agy))
 
 
 def rows_safe(fn, *args, **kw):
@@ -4353,10 +4425,12 @@ def codex_target(arg, children_dir="", bus=None, wait=None, started_of=None, sle
         cwd = codex_text_field(codex_tail_facts(path)["cwd"]) if path else ""
     if not cwd or not os.path.isdir(cwd):
         return {"how": "refuse", "message": "codex %s has no usable cwd" % name}
-    args = ["agent", "codex", "--resume", sid, "--name", name] + (["--"] + flags if flags else [])
+    base_args = ["agent", "codex", "--resume", sid, "--name", name]
+    flags_args = ["--"] + flags if flags else []
+    args = base_args + flags_args
     if any(CONTROL_RE.search(a) for a in args):
         return {"how": "refuse", "message": "codex %s: a control character in its launch flags" % sid}
-    return {"how": "resume", "cwd": cwd, "args": args}
+    return {"how": "resume", "cwd": cwd, "args": args, "base_args": base_args, "flags_args": flags_args}
 
 
 # --- agy (Antigravity CLI): сбор списка и возобновление ----------------------
@@ -4634,13 +4708,15 @@ def agy_resolve_title(sid, db_title, cwd, adir):
 
 
 def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS, adir=None, proc_dir=None, children_dir="",
-                 shells=None):
+                 shells=None, members=None):
     """Интерактивные сессии Antigravity CLI (`vendor: "agy"`) из SQLite + `/proc` + `.state.json`."""
     root = agy_dir(adir)
     db_rows = agy_read_db_rows(root)
     if not db_rows:
         return []
     live_pids = agy_live_pids(proc_dir)
+    if members is None:
+        members = read_bus_members(bus_dir(), ("agy",))
     by_agent = heads_by_agent("agy", children_dir, cache, facts)
     proc_root = proc_dir or os.environ.get("CCFZF_PROC_DIR") or None
     shell_fn = (lambda p: vendor_shells(p, proc_dir=proc_root)) if shells is None else shells
@@ -4703,6 +4779,7 @@ def agy_sessions(now, cache, facts, marks=None, projects=(), limit=DUMP_SESSIONS
             "worktree": worktree_field(cwd) if cwd else {},
             "mtime": mtime, "age": ago(mtime, now) if mtime else "",
             "live": is_live, "kind": "interactive", "parent": "", "vendor": "agy",
+            "spawnId": members.get(sid, {}).get("spawnId"),
             "createdAt": created,
             "activityAt": int(num(mtime)), "shell": shell, "shellCmd": shell_cmd,
             **({"pid": live_pids[sid]} if is_live else {}),
@@ -6252,6 +6329,22 @@ def waits_all(path=None):
     return out
 
 
+def snoozes_all(path=None):
+    """{id сессии: просьба отложить} из `<id>.snooze.json` хукового каталога.
+
+    Пишет файл `claude-wt session snooze`, стирают хуки на промпте человека —
+    см. docs/claude-wt.md. Наружу уходят только `until` и `at` (секунды);
+    `until: 0` — просьба снята. Запись с неположительным `at` или не с целыми
+    числами пропускается.
+    """
+    out = {}
+    for sid, o in _sid_json(path or STATUS_DIR, ".snooze.json").items():
+        until, at = o.get("until"), o.get("at")
+        if type(until) is int and until >= 0 and type(at) is int and at > 0:
+            out[sid] = {"until": until, "at": at}
+    return out
+
+
 def is_step(s):
     """Годный шаг: непустое имя, целый процент не меньше 1, done строго булев."""
     if not isinstance(s, dict) or not isinstance(s.get("name"), str) or not s["name"].strip():
@@ -7437,6 +7530,9 @@ def dump_record(s):
     # `full` - codex, agy и незнакомый агент: vendor копируется как есть.
     if agent_rec(s.get("vendor"))["dump_agent"] == "full":
         out["vendor"] = s["vendor"]
+        spawn = s.get("spawnId")
+        if isinstance(spawn, str) and UUID_RE.fullmatch(spawn):
+            out["spawnId"] = spawn
         if isinstance(s.get("agent"), dict):
             out["agent"] = {k: s["agent"].get(k, d) for k, d in DUMP_CODEX_AGENT.items()}
     elif s.get("live") and isinstance(s.get("agent"), dict):
@@ -7473,7 +7569,7 @@ def worktree_field(cwd):
 #
 # Срез — только на выводе, а не при сборке: те же `sessions` уходят в
 # dump_record, и `activityAt`, `cacheAt` с `parent` там нужны.
-STATE_DROP = ("file", "projects", "doing", "gist", "age", "activityAt", "cacheAt")
+STATE_DROP = ("spawnId", "file", "projects", "doing", "gist", "age", "activityAt", "cacheAt")
 
 # Ключи, которые читатель обязан получить всегда, даже пустыми: validateState
 # в пикере (frontend-src/state-shape.js) отбрасывает весь опрос, если у
@@ -8915,9 +9011,7 @@ elif mode == "dump":
                 "leaf": True,  # ниже, когда известны и строки codex
             })
         # Codex-участники шины и интерактивные сессии agy - после Claude.
-        codex_rows = rows_safe(codex_sessions, now, cache, facts, marks, window_projects, children_dir, limit)
-        agy_rows = rows_safe(agy_sessions, now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
-        extra_rows = codex_rows + agy_rows
+        extra_rows = vendor_rows(now, cache, facts, marks, window_projects, children_dir, limit)
         # `leaf` — так же, как `headId` и `deploy`: файл пишут оба режима.
         # Закрытый ребёнок голову не держит: нужен `live` и живые строки codex/agy.
         parents = parent_ids(children_dir, cache, facts, live=live,
@@ -8954,6 +9048,7 @@ elif mode == "state":
     limit = int(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] else DUMP_SESSIONS
     comments = read_comments(sys.argv[7] if len(sys.argv) > 7 else "")
     waits = waits_all()
+    snoozes = snoozes_all()
     steps = steps_all(default_types=sys.argv[12] if len(sys.argv) > 12 else "")
     children_dir = sys.argv[8] if len(sys.argv) > 8 else ""
     if_changed = sys.argv[9] if len(sys.argv) > 9 else ""
@@ -9034,7 +9129,6 @@ elif mode == "state":
                               {sid_of(f) for f, _, _ in files})
     sids = {sid_of(p) for p, _, _ in picked} | {sid_of(r[0]) for r in extra}
     heads = read_children(children_dir, sids)
-    autopilot = autopilot_marks(sids)
     telegram = telegram_links(sids & live)
 
     cache = load_facts(FACTS_FILE)
@@ -9127,6 +9221,9 @@ elif mode == "state":
             # Ожидание, объявленное агентом (`claude-wt wait set`): чего он
             # ждёт и чем снять. Ключа нет, когда не объявлено; в дамп не едет.
             **({"wait": waits[sid]} if sid in waits else {}),
+            # Просьба агента отложить сессию (`claude-wt session snooze`): её
+            # применяет пикер. Ключа нет, когда не просил; в дамп не едет.
+            **({"snooze": snoozes[sid]} if sid in snoozes else {}),
             # Шаги выполнения и их время (`claude-wt steps`): пикер рисует их
             # полосой и строкой. Ключей нет без списка; в дамп не едут.
             **steps.get(sid, {}),
@@ -9137,9 +9234,6 @@ elif mode == "state":
             # сессии-руководителя, `headId` — её id. Ключей нет у обычной
             # сессии. Не `parent`: тот у фоновых форков, см. read_children.
             **heads.get(sid, {}),
-            # Автопилот head-сессии; у coord (`co-…`) его нет. В дамп не едет.
-            **({"autopilot": autopilot[sid]}
-               if sid in autopilot and not (f["title"] or "").startswith("co-") else {}),
             # Чат Telegram, подключённый к открытой сессии: значок и подсказка в пикере. В дамп не едет.
             **({"telegram": telegram[sid]} if sid in telegram else {}),
             # Лист дерева сессий: живых детей нет (записи claude-wt-new с
@@ -9200,9 +9294,7 @@ elif mode == "state":
 
     # Codex-участники шины (codex_sessions) и интерактивные сессии agy - после Claude.
     # Окно трекера, комментарий и задача вольта - как у Claude: менеджер привязывает окно по заголовку.
-    codex_rows = rows_safe(codex_sessions, now, cache, facts, marks, window_projects, children_dir, limit)
-    agy_rows = rows_safe(agy_sessions, now, cache, facts, marks, window_projects, limit, children_dir=children_dir)
-    extra_rows = codex_rows + agy_rows
+    extra_rows = vendor_rows(now, cache, facts, marks, window_projects, children_dir, limit)
     parents = parent_ids(children_dir, cache, facts, edges=edges, live=live,
                          live_heads=live_heads_of(extra_rows))
     for r in sessions:
@@ -9216,11 +9308,18 @@ elif mode == "state":
             r["comment"] = comments[r["id"]]["text"]
         if r["id"] in waits:
             r["wait"] = waits[r["id"]]
+        if r["id"] in snoozes:
+            r["snooze"] = snoozes[r["id"]]
         task = pick_task(vault_tasks.get(r["title"])) or saved_task(saved_tasks.get(r["id"]))
         if task:
             r["task"] = task
         r.update(steps.get(r["id"], {}))
     sessions += extra_rows
+    # Автопилот head-сессии (Claude, Codex и agy); у coord (`co-…`, `.co-…`) его нет. В дамп не едет.
+    autopilot = autopilot_marks({r["id"] for r in sessions})
+    for r in sessions:
+        if r["id"] in autopilot and not is_coord_title(r.get("title")):
+            r["autopilot"] = autopilot[r["id"]]
     # Статус задачи по последнему ответу; в дамп не едет (DUMP_KEEP).
     put_task_status(sessions)
     # Цели выкатки, которые держат живые сессии (`claude-wt deploy`, ADR 0002):
@@ -9424,9 +9523,9 @@ elif mode == "tree-cost":
                                 separators=(",", ":")))
 
 elif mode == "codex-target":
-    # Для `--session`: продолжает ли он codex-участника шины. Три строки:
-    # resume, cwd, хвост команды claude-wt (уже в кавычках шелла); или
-    # refuse, пусто, текст отказа. Не codex — ничего, bash идёт путём Claude.
+    # Для `--session`: продолжает ли он codex-участника шины. Четыре строки:
+    # resume, cwd, база команды claude-wt (уже в кавычках шелла), хвост `-- <flags>`
+    # (пусто без флагов); или refuse, пусто, текст отказа. Не codex — ничего, bash идёт путём Claude.
     import shlex
     # Сбой разбора журнала - не codex: дальше путь Claude («not found»), а не
     # запуск codex с правами конфига.
@@ -9436,7 +9535,9 @@ elif mode == "codex-target":
     except Exception:
         t = None
     if t is not None and t["how"] == "resume":
-        print("resume\n%s\n%s" % (t["cwd"], " ".join(shlex.quote(a) for a in t["args"])))
+        base_str = " ".join(shlex.quote(a) for a in t["base_args"])
+        flags_str = " ".join(shlex.quote(a) for a in t["flags_args"])
+        print("resume\n%s\n%s\n%s" % (t["cwd"], base_str, flags_str))
     elif t is not None:
         print("refuse\n\n%s" % t["message"])
 
@@ -9682,8 +9783,10 @@ if [[ -n $session_id ]]; then
   case $agy_how in
     refuse) echo "ccfzf: $agy_sid" >&2; exit 1 ;;
     resume)
+      resume_prompt_arg
       agy_rcmd="$CLAUDE_WT_CMD agent agy --resume $(printf '%q' "$agy_sid")"
       [[ -n $agy_res_title ]] && agy_rcmd+=" --name $(printf '%q' "$agy_res_title")"
+      agy_rcmd+="$resume_parg"
       ((print_mode)) || [[ -z $agy_res_title ]] || set_title "$agy_res_title"
       launch_in_dir "$agy_cwd" "$agy_rcmd"
       ;;
@@ -9742,12 +9845,15 @@ posbind=""
 # сохранённых флагов получают отказ (py codex-target). Перехвата процесса
 # (reptyr, tmux) у codex нет. Не codex — дальше путь Claude, как был.
 if [[ -n $session_id ]]; then
-  codex_how="" codex_cwd="" codex_line=""
-  { IFS= read -r codex_how; IFS= read -r codex_cwd; IFS= read -r codex_line; } \
+  codex_how="" codex_cwd="" codex_base="" codex_flags=""
+  { IFS= read -r codex_how; IFS= read -r codex_cwd; IFS= read -r codex_base; IFS= read -r codex_flags; } \
     < <(py codex-target "$session_id" "$CHILDREN_DIR") || true
   case $codex_how in
-    refuse) echo "ccfzf: $codex_line" >&2; exit 1 ;;
-    resume) launch_in_dir "$codex_cwd" "$CLAUDE_WT_CMD $codex_line" ;;
+    refuse) echo "ccfzf: $codex_base" >&2; exit 1 ;;
+    resume)
+      resume_prompt_arg
+      launch_in_dir "$codex_cwd" "$CLAUDE_WT_CMD $codex_base$resume_parg${codex_flags:+ $codex_flags}"
+      ;;
   esac
 fi
 
@@ -9755,6 +9861,7 @@ fi
 # Called by external automation (claude-wt restore), so a missing session is an
 # error, not a reason to drop into the picker: that would hang the caller.
 if [[ -n $session_id ]]; then
+  [[ -z $new_prompt_b64 ]] || { echo "ccfzf: --prompt-b64 with --session is supported only for agy and codex" >&2; exit 2; }
   # Живая ли сессия и чем занята — тем же обходом /proc, что и `--state`.
   # Раньше ветка знала только транскрипт и всегда делала `--resume`: живой
   # сессии в tmux это поднимало второй процесс рядом с первым, а живая без

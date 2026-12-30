@@ -22,7 +22,7 @@ export const ALLOWED = {
   join: ['name'],
   leave: [],
   members: [],
-  send: ['to', 'stdin', 'file', 'reply-to', 'reply-within'],
+  send: ['to', 'stdin', 'file', 'reply-to', 'reply-within', 'wait'],
   read: ['ack', 'wait', 'timeout'],
   ack: [],
   deliver: [],
@@ -32,3 +32,9 @@ export const ALLOWED = {
 // Для GROUP_FLAGS в claude-wt.mjs: {value, list, bool} с `--`.
 const ofKind = (kind) => MSG_FLAGS.filter((k) => KINDS[k] === kind).map((k) => `--${k}`);
 export const MSG_GROUP_FLAGS = { value: ofKind('value'), list: ofKind('list'), bool: ofKind('bool') };
+// У send `--wait` берёт текст ожидания, у read это флаг без значения.
+export const MSG_SEND_FLAGS = {
+  ...MSG_GROUP_FLAGS,
+  value: [...MSG_GROUP_FLAGS.value, '--wait'],
+  bool: MSG_GROUP_FLAGS.bool.filter((f) => f !== '--wait'),
+};
