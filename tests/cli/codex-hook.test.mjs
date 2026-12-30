@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -60,6 +60,31 @@ test('две выдачи делят одну очередь, Stop перехо�
   assert.equal((await claimCodexMail(bus, member, stop)).idle, true);
   assert.deepEqual((await claimCodexMail(bus, member, post)).letters, []);
 });
+
+for (const damage of ['JSON', 'generation', 'turn', 'idle', 'wake', 'EISDIR']) {
+  test('ошибка mail-hooks сохраняет письмо до восстановления: ' + damage, async (t) => {
+    const { bus, mail, calls, run } = await setup(t);
+    await run(submit);
+    const path = join(bus.dir, 'mail-hooks', id + '.json');
+    const original = readFileSync(path, 'utf8');
+    if (damage === 'EISDIR') {
+      rmSync(path);
+      mkdirSync(path);
+    } else {
+      const broken = { ...JSON.parse(original), [damage]: null };
+      writeFileSync(path, damage === 'JSON' ? '{' : JSON.stringify(broken));
+    }
+    const letter = await mail('повтор');
+    assert.equal(letter.results[0].status, 'stored');
+    assert.equal(calls.length, 0);
+    assert.deepEqual(await run(submit), {});
+    assert.deepEqual(peek(bus, id).letters.map(l => l.id), [letter.id]);
+    if (damage === 'EISDIR') rmSync(path, { recursive: true });
+    writeFileSync(path, original);
+    assert.ok((await run(post)).hookSpecificOutput.additionalContext.includes(letter.id));
+    assert.deepEqual(peek(bus, id).letters, []);
+  });
+}
 
 test('до подключения и после resume работает push, старый процесс не получает писем', async (t) => {
   const { bus, member, mail, join, calls } = await setup(t);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
-import { readJson, writeJson, checkId } from './store.mjs';
+import { join, relative } from 'node:path';
+import { readOnce, writeJson, checkId } from './store.mjs';
 import { claimHookMail } from './core.mjs';
 import { renderFor } from '../from-head.mjs';
 import { cleanName } from './render.mjs';
@@ -8,11 +8,22 @@ import { cleanName } from './render.mjs';
 const generation = (bus, member) => bus.adapters[member.tool].mailGeneration(member);
 const file = (bus, member) => join(bus.dir, 'mail-hooks', checkId(member.id) + '.json');
 
-// Только под members. При resume старый файл не включает выдачу новому окну.
+function validState(state) {
+  if (!Number.isSafeInteger(state?.generation) || state.generation <= 0 ||
+      typeof state.idle !== 'boolean' || typeof state.turn !== 'string' || !state.turn) return false;
+  const { wake } = state;
+  return wake === undefined || (state.idle && typeof wake?.token === 'string' && Number.isSafeInteger(wake.until) && wake.until > 0 &&
+    wakeToken({ hook_event_name: 'UserPromptSubmit', prompt: wake.token }) === wake.token);
+}
+
+// Только под members. Битый файл оставляем на месте: после переименования
+// следующий вызов принял бы отсутствие файла за разрешение на push.
 export function hookState(bus, member) {
-  const state = readJson(file(bus, member));
-  return state?.generation && state.generation === generation(bus, member)
-    && typeof state.idle === 'boolean' && typeof state.turn === 'string' ? state : null;
+  const path = file(bus, member);
+  const result = readOnce(bus, path, relative(bus.dir, path), validState);
+  if (result.why === 'gone') return null;
+  if (!result.ok) throw new Error('mail-hooks: ' + (result.reason ?? result.code));
+  return result.value.generation === generation(bus, member) ? result.value : null;
 }
 
 export function saveHookState(bus, member, state) {
