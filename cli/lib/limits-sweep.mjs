@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { perAgent } from './agents.mjs';
 import { jsonFiles, paths, readJson } from './sources.mjs';
 import { addSample, limitLevel, limitTexts, readUsage, THRESHOLDS } from './limits.mjs';
 import { openBus } from './bus/adapters/index.mjs';
@@ -20,12 +21,20 @@ export const limitsDir = (env) => env.CCFZF_LIMITS_DIR || join(home(env), '.ccfz
 export const hintsDir = (env) => env.CCFZF_HINTS_DIR || join(home(env), '.ccfzf', 'hints');
 export function usageFiles(env) {
   const dir = env.CCFZF_USAGE_DIR || join(home(env), 'log');
-  return {
+  return perAgent({
     claude: join(dir, 'claude-usage.json'),
     codex: join(dir, 'codex-usage.json'),
     agy: join(dir, 'agy-usage', 'agy-gemini-usage.json'),
-  };
+  });
 }
+
+// Значит ли humanAt в state.json, что писал человек. У codex его двигает и письмо шины: там запись
+// waiting по промпту человека снимает сам хук.
+const HUMAN_AT_MEANS_HUMAN = perAgent({
+  claude: true,
+  codex: false,
+  agy: true,
+});
 
 // Письмо-уведомление шины. id постоянный на окно: пока письмо в ящике, повтор второго не создаст.
 // deliver - отдельно: запись waiting снимают раньше доставки, иначе падение между ними дало бы второе письмо.
@@ -72,8 +81,7 @@ export function createLimits(env, { now = () => Math.floor(Date.now() / 1000), w
     try { checkId(sessionId); } catch { return drop(); }
     if (!rec || !Object.hasOwn(THRESHOLDS, rec.agent) || !Number.isFinite(rec.until) || !Number.isFinite(rec.at)) return drop();
     const state = readJson(join(stateDir, `${sessionId}.state.json`));
-    // У codex humanAt двигает и письмо шины: промпт человека снимает запись сам хук.
-    if (rec.agent !== 'codex' && state?.humanAt > rec.at) return drop();
+    if (HUMAN_AT_MEANS_HUMAN[rec.agent] && state?.humanAt > rec.at) return drop();
     if (heldPeer(env, sessionId).live === false) return drop();
     if (at < rec.until) return undefined;
     if (state?.state === 'active') return drop();

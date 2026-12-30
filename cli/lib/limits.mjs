@@ -2,8 +2,14 @@
 // (docs/adr/0013-agent-limits-in-bot.md). Только расчёт: файлы читает и пишет limits-sweep.mjs.
 // Все времена - секунды Unix.
 
+import { perAgent } from './agents.mjs';
+
 // Остаток окна в процентах, «не больше порога» - пора останавливаться.
-export const THRESHOLDS = { claude: 2, codex: 15, agy: 10 };
+export const THRESHOLDS = perAgent({
+  claude: 2,
+  codex: 15,
+  agy: 10,
+});
 const STALE_SEC = 15 * 60; // старше и выше порога - остаток неизвестен
 const RATE_WINDOW_SEC = 30 * 60; // темп считается по замерам за это время
 const RATE_MIN_SAMPLES = 3;
@@ -63,6 +69,21 @@ const clock = (sec) => {
   return [d.getHours(), d.getMinutes()].map((n) => String(n).padStart(2, '0')).join(':');
 };
 
+const byLetter = (until) => ({
+  text: `В ${until} тебя разбудит письмо, тогда продолжай с этого места.`,
+  textAlone: `Сам ты не проснёшься: скажи Стасу, что продолжить можно после ${until}.`,
+});
+const bySelf = (until) => {
+  const text = `До этого поставь себе разовый CronCreate на ${until} с текстом «Лимит вернулся, продолжай с места остановки».`;
+  return { text, textAlone: text };
+};
+// Чем кончается подсказка stop: claude будит себя сам, codex и agy - письмом шины, вне шины никто.
+const RESUME = perAgent({
+  claude: bySelf,
+  codex: byLetter,
+  agy: byLetter,
+});
+
 // text - сессии, которую разбудят; textAlone - той, что сама не проснётся (codex и agy вне шины).
 export function limitTexts(agent, verdict) {
   const reset = clock(verdict.resetsAt);
@@ -72,12 +93,6 @@ export function limitTexts(agent, verdict) {
   }
   const until = clock(verdict.until);
   const head = `Лимит ${agent} на исходе: осталось ${Math.floor(verdict.left)}% пятичасового окна, сброс в ${reset}. Останови работу и жди до ${until}: новых команд и детей не запускай, своё незакоммиченное закоммить в рабочую ветку, выполни \`claude-wt wait set --kind external --ask "лимит ${agent} до ${until}"\` и закончи ход.`;
-  if (agent === 'claude') {
-    const text = `${head} До этого поставь себе разовый CronCreate на ${until} с текстом «Лимит вернулся, продолжай с места остановки».`;
-    return { text, textAlone: text };
-  }
-  return {
-    text: `${head} В ${until} тебя разбудит письмо, тогда продолжай с этого места.`,
-    textAlone: `${head} Сам ты не проснёшься: скажи Стасу, что продолжить можно после ${until}.`,
-  };
+  const { text, textAlone } = RESUME[agent](until);
+  return { text: `${head} ${text}`, textAlone: `${head} ${textAlone}` };
 }
