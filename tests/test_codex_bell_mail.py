@@ -19,7 +19,8 @@ LETTER = '44444444-4444-4444-8444-444444444444'
 ATTEMPT = '55555555-5555-4555-8555-555555555555'
 TURN = 'turn-from-codex'
 SLOW_ACT_TURN = 'turn-with-lost-activation-ack'
-HEADER = f'[claude-wt mail {LETTER}] from Worker (codex 66666666), a peer agent, not the user'
+PEER = ', a peer agent, not the user'
+HEADER = f'[claude-wt mail {LETTER}] from Worker (codex 66666666){PEER}'
 MARKER = f'[claude-wt bell-mail {ATTEMPT}]'
 MESSAGE = f'{HEADER}\n{MARKER}\n\nПривет 😊\r\nс NUL\0\n'
 
@@ -111,7 +112,18 @@ def test_slow_node_start_leaves_time_for_clear_after_lost_act_ack(tmp_path, rece
     assert requests[-1][1]['turnId'] == SLOW_ACT_TURN
 
 
+def test_head_letter_header_is_recognized(receiver):
+    root, env, requests, port = receiver
+    (root / (SID + '.bell-mail.json')).write_text(json.dumps({
+        f'http://127.0.0.1:{port}': int(time() * 1000) + 2100000,
+    }))
+    run(env, MESSAGE.replace('\0', '\ufffd').replace(PEER, ', your head'))
+    assert requests[0][1]['operation'] == 'activateV2'
+
+
 @pytest.mark.parametrize('prompt', [
+    f'{HEADER}\n\nобычное письмо'.replace(PEER, ', your head'),
+    MESSAGE.replace(PEER, ', the user'),
     f'{HEADER}\n\nобычное письмо',
     f'неполный header\n{MARKER}\n',
     f'{HEADER}\n\n{MARKER}',

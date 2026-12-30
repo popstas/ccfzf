@@ -24,7 +24,7 @@ import {
 } from '../bus/members.mjs';
 import { PROC_UNKNOWN, processState } from '../bus/proc.mjs';
 import { checkId, listDir } from '../bus/store.mjs';
-import { renderLetter } from '../bus/render.mjs';
+import { renderFor } from '../bus/render.mjs';
 import { ALLOWED, MSG_FLAGS } from '../msg-flags.mjs';
 import { HOOK_INPUT_MAX, readCapped } from './msg-hook.mjs';
 
@@ -119,10 +119,10 @@ function sendInput(pos, opts, ctx) {
 
 const statusLine = (r) => `${r.to}: ${r.status}${r.reason ? ` (${r.reason})` : ''}${r.candidates ? ` candidates: ${r.candidates.map((c) => `${c.id} ${c.name}`).join(', ')}` : ''}`;
 
-const lettersText = (letters, remaining) => {
+const lettersText = (env, member, letters, remaining) => {
   if (letters.length === 0) return 'no letters';
   const more = remaining > 0 ? [`(${remaining} more in the mailbox)`] : [];
-  return [...letters.map(renderLetter), ...more].join('\n\n');
+  return [...letters.map((l) => renderFor(env, l, member)), ...more].join('\n\n');
 };
 
 // --- команды ---
@@ -218,7 +218,7 @@ export async function read(rest, opts, env, ctx = {}) {
     timeoutMs = s * 1000;
   }
   const done = (r) => (r.error ? refused(r.error) : {
-    code: EXIT.OK, letters: r.value.letters, remaining: r.value.remaining, text: lettersText(r.value.letters, r.value.remaining),
+    code: EXIT.OK, letters: r.value.letters, remaining: r.value.remaining, text: lettersText(bus.env, { id: who.id }, r.value.letters, r.value.remaining),
   });
   if (!opts.wait) {
     // Без --ack ничего не меняется. Ящик не перечислить - ошибка, а не пустой ответ.

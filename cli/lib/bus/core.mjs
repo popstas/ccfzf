@@ -16,7 +16,7 @@ import {
 import { expectReply, moveExpect, replied } from './expect.mjs';
 import { markStarted, markHanded } from './handed.mjs';
 import {
-  cleanName, errorText, REASON_MAX, renderLetter,
+  cleanName, errorText, REASON_MAX, renderFor,
 } from './render.mjs';
 
 // Один вызов адаптера длится до 60 с, поэтому чужую доставку ждём дольше.
@@ -99,7 +99,7 @@ function failed(bus, member, letter, reason) {
 async function callAdapter(bus, { adapter, member, letter }) {
   const proc = liveProc(bus, member);
   if (!proc) return { ok: false, reason: 'process gone' };
-  const text = renderLetter(letter);
+  const text = renderFor(bus.env, letter, member);
   let reason;
   try {
     const r = await adapter.deliver(member, text, { env: bus.env, proc, bus, letter });

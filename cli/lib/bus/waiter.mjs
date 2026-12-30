@@ -19,7 +19,7 @@ import {
 } from './mailbox.mjs';
 import { dropExpects, dueExpects } from './expect.mjs';
 import {
-  cleanName, errorMessage, errorText, REASON_MAX, renderLetter, renderNotice,
+  cleanName, errorMessage, errorText, REASON_MAX, renderFor, renderNotice,
 } from './render.mjs';
 import { aboutLetter, waiterAlive } from './core.mjs';
 import {
@@ -183,7 +183,7 @@ function prepare(w) {
   const s = standing(w);
   if (!s.member) return s;
   const notices = dueExpects(w.bus, w.id).map((expect) => ({ expect, text: renderNotice(expect, recipientsOf(w.bus, expect)) }));
-  const letters = peek(w.bus, w.id, LIMITS.batch, { strict: true }).letters.map((letter) => ({ letter, text: renderLetter(letter) }));
+  const letters = peek(w.bus, w.id, LIMITS.batch, { strict: true }).letters.map((letter) => ({ letter, text: renderFor(w.bus.env, letter, { id: w.id }) }));
   return {
     member: s.member,
     before: { joinedAt: s.member.joinedAt, registeredAt: s.member.registeredAt },

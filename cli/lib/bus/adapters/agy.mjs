@@ -18,7 +18,7 @@ import { letterIds, take } from '../mailbox.mjs';
 import { aboutLetter } from '../core.mjs';
 import { PROC_UNKNOWN } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
-import { cleanName, errorCode, renderLetter } from '../render.mjs';
+import { cleanName, errorCode, renderFor } from '../render.mjs';
 import { realSleep, reasonOf, text } from './common.mjs';
 
 export const WAKE_TRIGGER = 'Проверь входящие письма шины.';
@@ -289,7 +289,7 @@ async function takeAndFormat(bus, id) {
       ev: 'hand', ...aboutLetter(l), to: id, result: 'ok',
     });
   }
-  return letters.map(renderLetter).join('\n\n');
+  return letters.map((l) => renderFor(bus.env, l, { id })).join('\n\n');
 }
 
 function isSubagent(env, id) {

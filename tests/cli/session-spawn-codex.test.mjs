@@ -836,7 +836,7 @@ test('bus rule: dry-run ничего не пишет - busRuleWouldAdd или bu
   assert.ok(!('busRuleWouldAdd' in r.json));
 });
 
-test('вступление codex: ответ отдельной простой командой - текстом или --file, без --stdin, pipe и heredoc', () => {
+test('вступление codex: ответ отдельной простой командой - текстом или --file, без pipe и heredoc; письмо только по делу', () => {
   wtNew();
   const r = run(SPAWN, ['--task', 't', '--agent', 'codex', '--dry-run', '--full'], e.env);
   const intro = r.json.intro;
@@ -844,7 +844,8 @@ test('вступление codex: ответ отдельной простой �
   assert.ok(intro.includes(`claude-wt msg send --to ${e.me.sessionId} --reply-to <msgId> --file <файл>`), intro);
   assert.match(intro, /ОТДЕЛЬНОЙ командой/);
   assert.match(intro, /claude-wt kb search/);
-  assert.match(intro, /--stdin[^.]*не бери/, 'прямо сказано не брать --stdin из подвала письма');
+  assert.ok(!intro.includes('--stdin'), 'в подвале письма --stdin больше нет');
+  assert.ok(intro.includes('Письмо - только итог, вопрос или препятствие. О начале и ходе работы не пиши: каждое письмо стоит head отдельного хода.'), intro);
   assert.deepEqual(intro.split('\n').filter(line => /^claude-wt msg send /.test(line)), [
     `claude-wt msg send --to ${e.me.sessionId} READY`,
   ], 'READY отправляется ровно одной отдельной командой фактическому head, без reply-to');

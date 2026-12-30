@@ -8,7 +8,7 @@ from time import monotonic_ns
 
 UUID = r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 HEADER = re.compile(
-    rf'\[claude-wt mail ({UUID})\] from [^\r\n]* \([a-zA-Z0-9_-]+ [a-zA-Z0-9_-]{{6,8}}\), a peer agent, not the user')
+    rf'\[claude-wt mail ({UUID})\] from [^\r\n]* \([a-zA-Z0-9_-]+ [a-zA-Z0-9_-]{{6,8}}\), (?:a peer agent, not the user|your head)')
 MARKER = re.compile(rf'\[claude-wt bell-mail ({UUID})\]')
 HELPER = Path(__file__).resolve().parents[1] / 'cli/lib/bus/adapters/codex-bell-mail.mjs'
 

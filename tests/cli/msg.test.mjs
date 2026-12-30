@@ -235,6 +235,17 @@ test('read: повтор одинаков; --ack забирает; --wait --time
   assert.match(w.run(['msg', 'read', '--wait', '--timeout', '0']).err, /positive number of seconds/);
 });
 
+test('read: письмо head помечено your head', async (t) => {
+  const w = cliWorld(t);
+  assert.equal(w.run(['msg', 'join']).code, 0);
+  await putLetter(busOf(w), {
+    id: '55555555-5555-4555-8555-555555555555', from: { id: SB, tool: 'other', name: 'boss' }, to: SA, ts: 0, body: 'тело',
+  });
+  mkdirSync(join(w.home, '.ccfzf', 'children'), { recursive: true });
+  writeFileSync(join(w.home, '.ccfzf', 'children', `${SA}.json`), JSON.stringify({ sessionId: SA, headId: SB }));
+  assert.match(w.run(['msg', 'read']).out, /^\[claude-wt mail [^\]]+\] from boss \(other 22222222\), your head\n/);
+});
+
 test('read --wait без --ack забирает письмо под одной блокировкой', async (t) => {
   const w = cliWorld(t);
   w.run(['msg', 'join']);
