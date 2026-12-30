@@ -117,6 +117,9 @@ export function createLimits(env, { now = () => Math.floor(Date.now() / 1000), w
       return undefined;
     }
     const r = await wake({ sessionId, ...rec });
+    // Пока будили, хук мог снять запись (промпт человека) или написать новую: чужую не трогаем.
+    const after = readJson(file);
+    if (after?.until !== rec.until || after.at !== rec.at) return undefined;
     if (!r.ok) { giveUp(r.reason); return undefined; }
     if (r.deliver) {
       if (!rec.sent) writeJson(file, { ...rec, sent: at });

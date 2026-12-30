@@ -147,6 +147,38 @@ test('до доставки запись помечена sent: повтор п�
   assert.equal(w.record(), null);
 });
 
+test('запись сняли, пока будили - не пишем заново и не доставляем', async (t) => {
+  for (const answer of ['deliver', 'refused']) {
+    const w = world(t);
+    w.waiting({ agent: 'codex', until: NOW - 1, at: NOW - 100 });
+    let delivered = 0;
+    const s = createLimits(w.env, {
+      now: () => NOW,
+      log: (o) => w.logs.push(o),
+      wake: async () => {
+        rmSync(join(w.env.CCFZF_LIMITS_DIR, 'waiting', `${SID}.json`));
+        return answer === 'deliver' ? { ok: true, deliver: async () => { delivered += 1; return null; } } : { ok: false, reason: 'x' };
+      },
+    });
+    await s.sweep();
+    assert.equal(w.record(), null, answer);
+    assert.equal(delivered, 0, answer);
+    assert.deepEqual(w.logs.filter((l) => l.event.startsWith('limit-wake')), [], answer);
+  }
+});
+
+test('запись заменили новой, пока будили, - новая цела', async (t) => {
+  for (const fresh of [{ agent: 'codex', until: NOW + 5000, at: NOW - 100 }, { agent: 'codex', until: NOW - 1, at: NOW }]) {
+    for (const answer of [{ ok: true, deliver: async () => 'x' }, { ok: true }, { ok: false, reason: 'x' }]) {
+      const w = world(t);
+      w.waiting({ agent: 'codex', until: NOW - 1, at: NOW - 100 });
+      const s = createLimits(w.env, { now: () => NOW + 24 * 3600, wake: async () => { w.waiting(fresh); return answer; } });
+      await s.sweep();
+      assert.deepEqual(w.record(), fresh);
+    }
+  }
+});
+
 test('письмо не отдалось - запись остаётся, следующий обход доставляет то же письмо', async (t) => {
   const w = world(t);
   w.waiting({ agent: 'agy', until: NOW - 1, at: NOW - 100 });
