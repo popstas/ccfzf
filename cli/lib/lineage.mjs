@@ -6,12 +6,19 @@ import {
 } from './sources.mjs';
 import { agentOf } from './agents.mjs';
 
-// Родитель, дед, … сессии. Стоп: нет записи, нет headId или повтор.
+// Родитель, дед, … сессии (включая связки через vendor agentId). Стоп: нет записи, нет headId или повтор.
 export function ancestors(sessionId, childrenDir) {
+  const parentById = new Map();
+  for (const c of readChildren(childrenDir)) {
+    if (!c.headId) continue;
+    parentById.set(c.sessionId, c.headId);
+    const aid = vendorAgentId(c);
+    if (aid) parentById.set(aid, c.headId);
+  }
   const out = [];
   const seen = new Set([sessionId]);
   for (let id = sessionId; ;) {
-    const parent = readJson(join(childrenDir, `${id}.json`))?.headId;
+    const parent = parentById.get(id);
     if (!parent || seen.has(parent)) return out;
     seen.add(parent);
     out.push(parent);

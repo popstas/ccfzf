@@ -40,6 +40,22 @@ test('ancestors: петля в цепочке headId останавливает�
   } finally { d.cleanup(); }
 });
 
+test('ancestors: проходит через vendor agentId (agy/codex coord -> topHead)', () => {
+  const d = dirs();
+  const TOP = '11111111-0000-4000-8000-000000000001';
+  const SPAWN1 = '22222222-0000-4000-8000-000000000001';
+  const COORD_AID = '22222222-0000-4000-8000-000000000002';
+  const SPAWN2 = '33333333-0000-4000-8000-000000000001';
+  const EXEC_AID = '33333333-0000-4000-8000-000000000002';
+  try {
+    d.put(d.childrenDir, `${SPAWN1}.json`, { sessionId: SPAWN1, agent: 'agy', agentId: COORD_AID, headId: TOP });
+    d.put(d.childrenDir, `${SPAWN2}.json`, { sessionId: SPAWN2, agent: 'codex', agentId: EXEC_AID, headId: COORD_AID });
+    assert.deepEqual(ancestors(COORD_AID, d.childrenDir), [TOP]);
+    assert.deepEqual(ancestors(EXEC_AID, d.childrenDir), [COORD_AID, TOP]);
+    assert.deepEqual(ancestors(SPAWN2, d.childrenDir), [COORD_AID, TOP]);
+  } finally { d.cleanup(); }
+});
+
 test('sessionCwd: метка, затем запись ребёнка, затем реестр', () => {
   const d = dirs();
   try {
