@@ -204,6 +204,9 @@ agent sessions.
   happens in the session wakes it, only the deadline or an unsnooze by hand
   (its `--state` row carries neither `humanAt` nor question marks), and it has no
   quiet turn end, so it leaves the Answer window but its taskbar button stays.
+  A sandboxed Codex (`workspace-write`, what a spawned executor gets by default)
+  cannot set it at all: the command refuses with `current Codex thread is not a
+  live bus member`.
   Without `--json` the answer is
   `snoozed <id8> until 16:15 (40m)`, with the date (`31.12 00:30`) when it is
   not today.
