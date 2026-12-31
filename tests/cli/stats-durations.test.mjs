@@ -323,6 +323,8 @@ test('разбор: msg send --wait - ожидание external; --wait в те�
     'claude-wt msg read --wait --timeout 5',
     "cat > n <<'EOF'\nclaude-wt msg send --to a --wait x y\nEOF",
     'claude-wt msg send --to a x; echo --wait',
+    '# claude-wt msg send --to a --wait x y: \nclaude-wt msg send --to a x',
+    'claude-wt msg send --to a x # claude-wt msg send --wait',
   ]) assert.equal(kindOf(command), 'decision', command);
 });
 
