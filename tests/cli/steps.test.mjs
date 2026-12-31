@@ -689,7 +689,8 @@ test('план-факт: после последнего шага итог св�
   ok(e, 'done', '1');
   ok(e, 'forecast', '20');
   const [a, b] = recordOf(stateDir).steps;
-  backdate(stateDir, { startedAt: ago(1020), steps: [{ ...a, doneAt: ago(600) }, b] });
+  // 580, а не 600: 22,5 мин на 600 с - ровно 2.25, и одна лишняя секунда до запуска CLI давала 2.2x.
+  backdate(stateDir, { startedAt: ago(1020), steps: [{ ...a, doneAt: ago(580) }, b] });
   // План шага - из первого прогноза (22,5 мин), а не из нового (10).
   assert.deepEqual(facts(e, 'done', '2'), [
     'step 2 B: plan 23 min, fact 10 min, 2.3x faster',
