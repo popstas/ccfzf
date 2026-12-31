@@ -1671,7 +1671,7 @@ is_descendant() {
 
 # Ответ субагента, который turn_origin считает человеком: `[Subagent
 # hand-back] …` и обёртка «Another Claude session sent a message:» +
-# `<agent-message` (последняя — из SERVICE_PREFIXES в cli/lib/advisor-usage.mjs).
+# `<agent-message` (последняя — из SERVICE_PREFIXES в cli/lib/durations-parse.mjs).
 # Голый `<agent-message …>…</agent-message>` и так `wrapper`. Письмо head
 # начинается с `<cross-session-message` и сюда не попадает.
 is_handback() {
