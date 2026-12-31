@@ -77,16 +77,40 @@ class Stand:
         r = self.run()
         assert r.returncode == 0, r.stderr
         out = json.loads(r.stdout)
-        assert [x["name"] for x in out["skills"]] == ["kb"]
+        assert [x["name"] for x in out["skills"] if x["scope"] != "builtin"] == ["kb"]
         return out["mentions"], r.stderr
 
-    def skills(self, cwd=None):
+    def plugin(self, key, skills=(), commands=(), scope="user", project=None, front=""):
+        """Установка плагина `имя@маркет` и запись о ней в installed_plugins."""
+        root = self.home.parent / "cache" / key / scope
+        for name in skills:
+            p = root / "skills" / name / "SKILL.md"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(front)
+        for name in commands:
+            p = root / "commands" / (name + ".md")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(front)
+        path = self.home / ".claude" / "plugins" / "installed_plugins.json"
+        data = json.loads(path.read_text()) if path.exists() else {"version": 2, "plugins": {}}
+        inst = {"scope": scope, "installPath": str(root)}
+        if project is not None:
+            inst["projectPath"] = str(project)
+        data["plugins"].setdefault(key, []).append(inst)
+        self.config(data, path)
+
+    def enable(self, root, value, name="settings.json"):
+        self.config({"enabledPlugins": value}, root / ".claude" / name)
+
+    def skills(self, cwd=None, builtins=False):
         r = self.run(cwd)
         assert r.returncode == 0, r.stderr
-        return json.loads(r.stdout)["skills"]
+        got = json.loads(r.stdout)["skills"]
+        # Встроенные есть в каждом ответе: тесты про остальное их не видят.
+        return got if builtins else [x for x in got if x["scope"] != "builtin"]
 
-    def by_name(self):
-        return {s["name"]: s for s in self.skills()}
+    def by_name(self, cwd=None, builtins=False):
+        return {s["name"]: s for s in self.skills(cwd, builtins)}
 
 
 def stand(fn):
@@ -196,6 +220,99 @@ def test_no_other_modes(s):
     for extra in ("--state", "--dump", "--search", "--print", "webapp"):
         r = s.run(None, extra)
         assert (r.returncode, r.stdout) == (2, ""), (extra, r.stderr)
+
+
+@stand
+def test_plugins_enabled_only(s):
+    s.plugin("power@market", skills=["brainstorming"], commands=["plan"],
+             front="---\ndescription: из плагина\n---\n")
+    s.plugin("off@market", skills=["lazy"])
+    s.plugin("unlisted@market", skills=["ghost"])
+    s.enable(s.home, {"power@market": True, "off@market": False, "absent@market": True})
+    assert s.skills() == [
+        {"name": "power:brainstorming", "description": "из плагина", "scope": "plugin"},
+        {"name": "power:plan", "description": "из плагина", "scope": "plugin"}]
+
+
+@stand
+def test_plugin_hidden(s):
+    s.plugin("codex@market", skills=["runtime"], front="---\nuser-invocable: false\n---\n")
+    s.enable(s.home, {"codex@market": True})
+    assert s.skills() == []
+
+
+@stand
+def test_plugin_enabled_override(s):
+    for name in ("a", "b", "c"):
+        s.plugin("%s@m" % name, skills=["s"])
+    s.enable(s.home, {"a@m": True, "b@m": False, "c@m": True})
+    s.enable(s.cwd, {"a@m": False, "b@m": True, "c@m": False})
+    s.enable(s.cwd, {"c@m": True}, "settings.local.json")
+    assert list(s.by_name()) == ["b:s", "c:s"]
+    # Чужой проект видит только общие настройки.
+    assert list(s.by_name("/no/such")) == ["a:s", "c:s"]
+
+
+@stand
+def test_plugin_project_scope(s):
+    project = s.cwd / "app"
+    s.plugin("dev@m", skills=["run"], scope="project", project=project)
+    s.plugin("loc@m", skills=["try"], scope="local", project=project)
+    s.enable(s.home, {"dev@m": True, "loc@m": True})
+    (project / "sub").mkdir(parents=True)
+    (s.cwd / "app-2").mkdir()
+    link = s.cwd / "link"
+    link.symlink_to("app")
+    for cwd in (project, "%s/" % project, project / "sub", link):
+        assert list(s.by_name(cwd)) == ["dev:run", "loc:try"], cwd
+    for cwd in (s.cwd, s.cwd / "app-2"):
+        assert s.skills(cwd) == [], cwd
+
+
+@stand
+def test_builtins(s):
+    got = s.by_name(builtins=True)
+    assert sorted(got) == ["claude-api", "code-review", "simplify"]
+    assert all(x["scope"] == "builtin" and x["description"] for x in got.values())
+    # Свой скилл или команда с тем же именем главнее.
+    s.skill(s.home, "simplify", "---\ndescription: свой\n---\n")
+    s.command(s.cwd, "code-review", "---\ndescription: команда\n---\n")
+    got = s.by_name(builtins=True)
+    assert (got["simplify"]["scope"], got["simplify"]["description"]) == ("user", "свой")
+    assert (got["code-review"]["scope"], got["code-review"]["description"]) == ("project", "команда")
+    assert len(got) == 3
+
+
+@stand
+def test_learned_plugin_first(s):
+    s.skill(s.cwd, "alpha")
+    s.plugin("power@m", skills=["brainstorming"])
+    s.enable(s.home, {"power@m": True})
+    s.dock.write_text(json.dumps({"version": 1, "projects": {str(s.cwd): {"start": [
+        {"text": "/power:brainstorming"}], "done": []}}}))
+    assert [x["name"] for x in s.skills()] == ["power:brainstorming", "alpha"]
+
+
+@stand
+def test_plugins_broken_json(s):
+    s.skill(s.home, "kb")
+    s.plugin("p@m", skills=["s"])
+    s.enable(s.home, {"p@m": True})
+    # Битый или не тот по форме файл настроек не перекрывает ранние.
+    for name, text in (("settings.json", "{"), ("settings.local.json", "[1]")):
+        s.config(text, s.cwd / ".claude" / name)
+        assert list(s.by_name()) == ["kb", "p:s"], name
+    s.config({"enabledPlugins": ["p@m"]}, s.cwd / ".claude" / "settings.json")
+    assert list(s.by_name()) == ["kb", "p:s"]
+    installed = s.home / ".claude" / "plugins" / "installed_plugins.json"
+    for text in ("{", "[1]", '{"plugins": [1]}', '{"plugins": {"p@m": 1}}',
+                 '{"plugins": {"p@m": [1, {"scope": "user"}, {"scope": "project",'
+                 ' "installPath": "/x"}]}}'):
+        s.config(text, installed)
+        assert list(s.by_name()) == ["kb"], text
+    installed.unlink()
+    (s.home / ".claude" / "settings.json").unlink()
+    assert list(s.by_name()) == ["kb"]
 
 
 @stand

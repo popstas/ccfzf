@@ -635,7 +635,7 @@ def test_a_new_kind_of_read_in_the_block_is_caught():
     no_reads = {"os.path." + n for n in ("join", "basename", "dirname", "expanduser", "normpath", "isabs", "abspath")} | {
         "os." + n for n in ("path", "environ", "name", "getpid", "makedirs", "unlink", "sysconf", "SEEK_END",
                             "O_CREAT", "O_RDWR", "chmod", "close")} | {"glob.escape"}
-    outside = {"os.walk": {"_skill_files"}, "os.path.realpath": {"vault_task_items"},
+    outside = {"os.walk": {"_skill_files"}, "os.path.realpath": {"vault_task_items", "enabled_plugin_skills"},
                "os.fstat": {"session_by_name"}, "os.fdopen": {""},
                "os.open": {"search_lock", "private_db"},
                # База agy: за файлом и его -wal движок следит по isfile рядом.

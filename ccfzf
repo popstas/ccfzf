@@ -48,9 +48,11 @@
 #                               empty); json on stdout (docs/messages.md)
 #   ccfzf --answers <sessionId> past answers of a Claude session as json, from its
 #                               transcript and <id>.answers.json (docs/hooks.md)
-#   ccfzf --skills              the skills and commands of a project and of
-#                               ~/.claude, as json: the project's absolute
-#                               directory is line 1 of stdin; hidden ones
+#   ccfzf --skills              the skills and commands of a project, of
+#                               ~/.claude and of the enabled plugins
+#                               (`plugin:skill`), and a few built-in commands,
+#                               as json: the project's absolute directory is
+#                               line 1 of stdin; hidden ones
 #                               (user-invocable: false) are left out; plus the
 #                               `@` lists of CCFZF_SUGGEST_CONFIG
 #   ccfzf --session-name [head] a name for a new session, made from the task
@@ -8322,19 +8324,75 @@ def skill_meta(path):
     return text, not hidden.startswith("false")
 
 
+# Встроенные команды Claude Code, которых нет файлами на диске.
+BUILTIN_SKILLS = {
+    "claude-api": "Build, debug and optimize Claude API and Anthropic SDK apps",
+    "code-review": "Review the current diff for correctness bugs",
+    "simplify": "Simplify the changed code without hunting for bugs",
+}
+
+
+def _json_dict(path, key):
+    """Словарь под ключом `key` json-файла; нет файла, битый или не та форма — {}."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = json.load(fh)[key]
+    except (OSError, ValueError, LookupError, TypeError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def enabled_plugin_skills(cwd, home):
+    """{`плагин:скилл`: путь файла} плагинов, включённых в проекте `cwd`.
+
+    `enabledPlugins`: общие настройки, затем проектные и локальные, позже
+    перекрывает раньше. Установка со scope project или local действует только
+    внутри её projectPath и главнее общей.
+    """
+    enabled = {}
+    for base, name in ((home, "settings.json"), (cwd, "settings.json"),
+                       (cwd, "settings.local.json")):
+        enabled.update(_json_dict(os.path.join(base, ".claude", name), "enabledPlugins"))
+    here = os.path.join(os.path.realpath(cwd), "")
+    plugins = _json_dict(os.path.join(home, ".claude", "plugins", "installed_plugins.json"),
+                         "plugins")
+    out = {}
+    for key, installs in plugins.items():
+        if enabled.get(key) is not True or not isinstance(installs, list):
+            continue
+        usable = []
+        for inst in installs:
+            if not isinstance(inst, dict) or not isinstance(inst.get("installPath"), str):
+                continue
+            narrow = inst.get("scope") in ("project", "local")
+            project = inst.get("projectPath")
+            if narrow and not (isinstance(project, str) and here.startswith(
+                    os.path.join(os.path.realpath(project), ""))):
+                continue
+            usable.append((narrow, inst["installPath"]))
+        for _, path in sorted(usable, key=lambda u: u[0]):
+            for skill, file in _skill_files(path).items():
+                out["%s:%s" % (key.split("@", 1)[0], skill)] = file
+    return out
+
+
 def skills_list(cwd, home, dock_file):
     """Ответ `--skills`: что набирается через `/` в проекте `cwd`.
 
-    Имя и в проекте, и в `~/.claude` — одна запись, проектная. Сначала то, с
-    чего в проекте начинают (`start` доски), остальное по алфавиту.
+    Свои скиллы и команды, включённых плагинов (`плагин:скилл`) и встроенные.
+    Имя и в проекте, и в `~/.claude` — одна запись, проектная; свой скилл
+    главнее встроенного тёзки. Сначала то, с чего в проекте начинают (`start`
+    доски), остальное по алфавиту.
     """
-    found = {}
+    found = {name: ("builtin", None) for name in BUILTIN_SKILLS}
+    for name, path in enabled_plugin_skills(cwd, home).items():
+        found[name] = ("plugin", path)
     for scope, base in (("user", home), ("project", cwd)):
         for name, path in _skill_files(os.path.join(base, ".claude")).items():
             found[name] = (scope, path)
     out = {}
     for name, (scope, path) in found.items():
-        description, typable = skill_meta(path)
+        description, typable = skill_meta(path) if path else (BUILTIN_SKILLS[name], True)
         if typable:
             out[name] = {"name": name, "description": description, "scope": scope}
     try:
