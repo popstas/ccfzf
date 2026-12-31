@@ -167,6 +167,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_AGY_PTY_TERM_GRACE_MS` | `5000` | how long `agy-pty.py` waits (ms) after `SIGTERM` during hangup shutdown before escalating to `SIGKILL` |
 | `CCFZF_SESSIONS_FILE` | `~/.ccfzf.sessions.json` | dump for a window tracker on another machine, `--limit` newest sessions; empty turns it off |
 | `CCFZF_FACTS_FILE` | `$XDG_CACHE_HOME/ccfzf/facts.json` | memo of per-transcript facts, so a fresh `--state` process does not recompute them; empty turns it off |
+| `CCFZF_HIDDEN_FILE` | `$XDG_CACHE_HOME/ccfzf/hidden.json` | memo of session titles for `ccfzf --hidden` (every transcript, keyed by path, mtime and size), so the `claude-wt stats` commands do not re-read them; empty turns it off |
 | `CCFZF_PROJECTS_FILE` | `~/.ccfzf.projects.json` | dump of the project list; empty turns it off |
 | `CCFZF_STATE_SOCKET` | `$XDG_RUNTIME_DIR/ccfzf-state.sock` | unix socket of the [state service](docs/state.md#state-service); empty means `--state` and `--dump` never ask it, and `--follow` exits 3 |
 | `CCFZF_SENDQ_FILE` | `$XDG_CACHE_HOME/ccfzf/sendq.json` | last send-queue sample of each ssh socket, so two neighbouring `--state` calls can tell a broken link (`disconnected`); empty turns the flag off |
@@ -299,7 +300,6 @@ claude-wt stats cost <head> --since 2026-12-06T00:00  # cost of a head's whole t
 claude-wt stats spend --since 2026-11-25 --by role  # Claude's money by day, project, model or role (from Loki)
 claude-wt stats decisions --by tree     # who decided how much: Stas, autopilot, heads, coords, consultant
 claude-wt stats codex --since 2026-12-01 --until 2026-12-08  # codex runs by kind: tokens, quota, time (rollout files)
-claude-wt stats advisor --since 2026-12-01 --by role  # advisor calls and their tokens by day, model, role, session or project (transcripts)
 claude-wt stats review               # codex review runs: clean / issues / failed, findings of a branch's first run, runs 2+
 claude-wt stats outcomes --by model  # merged PRs: cost, time, rounds, review, fix-PR, escalation per model
 claude-wt stats durations --by type  # time per task: work ∪ and Σ, waits for Stas by kind, idle, span (transcripts)

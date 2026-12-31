@@ -95,7 +95,45 @@ def test_hidden_mode_answers_for_given_ids():
                            capture_output=True, text=True, env=env)
         assert r.returncode == 0, r.stderr
         assert json.loads(r.stdout) == [AUTO]
-        assert not os.path.exists(env["CCFZF_FACTS_FILE"]), "режим ничего не пишет"
+        assert not os.path.exists(env["CCFZF_FACTS_FILE"]), "памятку фактов режим не пишет"
+
+
+def test_hidden_mode_memoizes_titles():
+    """Заголовок читается из транскрипта, только когда сменились mtime или размер."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home(tmp)
+        env = dict(os.environ, **_facts_env(tmp, ""))
+        env.pop("CCFZF_HIDDEN_FILE", None)
+        d = os.path.join(tmp, ".claude", "projects")
+        d = os.path.join(d, os.listdir(d)[0])
+        path = os.path.join(d, AUTO + ".jsonl")
+
+        def hidden(*sids):
+            r = subprocess.run(["bash", SRC, "--hidden", *sids],
+                               capture_output=True, text=True, env=env)
+            assert r.returncode == 0, r.stderr
+            return json.loads(r.stdout)
+
+        def rename(name):
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "custom-title", "customTitle": name}) + "\n")
+
+        assert hidden(AUTO, HEAD) == [AUTO]
+        # Тот же размер и mtime — ответ из памятки, файл не перечитывается.
+        st = os.stat(path)
+        with open(path, "r+b") as fh:
+            data = fh.read().replace(b"srb-app-1207-1435", b"srb-app-head-1435")
+            fh.seek(0)
+            fh.write(data)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        assert hidden(AUTO) == [AUTO]
+        # Вызов о других id записи не теряет.
+        assert hidden(HEAD) == []
+        assert hidden(AUTO) == [AUTO]
+        rename("srb-app-head")
+        assert hidden(AUTO) == [], "переименованная сессия подхватывается"
+        rename("srb-app-1208-0900")
+        assert hidden(AUTO) == [AUTO]
 
 
 def test_snapshot_members_follow_the_hiding():
