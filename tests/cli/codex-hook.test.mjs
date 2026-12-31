@@ -184,6 +184,29 @@ async function idle(t) {
   return { ...w, retry };
 }
 
+test('обход не перехватывает повторы при постоянном отказе queue: попытки кончаются', async (t) => {
+  const { bus, member, mail, retries, sweep } = await idle(t);
+  let now = bus.now();
+  bus.now = () => now;
+  let calls = 0;
+  // Отказ по таймауту: сама попытка тоже съедает минуту резервации.
+  bus.adapters.codex.deliver = async () => { calls += 1; now += 60000; return { ok: false, reason: 'codex queue timed out' }; };
+  await mail('не доходит');
+  // Обход - под конец каждой паузы. Перехваченная цепочка бесконечна, отсюда предел цикла.
+  let swept = 0;
+  const sleep = async (ms) => {
+    now += ms - 1;
+    swept += await sweep();
+    now += 1;
+  };
+  for (let i = 0; i < retries.length && i < 3 * RETRY_PAUSES_MS.length; i++) {
+    await codex.hook({ ...bus, env: retries[i].env }, {}, { sleep });
+  }
+  assert.equal(swept, 0);
+  assert.equal(calls, RETRY_PAUSES_MS.length + 1);
+  assert.ok(codex.hookState(bus, member).failed);
+});
+
 test('ошибка чтения ящика до выдачи Stop не оставляет окно занятым', async (t) => {
   const { bus, member, run, mail, calls } = await setup(t);
   await run(submit);

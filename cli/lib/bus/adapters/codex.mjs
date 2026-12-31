@@ -473,12 +473,23 @@ async function wakeIdle(bus, member, letter, token, attempt = 0) {
     const proc = bus.procOf(member.pid);
     const result = await adapter.deliver(member, token, { bus, proc, env: bus.env, letter, token });
     ok = result?.ok === true;
-    if (ok) await withLock(bus, 'members', () => {
-      const state = hookState(bus, member);
-      if (state?.wake?.token === token) saveHookState(bus, member, { ...state, wake: { ...state.wake, queued: at } });
-    });
   } catch { /* письмо по-прежнему в ящике */ }
+  try {
+    // Резервация должна дожить до проверки: иначе обход бота сменит токен и начнёт повторы заново.
+    await withLock(bus, 'members', () => {
+      const state = hookState(bus, member);
+      if (state?.wake?.token !== token) return;
+      const until = Math.max(state.wake.until, bus.now() + retryDelay(attempt, ok) + 30000);
+      saveHookState(bus, member, { ...state, wake: { ...state.wake, until, ...(ok && { queued: at }) } });
+    });
+  } catch { /* резервация остаётся прежней */ }
   scheduleWakeRetry(bus, { wake: token, id: member.id, generation: bellGeneration(member), attempt, ok });
+}
+
+// Пауза перед проверкой попытки attempt: после принятого сигнала - не меньше 15 с.
+function retryDelay(attempt, ok) {
+  const pause = RETRY_PAUSES_MS[attempt] ?? 15000;
+  return ok ? Math.max(15000, pause) : pause;
 }
 
 function scheduleWakeRetry(bus, input) {
@@ -491,8 +502,7 @@ async function retryWake(bus, input, opts) {
   checkId(id);
   if (!Number.isInteger(attempt) || attempt < 0 || attempt > RETRY_PAUSES_MS.length ||
       !wakeToken({ hook_event_name: 'UserPromptSubmit', prompt: wake })) return QUIET;
-  const pause = RETRY_PAUSES_MS[attempt] ?? 15000;
-  await (opts.sleep ?? realSleep)(ok ? Math.max(15000, pause) : pause);
+  await (opts.sleep ?? realSleep)(retryDelay(attempt, ok));
   let next;
   try {
     next = await withLock(bus, 'members', () => retryWakeLocked(bus, input));
