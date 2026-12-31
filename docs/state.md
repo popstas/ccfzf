@@ -397,8 +397,9 @@ marked `"hidden": true`, and the hidden members of snapshots. `claude-wt` reads 
 `session open`/`type`, window commands and `stats cost` still find them, while
 `waiting` skips them (`waiting --tree` may still name one as the head of a
 waiting child). `ccfzf --hidden <id>...` prints, as a JSON array, which of the
-given Claude sessions are hidden, by their transcripts; `claude-wt stats spend`
-and `stats advisor` ask it and do not count them; a session whose transcript is
+given Claude sessions are hidden, by their transcripts (titles are memoized in
+`CCFZF_HIDDEN_FILE`); `claude-wt stats spend`
+asks it and does not count them; a session whose transcript is
 gone has no name and is counted.
 
 ## `--if-changed <fp>`

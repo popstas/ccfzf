@@ -8,9 +8,19 @@
 // ExitPlanMode (tool_use → tool_result) - ожидание человека, а не работа: она сохраняется в asks хода.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { SERVICE_PREFIXES } from './advisor-usage.mjs';
 import { shellCode } from './outcomes-history.mjs';
 import { writeJson } from './bus/store.mjs';
+
+// Служебные записи, по началу текста. Список явный: незнакомое - от человека (вставленный пользователем текст и письма
+// шины начинаются с «[» и «<», а письма других сессий помечены isMeta - по ним резать нельзя). agent-message -
+// отчёт своего субагента, а не письмо: из очереди он приходит голым, user-записью - в обёртке.
+const SERVICE_PREFIXES = [
+  '[Cross-session idle notice]', '[Cross-session delivery notice]', '[Image: original ', '[Usage limit reached;',
+  '[Earlier usage-limit notes no longer apply.', '[Your previous response had no visible output',
+  '<task-notification>', '<system-reminder', '<local-command-caveat>', '<local-command-stdout>', '<command-name>',
+  '<bash-input>', '<bash-stdout>', '(Re-invocation of ', 'Your claude.ai usage limit has reset.', '## Context Usage',
+  '<agent-message', 'Another Claude session sent a message:\n<agent-message',
+];
 
 export const CACHE_VERSION = 5;
 const ASK_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
@@ -50,7 +60,7 @@ export function kindOfText(text) {
 }
 
 // Кто прислал вход: human (Стас), dot (пинг продления кеша от пикера), other (письмо, уведомление, служебное).
-// У новых записей есть origin.kind; у старых - по тексту, как раунд у stats advisor.
+// У новых записей есть origin.kind; у старых - по тексту (SERVICE_PREFIXES).
 function sourceOf(origin, text) {
   const kind = origin?.kind;
   const human = kind ? kind === 'human' : !(text.startsWith('<cross-session-message') || SERVICE_PREFIXES.some((p) => text.startsWith(p)));

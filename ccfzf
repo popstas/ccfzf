@@ -87,6 +87,9 @@
 #   CCFZF_HIDE_CONFIG                {"names": [globs]} of session names left out
 #                                    of --state and the dump (default
 #                                    ~/.ccfzf/hide-config.json, empty: hide none)
+#   CCFZF_HIDDEN_FILE                memo of session titles for --hidden
+#                                    (default $XDG_CACHE_HOME/ccfzf/hidden.json,
+#                                    empty: off)
 #   CCFZF_SEARCH_DB                  the index of --search
 #                                    (default ~/.ccfzf/search.db)
 #   CCFZF_MESSAGES_DB                the letters of --messages
@@ -921,6 +924,9 @@ def cache_file(env, name):
 
 
 FACTS_FILE = cache_file("CCFZF_FACTS_FILE", "facts.json")
+# Памятка заголовков режима `--hidden`: путь → [mtime, size, заголовок], по всем
+# транскриптам (FACTS_FILE держит только новейшие, и пишет её не этот режим).
+HIDDEN_FILE = cache_file("CCFZF_HIDDEN_FILE", "hidden.json")
 
 # Сколько может молчать транскрипт, чтобы процесс без имени сессии в argv всё
 # ещё считался его хозяином, — только когда момент запуска процесса не
@@ -2599,6 +2605,21 @@ def title_of(lines):
         elif o.get("type") == "ai-title":
             ai = o.get("aiTitle") or ai
     return custom or ai
+
+
+def file_title(path):
+    """Тот же заголовок, что первым значением отдаёт `tail_facts`, и ничего кроме."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            fh.seek(max(0, size - TAIL))
+            title = title_of(fh.read().split(b"\n"))
+            if not title and size > TAIL:
+                fh.seek(0)
+                title = title_of(fh)
+        return clean(title)
+    except OSError:
+        return ""
 
 
 def tail_facts(path, doc_root=None):
@@ -9458,21 +9479,30 @@ elif mode == "state":
     sys.stdout.write(json.dumps(answer, ensure_ascii=False, separators=(",", ":")))
 
 elif mode == "hidden":
-    # Имя — то же, что видит `--state`. Памятка фактов только читается.
+    # Имя — то же, что видит `--state`. Своя памятка: claude-wt stats спрашивает
+    # о всех сессиях разом, и без неё каждый вызов перечитывал бы их транскрипты.
     patterns = hide_patterns()
     wanted = set(sys.argv[2:])
-    cache = load_facts(FACTS_FILE)
+    cache = load_facts(HIDDEN_FILE)
+    paths = glob.glob(os.path.join(PROJECTS_DIR, "*", "*.jsonl")) if patterns else []
+    # Записи не названных сейчас сессий остаются, записи удалённых файлов уходят.
+    titles = {p: cache[p] for p in paths if p in cache}
     found = set()
-    for path in glob.glob(os.path.join(PROJECTS_DIR, "*", "*.jsonl")) if patterns else ():
+    for path in paths:
         sid = sid_of(path)
         if sid not in wanted:
             continue
         try:
-            mtime = os.path.getmtime(path)
+            st = os.stat(path)
         except OSError:
             continue
-        if is_hidden(facts_for(path, mtime, cache, want_gist=False)["title"], patterns):
+        rec = titles.get(path)
+        if not isinstance(rec, list) or rec[:2] != [st.st_mtime, st.st_size]:
+            rec = titles[path] = [st.st_mtime, st.st_size, file_title(path)]
+        if is_hidden(rec[2], patterns):
             found.add(sid)
+    if patterns and titles != cache:
+        save_facts(HIDDEN_FILE, titles)
     print(json.dumps(sorted(found)))
 
 elif mode == "search":
