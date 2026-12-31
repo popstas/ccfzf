@@ -236,6 +236,17 @@ test('agent: точный argv и окружение для запуска, --na
   assert.equal(a.stub.calls().length, 4);
 });
 
+test('agent codex --resume: --add-dir не уходит codex, а в журнале флаги прежние', (t) => {
+  const a = agentWorld();
+  const kept = ['--sandbox', 'workspace-write', '-a', 'never', '-c', 'model_reasoning_effort=low'];
+  const flags = [...kept.slice(0, 2), '--add-dir', '/bus', '--add-dir=/more', ...kept.slice(2)];
+  const r = a.run(['codex', '--resume', X, '--', ...flags]);
+  assert.equal(r.code, 0, r.err);
+  const launch = a.stub.calls().at(-1);
+  assert.deepEqual(launch.args, ['resume', X, '--no-daemon', ...NO_TITLE, ...kept, FIRST_PROMPT]);
+  assert.equal(launch.env.CLAUDE_WT_AGENT_FLAGS, JSON.stringify(flags));
+});
+
 test('agent: имя <каталог>, занято живым - -2, занято закрытым - без номера; --resume возвращает прежнее', async (t) => {
   const w = await world(t);
   const a = agentWorld({ bus: w.bus.dir });

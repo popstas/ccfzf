@@ -37,7 +37,7 @@ HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n")
 
 
 def shell_code(command):
-    """Текст команды без тел heredoc и строк в кавычках: «gh pr create» в теле PR — не вторая команда. Тот же
+    """Текст команды без тел heredoc, строк в кавычках и комментариев: «gh pr create» в теле PR — не вторая команда. Тот же
     разбор, что shellCode в cli/lib/outcomes-history.mjs."""
     cmd = command
     pos = 0
@@ -52,8 +52,14 @@ def shell_code(command):
     out = []
     q = None
     esc = False
+    comment = False
+    prev = "\n"
     for ch in cmd:
-        if q is None:
+        comment = ch != "\n" and (comment or (q is None and ch == "#" and prev in " \t\n;&|"))
+        prev = ch
+        if comment:
+            out.append(" ")
+        elif q is None:
             if ch in "'\"":
                 q = ch
                 out.append(" ")

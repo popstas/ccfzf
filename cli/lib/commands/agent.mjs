@@ -131,6 +131,12 @@ function runAgy(flags, opts, env, ctx) {
   return runWrapped('python3', ptyArgs, runEnv, name, 'agy');
 }
 
+// codex 0.180 не поднимает выгруженный разговор с --add-dir («Cannot confirm --add-dir in the current workspace
+// before resuming»). Каталоги первого запуска он при --sandbox берёт из самого разговора.
+function withoutAddDir(flags) {
+  return flags.filter((f, i) => f !== '--add-dir' && flags[i - 1] !== '--add-dir' && !f.startsWith('--add-dir='));
+}
+
 function runCodex(flags, opts, env, ctx) {
   // Первый промпт из файла: вступление codex-ребёнку от session spawn (claude-wt-new передаёт <sid>.md). Он должен
   // сам просить ответ READY: SessionStart приходит только после первого промпта.
@@ -153,7 +159,10 @@ function runCodex(flags, opts, env, ctx) {
   const bin = codexBinary(null, env);
   // Промпт из файла - после `--`: начатый с `-` codex читает флагом, а одно слово (`review`) - подкомандой.
   const tail = start.prompt === null ? [prompt] : ['--', prompt];
-  const args = [...(opts.resume === undefined ? [] : ['resume', opts.resume]), '--no-daemon', ...NO_TITLE, ...flags, ...tail];
+  const args = [
+    ...(opts.resume === undefined ? [] : ['resume', opts.resume]),
+    '--no-daemon', ...NO_TITLE, ...(opts.resume === undefined ? flags : withoutAddDir(flags)), ...tail,
+  ];
   // Окно, которое хук не признает окном (флаги сделали из него подкоманду), в шину не вступило бы молча.
   if (codex.matchProcess({ comm: 'codex', argv: ['codex', ...args] }) !== 'interactive') {
     return refused(`with these codex flags the window would not join the bus: ${flags.join(' ')} (give a flag value as --flag=value)`);

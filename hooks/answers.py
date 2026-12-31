@@ -39,7 +39,7 @@ KEEP = 10
 TAIL_MAX = 8 << 20
 CHUNK = 1 << 18
 LOG_KEEP = 50
-# `msg send … --wait` объявляет то же внешнее ожидание (третья группа). Строки и heredoc убирает shell_code.
+# `msg send … --wait` объявляет то же внешнее ожидание (третья группа). Строки, heredoc и комментарии убирает shell_code.
 WAIT_CALL = re.compile(r"claude-wt\s+(?:wait\s+(set|clear)\b([^\n;&|]*)|msg\s+send\b[^\n;&|]*\s(--wait)(?=[\s=]|$))", re.M)
 EXTERNAL = re.compile(r"--kind[\s=]+external\b")
 

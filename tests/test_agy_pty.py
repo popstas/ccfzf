@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import pytest
@@ -1622,3 +1623,37 @@ def test_wake_tx_buffered_stdin_survives_sync_draft_and_second_stash(tmp_path, s
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+@pytest.mark.parametrize("child,stdin", [
+    # Ребёнок не читает ввод: обёртка стоит в записи во внутренний PTY.
+    ("stty raw -echo; echo ready > {marker}; exec sleep 30", b"x" * 200_000),
+    # Ребёнок закрыл PTY и не вышел: обёртка уже ждёт его выхода.
+    ("exec 0<&- 1>&- 2>&-; echo ready > {marker}; exec sleep 30", b""),
+], ids=["blocked-write", "closed-pty"])
+def test_sighup_reaches_stuck_wrapper(tmp_path, short_bus_dir, child, stdin):
+    """SIGHUP гасит ребёнка и тогда, когда обёртка занята записью или ждёт его выхода."""
+    marker = tmp_path / "ready"
+    proc = subprocess.Popen(
+        [sys.executable, str(PROXY), "--bus-dir", str(short_bus_dir), "--",
+         "sh", "-c", child.format(marker=shlex.quote(str(marker)))],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_for_file_text(marker, "ready")
+        threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True).start()
+        time.sleep(0.5)
+        proc.send_signal(signal.SIGHUP)
+        assert proc.wait(timeout=4.0) == 128 + signal.SIGHUP
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=3)
+
+
+def _feed(pipe, data):
+    try:
+        pipe.write(data)
+        pipe.flush()
+    except (OSError, ValueError):
+        pass

@@ -682,7 +682,8 @@ mark and no "own child" check; `session close` keeps those for agents.
 - **The result stays readable.** A session (Claude Code, `agy`, or Codex) that
   is not a child of a head and whose last answer was `mark important` is added
   to `~/.claude/claude-wt/self-closed.json`, so the Answer window keeps it until
-  it is read ([hooks.md](hooks.md#self-closed-sessions)). For Codex after
+  it is read; a Claude Code or `agy` result the user has written after is left
+  out ([hooks.md](hooks.md#self-closed-sessions)). For Codex after
   `/clear`, the active thread id (`movedTo` chain end) is recorded. Children of
   a head (including `agy`/`codex` children matched by `agent` + `agentId` and
   Codex `movedTo` chains in `~/.ccfzf/children/`) and every other way of closing
@@ -2994,6 +2995,12 @@ before this journal), the spawn id of a codex child (`spawnId`) and, after
 same lock rewrites it atomically with the last line of each id not older than
 180 days. A failed append is a `codex-session-failed` line in the bus journal,
 never a failed registration.
+
+On resume `agent codex --resume` keeps `--add-dir` out of codex's argv (the
+journal keeps the flags as they were): codex 0.180 refuses it for a
+conversation it has to load (`Cannot confirm --add-dir in the current workspace
+before resuming`). With `--sandbox` it restores the writable directories of the
+conversation itself, so a `workspace-write` child can still write to the bus.
 
 - **Rows.** One per end of a `/clear` chain (member records with `movedTo` and
   the journal's `movedFrom`): `title` is the bus name and `cwd` its cwd, both from

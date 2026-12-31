@@ -53,6 +53,8 @@ export function isChildOfHead(env, p, sessionId, { agent = AGENTS.claude.key, sp
 }
 
 // Пишет, только если последний пункт истории ответов - итог (marked) и сессия не ребёнок head.
+// Пользователь написал после итога (humanAt строго новее) - итог он видел: не пишем, прежнюю запись сессии убираем.
+// Codex так не проверяется: его humanAt двигают и письма шины без маркера bell-mail, пропал бы непрочитанный итог.
 // Сбой глотается: процесс уже вышел, закрытие он не отменяет.
 export async function noteSelfClosed(env, p, sessionId, name, opts = {}) {
   try {
@@ -60,6 +62,10 @@ export async function noteSelfClosed(env, p, sessionId, name, opts = {}) {
     const last = readJson(join(stateDir, `${sessionId}.answers.json`))?.items?.at(-1);
     if (last?.kind !== 'marked') return;
     if (isChildOfHead(env, p, sessionId, opts)) return;
+    if (opts.agent !== AGENTS.codex.key && Number(readJson(join(stateDir, `${sessionId}.state.json`))?.humanAt) > last.at) {
+      await forgetSelfClosed(env, sessionId);
+      return;
+    }
     const file = join(stateDir, 'self-closed.json');
     await withLock(openBus(env), 'self-closed', () => {
       const now = Math.floor(Date.now() / 1000);

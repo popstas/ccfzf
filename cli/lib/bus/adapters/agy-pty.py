@@ -147,7 +147,7 @@ def _is_idle_state(state_dir: Path, conv_id: str, idle_min_sec: float) -> bool:
     return (time.time() - float(updated)) >= idle_min_sec
 
 
-def _write_all(fd: int, data: bytes) -> bool:
+def _write_all(fd: int, data: bytes, stop=None) -> bool:
     view = memoryview(data)
     written = 0
     while written < len(view):
@@ -158,6 +158,8 @@ def _write_all(fd: int, data: bytes) -> bool:
             written += n
         except OSError as exc:
             if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+                if stop is not None and stop():
+                    return False
                 time.sleep(0.005)
                 continue
             return False
@@ -930,6 +932,13 @@ def main() -> int:
         signal.signal(signal.SIGTERM, _on_sigterm)
         signal.signal(signal.SIGHUP, _on_sighup)
 
+        # Запись ребёнку не блокирующая: системный вызов Python повторяет после сигнала сам, и ребёнок,
+        # переставший читать, оставил бы SIGHUP без ответа.
+        os.set_blocking(master_fd, False)
+
+        def to_child(data: bytes) -> None:
+            _write_all(master_fd, data, stop=lambda: hangup_requested)
+
         started = _proc_started(child_pid)
         pty_dir = bus_dir / "pty"
         pty_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -988,7 +997,7 @@ def main() -> int:
         ) -> None:
             for chunk, ts_mono, ts_wall in buf:
                 tracker.feed(chunk, max(ts_mono, min_mono), max(ts_wall, min_wall))
-                _write_all(master_fd, chunk)
+                to_child(chunk)
 
         def finish_wake_tx(restored: bool, cur_turn_at: float | None, now: float) -> None:
             nonlocal wake_tx
@@ -1002,7 +1011,7 @@ def main() -> int:
                 move_left = len(saved_text) - saved_pos
                 if move_left > 0:
                     payload += b"\x1b[D" * move_left
-                _write_all(master_fd, payload)
+                to_child(payload)
                 tracker.restore_draft(saved_text, saved_pos, wall_now=wall_mark)
             else:
                 # Безопасный выход по таймауту: не дублируем черновик поверх неотправленного wake.
@@ -1019,7 +1028,7 @@ def main() -> int:
                 return False, "empty wake text"
 
             if not tracker.is_typing(now):
-                _write_all(master_fd, clean.encode("utf-8"))
+                to_child(clean.encode("utf-8"))
                 pending_cr_at = now + cr_delay_sec
                 last_wake_at = now
                 return True, ""
@@ -1040,7 +1049,7 @@ def main() -> int:
                     "stdin_buf": [],
                 }
                 # Очищаем однострочный черновик (^E^U) и шлём wake-триггер.
-                _write_all(master_fd, b"\x05\x15" + clean.encode("utf-8"))
+                to_child(b"\x05\x15" + clean.encode("utf-8"))
                 last_wake_at = now
                 return True, ""
 
@@ -1051,14 +1060,14 @@ def main() -> int:
                 break
             now = time.monotonic()
             if pending_cr_at is not None and now >= pending_cr_at:
-                _write_all(master_fd, b"\r")
+                to_child(b"\r")
                 pending_cr_at = None
                 replay_stdin_buf(held, min_mono=now, min_wall=time.time())
                 held.clear()
 
             if wake_tx is not None:
                 if wake_tx["phase"] == "wait_cr" and now >= wake_tx["cr_at"]:
-                    _write_all(master_fd, b"\r")
+                    to_child(b"\r")
                     wake_tx["phase"] = "wait_turn"
                     wake_tx["deadline"] = now + restore_wait_sec
                 if wake_tx["phase"] == "wait_turn":
@@ -1109,6 +1118,8 @@ def main() -> int:
             if master_fd in readable:
                 try:
                     out = os.read(master_fd, 65536)
+                except BlockingIOError:
+                    continue
                 except OSError:
                     break
                 if not out:
@@ -1134,7 +1145,7 @@ def main() -> int:
                     held.append((inp, time.monotonic(), time.time()))
                 else:
                     tracker.feed(inp, time.monotonic())
-                    _write_all(master_fd, inp)
+                    to_child(inp)
 
             if srv_sock in readable:
                 while True:
@@ -1143,6 +1154,15 @@ def main() -> int:
                     except OSError:
                         break
                     _handle_client(conn, trigger_wake, set_title, get_status, default_wake_text)
+
+        # Ребёнок мог закрыть PTY и не выйти: ждём опросом, чтобы поздний SIGHUP не потерялся.
+        status = None
+        while not hangup_requested:
+            pid, exit_status = os.waitpid(child_pid, os.WNOHANG)
+            if pid:
+                status = exit_status
+                break
+            time.sleep(0.02)
 
         if hangup_requested:
             # Закрываем сокет до эскалации сигналов, чтобы во время выхода не приходили wake-запросы.
@@ -1158,8 +1178,6 @@ def main() -> int:
             master_open = False
             if forced_kill or status is None:
                 return 128 + signal.SIGHUP
-        else:
-            _, status = os.waitpid(child_pid, 0)
         if os.WIFEXITED(status):
             return os.WEXITSTATUS(status)
         if os.WIFSIGNALED(status):

@@ -25,7 +25,7 @@ const SERVICE_PREFIXES = [
 export const CACHE_VERSION = 5;
 const ASK_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
 const WAIT_SET = /claude-wt\s+wait\s+set\b[^\n]*?--kind[ =]+["']?(decision|review|external)\b/g;
-// `msg send … --wait` - тоже внешнее ожидание. Ищется в коде команды без строк и heredoc: «--wait» в тексте
+// `msg send … --wait` - тоже внешнее ожидание. Ищется в коде команды без строк, heredoc и комментариев: «--wait» в тексте
 // письма не в счёт. Последним объявленным считается то, что стоит в команде позже (группа 1 - это send).
 const LAST_WAIT = /claude-wt\s+(?:wait\s+set\b|msg\s+send\b[^\n;&|]*\s(--wait)(?=[\s=]|$))/gm;
 const sendWaits = (command) => command.includes('--wait')

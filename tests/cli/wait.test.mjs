@@ -1,13 +1,14 @@
 // wait set|clear|show: объявленное ожидание своей сессии в <id>.wait.json.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import fs, { readFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { runCli, runCliAsync, world } from './helpers.mjs';
 import { until } from './bus-fake.mjs';
 import { procRoot, tail } from './bus-proc-world.mjs';
 import { codexHead, legacyWorld } from './legacy-world.mjs';
-import { show } from '../../cli/lib/commands/wait.mjs';
+import { dropReplyWait, show } from '../../cli/lib/commands/wait.mjs';
 
 const ME = 'dddddddd-0000-4000-8000-000000000001';
 const KID = 'dddddddd-0000-4000-8000-000000000002';
@@ -30,6 +31,32 @@ function env(extra = {}) {
   return { w, stateDir, env: { ...w.env, CLAUDE_WT_STATE_DIR: stateDir, ...extra } };
 }
 const json = (r) => JSON.parse(r.stdout);
+
+test('dropReplyWait: ожидание, объявленное между сверкой и удалением, остаётся', (t) => {
+  const { w, stateDir, env: e } = env();
+  const originals = { renameSync: fs.renameSync, rmSync: fs.rmSync };
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); w.cleanup(); });
+  mkdirSync(stateDir);
+  const file = join(stateDir, `${ME}.wait.json`);
+  const seen = { kind: 'external', ask: 'ответ', replyFrom: ['x'], setAt: 1 };
+  const next = { kind: 'decision', ask: 'новое', setAt: 2 };
+  writeFileSync(file, JSON.stringify(seen));
+  // Чужой `wait set` ложится перед первой правкой файла - сразу после сверки.
+  let injected = false;
+  for (const name of Object.keys(originals)) {
+    t.mock.method(fs, name, (...args) => {
+      if (!injected && args[0] === file) { injected = true; writeFileSync(file, JSON.stringify(next)); }
+      return originals[name](...args);
+    });
+  }
+  syncBuiltinESMExports();
+  dropReplyWait(e, ME, seen);
+  assert.equal(injected, true);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), next);
+  assert.deepEqual(readdirSync(stateDir), [`${ME}.wait.json`]);
+  dropReplyWait(e, ME, next);
+  assert.deepEqual(readdirSync(stateDir), []);
+});
 
 test('set пишет файл своей сессии, show читает, clear снимает', () => {
   const { w, stateDir, env: e } = env();

@@ -61,8 +61,15 @@ export function shellCode(command) {
   let out = '';
   let q = null;
   let esc = false;
+  // Комментарий - «#» в начале слова: в нём и команда не считается, и апостроф не открывает строку.
+  let comment = false;
+  let prev = '\n';
   for (const ch of cmd) {
-    if (q === null) {
+    comment = ch !== '\n' && (comment || (q === null && ch === '#' && ' \t\n;&|'.includes(prev)));
+    prev = ch;
+    if (comment) {
+      out += ' ';
+    } else if (q === null) {
       if (ch === "'" || ch === '"') { q = ch; out += ' '; } else out += ch;
     } else if (q === "'") {
       if (ch === "'") q = null;
