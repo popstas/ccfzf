@@ -45,6 +45,8 @@ claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]  
 claude-wt notify-desktop (<text> | --stdin)   a toast on the desktop of nb, stays until OK
 claude-wt notify-card (<text> | --stdin) --type alert|busy|success [--for 30s]   a card of this session on nb
 claude-wt notify-card --clear            take this session's card off
+claude-wt login <service> --reason "<why>" [--timeout 10m]   sign in on a site: the picker types the password, you get the result
+claude-wt login --list                   the services the picker knows
 claude-wt review [--base <ref>] [--model m] [--effort e] [--prompt-file f] [--context-file f] [--rejected f] [--timeout <min>] [--json]
                                          a code review of the branch by codex exec --sandbox read-only
 claude-wt review --plan <file> [--context-file f] [--rejected f] [--model m] [--effort e] [--timeout <min>] [--json]
@@ -1712,6 +1714,66 @@ cards.
 - **Failure**: an old manager - `manager has no /claude-wt/notify-card (old
   manager?)`, exit 1; no tracker for nb - exit 2; timeout - exit 3, a retry is
   safe (it replaces the same card).
+
+### `login`: sign in on a site without seeing the password
+
+```
+claude-wt login <service> --reason "<why>" [--timeout 10m] [--json] [--url URL]
+claude-wt login --list [--json] [--url URL]
+```
+
+The agent asks, a person confirms in the ccfzf-picker window on the machine with
+the windows (Windows Hello), and the picker itself takes the account from the
+password vault and types it into the Chrome of that machine
+([ADR 0014](adr/0014-picker-fills-passwords.md)). The CLI never gets a login,
+a password or a code: only the result. Open the login page in that Chrome first.
+
+- **`<service>`** is one of the names of `login --list`: the picker keeps the
+  list and the exact site addresses of each service.
+- **`--reason`** is required, 1-200 characters (whitespace runs become one
+  space); the picker shows it next to the session name.
+- **Result** - `result` with `--json`; `signed in: <service>` without it:
+
+  | `result` | meaning |
+  |---|---|
+  | `signed_in` | done |
+  | `denied` | refused in the window, the window was closed, Windows Hello cancelled or absent |
+  | `timeout` | nobody answered within `--timeout`, or the manager's own 30 minutes |
+  | `unknown_service` | the picker has no such service |
+  | `no_tab`, `several_tabs` | no Chrome tab at the service's address, or more than one |
+  | `wrong_origin` | the tab is at another address; nothing was typed |
+  | `form_not_found` | no login field on the page |
+  | `rejected` | the site did not accept the password; there is no second attempt |
+  | `phone_pending` | the site waits for a confirmation on the phone |
+  | `vault_locked` | the password vault is locked |
+  | `busy` | five requests are already waiting |
+  | `error` | anything else: the picker is not running or too old, the manager is lost, the command was interrupted |
+
+- **Exit codes** are the command's own: 0 - `signed_in`, 1 - every other result
+  and every failure, 2 - bad arguments.
+- **One confirmation is one sign-in.** Every failure, a closed window and a
+  timeout are a refusal; do not ask again on your own after `rejected` - the
+  account can be locked.
+- **Waiting.** The command polls every 2 s until the result, `--timeout`
+  (default 10m, at most 30m; `30s`, `5m`). Run it in the background or give the
+  tool call a 10 minute timeout. On its own timeout, SIGINT, SIGTERM or SIGHUP it
+  cancels the request (the window closes). While it waits, the session has a
+  declared [wait](#what-each-command-does) of kind `decision`:
+  `Sign-in to <service>: approve in the picker`; it is removed with the result,
+  unless the session declared another wait meanwhile.
+- **Several requests** are shown one at a time, up to five wait; a new request of
+  the same session for the same service replaces the old one (its command gets
+  `error`).
+- **Transport.** The manager of the window machine (its tracker; `--url` names
+  another one, `--machine` is refused): `POST /claude-wt/login`
+  `{id, who, service, reason}` → `{ok, request}`, `GET
+  /claude-wt/login?request=<uuid>` → `{ok, state: "pending" | "done", result}`,
+  `POST /claude-wt/login` `{id, cancel}`, `GET /claude-wt/login/services` →
+  `{ok, services: [{name, title}]}`. An old manager - `manager has no
+  /claude-wt/login (old manager?)`, exit 1.
+- **Claude, Codex, agy** all run it, a Codex or agy session only as a live bus
+  member (`who` is its name). `--list` needs no session. A Codex sandbox
+  (`workspace-write`) has no network, so there the manager is unreachable.
 
 ### Voice messages to text (for the bot)
 

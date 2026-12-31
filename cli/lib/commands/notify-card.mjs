@@ -11,7 +11,7 @@ import { managerFor, post, answer, timeoutMs } from '../manager.mjs';
 import { sayText } from './say.mjs';
 import { nbProject } from './notify-desktop.mjs';
 
-const HOST = 'popstas-nb';
+export const HOST = 'popstas-nb';
 const PATH = '/claude-wt/notify-card';
 const TYPES = ['alert', 'busy', 'success'];
 const UNIT_MS = { s: 1000, m: 60000, h: 3600000 };

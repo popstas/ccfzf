@@ -92,6 +92,16 @@ Commands:
                                          default 30m), a new one replaces it. Sent to nb's window manager (--url:
                                          another one). Claude, Codex and agy; a session that cannot be identified - exit 1
   notify-card --clear                    take this session's card off
+  login <service> --reason "<why>" [--timeout 10m]
+                                         sign in on a site without seeing the password: ccfzf-picker on the window
+                                         machine asks Stas (Windows Hello) and types login and password into its Chrome,
+                                         you get only the result: signed_in (exit 0) or denied, timeout,
+                                         unknown_service, no_tab, several_tabs, wrong_origin, form_not_found, rejected,
+                                         phone_pending, vault_locked, busy, error (exit 1; bad arguments - exit 2).
+                                         Open the login page in Chrome first. It waits (--timeout 30s, 5m; default 10m,
+                                         at most 30m): run it in the background or with a 10 min tool timeout.
+                                         One confirmation is one sign-in: do not retry a refusal on your own
+  login --list                           the services the picker knows: name and title
   stats models [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--by day|project] [--file <path>] [--json]
                                          how often heads pick a model for their children: launches of
                                          executors with --model, --no-advisor, --effort (coord and codex
@@ -422,6 +432,8 @@ Options:
   --dry-run         session compact, extend: every check and the probe, nothing typed or logged
   --to MEMBER       msg send: a recipient; repeat for more
   --stdin           msg send: read the letter from stdin; say, notify-desktop, notify-card, kb add: read the text from stdin
+  --reason TEXT     login: why you need to sign in, shown to Stas in the window (1-200 characters)
+  --list            login: the services the picker knows
   --type T          notify-card: alert (nb is needed), busy (being used), success (free again)
   --for DUR         notify-card: how long the card stays: 30s, 5m, 1h (default 30m); session snooze: how long:
                     40m, 2h, 1h30m
@@ -435,7 +447,8 @@ Options:
   --wait            msg read: wait for letters and take them; deploy claim: queue for a held target
   --here            deploy claim --target: this very stand, no suggestion of the free one
   --timeout S       msg read --wait: give up after S seconds (empty list, exit 0); deploy claim --wait:
-                    give up after S seconds (default 3600, exit 4)
+                    give up after S seconds (default 3600, exit 4); login: how long to wait for the result
+                    (30s, 5m; default 10m, at most 30m)
   --name N          msg join, agent codex: the name other members see (Claude shows its own session name first)
   --resume ID       agent codex: run codex resume ID
   --prompt-file F   agent codex: the first prompt from this file instead of READY (session spawn's intro)
@@ -489,6 +502,7 @@ const GROUP_FLAGS = {
   neighbors: { value: [], list: [], bool: ['--hook'] },
   'notify-desktop': { value: [], list: [], bool: ['--stdin'] },
   'notify-card': { value: ['--type', '--for'], list: [], bool: ['--stdin'] },
+  login: { value: ['--reason', '--timeout'], list: [], bool: ['--list'] },
   deploy: { value: ['--target', '--stand', '--branch', '--pr', '--session', '--timeout'], list: [], bool: ['--force', '--no-remote', '--wait', '--here'] },
   kb: { value: ['--project', '--group', '--limit', '--tags', '--source', '--replace'], list: [], bool: ['--scope', '--all-kinds', '--context', '--stdin', '--rebuild'], alias: { '-p': '--project', '-g': '--group' } },
 };
@@ -600,6 +614,7 @@ const COMMANDS = {
   say: cmd('say'),
   'notify-desktop': cmd('notify-desktop'),
   'notify-card': cmd('notify-card'),
+  login: cmd('login'),
   'deploy claim': cmd('deploy', 'claim'),
   'deploy release': cmd('deploy', 'release'),
   'deploy check': cmd('deploy', 'check'),
@@ -787,7 +802,8 @@ async function main(argv) {
     const help = shortUsage(group, parsed.pos[1]);
     if (!ALWAYS_JSON.has(group)) {
       process.stderr.write(`claude-wt: ${error}\n${help}`);
-      return EXIT.REFUSED;
+      // У login код 2 - неверные аргументы (1 - вход не состоялся).
+      return group === 'login' ? 2 : EXIT.REFUSED;
     }
     const code = emit({ code: EXIT.REFUSED, error }, { json: true });
     process.stderr.write(help);
