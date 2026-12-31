@@ -121,7 +121,11 @@ export default async function login(args, opts, env) {
   const stop = trapSignals();
   try {
     const deadline = Date.now() + waitMs;
-    const r = await post(m.url, PATH, { id, who: me.name, service, reason }, { timeoutMs: timeoutMs(env) });
+    const send = () => post(m.url, PATH, { id, who: me.name, service, reason }, { timeoutMs: timeoutMs(env) });
+    let r = await send();
+    // Менеджер на миг замер, и дошла ли просьба - неизвестно. Повтор безопасен: та же
+    // сессия с тем же сервисом заменяет прежнюю просьбу, второго окна не будет.
+    if ((r.timeout || r.lost) && !stop.sig) r = await send();
     const res = answer(r);
     if (res.code !== EXIT.OK) return fail(refusal(r, res));
     const { request } = res.body;
