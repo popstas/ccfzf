@@ -74,33 +74,28 @@ function* turnBoundaries(env, id) {
       yield { kind: o.payload.type, turn: o.payload.turn_id, at: Date.parse(o.timestamp) };
     }
   }
+  // Начало дальше хвоста: идёт длинный ход.
+  if (start > 0) yield { kind: 'task_started' };
 }
 
 // Последнее событие хода даёт 'active' (task_started), 'review' (task_complete), 'idle' (turn_aborted) или null.
 export function codexRolloutState(env, id) {
-  for (const { kind } of turnBoundaries(env, id)) {
-    return { task_started: 'active', task_complete: 'review', turn_aborted: 'idle' }[kind];
-  }
-  return null;
+  const [last] = turnBoundaries(env, id);
+  return { task_started: 'active', task_complete: 'review', turn_aborted: 'idle' }[last?.kind] ?? null;
 }
 
-// Кончился ли ход turn и не идёт ли следующий. Ход, которого в хвосте нет, - не кончился: хук нового хода
-// бывает раньше записи о его начале.
+// Кончился ли ход turn: последняя граница - конец его или более позднего хода (id - UUIDv7, растут). Конец
+// прежнего хода не считается: хук нового бывает раньше записи о его начале.
 export function codexTurnEnded(env, id, turn) {
-  let last = null;
-  for (const b of turnBoundaries(env, id)) {
-    last ??= b.kind;
-    if (last === 'task_started') return false;
-    if (b.turn === turn) return true;
-  }
-  return false;
+  const [last] = turnBoundaries(env, id);
+  return Boolean(last) && last.kind !== 'task_started' && last.turn >= turn;
 }
 
 // Ждёт ли своей очереди сообщение, принятое `codex queue` в момент at: после него не кончился ни один ход.
-// После Esc codex держит очередь до ввода человека. Rollout не прочитан - не знаем, false.
+// После Esc codex держит очередь до ввода человека. Rollout не прочитан - не знаем, null.
 export function codexQueuePending(env, id, at) {
-  for (const b of turnBoundaries(env, id)) return b.kind === 'task_started' || b.at <= at;
-  return false;
+  const [last] = turnBoundaries(env, id);
+  return last ? last.kind === 'task_started' || last.at <= at : null;
 }
 
 export function isCodexRolloutBusy(env, id) {

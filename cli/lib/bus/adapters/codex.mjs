@@ -516,7 +516,7 @@ async function retryWakeLocked(bus, { id, wake, generation, attempt }) {
   if (state?.wake?.token !== wake) return null;
   if (state.wake.queued && await bus.adapters[TOOL].queuePending(bus, member, state.wake.queued)) return null;
   if (attempt === RETRY_PAUSES_MS.length) {
-    saveHookState(bus, member, { turn: state.turn, idle: true, failed: true });
+    saveHookState(bus, member, { turn: state.turn, idle: true, failed: Date.now() });
     journal(bus, { ev: 'wake-failed', id, attempts: attempt + 1 });
     return null;
   }
@@ -536,6 +536,7 @@ const busy = () => import('../../codex-busy.mjs');
 export const codex = {
   hookState, reserveWake, wakeIdle, syncWakeMute,
   mailGeneration: bellGeneration,
+  deliverLater: (bus, id) => launch(bus, ['msg', 'deliver', id], { ...cleanEnv(bus.env), [AUTO_ENV]: '1' }, {}),
   // Импорт по вызову: codex-busy сам берёт отсюда switchedAt.
   turnEnded: async (bus, member, turn) => (await busy()).codexTurnEnded(bus.env, member.id, turn),
   queuePending: async (bus, member, at) => (await busy()).codexQueuePending(bus.env, member.id, at),

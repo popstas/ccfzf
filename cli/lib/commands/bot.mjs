@@ -127,8 +127,8 @@ export default async function bot(args, opts, env) {
   const retryAt = new Map();
   const mail = {
     async sweep() {
-      const woken = await sweepHookMail(openBus(env));
-      if (woken) log({ event: 'mail-wake', woken });
+      const started = await sweepHookMail(openBus(env));
+      if (started) log({ event: 'mail-wake', started });
     },
   };
   const minutely = [createLimits(env, { log }), createSnoozed(env), mail];

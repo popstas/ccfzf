@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -26,7 +26,8 @@ async function setup(t) {
   const retries = [];
   t.after(cleanup);
   bus.env.CLAUDE_WT_AGENT = 'codex';
-  bus.adapters.codex = { ...codex, deliver: bus.adapters.fake.deliver, spawnRetry: (args, env) => retries.push({ args, env }) };
+  const pending = [];
+  bus.adapters.codex = { ...codex, deliverLater: (b, box) => { pending.push(deliver(b, { id: box })); return true; }, deliver: bus.adapters.fake.deliver, spawnRetry: (args, env) => retries.push({ args, env }) };
   const join = async (pid) => {
     const proc = fakeProc(pid, { comm: 'codex', argv: ['codex', '--no-daemon'] });
     procs.set(pid, proc);
@@ -40,7 +41,8 @@ async function setup(t) {
     const r = await hook(['codex'], {}, bus.env, { bus, startPid: 20, readStdin: () => JSON.stringify(input), writeMail });
     return JSON.parse(r.text || '{}');
   };
-  return { bus, member, calls, join, mail, run, retries };
+  const sweep = async () => { const n = await sweepHookMail(bus); await Promise.all(pending); return n; };
+  return { bus, member, calls, join, mail, run, retries, sweep };
 }
 
 test('две выдачи делят одну очередь, Stop переходит в простой только без писем', async (t) => {
@@ -404,16 +406,16 @@ const wakes = (calls) => calls.filter(c => JSON.stringify(c).includes('claude-wt
 
 for (const end of ['turn_aborted', 'task_complete']) {
   test('ход кончился без Stop: письмо будит окно по rollout, ' + end, async (t) => {
-    const { bus, member, mail, calls } = await setup(t);
+    const { bus, member, mail, calls, sweep } = await setup(t);
     await claimCodexMail(bus, member, submit);
     rollout(bus, [['task_started', 'turn1']]);
     const a = await mail('во время хода');
     assert.equal(wakes(calls), 0);
-    assert.equal(await sweepHookMail(bus), 0);
+    assert.equal(await sweep(), 0);
     rollout(bus, [['task_started', 'turn1'], [end, 'turn1']]);
-    assert.equal(await sweepHookMail(bus), 1);
+    assert.equal(await sweep(), 1);
     assert.equal(wakes(calls), 1);
-    assert.equal(await sweepHookMail(bus), 0);
+    assert.equal(await sweep(), 0);
     const { wake } = codex.hookState(bus, member);
     const got = await claimCodexMail(bus, member, { ...event('UserPromptSubmit', 'turn2'), prompt: wake.token });
     assert.deepEqual(got.letters.map(l => l.id), [a.id]);
@@ -421,18 +423,18 @@ for (const end of ['turn_aborted', 'task_complete']) {
 }
 
 test('rollout отстал от хука нового хода: окно остаётся занятым', async (t) => {
-  const { bus, member, mail, calls } = await setup(t);
+  const { bus, member, mail, calls, sweep } = await setup(t);
   await claimCodexMail(bus, member, event('UserPromptSubmit', 'turn2'));
   rollout(bus, [['task_started', 'turn1'], ['task_complete', 'turn1']]);
   await mail('рано');
-  assert.equal(await sweepHookMail(bus), 0);
+  assert.equal(await sweep(), 0);
   assert.equal(wakes(calls), 0);
   rollout(bus, [['task_started', 'turn2'], ['turn_aborted', 'turn2'], ['task_started', 'turn3']]);
-  assert.equal(await sweepHookMail(bus), 0);
+  assert.equal(await sweep(), 0);
 });
 
 test('обход не повторяет исчерпанное пробуждение, новое письмо будит снова', async (t) => {
-  const { bus, member, mail, calls, retries } = await setup(t);
+  const { bus, member, mail, calls, retries, sweep } = await setup(t);
   await claimCodexMail(bus, member, submit);
   await claimCodexMail(bus, member, stop);
   await mail('а');
@@ -441,27 +443,29 @@ test('обход не повторяет исчерпанное пробужде
   await codex.hook(bus, {}, { sleep: async () => {} });
   delete bus.env.CLAUDE_WT_CODEX_RETRY;
   assert.equal(wakes(calls), 1);
-  assert.equal(await sweepHookMail(bus), 0);
-  await mail('б');
+  assert.equal(await sweep(), 0);
+  rollout(bus, [['task_complete', 'turn2', Date.now() + 1000]]);
+  assert.equal(await sweep(), 1);
   assert.equal(wakes(calls), 2);
 });
 
 test('принятый сигнал ждёт в очереди codex без замены, потраченный впустую заменяется', async (t) => {
-  const { bus, mail, calls, retry } = await idle(t);
+  const { bus, mail, calls, retry, sweep } = await idle(t);
   rollout(bus, [['turn_aborted', 'turn1']]);
   await mail('после Esc');
   const later = bus.now() + 100000;
   bus.now = () => later;
   await retry();
-  assert.equal(await sweepHookMail(bus), 0);
+  assert.equal(await sweep(), 0);
+  await mail('ещё одно, пока очередь стоит');
   assert.equal(wakes(calls), 1);
   rollout(bus, [['task_started', 'x', Date.now()], ['task_complete', 'x', Date.now() + 1000]]);
-  assert.equal(await sweepHookMail(bus), 1);
+  assert.equal(await sweep(), 1);
   assert.equal(wakes(calls), 2);
 });
 
 test('большое письмо не режется в Stop, пачка в контексте ограничена', async (t) => {
-  const { bus, mail, calls, run } = await setup(t);
+  const { bus, mail, calls, run, sweep } = await setup(t);
   await run(submit);
   const big = await mail('я'.repeat(20000));
   const now = bus.now();
@@ -476,10 +480,22 @@ test('большое письмо не режется в Stop, пачка в к�
 });
 
 test('битое состояние не переживает resume', async (t) => {
-  const { bus, member, mail, join: rejoin, calls } = await setup(t);
+  const { bus, member, mail, join: rejoin, calls, sweep } = await setup(t);
   await claimCodexMail(bus, member, submit);
   writeFileSync(join(bus.dir, 'mail-hooks', id + '.json'), '{');
   await rejoin(21);
   await mail('дошло');
   assert.equal(calls.length, 1);
+});
+
+test('начало длинного хода дальше хвоста rollout: ход идёт, сигнал не заменяется', async (t) => {
+  const { bus, mail, calls, sweep } = await idle(t);
+  await mail('ждёт');
+  rollout(bus, [['task_started', 'turn2', Date.now()]]);
+  const day = join(bus.env.CODEX_HOME, 'sessions', '2026', '12', '31');
+  appendFileSync(join(day, `rollout-2026-12-31T00-00-00-${id}.jsonl`), (JSON.stringify({ type: 'x', payload: 'y'.repeat(1000) }) + '\n').repeat(600));
+  const later = bus.now() + 100000;
+  bus.now = () => later;
+  assert.equal(await sweep(), 0);
+  assert.equal(wakes(calls), 1);
 });

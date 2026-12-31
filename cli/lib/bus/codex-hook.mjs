@@ -57,29 +57,33 @@ export async function reserveWake(bus, member, previous = null) {
   // Stop не приходит при Esc и лимите, а убитый по таймауту хук простой не записал.
   if (!state.idle && (previous || !await bus.adapters[member.tool].turnEnded?.(bus, member, state.turn))) return null;
   if (previous ? state.wake?.token !== previous : state.wake?.until > bus.now()) return null;
+  // Принятый сигнал ещё ждёт в очереди окна: он принесёт и новое письмо.
+  if (!previous && state.wake?.queued && await bus.adapters[member.tool].queuePending?.(bus, member, state.wake.queued)) return null;
   const token = '[claude-wt wake ' + randomUUID() + ']';
   saveHookState(bus, member, { turn: state.turn, idle: true, wake: { token, until: bus.now() + 90000 } });
   return token;
 }
 
-// Обход раз в минуту из бота: письма окнам, чей ход кончился без Stop, и брошенные резервации. Живой сигнал
-// и исчерпанные повторы (failed) не трогает: их снимет хук или новое письмо. Ответ - сколько окон разбудили.
+// Обход раз в минуту из бота: окна, чей ход кончился без Stop, и брошенные резервации. Живой сигнал не трогает,
+// после исчерпанных повторов (failed) ждёт конца следующего хода. Доставка - отдельным процессом: запуск очереди
+// блокирующий и держал бы бота. Ответ - сколько доставок запущено.
 export async function sweepHookMail(bus) {
-  let woken = 0;
+  let started = 0;
   for (const name of listDir(bus, join(bus.dir, 'mail'), { strict: true }).sort()) {
     try {
       checkId(name);
       if (!letterIds(bus, name).length) continue;
       const member = currentMember(bus, name);
-      const before = member && bus.adapters[member.tool]?.hookState?.(bus, member);
-      if (!before || before.failed || before.wake?.until > bus.now()) continue;
-      if (before.wake?.queued && await bus.adapters[member.tool].queuePending?.(bus, member, before.wake.queued)) continue;
-      await deliver(bus, { id: name });
-      const after = bus.adapters[member.tool].hookState(bus, member);
-      if (after?.wake && after.wake.token !== before.wake?.token) woken += 1;
-    } catch { /* одно битое окно не держит остальные; причина - в журнале доставки */ }
+      const adapter = member && bus.adapters[member.tool];
+      const state = adapter?.hookState?.(bus, member);
+      if (!state || state.wake?.until > bus.now()) continue;
+      if (!state.idle && !await adapter.turnEnded(bus, member, state.turn)) continue;
+      if (state.failed && await adapter.queuePending(bus, member, state.failed) !== false) continue;
+      if (state.wake?.queued && await adapter.queuePending(bus, member, state.wake.queued)) continue;
+      if (adapter.deliverLater(bus, name)) started += 1;
+    } catch { /* одно битое окно не держит остальные */ }
   }
-  return woken;
+  return started;
 }
 
 // Резервирование (под members) хранит в wake.token первую строку целиком.
