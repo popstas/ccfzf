@@ -8,6 +8,8 @@ import { legacyPaths, liveAgents } from '../legacy.mjs';
 import { paths } from '../sources.mjs';
 import { vendorSessions } from '../bus-sessions.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
+import { agyDirOf, readAnnotationTitle } from '../bus/adapters/agy.mjs';
+import { readCodexSessions } from '../bus/adapters/codex-sessions.mjs';
 import { listMembers, visibleName } from '../bus/members.mjs';
 import { withLock } from '../bus/store.mjs';
 
@@ -120,7 +122,7 @@ function titlesOf(home, sid) {
 }
 
 // Имена сессии всех трёх агентов: {known, current, names}. names - текущее и прежние (custom-title транскрипта),
-// кроме тех, что сейчас носит другая живая сессия. known - есть процесс, участник шины или транскрипт.
+// кроме тех, что сейчас носит другая живая сессия. known - есть процесс, участник шины или запись на диске.
 export function sessionInfo(env, sid) {
   const claude = liveAgents(legacyPaths(env), env, { pipe: true });
   let bus = [];
@@ -134,10 +136,14 @@ export function sessionInfo(env, sid) {
   const mine = (s) => s.sessionId === sid || s.agentId === sid;
   const live = [...claude, ...bus];
   const { found, titles } = titlesOf(env.HOME || homedir(), sid);
-  const current = live.find(mine)?.name ?? member ?? titles.at(-1) ?? null;
+  const active = live.find(mine);
+  const known = found || Boolean(active) || member !== null;
+  const record = known ? null : readCodexSessions({ env }).get(sid);
+  const saved = typeof record?.name === 'string' && record.name.trim() ? record.name : null;
+  const current = active?.name ?? member ?? titles.at(-1) ?? saved ?? (known ? null : readAnnotationTitle(agyDirOf(env), sid));
   const taken = new Set(live.filter((s) => !mine(s)).map((s) => s.name));
   const names = [...new Set([current, ...titles.reverse()])].filter((n) => n && !taken.has(n));
-  return { known: found || live.some(mine) || member !== null, current, names, cwd: live.find(mine)?.cwd ?? null };
+  return { known: known || current !== null, current, names, cwd: active?.cwd ?? null };
 }
 
 export const sessionNames = (env, sid) => sessionInfo(env, sid).names;
