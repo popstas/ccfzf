@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { legacyWorld } from './legacy-world.mjs';
-import { findTask, futureDate, parseStatus, sessionNames, statusLine, writeStatus } from '../../cli/lib/task-status/task-file.mjs';
+import { findTask, futureDate, parseStatus, sessionInfo, sessionNames, statusLine, writeStatus } from '../../cli/lib/task-status/task-file.mjs';
 import { DEFAULTS } from '../../cli/lib/task-status/statuses.mjs';
 
 // Задача сессии в tasks.md и её строка `Статус:`. Только временные вольты.
@@ -209,4 +209,27 @@ test('вольт не читается - ошибка, а не единстве�
   put('- [ ] a\n\t- Сессия kb\n');
   mkdirSync(file(1));
   assert.throws(() => find('kb'), { code: 'EISDIR' });
+});
+
+const closedId = '11111111-2222-4333-8444-999999999999';
+
+test('закрытый Codex без участника шины: имя из журнала', () => {
+  e.write('.ccfzf/codex-sessions.jsonl', JSON.stringify({ id: closedId, name: 'old-work', cwd: '/w' }));
+  const info = sessionInfo(e.env, closedId);
+  assert.equal(info.known, true);
+  assert.equal(info.current, 'old-work');
+  assert.deepEqual(info.names, ['old-work']);
+});
+
+test('закрытая agy без участника шины: занятое имя из аннотации не участвует в поиске задачи', () => {
+  e.env.CCFZF_AGY_DIR = join(e.home, 'agy-home');
+  e.write(`agy-home/annotations/${closedId}.pbtxt`, 'title: "kb-head"\n');
+  const info = sessionInfo(e.env, closedId);
+  assert.equal(info.known, true);
+  assert.equal(info.current, 'kb-head');
+  assert.deepEqual(info.names, []);
+});
+
+test('без следов сессии на диске и в шине id неизвестен', () => {
+  assert.equal(sessionInfo(e.env, closedId).known, false);
 });
