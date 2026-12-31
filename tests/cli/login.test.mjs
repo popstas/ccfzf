@@ -18,7 +18,7 @@ const pending = { status: 200, body: { ok: true, state: 'pending' } };
 const done = (result) => ({ status: 200, body: { ok: true, state: 'done', result } });
 
 // polls - ответы на опросы по порядку, последний повторяется.
-function manager({ polls = [done('signed_in')], post, services = [] } = {}) {
+function manager({ polls = [done('signed_in')], post, services = [], cancel } = {}) {
   let n = 0;
   return (path, body) => {
     if (path === '/claude-wt/login/services') return { status: 200, body: { ok: true, services } };
@@ -26,7 +26,7 @@ function manager({ polls = [done('signed_in')], post, services = [] } = {}) {
       const r = polls[Math.min(n++, polls.length - 1)];
       return typeof r === 'function' ? r() : r;
     }
-    if (body?.cancel) return { status: 200, body: { ok: true } };
+    if (body?.cancel) return cancel ?? { status: 200, body: { ok: true } };
     return post ?? { status: 200, body: { ok: true, request: REQ } };
   };
 }
@@ -93,6 +93,7 @@ test('плохие аргументы - код 2, запроса нет', async 
     [['demo-admin', '--reason', 'я'.repeat(201)], /201 chars.*200/],
     [['--reason', 'x'], /service/],
     [['demo-admin', 'other', '--reason', 'x'], /one service/],
+    [['x'.repeat(101), '--reason', 'x'], /one service/],
     [['demo-admin', '--reason', 'x', '--timeout', '2d'], /bad --timeout/],
     [['demo-admin', '--reason', 'x', '--timeout', '31m'], /bad --timeout/],
     [['demo-admin', '--reason', 'x', '--machine', 'box-a'], new RegExp(`${HOST} only`)],
@@ -207,6 +208,26 @@ test('менеджер не принял просьбу: старый (404), н�
   const n = await noId.run(OK_ARGS);
   assert.equal(n.status, 1);
   assert.match(n.o.error, /no request id/);
+});
+
+test('текст ошибки менеджера не пересказывается - только код ответа', async (t) => {
+  const refused = { status: 400, body: { ok: false, reason: 'hunter2', error: 'hunter2' } };
+  for (const [mock, args] of [[{ post: refused }, OK_ARGS], [{ polls: [refused] }, OK_ARGS]]) {
+    const { run } = await setup(t, mock);
+    const r = await run(args);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /manager refused: HTTP 400/);
+    assert.doesNotMatch(r.stdout + r.stderr, /hunter2/);
+  }
+});
+
+test('отмена не подтверждена - сказано, что окно может остаться', async (t) => {
+  const { run } = await setup(t, { polls: [pending], cancel: { status: 500, body: { error: 'x' } } });
+  const r = await run([...OK_ARGS, '--timeout', '1s']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /cancel not confirmed/);
+  const ok = await setup(t, { polls: [pending] });
+  assert.doesNotMatch((await ok.run([...OK_ARGS, '--timeout', '1s'])).stderr, /cancel not confirmed/);
 });
 
 test('--list печатает только имена и названия', async (t) => {

@@ -26,8 +26,12 @@ const NO_ROUTE = `manager has no ${PATH} (old manager?)`;
 const bad = (error) => ({ code: BAD_ARGS, error });
 const fail = (error) => ({ code: EXIT.REFUSED, error });
 const oneLine = (s) => String(s).replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim();
-// Неизвестный путь менеджер отвечает 404 {error: 'Not found'}.
-const refusal = (r, res) => (r.status === 404 ? NO_ROUTE : res.error);
+// Текст отказа менеджера не пересказывается - только код ответа: он идёт в транскрипт агента.
+// Неизвестный путь менеджер отвечает 404. Без ответа (обрыв, таймаут) текст свой.
+function refusal(r, res) {
+  if (r.status === 404) return NO_ROUTE;
+  return r.status ? `manager refused: HTTP ${r.status}` : res.error;
+}
 
 // → {url} или готовый отказ. Код 2 у login - только про аргументы: «нет трекера» - это 1.
 function manager(opts, env) {
@@ -84,11 +88,11 @@ async function waitResult({ url, request, deadline, env, stop }) {
       return gaveUp('error', refusal(r, res));
     } else {
       // Обрыв, таймаут, 5xx: машина могла на миг пропасть - опрашиваем дальше, до срока.
-      lost = res.error;
+      lost = refusal(r, res);
     }
     const left = deadline - Date.now();
     if (!stop.sig && left > 0) await stop.sleep(Math.min(pollMs, left));
-    if (stop.sig) return gaveUp('error', `interrupted (${stop.sig}), request cancelled`);
+    if (stop.sig) return gaveUp('error', `interrupted (${stop.sig})`);
     if (left <= 0) return lost ? gaveUp('error', `manager lost: ${lost}`) : gaveUp('timeout');
   }
 }
@@ -100,7 +104,8 @@ export default async function login(args, opts, env) {
     return list(opts, env);
   }
   const [service] = args;
-  if (args.length !== 1 || !/^\S+$/.test(service)) return bad('login takes one service name (login --list shows them)');
+  // 100 знаков - предел имени у менеджера.
+  if (args.length !== 1 || !/^\S{1,100}$/.test(service)) return bad('login takes one service name (login --list shows them)');
   const reason = typeof opts.reason === 'string' ? oneLine(opts.reason) : '';
   if (!reason) return bad('--reason "<why you need to sign in>" is required');
   if (reason.length > REASON_MAX) return bad(`--reason too long: ${reason.length} chars, ${REASON_MAX} at most`);
@@ -130,7 +135,9 @@ export default async function login(args, opts, env) {
     try {
       end = await waitResult({ url: m.url, request, deadline, env, stop });
       // Таймаут, сигнал и обрыв - отказ: окно в пикере закрывается. Не дошло - менеджер снимет по сроку.
-      if (end.cancel) await post(m.url, PATH, { id, cancel: request }, { timeoutMs: timeoutMs(env) });
+      if (end.cancel && answer(await post(m.url, PATH, { id, cancel: request }, { timeoutMs: timeoutMs(env) })).code !== EXIT.OK) {
+        warnings.push('cancel not confirmed: the window may stay open until the manager drops the request');
+      }
     } finally {
       // Только своё: объявленное заново за время входа остаётся.
       if (declared.wait) {
