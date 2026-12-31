@@ -416,6 +416,40 @@ test('self-closed.json: последний пункт не marked или ист�
   assert.equal(e.exists(SELF_CLOSED), false);
 });
 
+const humanAt = (id, at) => e.write(`.claude/claude-wt/${id}.state.json`, { state: 'review', humanAt: at });
+const marked = (at) => [{ id: 'a1', at, kind: 'marked', text: 'demo result' }];
+
+test('self-closed.json: пользователь написал после итога - итог не пишется, прежняя запись сессии убрана', async () => {
+  const other = { id: randomUUID(), name: 'other', at: 1, closedAt: nowSec() };
+  for (const agent of ['claude', 'agy']) {
+    const id = randomUUID();
+    writeHistory(id, marked(1798250000));
+    humanAt(id, 1798250001);
+    e.write(SELF_CLOSED, { items: [{ id, name: 'demo', at: 1798250000, closedAt: nowSec() - 60 }, other] });
+    await noteSelfClosed(e.env, legacyPaths(e.env), id, 'demo', { agent });
+    assert.deepEqual(e.read(SELF_CLOSED).items, [other], agent);
+  }
+});
+
+test('self-closed.json: «сделай и закройся», тот же итог той же секунды и без humanAt - пишется', async () => {
+  // Обычный путь: промпт, затем помеченный итог того же хода.
+  for (const [at, human] of [[1798250100, 1798250000], [1798250000, 1798250000], [1798250000, 0], [1798250000, undefined]]) {
+    const id = randomUUID();
+    writeHistory(id, marked(at));
+    if (human !== undefined) humanAt(id, human);
+    await note(id);
+    assert.equal(e.read(SELF_CLOSED).items.at(-1)?.id, id, `at ${at}, humanAt ${human}`);
+  }
+});
+
+test('self-closed.json: у codex humanAt двигают и письма шины - итог пишется, как раньше', async () => {
+  const id = randomUUID();
+  writeHistory(id, marked(1798250000));
+  humanAt(id, 1798250001);
+  await noteSelfClosed(e.env, legacyPaths(e.env), id, 'demo', { agent: 'codex' });
+  assert.equal(e.read(SELF_CLOSED).items.at(-1)?.id, id);
+});
+
 test('self-closed.json: ребёнок head не пишется', async () => {
   const id = randomUUID();
   writeHistory(id);
@@ -516,7 +550,7 @@ test('--self --silent: без self-closed.json файл не появляетс�
 test('--self --silent: пользователь написал после команды (humanAt новее) - запись есть, как без флага', async () => {
   const env = silentWorld();
   const id = e.me.sessionId;
-  writeHistory(id);
+  writeHistory(id, marked(nowSec() + 60));
   await silentClose(env, { humanAt: nowSec() + 30 });
   assert.deepEqual(e.read(SELF_CLOSED).items.map((i) => i.id), [id]);
 });
@@ -647,7 +681,7 @@ test('--self agy: не ребёнок с marked пишет self-closed.json; --s
   const id2 = randomUUID();
   env = silentWorld({ id: id2 });
   writeVendorMember('agy', id2, selfProc, { name: 'agy-replied' });
-  writeHistory(id2, [{ id: 'm2', at: 1798252000, kind: 'marked', text: 'new reply' }]);
+  writeHistory(id2, [{ id: 'm2', at: nowSec() + 60, kind: 'marked', text: 'new reply' }]);
   r = await selfClose({ ...env, CLAUDE_WT_AGENT: 'agy', ANTIGRAVITY_CONVERSATION_ID: id2 }, ['--silent']);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   e.write(`.claude/claude-wt/${id2}.state.json`, { state: 'review', source: 'agy', humanAt: nowSec() + 30 });

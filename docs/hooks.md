@@ -531,7 +531,14 @@ in the Answer queue until they are read. No hook writes it: the watcher of
 ```
 
 A session (Claude Code, `agy`, or Codex) is added only when the last item of
-its `<id>.answers.json` is `marked`; `at` is the `at` of that item, `name`
+its `<id>.answers.json` is `marked`. A Claude Code or `agy` session is also
+skipped, and its earlier entry removed, when `humanAt` of `state.json` is
+strictly newer than that item: the user wrote after the result, so it has been
+seen. Without `humanAt` the item is added. Codex is not checked, because a bus
+letter without the bell-mail marker moves its `humanAt` too and an unread result
+would be lost.
+
+`at` is the `at` of that item, `name`
 comes from the session registry (Claude), the bus member's visible name, or the
 `agy` annotation title (empty when none). Children of a head are not added
 (including `agy` and Codex children recorded in `~/.ccfzf/children/<spawnId>.json`
