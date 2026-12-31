@@ -3,7 +3,7 @@
 // оттуда её отдаёт `ccfzf --state` полем `wait`. Снимает её `wait clear`,
 // а в Claude Code ещё и хук wt-progress.sh на промпте человека или сообщении своего head.
 // Цель — своя сессия: вызывающая по умолчанию, иначе она же или её потомок.
-import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { linkSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { EXIT } from '../out.mjs';
 import { paths, readJson } from '../sources.mjs';
@@ -32,12 +32,21 @@ export function replyWaits(env) {
   });
 }
 
-// Удалить ожидание, если в файле всё ещё запись seen: объявленное заново не трогаем.
+// setAt - в секундах: объявленное в ту же секунду отличает только текст.
+const sameWait = (a, b) => a?.setAt === b.setAt && a.ask === b.ask && String(a.replyFrom) === String(b.replyFrom);
+
+// Удалить ожидание, если в файле всё ещё запись seen: объявленное заново не трогаем. Файл сначала забирается
+// rename и сверяется уже забранный: между сверкой на месте и удалением `wait set` мог объявить новое.
 export function dropReplyWait(env, id, seen) {
-  const now = readJson(fileOf(env, id));
-  // setAt - в секундах: объявленное в ту же секунду отличает только текст.
-  if (now?.setAt !== seen.setAt || now.ask !== seen.ask || String(now.replyFrom) !== String(seen.replyFrom)) return;
-  rmSync(fileOf(env, id), { force: true });
+  const file = fileOf(env, id);
+  if (!sameWait(readJson(file), seen)) return;
+  const taken = `${file}.${process.pid}.drop`;
+  try { renameSync(file, taken); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+  if (!sameWait(readJson(taken), seen)) {
+    // Забрали чужое - вернуть на место; объявленное ещё позже не затираем.
+    try { linkSync(taken, file); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
+  rmSync(taken, { force: true });
 }
 
 const describe = (w) => `${w.kind}: ${w.ask}${w.clearBy ? ` (clear by: ${w.clearBy})` : ''}`;
