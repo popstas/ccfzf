@@ -27,6 +27,7 @@ function manager({ polls = [done('signed_in')], post, services = [], cancel } = 
       return typeof r === 'function' ? r() : r;
     }
     if (body?.cancel) return cancel ?? { status: 200, body: { ok: true } };
+    if (typeof post === 'function') return post();
     return post ?? { status: 200, body: { ok: true, request: REQ } };
   };
 }
@@ -166,6 +167,24 @@ test('менеджер пропал посреди ожидания: код 1 н
 test('короткий сбой связи переживается: следующий опрос даёт итог', async (t) => {
   const { run } = await setup(t, { polls: ['destroy', done('signed_in')] });
   assert.equal((await run(OK_ARGS)).status, 0);
+});
+
+test('на просьбу нет ответа (замер, обрыв): уходит второй раз, вход идёт дальше', async (t) => {
+  for (const first of ['hang', 'destroy']) {
+    let n = 0;
+    const { m, env, run } = await setup(t, { post: () => (n++ === 0 ? first : { status: 200, body: { ok: true, request: REQ } }) });
+    const r = await run(OK_ARGS, { env: { ...env, CLAUDE_WT_TIMEOUT_MS: '500' } });
+    assert.equal(r.status, 0, `${first}: ${r.stderr}`);
+    const [a, b, ...rest] = posts(m);
+    assert.deepEqual(a, b);
+    assert.deepEqual(rest, []);
+  }
+});
+
+test('нет ответа и на повтор: код 1, третьей просьбы нет', async (t) => {
+  const { m, env, run } = await setup(t, { post: () => 'hang' });
+  assert.equal((await run(OK_ARGS, { env: { ...env, CLAUDE_WT_TIMEOUT_MS: '300' } })).status, 1);
+  assert.equal(posts(m).length, 2);
 });
 
 test('сигнал во время ожидания шлёт cancel и снимает ожидание', async (t) => {
