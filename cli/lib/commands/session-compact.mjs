@@ -28,27 +28,34 @@ const FOREIGN = ['url', 'machine', 'enter', 'check', 'clear', 'tree', 'sessions'
 // Сам набор — общий с ботом claude-wt (type-session.mjs); здесь — разбор
 // аргументов и проверки таймера: автокомпакт выключен, мало простоя. Общее с
 // `session extend` (session-extend.mjs): та же команда пикера с другим
-// фиксированным текстом. spec: {name, text, refuse?(row) → {reason, error}|null}
-// — свой отказ после `disabled`.
+// фиксированным текстом. spec: {name, text, allowForce?, refuse?(row) → {reason, error}|null}
+// — свой отказ после `disabled`; `allowForce: true` разрешает `--force`
+// (обход только `disabled`, с записью `force: true` в журнал).
 export function idleType(spec, args, opts, env) {
-  const USAGE = `usage: session ${spec.name} <session> [--min-idle <min>] [--dry-run]`;
+  const allowForce = spec.allowForce === true;
+  const USAGE = `usage: session ${spec.name} <session> [--min-idle <min>]${allowForce ? ' [--force]' : ''} [--dry-run]`;
   const dry = opts['dry-run'] === true;
+  const force = allowForce && opts.force === true;
   const minIdleRaw = opts['min-idle'];
   const minIdle = minIdleRaw === undefined ? null : Number(minIdleRaw);
   const refuse = (error) => ({ id: null, name: null, host: null, code: EXIT.REFUSED, ok: false, result: 'refused', reason: 'usage', error });
 
   if (args.length !== 1) return refuse(USAGE);
-  const foreign = FOREIGN.find((k) => opts[k] !== undefined);
+  const foreign = (allowForce ? FOREIGN : [...FOREIGN, 'force']).find((k) => opts[k] !== undefined);
   if (foreign) return refuse(`--${foreign} is not an option of session ${spec.name}; ${USAGE}`);
   if (minIdle !== null && !(Number.isFinite(minIdle) && minIdle >= 0 && /^\d+(\.\d+)?$/.test(minIdleRaw))) {
     return refuse(`--min-idle needs minutes, a number >= 0: ${minIdleRaw}`);
   }
 
-  const entry = { command: spec.name, ...(minIdleRaw !== undefined ? { minIdle } : {}) };
+  const entry = {
+    command: spec.name,
+    ...(minIdleRaw !== undefined ? { minIdle } : {}),
+    ...(force ? { force: true } : {}),
+  };
   return typeSession(env, args[0], spec.text, {
     entry,
     dry,
-    before: (row) => (row.autoCompact === false
+    before: (row) => (!force && row.autoCompact === false
       ? { reason: 'disabled', error: `auto-compact is turned off for ${row.title ?? row.id} (ccfzf --auto-compact ${row.id} on)` }
       : spec.refuse?.(row) ?? null),
     afterReady: (row) => {

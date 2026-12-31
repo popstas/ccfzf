@@ -215,6 +215,9 @@ test('не найдена, лишние аргументы, кривой --min-i
   refused(s.run([]), 'usage');
   refused(s.run([CHILD1, '--min-idle', 'soon']), 'usage');
   refused(s.run([CHILD1, '--machine', 'box-a']), 'usage');
+  const forced = s.run([CHILD1, '--force']);
+  refused(forced, 'usage');
+  assert.match(forced.o.error, /--force is not an option of session compact/);
   assert.equal(s.run([CHILD1]).calls.length, 3);
 }));
 

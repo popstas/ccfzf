@@ -39,7 +39,7 @@ claude-wt session type <child> <text> [--enter]  type into your child's input bo
 claude-wt session type <child> --check   show your child's input box, type nothing
 claude-wt session compact <session> [--min-idle <min>] [--dry-run]
                                          /compact into an idle session's empty input box (the picker's auto-compact)
-claude-wt session extend <session> [--min-idle <min>] [--dry-run]
+claude-wt session extend <session> [--min-idle <min>] [--force] [--dry-run]
                                          "." into an idle session's empty input box (the picker's cache extension)
 claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]   speak the text on a machine (Silero, SAPI fallback)
 claude-wt notify-desktop (<text> | --stdin)   a toast on the desktop of nb, stays until OK
@@ -605,7 +605,7 @@ else, and `session type` keeps its children-only rule.
 
 ### `session extend`: the picker's cache extension
 
-`session extend <session> [--min-idle <min>] [--dry-run]` types `.` into the
+`session extend <session> [--min-idle <min>] [--force] [--dry-run]` types `.` into the
 input box of an idle session and presses Enter. The picker calls it instead of
 `session compact` for a child of a live project (Stas's decisions of
 2026-12-19): while at least one ancestor is not dimmed, the child keeps its
@@ -614,18 +614,25 @@ context, and the dot keeps its prompt cache warm. The intro of
 
 - **Everything as `session compact`** ([above](#session-compact-the-pickers-auto-compact)):
   any session and no caller, the same gates, `disabled` when auto-compact is
-  off for the session, `--min-idle` since `agent.cacheAt`, `--dry-run`, the
-  same `--json` line, exit codes and `reason` slugs, plus one more:
+  off for the session (unless `--force` is given), `--min-idle` since
+  `agent.cacheAt`, `--dry-run`, the same `--json` line, exit codes and `reason`
+  slugs, plus one more:
 
   | `reason` | code | meaning |
   |---|---|---|
   | `not-claude` | 1 | a codex or agy session (`vendor` in `ccfzf --state`): they are not extended |
 
+- **`--force`** skips only the `autoCompact: false` (`disabled`) check, for the
+  picker's manual timed auto-extend (Stas's decision of 2026-12-31). All other
+  gates (`not-claude`, live idle Claude session, WezTerm, empty `❯` box,
+  `--min-idle`, quiet hook) still apply. `session compact --force` is refused
+  with `reason: "usage"`.
 - **One character is checked like any text.** The box must be empty before
   the paste (`input-busy` otherwise), so a `.` seen in it after the paste is
   ours; not seen — `not-landed`, Enter not sent.
 - **Logged** to `~/.ccfzf/typed.jsonl` with `command: "extend"`, `text: "."`
-  and the fields of `session compact`. The `sending` line written before Enter
+  and the fields of `session compact`, plus `force: true` when `--force` is
+  set (not written on `--dry-run`). The `sending` line written before Enter
   (`step: "enter"`) is what the hook reads to keep the turn quiet
   ([hooks.md](hooks.md#auto-extend)) and what `ccfzf` reads to keep the pair
   out of the turn start and the last reply ([state.md](state.md)).
