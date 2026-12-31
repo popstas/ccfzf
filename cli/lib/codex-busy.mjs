@@ -33,18 +33,18 @@ export function findCodexRollout(env, id, { fullScan = true } = {}) {
   return listRollouts(root).findLast((f) => f.toLowerCase().endsWith(suffix)) ?? null;
 }
 
-// Хвост rollout-файла codex (до 512 КБ, как codex_tail_facts в ccfzf): последнее событие хода
-// даёт 'active' (task_started), 'review' (task_complete), 'idle' (turn_aborted) или null.
-export function codexRolloutState(env, id) {
+// Границы ходов из хвоста rollout-файла codex (до 512 КБ, как codex_tail_facts в ccfzf), от последней к первой.
+const BOUNDARIES = new Set(['task_started', 'task_complete', 'turn_aborted']);
+function* turnBoundaries(env, id) {
   const file = findCodexRollout(env, id);
-  if (!file) return null;
+  if (!file) return;
   let fd;
   let buf;
   let start = 0;
   try {
     fd = openSync(file, 'r');
     const size = fstatSync(fd).size;
-    if (size <= 0) return null;
+    if (size <= 0) return;
     start = Math.max(0, size - CODEX_TAIL);
     const len = size - start;
     buf = Buffer.allocUnsafe(len);
@@ -56,7 +56,7 @@ export function codexRolloutState(env, id) {
     }
     buf = buf.subarray(0, offset);
   } catch {
-    return null;
+    return;
   } finally {
     if (fd !== undefined) {
       try { closeSync(fd); } catch {}
@@ -70,12 +70,32 @@ export function codexRolloutState(env, id) {
     let o;
     try { o = JSON.parse(raw); } catch { continue; }
     if (!o || typeof o !== 'object' || o.type !== 'event_msg') continue;
-    const kind = o.payload?.type;
-    if (kind === 'task_started') return 'active';
-    if (kind === 'task_complete') return 'review';
-    if (kind === 'turn_aborted') return 'idle';
+    if (BOUNDARIES.has(o.payload?.type)) {
+      yield { kind: o.payload.type, turn: o.payload.turn_id, at: Date.parse(o.timestamp) };
+    }
   }
-  return null;
+  // Начало дальше хвоста: идёт длинный ход.
+  if (start > 0) yield { kind: 'task_started' };
+}
+
+// Последнее событие хода даёт 'active' (task_started), 'review' (task_complete), 'idle' (turn_aborted) или null.
+export function codexRolloutState(env, id) {
+  const [last] = turnBoundaries(env, id);
+  return { task_started: 'active', task_complete: 'review', turn_aborted: 'idle' }[last?.kind] ?? null;
+}
+
+// Кончился ли ход turn: последняя граница - конец его или более позднего хода (id - UUIDv7, растут). Конец
+// прежнего хода не считается: хук нового бывает раньше записи о его начале.
+export function codexTurnEnded(env, id, turn) {
+  const [last] = turnBoundaries(env, id);
+  return Boolean(last) && last.kind !== 'task_started' && last.turn >= turn;
+}
+
+// Ждёт ли своей очереди сообщение, принятое `codex queue` в момент at: после него не кончился ни один ход.
+// После Esc codex держит очередь до ввода человека. Rollout не прочитан - не знаем, null.
+export function codexQueuePending(env, id, at) {
+  const [last] = turnBoundaries(env, id);
+  return last ? last.kind === 'task_started' || last.at <= at : null;
 }
 
 export function isCodexRolloutBusy(env, id) {

@@ -3,6 +3,8 @@ from importlib import import_module
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import time
 import uuid
@@ -11,6 +13,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from choices import analyze, free_question, limited, record_answer, take_mark, write_atomic
 
 SOURCE = 'codex-choices'
+CLI = Path(__file__).resolve().parents[1] / 'cli' / 'claude-wt.mjs'
+WAKE = re.compile(r'\[claude-wt wake [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\]'
+                  r'(?:\n\[claude-wt bell-mail [0-9a-f-]{36}\])?')
+
+
+def mail_result(event: dict) -> dict:
+    # Тело инструмента и ответ модели шине не нужны.
+    payload = {k: event[k] for k in ('session_id', 'turn_id', 'hook_event_name', 'prompt') if k in event}
+    try:
+        result = subprocess.run(['node', str(CLI), 'msg', 'hook', 'codex'],
+                                input=json.dumps(payload).encode(), stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=12, check=True)
+        output = result.stdout
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        # Node мог уже подтвердить письмо и задержаться на настройке звонка.
+        output = error.stdout
+    except OSError:
+        return {}
+    try:
+        data = json.loads(output) if output else {}
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
 
 
 def _is_bus_mail(prompt) -> bool:
@@ -24,12 +49,30 @@ def main():
     if os.environ.get('CLAUDE_WT_AGENT') != 'codex':
         return
     event = json.load(sys.stdin)
-    if not isinstance(event, dict) or event.get('hook_event_name') not in ('UserPromptSubmit', 'Stop'):
+    mail = '--mail' in sys.argv[1:]
+    kind = event.get('hook_event_name') if isinstance(event, dict) else None
+    if kind not in ('UserPromptSubmit', 'Stop') and not (mail and kind == 'PostToolUse'):
         return
     sid = event.get('session_id')
     if not isinstance(sid, str) or str(uuid.UUID(sid)) != sid:
         return
-    if event['hook_event_name'] == 'UserPromptSubmit':
+    prompt = event.get('prompt')
+    wake = mail and kind == 'UserPromptSubmit' and isinstance(prompt, str) and WAKE.fullmatch(prompt)
+    if mail:
+        result = mail_result(event)
+        # Не отдаём модели служебный сигнал, даже если CLI недоступен.
+        specific = result.get('hookSpecificOutput')
+        context = specific.get('additionalContext') if isinstance(specific, dict) else None
+        if wake and not (isinstance(context, str) and context.strip()):
+            result = {'decision': 'block', 'reason': 'Stale wake token'}
+        if result:
+            print(json.dumps(result, ensure_ascii=False), flush=True)
+        # До очистки и работы со звуком: промежуточный Stop и опоздавший
+        # сигнал должны сохранить предыдущий итог вместе с кнопками.
+        if kind == 'PostToolUse' or result.get('decision') == 'block':
+            return
+    # Для принятого wake звук синхронизировал JS по id первого письма.
+    if kind == 'UserPromptSubmit' and not wake:
         try:
             import_module('codex-bell-mail').sync_bell_mail(event, dict(os.environ))
         except Exception:
@@ -46,9 +89,15 @@ def main():
     previous_id = None
     prev_human_at = 0
     prev_turn_start = 0
+    text = event.get('last_assistant_message')
+    turn = event.get('turn_id')
+    empty_stop = kind == 'Stop' and not (isinstance(text, str) and text.strip())
     if state.exists():
         previous = json.loads(state.read_text(encoding='utf-8'))
         if not isinstance(previous, dict) or previous.get('source') != SOURCE:
+            return
+        # Stop заблокированного wake не должен завершить чужой ход или убрать кнопки.
+        if mail and turn and empty_stop and previous.get('codexTurnId') != turn:
             return
         previous_choices = previous.get('choices')
         if isinstance(previous_choices, dict):
@@ -64,6 +113,8 @@ def main():
             if isinstance(ta, (int, float)) and not isinstance(ta, bool):
                 prev_turn_start = ta
         state.unlink()
+    elif mail and turn and empty_stop:
+        return
     # После обрыва state уже может отсутствовать. Чужие данные не трогаем;
     # старый asked без source узнаём по id удалённого собственного state.
     for path in (asked, answer):
@@ -76,7 +127,7 @@ def main():
             path.unlink()
     if event['hook_event_name'] == 'UserPromptSubmit':
         at = time.time()
-        if _is_bus_mail(event.get('prompt')):
+        if wake or _is_bus_mail(prompt):
             human_at = prev_human_at
         else:
             human_at = int(at)
@@ -89,12 +140,14 @@ def main():
                 except OSError:
                     pass
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        write_atomic(state, dict(
+        active = dict(
             source=SOURCE, state='active', updated=at, turnAt=at, turnStart=at, humanAt=human_at,
-        ))
+        )
+        if mail and turn:
+            active['codexTurnId'] = turn
+        write_atomic(state, active)
         return
-    text = event.get('last_assistant_message')
-    if not isinstance(text, str) or not text.strip():
+    if empty_stop:
         take_mark(mark)
         at = time.time()
         root.mkdir(mode=0o700, parents=True, exist_ok=True)

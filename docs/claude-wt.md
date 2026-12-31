@@ -2740,8 +2740,8 @@ only your own sessions: that is the one exception to the ownership rule
 | `msg send --to <member> ... (<text> \| --stdin \| --file <path>)` | One letter to every `--to`, one source of text, 65536 bytes at most (`--file` must be a regular file). `--reply-to <msgId>` marks the answer to a letter; `--reply-within <minutes>` asks the bus to tell you if no reply comes ([deadlines](#reply-deadlines)). `--wait "<what you wait for>"` does in the same command what `wait set --kind external --ask "…"` would do for the sender, once at least one recipient is `handed`, `stored` or `pending`; an empty text or one over 500 characters is refused before anything is sent, as by `wait set`, and if the wait can't be written the letter is still sent, the exit code is unchanged and `warnings` says `wait not set: …`. The wait remembers those recipients (`replyFrom`) and goes away when one of them answers by `msg send` ([`wait`](#session-and-head-commands)); a removal that fails is a `wait not cleared: …` warning of the answering command. (`msg read --wait` is a different thing: a flag without a value.) Input is checked before anything is joined or written |
 | `msg read [--ack] [--wait [--timeout <s>]]` | Letters in your own mailbox, 32 at most, oldest first. Without `--ack` it changes nothing and can be repeated. `--ack` takes them out. `--wait` reads and takes them as soon as one comes, at most once a second; without `--timeout` it waits until one comes, after `--timeout` it answers an empty list, exit 0. JSON `{letters, remaining}` |
 | `msg ack <msgId>...` | Removes letters you have handled from your own mailbox. JSON `{acked, missing}` |
-| `msg deliver [<member>]` | Needs no session. Hands stored letters to members that take them by push (codex) now: one member, or every mailbox with letters for such a member. JSON `{handed, stopped}`; exit 1 while the bus is stopped, 2 for an unknown member |
-| `msg hook <tool>` | For agent hooks only ([hooks.md](hooks.md#bus-mail-hooks)): reads the hook JSON from stdin, never prints to stdout; exit 2 only when it hands letters over (on stderr), else 0 |
+| `msg deliver [<member>]` | Needs no session. Retries delivery to one push member or all push mailboxes. For hook-enabled Codex it can queue a wake while idle. The hook confirms delivery. JSON `{handed, stopped}`; exit 1 while the bus is stopped, 2 for an unknown member |
+| `msg hook <tool>` | For agent hooks only ([hooks.md](hooks.md#bus-mail-hooks)): reads hook JSON from stdin. Codex can return [mail hook JSON](hooks.md#codex-mail-delivery) on stdout. Claude exits 2 when delivering letters on stderr. Otherwise exit 0 |
 
 **The safe way to read is `msg read`, then `msg ack <msgId>`.** `read --ack`
 and `read --wait` delete the letters before they are printed: if the command
@@ -2856,7 +2856,26 @@ review between agents uses 30 minutes.
   head tree still sets `mailAt` of the session, so a snoozed one wakes up, and
   the turn that gets the letter ends loud ([hooks.md](hooks.md#wake-marks);
   Claude only, Codex and `agy` have neither).
-- **codex: push.** The sender delivers itself: `codex queue --thread <id>
+- **Codex with [mail hooks](hooks.md#codex-mail-delivery).** A recognized
+  `UserPromptSubmit` opts the current process generation into hook delivery.
+  For a busy window, mail stays `stored` until a submit, PostToolUse or Stop
+  takes up to 32 letters (32 KiB, 8,000 bytes in Stop) in mailbox order. A Stop with mail continues the
+  turn. An empty Stop marks the recipient idle under the same lock.
+  The next batch reserves one short `[claude-wt wake <uuid>]` prompt.
+  The sender runs `codex queue` outside the locks. A successful wake alone
+  leaves the letters in the mailbox. The hook writes the full context to
+  its caller before acknowledging the letters. A crash between that write,
+  acknowledgement and processing by Codex can cause duplicate delivery or
+  leave the model without the context.
+  A turn that ended without Stop is recognized by its end in the rollout.
+  A detached retry checks the generation and token before replacing a
+  pending wake. A wake that Codex accepted and has not run yet stays. It uses the registration backoff with a minimum wait of
+  15 seconds after a successful queue. If the retry dies, a new send,
+  `msg deliver` or the minute sweep of `claude-wt-bot` can replace a
+  90-second-old reservation. After retries run
+  out the letters remain stored. A stale wake can produce one blocked
+  empty turn without a model reply.
+- **Codex before opt-in or after resume.** The sender delivers itself: `codex queue --thread <id>
   --message <text>`, one letter at a time, oldest first, with the same codex
   binary as the live window. A busy codex thread queues it. Exit code 0 means
   "queued", then the letter is deleted (`handed`). On an error the letter and
@@ -3200,7 +3219,7 @@ letter is READY without `--reply-to`, and Claude's flags are refused. The differ
   `arrive-failed` or `register-failed` at the end if no attempt succeeded.
   Until a retry succeeds, letters of the old conversation can reach the new
   one; a retry that was killed doesn't come back.
-- **NUL in a letter reaches codex as U+FFFD**: a command-line argument can't
+- **NUL in a legacy push letter reaches codex as U+FFFD**: a command-line argument can't
   carry NUL. A letter that `codex queue` can never take (for example almost
   all NUL, longer than 128 KiB after the replacement) fails every time and
   blocks that codex mailbox, like any letter that always fails.

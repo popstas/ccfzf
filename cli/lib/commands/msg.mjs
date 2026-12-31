@@ -362,7 +362,7 @@ function hookProc(bus, adapter, startPid) {
 }
 
 // msg hook <tool>: вход хука агента (только для хуков). Время начала берём до чтения stdin (ctx.at - его уже
-// взял тонкий вход msg-hook.mjs, который и прочитал stdin). Дальше решает адаптер. stdout пуст всегда, error в ответе не бывает: любая ошибка - код 0 (строку журнала пишет адаптер).
+// взял тонкий вход msg-hook.mjs, который и прочитал stdin). Дальше решает адаптер. stdout у Codex может содержать JSON, error в ответе не бывает: любая ошибка - код 0 (строку журнала пишет адаптер).
 // Код 2 - только когда приёмник отдал письма (текст уже в stderr).
 export async function hook(rest, opts, env, ctx = {}) {
   const quiet = { code: EXIT.OK, text: (rest.length === 1 ? AGENTS[rest[0]]?.hookQuietStdout : null) ?? '' };
@@ -379,6 +379,7 @@ export async function hook(rest, opts, env, ctx = {}) {
     const findProc = () => hookProc(bus, adapter, startPid);
     const r = await adapter.hook(bus, { event, proc: findProc(), at }, {
       findProc,
+      writeMail: ctx.writeMail,
       sleep: ctx.sleep,
       pauses: ctx.pauses,
       write: ctx.write,

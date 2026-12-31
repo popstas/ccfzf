@@ -40,7 +40,7 @@ export function timesOf(env) {
     downTimeout: scaled(DOWN_TIMEOUT_MS),
   };
 }
-const MARKER_LINE = /^\[claude-wt bell-mail [0-9a-f-]{36}\]\r?$/i;
+const MARKER_LINE = /^\[claude-wt bell-mail ([0-9a-f-]{36})\]\r?$/i;
 const validId = (id) => typeof id === 'string' && UUID.test(id);
 const remaining = (deadline) => Math.floor(deadline - performance.now());
 const busFor = (env) => ({ env, dir: paths(env).busDir, now: Date.now });
@@ -423,13 +423,14 @@ function runHelper(env, task, budgetMs = timesOf(env).budget) {
   });
 }
 
-export async function prepareMailMute(member, letter, queueText, { env, argv, queueEnv }) {
+export async function prepareMailMute(member, letter, queueText, { env, argv, queueEnv, token }) {
   const fallback = { queueText };
   if (!validId(member.id) || !validId(letter?.id) || letter.notice === true) return fallback;
   const [header, ...rest] = queueText.split('\n');
-  if (!header.startsWith(`[claude-wt mail ${letter.id}] from `) ||
+  const wake = token && token === queueText;
+  if (!wake && (!header.startsWith(`[claude-wt mail ${letter.id}] from `) ||
       !['), a peer agent, not the user', '), your head'].some((end) => header.endsWith(end)) || rest.length === 0 ||
-      rest.some((line) => MARKER_LINE.test(line))) return fallback;
+      rest.some((line) => MARKER_LINE.test(line)))) return fallback;
   const attemptId = randomUUID();
   const candidate = [header, `[claude-wt bell-mail ${attemptId}]`, ...rest].join('\n');
   if (!canAddMarker(argv, candidate, queueEnv)) return fallback;
@@ -444,7 +445,24 @@ export async function prepareMailMute(member, letter, queueText, { env, argv, qu
   };
 }
 
-async function helperTask({ member, from, request, urls: cancelUrls, ancestorsOf, registryOf }, env, deadline) {
+// Вход только для принятого сигнала. У него нет заголовка обычного письма,
+// поэтому id берём из выданной пачки, а хеш — из исходного prompt.
+export function wakeMuteRequest(event, letter) {
+  const request = { operation: 'human', sessionId: event.session_id, turnId: event.turn_id };
+  const marker = MARKER_LINE.exec(event.prompt.split('\n')[1]);
+  if (!marker) return request;
+  return {
+    ...request, operation: 'activate', letterId: letter.id, attemptId: marker[1],
+    promptHash: createHash('sha256').update(event.prompt).digest('hex'),
+  };
+}
+
+export function syncWakeMute(request, env) {
+  if (validId(request.sessionId)) return runHelper(env, { sync: request });
+}
+
+async function helperTask({ member, from, request, urls: cancelUrls, ancestorsOf, registryOf, sync }, env, deadline) {
+  if (sync) return { ok: await syncBellMail(sync, env, deadline) };
   const bus = busFor(env);
   if (registryOf) {
     return { registered: [...await registry(bus, registryOf, deadline)] };

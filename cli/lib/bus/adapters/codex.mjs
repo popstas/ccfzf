@@ -1,4 +1,4 @@
-// Адаптер codex: письма доставляет отправитель (push) через `codex queue`, сроков ответа и своего канала у пары
+// Адаптер codex: до подключения хуков работает push через `codex queue`, сроков ответа и своего канала у пары
 // codex нет, удерживать нечего (письмо в занятый тред ждёт в очереди самого codex). В шину вступает только окно,
 // которое запустил claude-wt agent codex (метка CLAUDE_WT_AGENT=codex в окружении), и только SessionStart-хуком.
 // Какая это сессия в командах msg, говорит CODEX_THREAD_ID; CLAUDE_CODE_SESSION_ID codex не читает.
@@ -14,12 +14,14 @@ import { AUTO_ENV } from '../../calls.mjs';
 import {
   FLAGS_ENV, parseFlags, recordCodexSession, validFlags,
 } from './codex-sessions.mjs';
-import { currentMember, listMembers, register, servedBy } from '../members.mjs';
+import { claimMail as claimCodexMail, dropHookState, hookState, mailOutput, reserveWake, saveHookState, wakeToken } from '../codex-hook.mjs';
+import { firstGroup } from '../mailbox.mjs';
+import { sameServed, getMember, currentMember, listMembers, register, servedBy } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState, sameProcess } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
 import { errorCode } from '../render.mjs';
 import {
-  bellGeneration, bellMailRecipientCurrent, cancelMailMute, onRegisterLocked, prepareMailMute, retireMovedBellMail,
+  bellGeneration, bellMailRecipientCurrent, cancelMailMute, onRegisterLocked, prepareMailMute, retireMovedBellMail, syncWakeMute, wakeMuteRequest,
 } from './codex-bell-mail.mjs';
 import {
   RETRY_PAUSES_MS, realSleep, reasonOf, SOURCES, text,
@@ -42,6 +44,7 @@ const TIMEOUT_ENV = 'CLAUDE_WT_CODEX_TIMEOUT_MS';
 
 const TOOL = 'codex';
 const QUIET = { code: 0 };
+const BLOCK_WAKE = { code: 0, stdout: JSON.stringify({ decision: 'block', reason: 'Stale wake token' }) };
 const DELETED = ' (deleted)';
 const CLI = fileURLToPath(new URL('../../../claude-wt.mjs', import.meta.url));
 
@@ -311,9 +314,7 @@ async function sessionStart(bus, { event, proc, at }, opts) {
 // --- повтор в отдельном процессе ---
 
 // Входные данные от хука; что-то не так - null.
-function retryInput(raw) {
-  let v;
-  try { v = JSON.parse(raw); } catch { return null; }
+function retryInput(v) {
   if (v === null || typeof v !== 'object') return null;
   try { checkId(v.id); } catch { return null; }
   const optional = (s) => s === null || typeof s === 'string';
@@ -360,7 +361,10 @@ function windowProcess(bus, ref) {
 // Перед каждой процесс читается заново. Удачная - то же, что удачная первая (в том числе ignored).
 // Процесса нет - конец, код 0, одна строка журнала. Попытки кончились - тоже.
 async function retry(bus, raw, opts) {
-  const input = retryInput(raw);
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { /* ниже общий отказ */ }
+  if (parsed?.wake) return retryWake(bus, parsed, opts);
+  const input = retryInput(parsed);
   if (!input) {
     journal(bus, { ev: 'hook-failed', error: 'bad retry input' });
     return QUIET;
@@ -411,12 +415,13 @@ const EXEC_FAILED = new Set(['E2BIG', 'EACCES', 'EINVAL', 'ELOOP', 'ENOENT', 'EN
 // Как в core: под блокировкой доставки берём members с обычным сроком шины.
 // Во время передачи ящика старый UUID ещё может указывать на тот же процесс.
 // Итог - причина отказа или null. Занятый members - не смена получателя.
-async function recipientBeforeQueue(member, bus, proc, env) {
+async function recipientBeforeQueue(member, bus, proc, env, token) {
   const changed = 'codex recipient changed before queue';
   try {
     const store = bus ?? { dir: paths(env).busDir, env, now: Date.now };
     return await withLock(store, 'members', () =>
       bellMailRecipientCurrent(member, env) &&
+      (!token || hookState(bus, member)?.wake?.token === token) &&
       (!bus || (servedBy(bus, member.tool, proc)?.id === member.id && sameProcess(member, bus.procOf))),
     ) ? null : changed;
   } catch (e) {
@@ -424,7 +429,7 @@ async function recipientBeforeQueue(member, bus, proc, env) {
   }
 }
 
-async function deliver(member, letterText, { env = process.env, proc, bus, letter } = {}) {
+async function deliver(member, letterText, { env = process.env, proc, bus, letter, token } = {}) {
   const ms = timeoutOf(env);
   const binary = codexBinary(proc, env);
   const args = ['queue', '--thread', member.id, '--message'];
@@ -432,9 +437,9 @@ async function deliver(member, letterText, { env = process.env, proc, bus, lette
   const original = String(letterText).replaceAll('\0', '\uFFFD');
   let prepared = { queueText: original };
   try {
-    prepared = await prepareMailMute(member, letter, original, { env, argv: [binary, ...args], queueEnv });
+    prepared = await prepareMailMute(member, letter, original, { env, argv: [binary, ...args], queueEnv, token });
   } catch { /* сбой подготовки не задерживает исходное письмо */ }
-  const refused = (bus || prepared.recheck) ? await recipientBeforeQueue(member, bus, proc, env) : null;
+  const refused = (bus || prepared.recheck) ? await recipientBeforeQueue(member, bus, proc, env, token) : null;
   if (refused) {
     // /clear мог уже переместить письмо. Обычный drain нового id его увидит.
     await cancelMailMute(prepared, { env });
@@ -457,12 +462,89 @@ async function deliver(member, letterText, { env = process.env, proc, bus, lette
   return { ok: true };
 }
 
+// Успех queue не подтверждает ход. Отдельный процесс проверяет токен
+// после паузы и повторяет только пока хук его не забрал. Принятый сигнал, который ещё ждёт в очереди
+// codex, не заменяем: каждый лишний дал бы пустой ход. За ним дальше смотрит sweepHookMail.
+async function wakeIdle(bus, member, letter, token, attempt = 0) {
+  const adapter = bus.adapters[TOOL];
+  let ok = false;
+  const at = Date.now();
+  try {
+    const proc = bus.procOf(member.pid);
+    const result = await adapter.deliver(member, token, { bus, proc, env: bus.env, letter, token });
+    ok = result?.ok === true;
+    if (ok) await withLock(bus, 'members', () => {
+      const state = hookState(bus, member);
+      if (state?.wake?.token === token) saveHookState(bus, member, { ...state, wake: { ...state.wake, queued: at } });
+    });
+  } catch { /* письмо по-прежнему в ящике */ }
+  scheduleWakeRetry(bus, { wake: token, id: member.id, generation: bellGeneration(member), attempt, ok });
+}
+
+function scheduleWakeRetry(bus, input) {
+  const env = { ...cleanEnv(bus.env), [AUTO_ENV]: '1', [RETRY_ENV]: JSON.stringify(input) };
+  launch(bus, ['msg', 'hook', TOOL], env, { spawn: bus.adapters[TOOL].spawnRetry });
+}
+
+async function retryWake(bus, input, opts) {
+  const { id, wake, attempt, ok } = input;
+  checkId(id);
+  if (!Number.isInteger(attempt) || attempt < 0 || attempt > RETRY_PAUSES_MS.length ||
+      !wakeToken({ hook_event_name: 'UserPromptSubmit', prompt: wake })) return QUIET;
+  const pause = RETRY_PAUSES_MS[attempt] ?? 15000;
+  await (opts.sleep ?? realSleep)(ok ? Math.max(15000, pause) : pause);
+  let next;
+  try {
+    next = await withLock(bus, 'members', () => retryWakeLocked(bus, input));
+  } catch (e) {
+    // При временной ошибке чтения или захвата повторяем тот же токен.
+    if (attempt < RETRY_PAUSES_MS.length) scheduleWakeRetry(bus, { ...input, attempt: attempt + 1 });
+    else journal(bus, { ev: 'wake-failed', id, error: errorCode(e) });
+    return QUIET;
+  }
+  if (next) await wakeIdle(bus, next.member, next.letter, next.token, attempt + 1);
+  return QUIET;
+}
+
+async function retryWakeLocked(bus, { id, wake, generation, attempt }) {
+  const member = getMember(bus, id);
+  if (member?.tool !== TOOL || bellGeneration(member) !== generation) return null;
+  const proc = bus.procOf(member.pid);
+  if (proc === PROC_UNKNOWN) throw new Error('process unreadable');
+  if (!proc || servedBy(bus, TOOL, proc)?.id !== id) return null;
+  const state = hookState(bus, member);
+  if (state?.wake?.token !== wake) return null;
+  if (state.wake.queued && await bus.adapters[TOOL].queuePending(bus, member, state.wake.queued)) return null;
+  if (attempt === RETRY_PAUSES_MS.length) {
+    saveHookState(bus, member, { turn: state.turn, idle: true, failed: Date.now() });
+    journal(bus, { ev: 'wake-failed', id, attempts: attempt + 1 });
+    return null;
+  }
+  const group = firstGroup(bus, id);
+  if (!group) return null;
+  const token = await reserveWake(bus, member, wake);
+  return token ? { member, letter: group.letter, token } : null;
+}
+
 // UUIDv7: версия 7 и вариант RFC.
 const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+export { claimCodexMail };
+
+const busy = () => import('../../codex-busy.mjs');
+
 export const codex = {
+  hookState, reserveWake, wakeIdle, syncWakeMute,
+  mailGeneration: bellGeneration,
+  deliverLater: (bus, id) => launch(bus, ['msg', 'deliver', id], { ...cleanEnv(bus.env), [AUTO_ENV]: '1' }, {}),
+  // Импорт по вызову: codex-busy сам берёт отсюда switchedAt.
+  turnEnded: async (bus, member, turn) => (await busy()).codexTurnEnded(bus.env, member.id, turn),
+  queuePending: async (bus, member, at) => (await busy()).codexQueuePending(bus.env, member.id, at),
   tool: TOOL,
-  onRegisterLocked,
+  onRegisterLocked(bus, member, args) {
+    if (!args.continuing) dropHookState(bus, member);
+    return onRegisterLocked(bus, member, args);
+  },
   wake: 'push',
   deadlines: false,
   nativePeer: null,
@@ -496,15 +578,33 @@ export const codex = {
 
   // Хук SessionStart (claude-wt msg hook codex), а с RETRY_ENV в окружении - отдельный процесс повтора (stdin
   // и процесс над ним тогда не нужны). opts (тесты и msg hook): sleep и pauses повтора, waitMs (members),
-  // spawn (запуск отдельных процессов). Код всегда 0, в stdout ничего.
+  // spawn (запуск отдельных процессов). Код всегда 0, при выдаче письма в stdout JSON.
   async hook(bus, { event, proc, at } = {}, opts = {}) {
     try {
       const raw = bus.env?.[RETRY_ENV];
       if (typeof raw === 'string' && raw !== '') return await retry(bus, raw, opts);
-      return await sessionStart(bus, { event, proc, at }, opts);
+      if (event?.hook_event_name === 'SessionStart') return await sessionStart(bus, { event, proc, at }, opts);
+      if (bus.env?.[AGENT_ENV] !== TOOL) return QUIET;
+      const token = wakeToken(event ?? {});
+      if (!proc || proc === PROC_UNKNOWN) return token ? BLOCK_WAKE : QUIET;
+      const member = getMember(bus, event?.session_id);
+      if (!member || !sameServed(member, TOOL, proc)) return token ? BLOCK_WAKE : QUIET;
+      let stdout = '';
+      const result = await claimCodexMail(bus, member, event, async (letters) => {
+        const value = JSON.stringify(mailOutput(bus, event, letters));
+        if (opts.writeMail) await opts.writeMail(value);
+        else stdout = value;
+      });
+      if (result.letters.length && token) {
+        try {
+          await bus.adapters[TOOL].syncWakeMute(wakeMuteRequest(event, result.letters[0]), bus.env);
+        } catch { journal(bus, { ev: 'bell-mail', operation: 'wake', id: member.id, reason: 'unconfirmed' }); }
+      }
+      if (result.blocked) return BLOCK_WAKE;
+      return stdout ? { code: 0, stdout } : QUIET;
     } catch (e) {
       journal(bus, { ev: 'hook-failed', error: errorCode(e) });
-      return QUIET;
+      return bus.env?.[AGENT_ENV] === TOOL && wakeToken(event ?? {}) ? BLOCK_WAKE : QUIET;
     }
   },
 };

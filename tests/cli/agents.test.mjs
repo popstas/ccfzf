@@ -7,7 +7,7 @@ import { AGENTS, KINDS, agentOf, agentOfEnv, busKinds, perAgent } from '../../cl
 import { ADAPTERS } from '../../cli/lib/bus/adapters/index.mjs';
 
 const BOOLEAN_FIELDS = ['agentIdInRecord', 'spawnable', 'refusesClaudeAliases', 'sandbox', 'folderTrust',
-  'presenceLock', 'followsMovedTo', 'waitClearedByHook', 'questionMidTurn', 'costInLoki'];
+  'presenceLock', 'followsMovedTo', 'waitClearedByHook', 'questionMidTurn', 'costInLoki', 'hookMailStdout'];
 
 test('every record has the same field set', () => {
   assert.deepEqual(Object.keys(AGENTS), ['claude', 'codex', 'agy', 'unknown']);
@@ -43,6 +43,7 @@ test('agents.mjs imports nothing', () => {
 });
 
 test('values pinned', () => {
+  assert.deepEqual(KINDS.filter(k => AGENTS[k].hookMailStdout), ['codex']);
   assert.deepEqual([...AGENTS.codex.efforts], ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
   assert.equal(AGENTS.agy.wrapperModelEffortMark, 'CCFZF_AGY_MODEL_EFFORT_V1');
   assert.equal(AGENTS.claude.endSignal, 'SIGINT');
