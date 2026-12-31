@@ -2852,7 +2852,7 @@ review between agents uses 30 minutes.
 - **Codex with [mail hooks](hooks.md#codex-mail-delivery).** A recognized
   `UserPromptSubmit` opts the current process generation into hook delivery.
   For a busy window, mail stays `stored` until a submit, PostToolUse or Stop
-  takes up to 32 letters in mailbox order. A Stop with mail continues the
+  takes up to 32 letters (32 KiB, 8,000 bytes in Stop) in mailbox order. A Stop with mail continues the
   turn. An empty Stop marks the recipient idle under the same lock.
   The next batch reserves one short `[claude-wt wake <uuid>]` prompt.
   The sender runs `codex queue` outside the locks. A successful wake alone
@@ -2860,10 +2860,12 @@ review between agents uses 30 minutes.
   its caller before acknowledging the letters. A crash between that write,
   acknowledgement and processing by Codex can cause duplicate delivery or
   leave the model without the context.
+  A turn that ended without Stop is recognized by its end in the rollout.
   A detached retry checks the generation and token before replacing a
-  pending wake. It uses the registration backoff with a minimum wait of
-  15 seconds after a successful queue. If the retry dies, a new send or
-  `msg deliver` can replace a 90-second-old reservation. After retries run
+  pending wake. A wake that Codex accepted and has not run yet stays. It uses the registration backoff with a minimum wait of
+  15 seconds after a successful queue. If the retry dies, a new send,
+  `msg deliver` or the minute sweep of `claude-wt-bot` can replace a
+  90-second-old reservation. After retries run
   out the letters remain stored. A stale wake can produce one blocked
   empty turn without a model reply.
 - **Codex before opt-in or after resume.** The sender delivers itself: `codex queue --thread <id>

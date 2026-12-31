@@ -6,10 +6,11 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fakeBus, fakeProc, gate, journalLines, soon } from './bus-fake.mjs';
 import { codex, claimCodexMail } from '../../cli/lib/bus/adapters/codex.mjs';
+import { RETRY_PAUSES_MS } from '../../cli/lib/bus/adapters/common.mjs';
 import { register } from '../../cli/lib/bus/members.mjs';
 import { memberFile, writeJson } from '../../cli/lib/bus/store.mjs';
 import { deliver, send } from '../../cli/lib/bus/core.mjs';
-import { preview, saveHookState } from '../../cli/lib/bus/codex-hook.mjs';
+import { preview, saveHookState, sweepHookMail } from '../../cli/lib/bus/codex-hook.mjs';
 import { peek } from '../../cli/lib/bus/mailbox.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
 import { hook } from '../../cli/lib/commands/msg-hook.mjs';
@@ -389,4 +390,96 @@ require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process
   const result = await codex.deliver(member, token, { env: bus.env, bus, proc, letter, token });
   assert.equal(result.ok, false);
   assert.deepEqual(JSON.parse(readFileSync(log, 'utf8')), args);
+});
+
+// Stop не приходит при Esc и лимите, а таймаут диспетчера убивает хук. Конец хода тогда виден только в rollout.
+function rollout(bus, events) {
+  bus.env.CODEX_HOME = join(bus.dir, 'codex-home');
+  const day = join(bus.env.CODEX_HOME, 'sessions', '2026', '12', '31');
+  mkdirSync(day, { recursive: true });
+  writeFileSync(join(day, `rollout-2026-12-31T00-00-00-${id}.jsonl`), events
+    .map(([type, turn_id, at = 0]) => JSON.stringify({ timestamp: new Date(at).toISOString(), type: 'event_msg', payload: { type, turn_id } }) + '\n').join(''));
+}
+const wakes = (calls) => calls.filter(c => JSON.stringify(c).includes('claude-wt wake')).length;
+
+for (const end of ['turn_aborted', 'task_complete']) {
+  test('ход кончился без Stop: письмо будит окно по rollout, ' + end, async (t) => {
+    const { bus, member, mail, calls } = await setup(t);
+    await claimCodexMail(bus, member, submit);
+    rollout(bus, [['task_started', 'turn1']]);
+    const a = await mail('во время хода');
+    assert.equal(wakes(calls), 0);
+    assert.equal(await sweepHookMail(bus), 0);
+    rollout(bus, [['task_started', 'turn1'], [end, 'turn1']]);
+    assert.equal(await sweepHookMail(bus), 1);
+    assert.equal(wakes(calls), 1);
+    assert.equal(await sweepHookMail(bus), 0);
+    const { wake } = codex.hookState(bus, member);
+    const got = await claimCodexMail(bus, member, { ...event('UserPromptSubmit', 'turn2'), prompt: wake.token });
+    assert.deepEqual(got.letters.map(l => l.id), [a.id]);
+  });
+}
+
+test('rollout отстал от хука нового хода: окно остаётся занятым', async (t) => {
+  const { bus, member, mail, calls } = await setup(t);
+  await claimCodexMail(bus, member, event('UserPromptSubmit', 'turn2'));
+  rollout(bus, [['task_started', 'turn1'], ['task_complete', 'turn1']]);
+  await mail('рано');
+  assert.equal(await sweepHookMail(bus), 0);
+  assert.equal(wakes(calls), 0);
+  rollout(bus, [['task_started', 'turn2'], ['turn_aborted', 'turn2'], ['task_started', 'turn3']]);
+  assert.equal(await sweepHookMail(bus), 0);
+});
+
+test('обход не повторяет исчерпанное пробуждение, новое письмо будит снова', async (t) => {
+  const { bus, member, mail, calls, retries } = await setup(t);
+  await claimCodexMail(bus, member, submit);
+  await claimCodexMail(bus, member, stop);
+  await mail('а');
+  const input = JSON.parse(retries.at(-1).env.CLAUDE_WT_CODEX_RETRY);
+  bus.env.CLAUDE_WT_CODEX_RETRY = JSON.stringify({ ...input, attempt: RETRY_PAUSES_MS.length });
+  await codex.hook(bus, {}, { sleep: async () => {} });
+  delete bus.env.CLAUDE_WT_CODEX_RETRY;
+  assert.equal(wakes(calls), 1);
+  assert.equal(await sweepHookMail(bus), 0);
+  await mail('б');
+  assert.equal(wakes(calls), 2);
+});
+
+test('принятый сигнал ждёт в очереди codex без замены, потраченный впустую заменяется', async (t) => {
+  const { bus, mail, calls, retry } = await idle(t);
+  rollout(bus, [['turn_aborted', 'turn1']]);
+  await mail('после Esc');
+  const later = bus.now() + 100000;
+  bus.now = () => later;
+  await retry();
+  assert.equal(await sweepHookMail(bus), 0);
+  assert.equal(wakes(calls), 1);
+  rollout(bus, [['task_started', 'x', Date.now()], ['task_complete', 'x', Date.now() + 1000]]);
+  assert.equal(await sweepHookMail(bus), 1);
+  assert.equal(wakes(calls), 2);
+});
+
+test('большое письмо не режется в Stop, пачка в контексте ограничена', async (t) => {
+  const { bus, mail, calls, run } = await setup(t);
+  await run(submit);
+  const big = await mail('я'.repeat(20000));
+  const now = bus.now();
+  bus.now = () => now + 1;
+  const second = await mail('хвост');
+  assert.deepEqual(await run(stop), {});
+  assert.equal(wakes(calls), 1);
+  const first = (await run(wake(calls.at(-1).text, 'w'))).hookSpecificOutput.additionalContext;
+  assert.ok(first.includes(big.id) && first.includes('я'.repeat(20000)) && !first.includes(second.id));
+  assert.ok((await run(event('Stop', 'w'))).reason.includes(second.id));
+  assert.deepEqual(peek(bus, id).letters, []);
+});
+
+test('битое состояние не переживает resume', async (t) => {
+  const { bus, member, mail, join: rejoin, calls } = await setup(t);
+  await claimCodexMail(bus, member, submit);
+  writeFileSync(join(bus.dir, 'mail-hooks', id + '.json'), '{');
+  await rejoin(21);
+  await mail('дошло');
+  assert.equal(calls.length, 1);
 });

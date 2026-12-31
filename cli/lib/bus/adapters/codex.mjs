@@ -14,7 +14,7 @@ import { AUTO_ENV } from '../../calls.mjs';
 import {
   FLAGS_ENV, parseFlags, recordCodexSession, validFlags,
 } from './codex-sessions.mjs';
-import { claimMail as claimCodexMail, hookState, mailOutput, reserveWake, saveHookState, wakeToken } from '../codex-hook.mjs';
+import { claimMail as claimCodexMail, dropHookState, hookState, mailOutput, reserveWake, saveHookState, wakeToken } from '../codex-hook.mjs';
 import { firstGroup } from '../mailbox.mjs';
 import { sameServed, getMember, currentMember, listMembers, register, servedBy } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState, sameProcess } from '../proc.mjs';
@@ -463,14 +463,20 @@ async function deliver(member, letterText, { env = process.env, proc, bus, lette
 }
 
 // Успех queue не подтверждает ход. Отдельный процесс проверяет токен
-// после паузы и повторяет только пока хук его не забрал.
+// после паузы и повторяет только пока хук его не забрал. Принятый сигнал, который ещё ждёт в очереди
+// codex, не заменяем: каждый лишний дал бы пустой ход. За ним дальше смотрит sweepHookMail.
 async function wakeIdle(bus, member, letter, token, attempt = 0) {
   const adapter = bus.adapters[TOOL];
   let ok = false;
+  const at = Date.now();
   try {
     const proc = bus.procOf(member.pid);
     const result = await adapter.deliver(member, token, { bus, proc, env: bus.env, letter, token });
     ok = result?.ok === true;
+    if (ok) await withLock(bus, 'members', () => {
+      const state = hookState(bus, member);
+      if (state?.wake?.token === token) saveHookState(bus, member, { ...state, wake: { ...state.wake, queued: at } });
+    });
   } catch { /* письмо по-прежнему в ящике */ }
   scheduleWakeRetry(bus, { wake: token, id: member.id, generation: bellGeneration(member), attempt, ok });
 }
@@ -508,8 +514,9 @@ async function retryWakeLocked(bus, { id, wake, generation, attempt }) {
   if (!proc || servedBy(bus, TOOL, proc)?.id !== id) return null;
   const state = hookState(bus, member);
   if (state?.wake?.token !== wake) return null;
+  if (state.wake.queued && await bus.adapters[TOOL].queuePending(bus, member, state.wake.queued)) return null;
   if (attempt === RETRY_PAUSES_MS.length) {
-    saveHookState(bus, member, { turn: state.turn, idle: true });
+    saveHookState(bus, member, { turn: state.turn, idle: true, failed: true });
     journal(bus, { ev: 'wake-failed', id, attempts: attempt + 1 });
     return null;
   }
@@ -524,11 +531,19 @@ const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 
 export { claimCodexMail };
 
+const busy = () => import('../../codex-busy.mjs');
+
 export const codex = {
   hookState, reserveWake, wakeIdle, syncWakeMute,
   mailGeneration: bellGeneration,
+  // Импорт по вызову: codex-busy сам берёт отсюда switchedAt.
+  turnEnded: async (bus, member, turn) => (await busy()).codexTurnEnded(bus.env, member.id, turn),
+  queuePending: async (bus, member, at) => (await busy()).codexQueuePending(bus.env, member.id, at),
   tool: TOOL,
-  onRegisterLocked,
+  onRegisterLocked(bus, member, args) {
+    if (!args.continuing) dropHookState(bus, member);
+    return onRegisterLocked(bus, member, args);
+  },
   wake: 'push',
   deadlines: false,
   nativePeer: null,

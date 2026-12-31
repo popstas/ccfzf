@@ -76,7 +76,7 @@ async function nextStep(bus, run, held) {
   if (!liveProc(bus, member)) return failed(bus, member, letter, 'process gone');
   const state = adapter.hookState?.(bus, member);
   if (state) {
-    const token = state.idle && await adapter.reserveWake(bus, member);
+    const token = await adapter.reserveWake(bus, member);
     return {
       reason: 'waiting for mail hook',
       wake: token ? () => adapter.wakeIdle(bus, member, letter, token) : null,

@@ -1,12 +1,26 @@
 import { randomUUID } from 'node:crypto';
+import { rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { readOnce, writeJson, checkId } from './store.mjs';
+import { listDir, readOnce, writeJson, checkId } from './store.mjs';
+import { letterIds } from './mailbox.mjs';
+import { currentMember } from './members.mjs';
 import { claimHookMail, deliver } from './core.mjs';
 import { renderFor } from '../from-head.mjs';
 import { cleanName } from './render.mjs';
 
 const generation = (bus, member) => bus.adapters[member.tool].mailGeneration(member);
 const file = (bus, member) => join(bus.dir, 'mail-hooks', checkId(member.id) + '.json');
+
+// Вывод хука больше ~2500 токенов окно заменяет началом и концом с путём к файлу. Для additionalContext предел
+// снимает additionalContextLimit: 0 в hooks.json, для reason у Stop его не снять.
+const CONTEXT_BYTES = 32 * 1024;
+const STOP_BYTES = 8000;
+function fit(bus, member, letters, kind) {
+  let left = kind === 'Stop' ? STOP_BYTES : CONTEXT_BYTES;
+  const count = letters.findIndex((l) => (left -= Buffer.byteLength(renderFor(bus, member.id)(l), 'utf8') + 2) < 0);
+  if (count === -1) return letters;
+  return letters.slice(0, kind === 'Stop' ? count : Math.max(count, 1));
+}
 
 function validState(state) {
   if (!Number.isSafeInteger(state?.generation) || state.generation <= 0 ||
@@ -26,6 +40,11 @@ export function hookState(bus, member) {
   return result.value.generation === generation(bus, member) ? result.value : null;
 }
 
+// Новое поколение: прежнее состояние, в том числе битое, ему не мешает.
+export function dropHookState(bus, member) {
+  rmSync(file(bus, member), { force: true });
+}
+
 export function saveHookState(bus, member, state) {
   writeJson(file(bus, member), { ...state, generation: generation(bus, member) }, { fsync: true });
 }
@@ -34,11 +53,33 @@ export function saveHookState(bus, member, state) {
 // подбирает и обычный deliver, если отдельный процесс повтора не выжил.
 export async function reserveWake(bus, member, previous = null) {
   const state = hookState(bus, member);
-  if (!state?.idle) return null;
+  if (!state) return null;
+  // Stop не приходит при Esc и лимите, а убитый по таймауту хук простой не записал.
+  if (!state.idle && (previous || !await bus.adapters[member.tool].turnEnded?.(bus, member, state.turn))) return null;
   if (previous ? state.wake?.token !== previous : state.wake?.until > bus.now()) return null;
   const token = '[claude-wt wake ' + randomUUID() + ']';
-  saveHookState(bus, member, { ...state, wake: { token, until: bus.now() + 90000 } });
+  saveHookState(bus, member, { turn: state.turn, idle: true, wake: { token, until: bus.now() + 90000 } });
   return token;
+}
+
+// Обход раз в минуту из бота: письма окнам, чей ход кончился без Stop, и брошенные резервации. Живой сигнал
+// и исчерпанные повторы (failed) не трогает: их снимет хук или новое письмо. Ответ - сколько окон разбудили.
+export async function sweepHookMail(bus) {
+  let woken = 0;
+  for (const name of listDir(bus, join(bus.dir, 'mail'), { strict: true }).sort()) {
+    try {
+      checkId(name);
+      if (!letterIds(bus, name).length) continue;
+      const member = currentMember(bus, name);
+      const before = member && bus.adapters[member.tool]?.hookState?.(bus, member);
+      if (!before || before.failed || before.wake?.until > bus.now()) continue;
+      if (before.wake?.queued && await bus.adapters[member.tool].queuePending?.(bus, member, before.wake.queued)) continue;
+      await deliver(bus, { id: name });
+      const after = bus.adapters[member.tool].hookState(bus, member);
+      if (after?.wake && after.wake.token !== before.wake?.token) woken += 1;
+    } catch { /* одно битое окно не держит остальные; причина - в журнале доставки */ }
+  }
+  return woken;
 }
 
 // Резервирование (под members) хранит в wake.token первую строку целиком.
@@ -63,17 +104,19 @@ export async function claimMail(bus, member, event, emit) {
     // Не заменяем turn: Stop заблокированного хода не должен завершить ручной.
     if (token && (!state?.idle || state.wake?.token !== token)) return blocked;
     if (kind !== 'UserPromptSubmit' && (!state || state.turn !== turn || state.idle)) return empty;
-    const letters = read();
+    const box = read();
+    const letters = fit(bus, current, box, kind);
     if (token && !letters.length) {
       saveHookState(bus, current, { turn: state.turn, idle: true });
       return blocked;
     }
+    // Письмо не влезло в reason: окно засыпает, а сигнал принесёт письмо через UserPromptSubmit.
     const idle = kind === 'Stop' && !letters.length;
     const accept = () => saveHookState(bus, current, { turn, idle });
     // При EPIPE оставляем резерв и idle, чтобы повтор дошёл до хука.
     if (token) return { letters, idle, accept };
     if (state?.turn !== turn || state.idle !== idle) accept();
-    return { letters, idle };
+    return { letters, idle, rewake: idle && box.length > 0 };
   };
   let result;
   let emitted = false;
@@ -97,7 +140,8 @@ export async function claimMail(bus, member, event, emit) {
     throw error;
   }
   if (token && !result.letters.length) return blocked;
-  return result.accept ? { letters: result.letters, idle: result.idle } : result;
+  if (result.rewake) await deliver(bus, member);
+  return { letters: result.letters, idle: result.idle, ...(result.blocked && { blocked: true }) };
 }
 
 // Оставляем место под оформление TUI. Для широких символов берём верхнюю оценку.

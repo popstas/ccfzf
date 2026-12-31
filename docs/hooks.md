@@ -1513,8 +1513,8 @@ an intermediate answer or clear buttons after a blocked prompt.
 ```json
 {
   "hooks": {
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 -I -B /path/to/ccfzf/hooks/codex-choices.py --mail", "timeout": 20}]}],
-    "PostToolUse": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 -I -B /path/to/ccfzf/hooks/codex-choices.py --mail", "timeout": 20}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 -I -B /path/to/ccfzf/hooks/codex-choices.py --mail", "timeout": 20, "additionalContextLimit": 0}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 -I -B /path/to/ccfzf/hooks/codex-choices.py --mail", "timeout": 20, "additionalContextLimit": 0}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 -I -B /path/to/ccfzf/hooks/codex-choices.py --mail", "timeout": 20}]}]
   }
 }
@@ -1524,6 +1524,11 @@ The first `UserPromptSubmit` recognized by the registered process enables
 [hook delivery](claude-wt.md#bus-mail-between-agents) for that generation.
 Install the three commands together. Only the submit command establishes
 support. An unconfigured Stop could leave the bus waiting for a busy turn.
+`additionalContextLimit: 0` matters: by default Codex cuts hook context over
+about 2,500 tokens down to its head and tail. The bus itself keeps one batch
+within 32 KiB (a longer single letter goes alone). Stop has no such setting,
+so it takes only letters that fit 8,000 bytes; a longer one marks the window
+idle and arrives with a wake.
 The Python dispatcher invokes the checkout's `cli/claude-wt.mjs msg hook codex`
 with a 12-second timeout. A CLI failure leaves ordinary input usable and
 blocks a reserved wake prompt that has no mail context.
@@ -1548,6 +1553,13 @@ match `bellGeneration`. Check `turn`, `idle` and any `wake` reservation.
 Compare message IDs in `mail/<id>/` with `hand` events in `journal.jsonl`.
 Look for `hook-failed`, `wake-failed` and `ack-failed`. A wake alone leaves
 the letter stored.
+
+**A turn without Stop.** Esc, a usage limit and a killed hook leave `idle:
+false`. Delivery then checks the end of that `turn` in the rollout
+(`task_complete`, `turn_aborted`) and wakes the window. For letters that
+arrived earlier `claude-wt-bot` repeats the check once a minute (`mail-wake`
+in its log). After Esc Codex holds its queue until the next input, so the
+wake waits there; `wake.queued` keeps it from being replaced meanwhile.
 
 **Roll back to push.** Record pending message IDs, restore the two choices
 commands without `--mail`, remove the mail PostToolUse entry and keep

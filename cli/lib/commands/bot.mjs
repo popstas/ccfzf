@@ -34,6 +34,8 @@ import { heldPeer } from '../bot/peer.mjs';
 import { alive } from './notify.mjs';
 import { sttLoader } from '../bot/stt.mjs';
 import { createLimits } from '../limits-sweep.mjs';
+import { openBus } from '../bus/adapters/index.mjs';
+import { sweepHookMail } from '../bus/codex-hook.mjs';
 import { createSnoozed } from '../snoozed.mjs';
 import { realSleep } from '../bus/adapters/common.mjs';
 
@@ -123,7 +125,13 @@ export default async function bot(args, opts, env) {
 
   const held = heldDeps(env, { api, store, config });
   const retryAt = new Map();
-  const minutely = [createLimits(env, { log }), createSnoozed(env)];
+  const mail = {
+    async sweep() {
+      const woken = await sweepHookMail(openBus(env));
+      if (woken) log({ event: 'mail-wake', woken });
+    },
+  };
+  const minutely = [createLimits(env, { log }), createSnoozed(env), mail];
   let limitsAt = 0;
   const sweepLimits = async () => {
     if (stopping || Date.now() - limitsAt < LIMITS_EVERY_MS) return;
