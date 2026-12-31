@@ -1,5 +1,5 @@
 // Менеджер окон той машины, где стоит окно: адрес — из файла её трекера
-// (`http.host`/`http.port`), запрос — POST с таймаутом. Транспорт только http:
+// (`http.host`/`http.port`), запрос — POST или GET с таймаутом. Транспорт только http:
 // у MQTT нет ответа, а CLI обязан сказать, что вышло.
 import { EXIT } from './out.mjs';
 
@@ -42,15 +42,20 @@ export const neverSent = (e) => {
 
 // {status, body} | {timeout: true} | {error} (соединение не случилось) |
 // {lost} (соединение было, ответа нет — исход неизвестен).
-export async function post(url, path, body, { timeoutMs: ms = DEFAULT_TIMEOUT_MS, redirect = 'follow' } = {}) {
+export const post = (url, path, body, opts) => send(url, path, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+}, opts);
+export const get = (url, path, opts) => send(url, path, { method: 'GET' }, opts);
+
+async function send(url, path, request, { timeoutMs: ms = DEFAULT_TIMEOUT_MS, redirect = 'follow' } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
   let res;
   try {
     res = await fetch(`${url}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      ...request,
       signal: ctl.signal,
       redirect,
     });

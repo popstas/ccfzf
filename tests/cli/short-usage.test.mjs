@@ -10,7 +10,8 @@ const keys = readFileSync(CLI, 'utf8').match(/^const COMMANDS = \{$([\s\S]*?)^\}
 
 function short(args) {
   const r = runCli(args);
-  assert.equal(r.status, 1, args.join(' '));
+  // У login неверные аргументы - код 2: 1 у него значит «вход не состоялся».
+  assert.equal(r.status, args[0] === 'login' ? 2 : 1, args.join(' '));
   assert.match(r.stderr, /usage: claude-wt[\s\S]*\nfull help: claude-wt --help\n$/, args.join(' '));
   assert.ok(Buffer.byteLength(r.stderr) <= LIMIT, `${args.join(' ')}: ${Buffer.byteLength(r.stderr)}`);
   return r;

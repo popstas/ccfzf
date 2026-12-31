@@ -283,6 +283,7 @@ claude-wt session open <session>        # open a window for your session that ha
 claude-wt session false-call --session-id <id>  # the human marked a needless call (picker Shift+Q); stdin {kind, text}
 claude-wt notify-desktop "Testing once you are idle"  # a toast on the desktop of nb, stays until OK
 claude-wt notify-card "nb is needed for 1 min" --type alert  # a card on the board and desktop of nb, 30 min by default (--for 30s, --clear)
+claude-wt login demo-admin --reason "check prices"  # sign in on a site: a person confirms in ccfzf-picker, the picker types the password (--list: services)
 claude-wt telegram connect @chat        # replies from a Telegram chat come into this session (ADR 0009; needs CLAUDE_WT_TELEGRAM_DIR)
 claude-wt task status --session-id <id> --detect --write  # the session's task in tasks.md: whose move it is, by its last answer (stdin {text}; TypeSafe Jev)
 claude-wt task summary --session-id <id>  # totals of a session's task for the picker's card: steps, time, money, PRs, decisions, models (read-only)
