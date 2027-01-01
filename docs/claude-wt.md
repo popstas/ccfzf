@@ -3518,8 +3518,9 @@ Every refusal with code 1 means nothing was sent. After `unknown` the same
 attempt must not be repeated (`telegram-assistant` answers a failed key only with
 the failure); `--check` with the same stdin — `chatId`, `topic`, `text` and
 `startedAt` **of that attempt** — looks for the message and sends nothing. It does
-not need the subscription. While the process of that attempt is still running (a
-dropped ssh) it answers `unknown`; an attempt already recorded in `<sid>.tgops`
+not need the subscription. While that attempt is still running (a dropped ssh),
+and for 3 minutes after its process was killed without ending it, it answers
+`unknown`; an attempt already recorded in `<sid>.tgops`
 is answered from the record. Otherwise it reads the last 100 messages of the chat
 since `startedAt` minus 60 s, skips those listed in `<sid>.tgsent` (earlier
 sendings, not this one), and confirms that a message with exactly this text is

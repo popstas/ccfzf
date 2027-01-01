@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
-  chmodSync, existsSync, readFileSync, readdirSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { legacyWorld } from './legacy-world.mjs';
@@ -396,6 +396,35 @@ test('отправка ещё идёт (ssh оборвался): --check - unkno
   assert.equal(marks().length, 1);
   plan({ recent: page([]) });
   assert.deepEqual((await check()).json, { ok: true, found: false });
+});
+
+test('процесс отправки убит жёстко, а telegram-assistant жив: --check - unknown, а не found:false', async () => {
+  plan({ send: { hang: true }, recent: page([]) });
+  const c = spawn(process.execPath, [CLI, 'telegram', 'send', '--session-id', sid], { env });
+  c.stdin.end(JSON.stringify(body()));
+  await until(() => existsSync(`${log}.pid`));
+  const gone = new Promise((r) => c.on('exit', r));
+  c.kill('SIGKILL');
+  await gone;
+  try {
+    assert.deepEqual(outcome(await check()), [3, 'unknown']);
+    assert.equal(calls().length, 1);
+  } finally {
+    process.kill(Number(readFileSync(`${log}.pid`, 'utf8')), 'SIGKILL');
+  }
+});
+
+test('--check: нечитаемая запись попыток и кривой ответ telegram-assistant - unknown, а не found:false', async () => {
+  plan({ recent: page([]) });
+  for (const messages of [[{ id: 1, date: iso(5) }], [{ text: TEXT, date: iso(5) }], [null]]) {
+    plan({ recent: page(messages) });
+    assert.deepEqual(outcome(await check()), [3, 'unknown'], JSON.stringify(messages));
+  }
+  plan({ recent: page([]) });
+  mkdirSync(join(stateDir, `${sid}.tgops`), { recursive: true });
+  const r = await check();
+  assert.deepEqual(outcome(r), [3, 'unknown']);
+  assert.match(r.json.why, /EISDIR/);
 });
 
 test('битый UTF-8 и одиночный суррогат не отправляются: ушёл бы не тот текст', async () => {

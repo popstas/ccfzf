@@ -132,23 +132,27 @@ function sendingMarks(env, sid, key) {
   return names.filter((n) => n.startsWith(prefix) && n.endsWith(SENDING)).flatMap((n) => {
     const file = join(dir, n);
     try { if (Date.now() - statSync(file).mtimeMs >= SENDING_MS) return []; } catch { return []; }
-    return [{ file, pid: Number(n.slice(0, -SENDING.length).split('.').pop()) }];
+    return [file];
   });
 }
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-
-// Процесс этой попытки ещё работает: исхода нет, а сообщение может появиться в чате позже.
-export const stillSending = (env, sid, key) => sendingMarks(env, sid, key).some((m) => alive(m.pid));
+// Метка без отметки о конце (endSending): отправка ещё идёт, или её процесс убит, а запущенный им
+// telegram-assistant мог остаться жив. Сообщение может появиться в чате позже.
+const ENDED = 'ended';
+export const stillSending = (env, sid, key) => sendingMarks(env, sid, key).some((file) => {
+  try { return readFileSync(file, 'utf8') !== ENDED; } catch { return false; } // сняли - отправка кончилась
+});
 
 export function markSending(env, sid, key) {
   ensureDir(paths(env).stateDir);
   writeFileSync(sendingFile(env, sid, key), '', { mode: 0o600 });
 }
+// Исход неизвестен, но отправка кончилась: метка остаётся против эха, а --check уже не мешает.
+export const endSending = (env, sid, key) => writeFileSync(sendingFile(env, sid, key), ENDED, { mode: 0o600 });
 // Своя метка; dropSending - все метки попытки: её сообщение найдено.
 export const unmarkSending = (env, sid, key) => rmSync(sendingFile(env, sid, key), { force: true });
 export function dropSending(env, sid, key) {
-  for (const { file } of sendingMarks(env, sid, key)) rmSync(file, { force: true });
+  for (const file of sendingMarks(env, sid, key)) rmSync(file, { force: true });
 }
 
 // Идёт вызов инструмента: отправка в нём может быть ещё не в .tgsent - хук пишет после конца всей команды

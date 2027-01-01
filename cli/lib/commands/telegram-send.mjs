@@ -14,7 +14,7 @@ import { runGroup } from '../run-group.mjs';
 import { cleanName } from '../bus/render.mjs';
 import { ensureDir } from '../bus/store.mjs';
 import {
-  dropSending, markSending, noteSent, sentIds, sentKey, stateFile, stillSending, subFile, unmarkSending,
+  dropSending, endSending, markSending, noteSent, sentIds, sentKey, stateFile, stillSending, subFile, unmarkSending,
 } from '../bus/telegram-in.mjs';
 import { readCapped } from './msg-hook.mjs';
 
@@ -71,7 +71,11 @@ const opsFile = (env, sid) => join(paths(env).stateDir, `${sid}.tgops`);
 
 function opMessage(env, sid, key) {
   let text;
-  try { text = readFileSync(opsFile(env, sid), 'utf8'); } catch { return null; }
+  // Не прочиталась запись - не «попытки не было»: её id пропустили бы как прошлую отправку.
+  try { text = readFileSync(opsFile(env, sid), 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    unknown(`cannot read the record of attempts: ${e.code ?? e.message}`);
+  }
   const line = text.split('\n').map((l) => l.split(' ')).find((p) => p.length === 3 && p[2] === key);
   return line ? Number(line[1]) : null;
 }
@@ -126,7 +130,10 @@ async function send(env, sid, body, timeoutMs) {
   }
   const res = r.code === 0 && !r.stopped ? parse(r.stdout) : null;
   // Метка остаётся: сообщение могло уйти, и эхо не должно прийти раньше, чем --check найдёт его id.
-  if (!Number.isSafeInteger(res?.telegram_message_id)) unknown(reason(r));
+  if (!Number.isSafeInteger(res?.telegram_message_id)) {
+    endSending(env, sid, key);
+    unknown(reason(r));
+  }
   const ids = Array.isArray(res.telegram_message_ids) ? res.telegram_message_ids.filter(Number.isSafeInteger) : [res.telegram_message_id];
   // Отправлено: сбой записи эха не делает исход неизвестным.
   try {
@@ -155,8 +162,10 @@ async function check(env, sid, body, timeoutMs) {
       ok: true, found: true, messageId, title: chat?.chatId === body.chatId ? chat.title : String(body.chatId), replayed: false,
     });
   };
-  // Сначала метки, потом запись: отправка пишет запись раньше, чем снимает метку.
+  // Порядок чтения обратен порядку записи (.tgops, .tgsent, снятие метки): что бы ни дописала отправка или
+  // другая проверка посередине, id из .tgsent этой попытки уже виден в .tgops.
   if (stillSending(env, sid, key)) unknown('the sending is still running');
+  const sent = sentIds(env, sid);
   const done = opMessage(env, sid, key);
   if (done !== null) found(done);
 
@@ -164,12 +173,13 @@ async function check(env, sid, body, timeoutMs) {
   const since = body.startedAt - SLACK_MS;
   const minutes = String(Math.max(1, Math.ceil((Date.now() - since) / 60000) + 1));
   const text = plain(body.text);
-  const sent = sentIds(env, sid);
   const same = (m) => plain(m?.text) === text && !(Date.parse(m?.date) < since) && !sent.has(sentKey(body.chatId, m.id));
   const read = async (args) => {
     const r = await assistant(env, [...args, '--limit', String(PAGE), '--minutes', minutes], Math.max(1, deadline - Date.now()));
     const res = r.code === 0 && !r.stopped && !r.spawnError ? parse(r.stdout) : null;
     if (!Array.isArray(res?.messages)) unknown(reason(r));
+    // Запись без id или текста не сравнить - значит и «такого нет» не сказать.
+    if (!res.messages.every((m) => Number.isSafeInteger(m?.id) && typeof m.text === 'string')) unknown('unreadable message in the answer of telegram-assistant');
     return res.messages;
   };
   const chat = `--entity=${body.chatId}`;
@@ -182,7 +192,7 @@ async function check(env, sid, body, timeoutMs) {
   const mine = (await read([
     'messages', 'search', chat, '--from', 'me', `--query=${word}`,
     ...(body.topic ? ['--topic-id', String(body.topic)] : []),
-  ])).find((m) => same(m) && Number.isSafeInteger(m.id));
+  ])).find(same);
   if (!mine) {
     unknown(seen ? 'the text is in the chat, but not confirmed as yours' : `more than ${PAGE} messages since the attempt`);
   }
