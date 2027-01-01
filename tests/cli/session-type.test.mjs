@@ -248,6 +248,15 @@ test('--enter: проба, текст, Enter', () => withSetup({ responses: GOOD
   assert.equal(r.log[0].enter, true);
 }));
 
+test('--enter: текст нарисован позже первого взгляда — перечитано, Enter нажат', () => {
+  const probe = [ok({ list: LIST, screen: screen('') }), ok({ list: LIST, screen: screen('hello child') })];
+  withSetup({ responses: { ...GOOD, probe, text: [sent('')] } }, (s) => {
+    const r = s.run([CHILD1, 'hello child', '--enter']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe', 'text', 'probe', 'enter']);
+  });
+});
+
 test('многострочный текст и текст с ведущим тире после --', () => withSetup({ responses: { ...GOOD, text: [sent('[Pasted text #1 +2 lines]')] } }, (s) => {
   const r = s.run([CHILD1, '--', '-1 строка\nвторая', '--enter']);
   // --enter после -- — уже текст? Нет: всё после -- позиционное, третьего не ждём.

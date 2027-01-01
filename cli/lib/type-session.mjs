@@ -17,8 +17,8 @@ import { EXIT } from './out.mjs';
 import { picture } from './commands/tree.mjs';
 import { readAgents, readJson } from './sources.mjs';
 import { resolveSession, resolveError } from './resolve.mjs';
-import { checkText, registryRecord, readiness, pickPane, inputBox, boxHasText, boxIsText, journal } from './type.mjs';
-import { where, trackerWindow, call } from './commands/session-type.mjs';
+import { checkText, registryRecord, readiness, pickPane, inputBox, boxIsText, journal, leftInBox } from './type.mjs';
+import { where, trackerWindow, call, landed } from './commands/session-type.mjs';
 
 export const RETRY = new Set(['not-idle', 'question', 'dialog', 'input-busy']);
 
@@ -35,7 +35,9 @@ const brief = (t) => (t.length > 40 ? `${t.slice(0, 40)}…` : t);
 //   entry      — поля строки журнала (`command`, откуда текст);
 //   dry        — только проба, без печати и журнала;
 //   already    — ровно этот текст уже в поле (прошлая попытка вставила, а
-//                Enter не прошёл): не печатать второй раз, нажать только Enter;
+//                Enter не прошёл): не печатать второй раз, нажать только Enter.
+//                Без него то же самое делается, если последняя запись журнала
+//                об этой сессии — not-landed этого текста (leftInBox);
 //   before(row)      — свой отказ до проверки готовности или null;
 //   afterReady(row)  — свой отказ после неё или null.
 // Отказ — {code, ok: false, result: 'refused', reason, error}.
@@ -116,8 +118,9 @@ export function typeSession(env, ref, text, { entry: extra = {}, dry = false, al
   if (pane.error) return refuse('wrong-window', pane.error);
   const box0 = inputBox(pr.result.screen);
   if (box0 === null) return refuse('dialog', 'no input box on screen: a dialog may be open');
-  // Ровно этот текст уже в поле и это разрешено — второй раз не печатается.
-  const inBox = Boolean(box0) && already && boxIsText(box0, text);
+  // Ровно этот текст уже в поле, и он разрешён или наш с прошлой попытки —
+  // второй раз не печатается.
+  const inBox = Boolean(box0) && boxIsText(box0, text) && (already || leftInBox(w.log, row.id, text));
   // Любой другой текст в поле — человек здесь: печатать поверх незачем.
   if (box0 && !inBox) return refuse('input-busy', `input box is not empty: "${box0.slice(0, 80)}"`);
   if (dry) return { ...base(), code: EXIT.OK, ok: true, result: 'dry-run', pane: pane.pane, text: `would type ${short} into ${entry.name ?? row.id} and press Enter` };
@@ -133,7 +136,7 @@ export function typeSession(env, ref, text, { entry: extra = {}, dry = false, al
       if (tx.code === EXIT.UNKNOWN) return unknown('text', tx.error);
       return refuse('ssh', tx.error, { step: 'text' }, tx.code);
     }
-    if (!boxHasText(inputBox(tx.result.screen), text)) {
+    if (!landed(w, tw.sshHost, pid, tx.result.screen, text)) {
       return refuse('not-landed', `${short} is not seen in the input box; Enter not sent`, { step: 'enter', typed: true });
     }
   }

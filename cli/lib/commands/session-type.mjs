@@ -26,7 +26,7 @@ import { lc } from '../hosts.mjs';
 import { callerSessionId, context, ownTarget, offMachine } from '../act.mjs';
 import { jsonFiles, readJson } from '../sources.mjs';
 import {
-  checkText, registryRecord, readiness, pickPane, inputBox, boxHasText, boxIsText,
+  checkText, registryRecord, readiness, pickPane, inputBox, boxHasText, boxHasTextLate, boxIsText,
   sshCommand, stdinFor, payload, parseOut, sshNotConnected, journal,
 } from '../type.mjs';
 
@@ -93,6 +93,22 @@ export function call(w, host, mode, args) {
   if (!sends) return { code: EXIT.REFUSED, error: `ssh ${host}: ${r.timedOut ? 'timeout' : (r.stderr.trim() || `exit ${r.status}`)}`, sent: false };
   if (sshNotConnected(r.status, r.stderr)) return { code: EXIT.REFUSED, error: `ssh ${host}: ${r.stderr.trim()}`, sent: false };
   return { code: EXIT.UNKNOWN, error: `ssh ${host}: ${r.timedOut ? 'timeout' : (r.stderr.trim() || `exit ${r.status}`)}; outcome unknown`, sent: null };
+}
+
+export const REREADS = 3;
+
+// Встал ли напечатанный текст в поле. screen — экран сразу после вставки; у
+// долго простоявшей сессии Claude Code рисует вставленное позже, поэтому поле
+// ещё до REREADS раз перечитывается пробой (каждая — ssh, это и есть пауза).
+// Не ответившая проба конец: ждать по 45 с за каждую незачем.
+export function landed(w, host, pid, screen, text) {
+  if (boxHasText(inputBox(screen), text)) return true;
+  for (let i = 0; i < REREADS; i++) {
+    const r = call(w, host, 'probe', { pid });
+    if (!r.ok) return false;
+    if (boxHasTextLate(inputBox(r.result.screen), text)) return true;
+  }
+  return false;
 }
 
 export default async function sessionType(args, opts, env) {
@@ -206,7 +222,7 @@ export default async function sessionType(args, opts, env) {
   if (box0 && !already) return refuse(`child's input box is not empty: "${box0.slice(0, 80)}"`, base);
 
   // 2. Текст.
-  let landed = already;
+  let seen = already;
   if (already) {
     if (!enter) return log({ ...base, code: EXIT.OK, result: 'ok', typed: false, already: true, entered: false, text: `already in the input box of ${entry.childName}` });
   } else {
@@ -219,16 +235,16 @@ export default async function sessionType(args, opts, env) {
       if (tx.code === EXIT.UNKNOWN) return log({ ...base, code: EXIT.UNKNOWN, result: 'unknown', step: 'text', error: `${tx.error}; run session type ${s.id} --check before anything else` });
       return refuse(tx.error, { ...base, step: 'text' }, tx.code);
     }
-    landed = boxHasText(inputBox(tx.result.screen), text);
+    seen = landed(w, tw.sshHost, pid, tx.result.screen, text);
     if (!enter) {
-      const warnings = landed ? [] : ['the text is not seen in the input box; check with --check'];
+      const warnings = seen ? [] : ['the text is not seen in the input box; check with --check'];
       return log({ ...base, code: EXIT.OK, result: 'ok', typed: true, entered: false, warnings, text: `typed into ${entry.childName}` });
     }
   }
   const typed = !already;
 
   // 3. Enter: снова idle, и текст стоит в поле.
-  if (!landed) return refuse('the text is not seen in the input box; Enter not sent (look with --check)', { ...base, typed, step: 'enter' });
+  if (!seen) return refuse('the text is not seen in the input box; Enter not sent (look with --check)', { ...base, typed, step: 'enter' });
   const r2 = ready();
   if (!r2.ok) return refuse(`${r2.reason}; Enter not sent, the text stays in the input box`, { ...base, typed, step: 'enter' });
   const no2 = intend('enter', { ...base, typed });

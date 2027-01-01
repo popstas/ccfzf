@@ -533,7 +533,8 @@ between sessions: no sender, no `from`.
   not send it early; multi-line text is fine. Control characters other than
   `\n` and `\t` are refused (ESC would end the paste). `--enter` checks the
   registry once more and that the text is seen in the box, then sends `\r`.
-  Without `--enter` the text just waits in the box.
+  Without `--enter` the text just waits in the box. A box that does not show the
+  text right after the paste is read again up to 3 times.
 - **Logged.** Every attempt, refusals and unknown outcomes included, goes to
   `~/.ccfzf/typed.jsonl`: before each send a `sending` line (not written —
   nothing is sent), after it a line with the outcome. Fields: `at`, `headId`, `headName`, `child`,
@@ -561,9 +562,18 @@ else, and `session type` keeps its children-only rule.
 - **The same gates as `session type`.** Idle in the registry, no `question` in
   the hooks' `state.json`, a single-pane WezTerm window whose title is the
   session, the input box on screen and empty — any text in it, `/compact`
-  included, is refused: the human is there. `/compact` goes in as a paste,
-  Enter only after the registry is checked again and `/compact` is seen in the
-  box.
+  included, is refused: the human is there (the one exception is below).
+  `/compact` goes in as a paste, Enter only after the registry is checked again
+  and `/compact` is seen in the box.
+- **A late redraw is waited out.** A session idle for an hour may draw the paste
+  later than the first look at the screen, so before `not-landed` the box is
+  read again up to 3 times (one more ssh probe each; a failed probe ends it). On
+  a re-read a short one-line text counts only if the box holds exactly it.
+- **Our own leftover is finished.** If the last journal line about the session is
+  `not-landed` with `typed: true` for this same text and the box holds exactly
+  it, nothing is typed again: only Enter is pressed, and the result carries
+  `already: true`. Any other text in the box, or any later line about the
+  session, is `input-busy`.
 - **Turned off per session.** A session marked `autoCompact: false` in
   `ccfzf --state` (`ccfzf --auto-compact <id> off`, see [state.md](state.md))
   is refused with `disabled`.
@@ -646,7 +656,8 @@ context, and the dot keeps its prompt cache warm. The intro of
   Dry runs neither notify nor update the budget.
 - **One character is checked like any text.** The box must be empty before
   the paste (`input-busy` otherwise), so a `.` seen in it after the paste is
-  ours; not seen — `not-landed`, Enter not sent.
+  ours; not seen after the re-reads — `not-landed`, Enter not sent, and the next
+  call that finds this `.` presses Enter.
 - **Logged** to `~/.ccfzf/typed.jsonl` with `command: "extend"`, `text: "."`
   and the fields of `session compact`, plus `force: true` when `--force` is
   set (not written on `--dry-run`). The `sending` line written before Enter

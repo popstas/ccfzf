@@ -72,6 +72,8 @@ function withSetup(opts, fn) {
   try { return fn(s); } finally { s.cleanup(); }
 }
 
+// Проба, отвечающая одним и тем же сколько угодно раз (объект, не очередь).
+const EMPTY_FOREVER = () => ok({ list: LIST, screen: screen('') });
 const GOOD = { probe: [ok({ list: LIST, screen: screen('') })], text: [sent('.')], enter: [sent('')] };
 
 const refused = (r, reason, code = 1) => {
@@ -188,11 +190,81 @@ test('поле не пусто (даже точка) — input-busy; точка 
       assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe']);
     });
   }
-  withSetup({ responses: { ...GOOD, text: [sent('')] } }, (s) => {
+  withSetup({ responses: { ...GOOD, probe: EMPTY_FOREVER(), text: [sent('')] } }, (s) => {
     const r = s.run([CHILD1]);
     refused(r, 'not-landed');
-    assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe', 'text']);
+    assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe', 'text', 'probe', 'probe', 'probe']);
   });
+});
+
+test('точка нарисована позже первого взгляда — перечитано, Enter нажат', () => {
+  const probe = [ok({ list: LIST, screen: screen('') }), ok({ list: LIST, screen: screen('') }), ok({ list: LIST, screen: screen('.') })];
+  withSetup({ responses: { ...GOOD, probe, text: [sent('')] } }, (s) => {
+    const r = s.run([CHILD1]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.o.result, 'ok');
+    assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe', 'text', 'probe', 'probe', 'enter']);
+  });
+});
+
+test('на перечитанном экране рядом с точкой чужой текст — Enter не нажат', () => {
+  const probe = [ok({ list: LIST, screen: screen('') }), ...[1, 2, 3].map(() => ok({ list: LIST, screen: screen('.Стас') }))];
+  withSetup({ responses: { ...GOOD, probe, text: [sent('')] } }, (s) => {
+    const r = s.run([CHILD1]);
+    refused(r, 'not-landed');
+    assert.ok(!r.calls.some((c) => c.payload.mode === 'enter'));
+  });
+});
+
+// Прошлая попытка: not-landed, а точка всё-таки дошла до поля.
+const lateDot = (second) => ({
+  probe: [ok({ list: LIST, screen: screen('') }), ...[1, 2, 3].map(() => ok({ list: LIST, screen: screen('') })), ok({ list: LIST, screen: screen(second) })],
+  text: [sent('')],
+  enter: [sent('')],
+});
+
+test('следующая попытка узнаёт свою точку: только Enter', () => withSetup({ responses: lateDot('.') }, (s) => {
+  refused(s.run([CHILD1]), 'not-landed');
+  const r = s.run([CHILD1]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.o.result, 'ok');
+  assert.equal(r.o.already, true);
+  assert.deepEqual(r.calls.slice(5).map((c) => c.payload.mode), ['probe', 'enter']);
+  assert.deepEqual(r.raw.slice(-2).map((e) => [e.result, e.step]), [['sending', 'enter'], ['ok', undefined]]);
+}));
+
+test('после not-landed в поле другой текст — input-busy', () => {
+  for (const box of ['..', 'Стас набирает']) {
+    withSetup({ responses: lateDot(box) }, (s) => {
+      refused(s.run([CHILD1]), 'not-landed');
+      const r = s.run([CHILD1]);
+      refused(r, 'input-busy');
+      assert.ok(!r.calls.some((c) => c.payload.mode === 'enter'));
+    });
+  }
+});
+
+test('точка своя, только пока not-landed — последняя запись об этой сессии', () => {
+  const row = (o) => JSON.stringify({ command: 'extend', id: CHILD1, text: '.', ...o });
+  const mine = row({ result: 'refused', reason: 'not-landed', typed: true });
+  const dot = { ...GOOD, probe: [ok({ list: LIST, screen: screen('.') })] };
+  const cases = [
+    [[mine], 'ok'],
+    [[mine, row({ id: CHILD2, result: 'ok' })], 'ok'], // чужая сессия не в счёт
+    [[mine, row({ result: 'ok' })], 'input-busy'],
+    [[mine, row({ result: 'refused', reason: 'input-busy' })], 'input-busy'],
+    [[mine, JSON.stringify({ child: 'x', childId: CHILD1, text: 'hi', result: 'ok' })], 'input-busy'], // session type
+    [[row({ result: 'refused', reason: 'not-landed', typed: true, text: '/compact' })], 'input-busy'],
+  ];
+  for (const [lines, want] of cases) {
+    withSetup({ responses: dot }, (s) => {
+      mkdirSync(join(s.dir, '.ccfzf'), { recursive: true });
+      writeFileSync(join(s.dir, '.ccfzf', 'typed.jsonl'), `${lines.join('\n')}\n`);
+      const r = s.run([CHILD1]);
+      if (want === 'ok') assert.equal(r.o.already, true, JSON.stringify(r.o));
+      else refused(r, want);
+    });
+  }
 });
 
 test('лишние аргументы и чужие флаги — usage', () => withSetup({ responses: GOOD }, (s) => {
