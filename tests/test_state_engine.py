@@ -341,6 +341,20 @@ def test_a_broken_link_gets_its_second_probe(home, monkeypatch):
     assert all(8 <= g <= 60 for g in gaps), gaps
 
 
+def test_time_alone_marks_a_window_without_a_process_lost(home, monkeypatch):
+    """`lost` наступает через минуту без единой смены файлов: его приносит полный проход."""
+    now = int(time.time())
+    # generated впереди: сдвиг часов ниже не должен протушить файл трекера.
+    (home / "windows" / "host.json").write_text(json.dumps(
+        {"generated": now + 70, "host": "host", "pid": 1, "windows": {A: {"title": "t", "lastSeen": now}}}))
+    eng = engine(home)
+    assert "lost" not in row(same(eng, home), A)
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 61)
+    monkeypatch.setattr(eng, "_procs_changed", lambda: False)
+    assert row(same(eng, home), A)["lost"] is True
+
+
 def test_a_stuck_socket_is_probed_again_at_once(home):
     """Очередь уже стоит - ждать FULL_EVERY нельзя: проба идёт с каждой проверкой процессов."""
     eng = engine(home)

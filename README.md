@@ -171,6 +171,7 @@ Note that `--expect` takes these keys away from fzf itself: `ctrl-f` no longer m
 | `CCFZF_PROJECTS_FILE` | `~/.ccfzf.projects.json` | dump of the project list; empty turns it off |
 | `CCFZF_STATE_SOCKET` | `$XDG_RUNTIME_DIR/ccfzf-state.sock` | unix socket of the [state service](docs/state.md#state-service); empty means `--state` and `--dump` never ask it, and `--follow` exits 3 |
 | `CCFZF_SENDQ_FILE` | `$XDG_CACHE_HOME/ccfzf/sendq.json` | last send-queue sample of each ssh socket, so two neighbouring `--state` calls can tell a broken link (`disconnected`); empty turns the flag off |
+| `CCFZF_LOST_FILE` | `$XDG_CACHE_HOME/ccfzf/lost.json` | since when each session with an open window has had no agent process; after a minute `--state` and `--dump` mark it `lost`; empty turns the flag off |
 | `CCFZF_WINDOWS_FILE` | `~/.ccfzf.sessions.claude-wt.json` | file *written by someone else*, read by `--state` and `--dump`; empty turns it off |
 | `CCFZF_WORKTREES_FILE` | `~/.ccfzf/worktrees.json` | memory of git worktrees seen (worktree → main repo, branch), so the sessions of a removed worktree stay under the main project; empty turns writing it off |
 | `CCFZF_AUTOCOMPACT_FILE` | `~/.ccfzf.autocompact.json` | sessions whose auto-compact in the picker is turned off (`ccfzf --auto-compact <id> on\|off [host]`), shown as `autoCompact: false` in `--state`; empty turns it off |
