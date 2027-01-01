@@ -23,11 +23,17 @@ def sid(n):
     return "aaaaaaaa-1111-2222-3333-%012d" % n
 
 
-def stamp(at):
-    return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()
+@pytest.fixture(autouse=True)
+def now(monkeypatch):
+    """NOW - начало теста, а не загрузки файла: полный прогон идёт минуты, и «20 секунд назад» устаревает."""
+    monkeypatch.setitem(globals(), "NOW", int(time.time()))
 
 
-def sent(mid, at=NOW):
+def stamp(at=None):
+    return datetime.datetime.fromtimestamp(NOW if at is None else at, datetime.timezone.utc).isoformat()
+
+
+def sent(mid, at=None):
     """Запись отправителя: результат SendMessage."""
     return {"type": "user", "timestamp": stamp(at),
             "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t-" + mid}]},
@@ -38,13 +44,13 @@ def origin(mid, body, name):
     return {"kind": "peer", "from": "uds:/tmp/x.sock", "name": name, "body": body, "msg_id": mid}
 
 
-def got(mid, body="hello", at=NOW, name="sender"):
+def got(mid, body="hello", at=None, name="sender"):
     """Запись получателя: письмо стало ходом."""
     return {"type": "user", "timestamp": stamp(at), "isMeta": True,
             "origin": origin(mid, body, name), "message": {"role": "user", "content": body}}
 
 
-def absorbed(mid, body="hello", at=NOW, name="sender"):
+def absorbed(mid, body="hello", at=None, name="sender"):
     """Письмо, поглощённое посреди хода."""
     return {"type": "attachment", "timestamp": stamp(at),
             "attachment": {"type": "queued_command", "origin": origin(mid, body, name)}}
@@ -76,8 +82,8 @@ class Store:
         self.path = str(tmp_path / "idx" / "messages.db")
         self.db = CC["messages_open"](self.path)
 
-    def sync(self, related=lambda a, b: False, now=NOW):
-        CC["messages_sync"](self.db, CC["transcript_stats"](str(self.projects)), related, now)
+    def sync(self, related=lambda a, b: False, now=None):
+        CC["messages_sync"](self.db, CC["transcript_stats"](str(self.projects)), related, NOW if now is None else now)
 
     def letters(self):
         return self.db.execute("select id, src, dst, at, body from letters "
