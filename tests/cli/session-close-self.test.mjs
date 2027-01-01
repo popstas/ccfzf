@@ -831,3 +831,14 @@ for (const agent of ['claude', 'codex', 'agy']) {
     assert.equal(e.read(SELF_CLOSED).items.at(-1)?.id, id);
   });
 }
+
+for (const agent of ['claude', 'codex', 'agy']) {
+  test(`self-closed.json ${agent}: помеченный отчёт, потом вопросы повторного stop того же хода - пишется`, async () => {
+    const id = randomUUID();
+    markedTurn(agent, id, ['Подробный отчёт о сделанном.']);
+    const items = markedTurn(agent, id, [QUESTIONS], { mark: false });
+    assert.equal(items.at(-1).kind, 'questions');
+    await noteSelfClosed(e.env, legacyPaths(e.env), id, 'demo', { agent });
+    assert.equal(e.read(SELF_CLOSED).items.at(-1)?.id, id);
+  });
+}

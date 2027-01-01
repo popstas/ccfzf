@@ -307,13 +307,14 @@ def stop(args, last):
     kinds = {item["kind"] for item in new}
     old = read_json(base + ".answers.json").get("items")
     # Второй stop того же хода (Stop-хук вернул его в работу) заменяет свой пункт. Пометку забрал первый stop:
-    # поле marked переходит с заменяемого пункта.
+    # вопросы получают marked по любому помеченному пункту хода, отчёт это или прежние вопросы.
     old = [i for i in (old if isinstance(old, list) else []) if isinstance(i, dict)]
-    same = [i for i in old if start and i.get("kind") in kinds and i.get("at", 0) > start]
-    for item in new:
-        if any(i.get("marked") and i.get("kind") == item["kind"] for i in same):
-            item["marked"] = True
-    old = [i for i in old if i not in same]
+    turn = [i for i in old if start and i.get("at", 0) > start]
+    if any(i.get("kind") == "marked" or i.get("marked") for i in turn):
+        for item in new:
+            if item["kind"] == "questions":
+                item["marked"] = True
+    old = [i for i in old if not (i in turn and i.get("kind") in kinds)]
     choices.write_atomic(base + ".answers.json", {"items": (old + new)[-KEEP:]})
 
 
