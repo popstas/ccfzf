@@ -29,6 +29,10 @@ import {
 
 // Первый промпт без задачи: SessionStart codex приходит только после первого промпта (проба 1).
 export const FIRST_PROMPT = 'Answer with the single word READY.';
+// То же при resume без своего промпта: ход всё равно нужен (resume без него SessionStart не зовёт), а на голый
+// READY codex изредка продолжал прошлую работу.
+export const RESUME_PROMPT = 'This session was reopened. Do not continue any task and do not run any tools. '
+  + 'Answer with the single word READY.';
 // Метка шины и имя окна: их ставит claude-wt agent codex, codex передаёт их хуку.
 export const AGENT_ENV = 'CLAUDE_WT_AGENT';
 export const NAME_ENV = 'CLAUDE_WT_AGENT_NAME';

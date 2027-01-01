@@ -12,7 +12,7 @@ import { AGENTS, perAgent } from '../agents.mjs';
 import { openBus } from '../bus/adapters/index.mjs';
 import { liveClaudeNames } from '../bus/adapters/claude.mjs';
 import {
-  AGENT_ENV, cleanEnv, codex, codexBinary, FIRST_PROMPT, NAME_ENV, SPAWN_ENV,
+  AGENT_ENV, cleanEnv, codex, codexBinary, FIRST_PROMPT, NAME_ENV, RESUME_PROMPT, SPAWN_ENV,
 } from '../bus/adapters/codex.mjs';
 import {
   agy, agyBinary, agyDirOf, cleanAgyEnv, readAnnotationTitle,
@@ -143,7 +143,7 @@ function runCodex(flags, opts, env, ctx) {
   const start = prelude('codex', opts, env, ctx);
   if (start.refusal) return start.refusal;
   const { name, spawnId } = start;
-  const prompt = start.prompt ?? FIRST_PROMPT;
+  const prompt = start.prompt ?? (opts.resume === undefined ? FIRST_PROMPT : RESUME_PROMPT);
   // Имя и метка ставятся всегда: унаследованные от внешней сессии в codex не пройдут.
   // Без входных данных повтора хука (cleanEnv); бинарник - CODEX_BIN, иначе codex (процесса codex ещё нет).
   // spawn-id окна от claude-wt-new (session spawn --agent codex) cleanEnv снимает: его возвращаем, хук codex по нему

@@ -14,7 +14,7 @@ import {
   A, X, Y, Z, N, U, E, CX, SH, WINDOW, UNKNOWN, NOT_MEMBER, SERVES, done, ev, mid, letter, startEv, codexProc, hold, world, STOPS, TITLE, NO_TITLE, agentWorld, TMR, CXR, cliWorld, SPAWN, HEADX, spawnWorld,
 } from './msg-codex-world.mjs';
 import * as msg from '../../cli/lib/commands/msg.mjs';
-import { cleanEnv, FIRST_PROMPT, SPAWN_ENV } from '../../cli/lib/bus/adapters/codex.mjs';
+import { cleanEnv, FIRST_PROMPT, RESUME_PROMPT, SPAWN_ENV } from '../../cli/lib/bus/adapters/codex.mjs';
 import { RETRY_PAUSES_MS } from '../../cli/lib/bus/adapters/claude.mjs';
 import { register, getMember } from '../../cli/lib/bus/members.mjs';
 import { put as putLetter } from '../../cli/lib/bus/mailbox.mjs';
@@ -229,7 +229,7 @@ test('agent: точный argv и окружение для запуска, --na
   assert.deepEqual([last().args, last().env.CLAUDE_WT_AGENT_NAME], [['--no-daemon', ...NO_TITLE, '-m', 'o3', '--search', FIRST_PROMPT], 'reviewer']);
   r = a.run(['codex', '--resume', X, '--', '-c', 'a=b']);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual([last().args, last().env.CLAUDE_WT_AGENT_NAME], [['resume', X, '--no-daemon', ...NO_TITLE, '-c', 'a=b', FIRST_PROMPT], 'proj']);
+  assert.deepEqual([last().args, last().env.CLAUDE_WT_AGENT_NAME], [['resume', X, '--no-daemon', ...NO_TITLE, '-c', 'a=b', RESUME_PROMPT], 'proj']);
   // Код выхода codex - код agent.
   a.stub.mode({ exit: 7 });
   assert.equal(a.run(['codex']).code, 7);
@@ -243,7 +243,7 @@ test('agent codex --resume: --add-dir не уходит codex, а в журна�
   const r = a.run(['codex', '--resume', X, '--', ...flags]);
   assert.equal(r.code, 0, r.err);
   const launch = a.stub.calls().at(-1);
-  assert.deepEqual(launch.args, ['resume', X, '--no-daemon', ...NO_TITLE, ...kept, FIRST_PROMPT]);
+  assert.deepEqual(launch.args, ['resume', X, '--no-daemon', ...NO_TITLE, ...kept, RESUME_PROMPT]);
   assert.equal(launch.env.CLAUDE_WT_AGENT_FLAGS, JSON.stringify(flags));
 });
 
