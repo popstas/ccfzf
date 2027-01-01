@@ -10,7 +10,7 @@ import { dirname } from 'node:path';
 export const JOURNAL_LOCK_WAIT_MS = 5000;
 
 // flock(1) держит блокировку на открытом fd файла `.lock`; сняется закрытием fd. Ждём не блокируя event loop.
-function lock(fd, waitMs) {
+export function flockFd(fd, waitMs) {
   const sec = (Math.max(waitMs, 1) / 1000).toFixed(3);
   return new Promise((resolve, reject) => {
     let child;
@@ -51,7 +51,7 @@ export async function appendJsonl(file, rows, { waitMs = JOURNAL_LOCK_WAIT_MS } 
     regularOrMissing(`${file}.lock`);
     lockFd = openSync(`${file}.lock`, 'a', 0o600);
     try { fchmodSync(lockFd, 0o600); } catch { /* чужой файл блокировки: открыт - значит, блокировка работает */ }
-    await lock(lockFd, waitMs);
+    await flockFd(lockFd, waitMs);
     fd = openSync(file, 'a+', 0o600);
     const size = fstatSync(fd).size;
     let lead = '';

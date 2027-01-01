@@ -638,6 +638,7 @@ const LEGACY = {
   'session end': cmd('session-end'),
   'session clarify': cmd('session-clarify'),
   'session false-call': cmd('session-false-call'),
+  'telegram send': cmd('telegram-send'),
   'session context': cmd('session-context'),
   'head adopt': cmd('head-adopt'),
   'session spawn': cmd('session-spawn'),
@@ -663,6 +664,7 @@ const LEGACY_FLAGS = {
   'session end': 'session-id',
   'session clarify': 'session-id',
   'session false-call': 'session-id',
+  'telegram send': 'session-id check',
   'session context': 'session-id',
   'task status': 'session-id detect auto force write min-confidence set undo',
   'steps types': 'save reset',
@@ -674,7 +676,7 @@ const LEGACY_FLAGS = {
 };
 // Флаги без значения: слово с дефисом после них - ещё один флаг, а не значение.
 const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run', '--full', '--handshake',
-  '--table', '--save', '--reset', '--test',
+  '--table', '--save', '--reset', '--test', '--check',
   '--detect', '--write', '--set', '--undo']);
 
 function unknownFlag(key, args) {
@@ -711,8 +713,8 @@ async function legacy(argv) {
     const twin = LEGACY_FLAGS[key].split(' ').includes(name) && !bad.startsWith('--')
       ? ` (flags take two dashes: --${name})` : '';
     const why = `${flag === undefined ? 'unexpected argument' : 'unknown flag'}: ${bad}${twin}`;
-    // У end, clarify, false-call и task `error` - перечисление, его читает пикер.
-    const error = ['session end', 'session clarify', 'session false-call'].includes(key) || argv[0] === 'task' ? 'usage' : why;
+    // У end, clarify, false-call, telegram send и task `error` - перечисление, его читает пикер.
+    const error = ['session end', 'session clarify', 'session false-call', 'telegram send'].includes(key) || argv[0] === 'task' ? 'usage' : why;
     return emitLegacy({ code: EXIT.REFUSED, out: { ok: false, error, why, ...(key === 'session close' && { closed: false }) } });
   }
   const run = await LEGACY[key]();

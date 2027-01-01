@@ -143,3 +143,13 @@ def test_another_chat_changes_the_fingerprint():
             connect(folder, state={"title": title})
             prints.append(run_state(tmp, "", env_extra=env)["fingerprint"])
         assert prints[0] != prints[1], prints
+
+
+def test_the_numeric_chat_id_of_the_answer():
+    """`chatId` - адресат `claude-wt telegram send`: число из ответа resender, а не строка подписки (`last`)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder, env = world(tmp)
+        for chat_id, want in ((-1001234567890, -1001234567890), (456, 456), (0, None), ("-100", None),
+                              (True, None), (1.5, None), (None, None)):
+            connect(folder, sub={"chat": "last"}, state={"chatId": chat_id})
+            assert rows(tmp, env)[A]["telegram"].get("chatId") == want, chat_id
