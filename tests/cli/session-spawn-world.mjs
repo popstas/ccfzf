@@ -82,6 +82,7 @@ export const wtNew = (fork = true, model = true, effort = true, agent = true, no
   const lines = [fork && 'f=$side_dir/$sid.fork', model && 'f=$side_dir/$sid.model',
     effort && 'f=$side_dir/$sid.effort', agent && 'f=$side_dir/$sid.agent',
     noAdvisor && 'f=$side_dir/$sid.no-advisor', envFile && 'f=$side_dir/$sid.env',
+    agent && 'f=$side_dir/$sid.sandbox', agent && '# CCFZF_CODEX_SANDBOX_V1',
     codexOptions && '# CCFZF_CODEX_MODEL_EFFORT_V1',
     crossAgent && '# CCFZF_CROSS_AGENT_SPAWN_V1'].filter(Boolean);
   wrapperWith(lines);

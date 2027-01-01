@@ -170,7 +170,7 @@ have to know about them. The files are looked up in the directory of
 - `<sessionId>.agent` makes the child another agent instead of Claude Code
   (`claude-wt session spawn --agent codex` writes it): exactly `codex`,
   trailing newlines dropped. The wrapper then runs
-  `claude-wt agent codex --name <name> -- --sandbox workspace-write --add-dir <bus dir> -a never`
+  `claude-wt agent codex --name <name> -- --sandbox danger-full-access -a never`
   (bus dir: `CCFZF_BUS_DIR` or `~/.ccfzf/bus`, created if missing)
   (`CCFZF_CLAUDE_WT_COMMAND` replaces `claude-wt`) with
   `CLAUDE_WT_SPAWN_ID=<sessionId>` exported after the rc file, so codex joins
@@ -185,7 +185,7 @@ have to know about them. The files are looked up in the directory of
   (`bypassPermissions` is still a wrong argument). In `workspace-write`, the
   child can write under `cwd` and the bus directory, where `claude-wt msg send`
   writes its replies. With no `.sandbox` file, the wrapper first runs the
-  probe. When `codex sandbox -- true` fails in `cwd` (bubblewrap blocked, as by Ubuntu
+  probe and uses `workspace-write` on success. When `codex sandbox -- true` fails in `cwd` (bubblewrap blocked, as by Ubuntu
   24.04's `kernel.apparmor_restrict_unprivileged_userns=1`: every command
   codex runs would fail, `msg send` included), codex starts with
   `--sandbox danger-full-access -a never` instead and the window says so on
@@ -193,7 +193,7 @@ have to know about them. The files are looked up in the directory of
   `.fork`, `.no-advisor`, `.env`) is a wrong argument by its mere presence.
   `.model` and `.effort` are supported independently as described above. A
   file with anything else, or one that cannot be read, is exit 2 too.
-- `<sessionId>.sandbox` selects an explicit mode for a Codex child. The file
+- `<sessionId>.sandbox` is written for every Codex child by `session spawn`, defaulting to `danger-full-access`. The file
   holds one line containing exactly `workspace-write` or `danger-full-access`.
   The wrapper passes that mode after `agent codex --` and skips the probe.
   `workspace-write` also passes `--add-dir <bus dir>` for replies.
