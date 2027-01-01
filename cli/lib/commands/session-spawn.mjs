@@ -27,7 +27,7 @@ import { vendorSessions } from '../bus-sessions.mjs';
 //                                                 ~/.ccfzf/prompts/<sid>.env по строке, claude-wt-new экспортирует их
 //                                                 перед claude; неверный файл останавливает запуск. Только на этот запуск
 //                 [--agent codex|agy]             ребёнок - codex или agy, а не Claude: ~/.ccfzf/prompts/<sid>.agent, claude-wt-new
-//                                                 запускает claude-wt agent codex (--sandbox workspace-write -a never) или agy,
+//                                                 запускает claude-wt agent codex (--sandbox danger-full-access -a never) или agy,
 //                                                 агент сам вступает в шину. Имя по умолчанию .<slug>, как у Claude.
 //                                                 --model и --effort независимы; Codex передаются как --model и
 //                                                 -c model_reasoning_effort=..., сохраняются для resume.
@@ -326,10 +326,12 @@ function sideArgs(args, positional, defaultAgent, me) {
   };
   if (strayWord('agent') !== undefined) fail('--agent and its value must be two separate words');
   if (strayWord('sandbox', '') !== undefined) fail('--sandbox and its mode must be two separate words');
-  const sandbox = args.sandbox;
+  let sandbox = args.sandbox;
   if (sandbox !== undefined) {
     if (!agentOf(args.agent).sandbox) fail('--sandbox requires an explicit --agent codex');
     if (!CODEX_SANDBOXES.includes(sandbox)) fail(`--sandbox must be one of ${CODEX_SANDBOXES.join(', ')}`);
+  } else if (rec.sandbox) {
+    sandbox = 'danger-full-access';
   }
   if (rec.spawnable && strayWord('model') !== undefined) fail('--model and its name must be two separate words');
   const stray = strayWord('effort');

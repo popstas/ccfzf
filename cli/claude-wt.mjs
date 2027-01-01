@@ -333,7 +333,7 @@ an unknown flag is refused with exit 1 before anything is done):
                                          Codex: optional --model <slug> and --effort <none|minimal|low|medium|high|xhigh|max|ultra>,
                                          independently or together; launch flags are saved for resume
                                          --agent codex [--sandbox workspace-write|danger-full-access]
-                                         use the selected sandbox directly. Omit it for the usual probe and fallback.
+                                         Codex children default to danger-full-access. Use workspace-write to restrict writes.
   task status --session-id <id> [--detect [--auto | --force --write --min-confidence <0..1>] | --set | --undo]
                                          the task of a session (Claude Code, codex, agy) in the vaults' tasks.md and
                                          its "Статус:" line; stdin {text} (the last answer), --set: {text, name}.

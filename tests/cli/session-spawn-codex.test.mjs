@@ -37,8 +37,9 @@ function assertNoSandboxSpawn(m, existingPrompts = []) {
   assert.equal(existsSync(join(e.home, '.ccfzf/stats/spawn-models.jsonl')), false);
 }
 
-for (const sandbox of ['workspace-write', 'danger-full-access']) {
-  test(`Codex sandbox: ${sandbox} передаётся через спутник и журнал запуска`, async t => {
+for (const modeFlag of [undefined, 'workspace-write', 'danger-full-access']) {
+  test(`Codex sandbox: ${modeFlag ?? 'по умолчанию'} передаётся через спутник и журнал запуска`, async t => {
+    const sandbox = modeFlag ?? 'danger-full-access';
     // Проверяем, что настоящий launcher распознаётся по обеим частям capability.
     e.write('bin/claude-wt-new', readFileSync(join(import.meta.dirname, '../../claude-wt-new'), 'utf8'));
     chmodSync(join(e.home, 'bin/claude-wt-new'), 0o755);
@@ -47,7 +48,7 @@ for (const sandbox of ['workspace-write', 'danger-full-access']) {
     const m = await mockManager();
     t.after(() => m.close());
     const base = codexArgs(m.url, '--cwd', e.home);
-    const args = [...base, '--sandbox', sandbox];
+    const args = modeFlag === undefined ? base : [...base, '--sandbox', sandbox];
     const rel = `.ccfzf/prompts/${SID}.sandbox`;
     const sandboxFile = join(e.home, rel);
 
@@ -78,30 +79,6 @@ for (const sandbox of ['workspace-write', 'danger-full-access']) {
     assert.equal(readFileSync(join(e.home, '.codex/rules/default.rules'), 'utf8'), rules);
   });
 }
-
-test('Codex sandbox: без флага старый launcher работает без спутника и поля в журнале', async t => {
-  sandboxWrapper();
-  const m = await mockManager();
-  t.after(() => m.close());
-  const args = codexArgs(m.url, '--cwd', e.home);
-  const dry = run(SPAWN, [...args, '--dry-run', '--full'], e.env);
-  assert.equal(dry.code, 0, dry.stdout + dry.stderr);
-  assert.ok(!Object.hasOwn(dry.json, 'sandbox'));
-  assert.ok(!Object.hasOwn(dry.json, 'sandboxFile'));
-  assert.ok(!Object.hasOwn(dry.json.statLine, 'sandbox'));
-  assertNoSandboxSpawn(m);
-  const r = await runAsync(SPAWN, args, e.env);
-  assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.ok(!Object.hasOwn(r.json, 'sandbox'));
-  assert.ok(!Object.hasOwn(r.json, 'sandboxFile'));
-  assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`]);
-  assert.deepEqual(m.bodies, [dry.json.body]);
-  assert.ok(!Object.hasOwn(m.bodies[0], 'sandbox'));
-  assert.ok(!Object.hasOwn(m.bodies[0], 'sandboxFile'));
-  const stats = statLines();
-  assert.equal(stats.length, 1);
-  assert.ok(!Object.hasOwn(stats[0], 'sandbox'));
-});
 
 test('Codex sandbox: повторный spawn ID без флага отказывает при оставшемся .sandbox', async t => {
   sandboxWrapper(SANDBOX_READ, SANDBOX_MARKER);
@@ -222,7 +199,7 @@ test('Codex sandbox: неверные значения, формы флага и
 test('Codex sandbox: launcher должен читать спутник и объявлять точный marker', async t => {
   const m = await mockManager();
   t.after(() => m.close());
-  const args = codexArgs(m.url, '--cwd', e.home, '--sandbox', 'danger-full-access');
+  const args = codexArgs(m.url, '--cwd', e.home);
   for (const lines of [[], [SANDBOX_READ], [SANDBOX_MARKER], [SANDBOX_READ, `${SANDBOX_MARKER}_extra`]]) {
     sandboxWrapper(...lines);
     const dry = run(SPAWN, [...args, '--dry-run'], e.env);
@@ -295,7 +272,8 @@ for (const explicit of [true, false]) for (const [model, effort] of [
   const r = await runAsync(SPAWN, args, env);
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual([r.json.model, r.json.effort], [model, effort]);
-  const expected = [`${SID}.agent`, `${SID}.md`];
+  assert.equal(r.json.sandbox, 'danger-full-access');
+  const expected = [`${SID}.agent`, `${SID}.md`, `${SID}.sandbox`];
   for (const [ext, value] of [['model', model], ['effort', effort]]) if (value) {
     expected.push(`${SID}.${ext}`);
     assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.${ext}`), 'utf8'), value + '\n');
@@ -366,7 +344,7 @@ test('Codex model/effort: отказ удаляет оба спутника, т�
   t.after(() => { srv.closeAllConnections(); srv.close(); });
   const r = await runAsync(SPAWN, codexArgs(`http://127.0.0.1:${srv.address().port}`, ...flags, '--timeout', '0.2'), e.env);
   assert.equal(r.code, 3, r.stdout);
-  assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.effort`, `${SID}.md`, `${SID}.model`]);
+  assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.effort`, `${SID}.md`, `${SID}.model`, `${SID}.sandbox`]);
   assert.deepEqual(statLines().map(s => [s.ok, s.model, s.effort]), [['unknown', 'gpt-6.2-sol', 'high']]);
 });
 
@@ -517,7 +495,7 @@ test('agent codex: успех с --prompt-file - спутник "codex\\n" 600, 
     // head в bypassPermissions: у codex свой sandbox, режим head ему не передаётся и не мешает
     const r = await runAsync(SPAWN, codexArgs(m.url, '--prompt-file', promptFile), { ...e.env, SPAWN_TEST_HEAD_MODE: 'bypassPermissions' });
     assert.equal(r.code, 0, r.stdout);
-    assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`, `${SID}.task.md`]);
+    assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`, `${SID}.sandbox`, `${SID}.task.md`]);
     assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.agent`), 'utf8'), 'codex\n');
     assert.equal(mode(`.ccfzf/prompts/${SID}.agent`), 0o600);
     assert.equal(readFileSync(join(e.home, `.ccfzf/prompts/${SID}.task.md`), 'utf8'), 'задание');
@@ -538,7 +516,7 @@ test('agent codex: успех без --prompt-file - taskFile нет, next пр�
   try {
     const r = await runAsync(SPAWN, codexArgs(m.url), e.env);
     assert.equal(r.code, 0, r.stdout);
-    assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`]);
+    assert.deepEqual(prompts(), [`${SID}.agent`, `${SID}.md`, `${SID}.sandbox`]);
     assert.ok(!('taskFile' in r.json));
     assertCodexNext(r.json);
     assert.match(r.json.next, /--stdin/);
@@ -733,6 +711,8 @@ test('agent codex: <sid>.md - вступление с именем и id head, R
   wtNew();
   const m = await mockManager();
   try {
+    const d = run(SPAWN, ['--task', 't', '--agent', 'codex', '--session-id', SID, '--dry-run', '--full'], e.env);
+    assert.equal(d.code, 0, d.stdout);
     const r = await runAsync(SPAWN, codexArgs(m.url), e.env);
     assert.equal(r.code, 0, r.stdout);
     const intro = readFileSync(join(e.home, `.ccfzf/prompts/${SID}.md`), 'utf8');
@@ -748,7 +728,6 @@ test('agent codex: <sid>.md - вступление с именем и id head, R
       `claude-wt msg send --to ${e.me.sessionId} READY`,
       'READY в окно не дублируй. При отказе команды покажи ошибку.',
     ]);
-    const d = run(SPAWN, ['--task', 't', '--agent', 'codex', '--session-id', SID, '--dry-run', '--full'], e.env);
     assert.equal(d.json.intro, intro, 'dry-run показывает тот же текст');
   } finally { m.close(); }
 });

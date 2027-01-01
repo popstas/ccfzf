@@ -314,11 +314,14 @@ claude-wt kb add --tags deploy "Deploy goes through deploy.sh"  # a fact for the
 
 It also carries the session commands of the `session-*` and `head-session` skills — `session find`, `session rename`, `session close`, `session spawn`, `head mark`, `head adopt` — with the same arguments, JSON and exit codes as those skill scripts. `claude-wt head autopilot on|off` sets the autopilot flag of a head session, which `--state` reports as `autopilot`.
 
+Codex children default to `danger-full-access`, including when Codex is inherited.
+Use `--agent codex --sandbox workspace-write` to restrict writes to the workspace and bus.
+
 Codex children accept independent, optional model and effort flags, for example
 `claude-wt session spawn --task terra --agent codex --model gpt-6.1-terra --effort high`
 or `--model gpt-6.2-sol --effort high` for Sol. A Codex or `agy` head defaults
 to its own agent even without `--agent`, and can also open Claude children with
-`--agent claude` (communicating over `claude-wt msg`). Omitted flags add no
+`--agent claude` (communicating over `claude-wt msg`). Omitted model and effort flags add no
 overrides; the selected Codex flags are saved in the Codex journal and reused on
 resume.
 
