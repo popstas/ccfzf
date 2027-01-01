@@ -1365,7 +1365,7 @@ prune_state() {
   done
   # Метки убитых сессий: снять их было уже некому.
   find "$state_dir" -maxdepth 1 \( -name '*.toolpending' -o -name '*.mailin' -o -name '*.mailturn' \
-       -o -name '*.tgsent' -o -name '*.tgsending' \) \
+       -o -name '*.tgsent' -o -name '*.tgsending' -o -name '*.tgops' \) \
        -mtime +7 -delete 2>/dev/null || true
   # Временные `<цель>.json.<pid>` и `<id>.tgsent.<pid>` хуков, убитых до `mv`.
   find "$state_dir" -maxdepth 1 \( -name '*.json.[0-9]*' -o -name '*.tgsent.[0-9]*' \) -mtime +7 -delete 2>/dev/null || true

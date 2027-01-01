@@ -5,13 +5,16 @@
 // {ok:false, error, why} - 1, error: usage, from-agent, not-connected, chat-changed, denied, busy, flood;
 // error unknown - 3: ушло или нет, неизвестно, проверяет --check.
 import { createHash } from 'node:crypto';
-import { UUID, readJson } from '../sources.mjs';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { UUID, paths, readJson } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
 import { exit, legacyPaths } from '../legacy.mjs';
 import { runGroup } from '../run-group.mjs';
 import { cleanName } from '../bus/render.mjs';
+import { ensureDir } from '../bus/store.mjs';
 import {
-  markSending, noteSent, stateFile, subFile, unmarkSending,
+  dropSending, markSending, noteSent, sentIds, sentKey, stateFile, stillSending, subFile, unmarkSending,
 } from '../bus/telegram-in.mjs';
 import { readCapped } from './msg-hook.mjs';
 
@@ -31,11 +34,13 @@ const count = (v) => Number.isSafeInteger(v) && v >= 0;
 
 function readBody(check) {
   let b = null;
-  try { b = JSON.parse(readCapped(0, 1024 * 1024).toString('utf8')); } catch { /* не JSON */ }
+  // Битые байты и одиночный суррогат иначе молча заменились бы: ушёл бы не тот текст, что вычитан.
+  try { b = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readCapped(0, 1024 * 1024))); } catch { /* не JSON */ }
   const ok = b?.v === 1 && count(b.block) && count(b.attempt) && typeof b.source === 'string' && b.source !== ''
     && Number.isSafeInteger(b.chatId) && b.chatId !== 0
     && (b.topic == null || (count(b.topic) && b.topic > 0))
     && typeof b.text === 'string' && b.text.trim() !== '' && b.text.length <= TEXT_MAX && !b.text.includes('\0')
+    && Buffer.from(b.text).toString() === b.text
     && (!check || (Number.isFinite(b.startedAt) && b.startedAt > 0));
   return ok ? { ...b, topic: b.topic ?? null } : null;
 }
@@ -58,6 +63,24 @@ function connectedChat(env, sid) {
 function operationId(sid, b) {
   const parts = [sid, b.source, b.block, b.chatId, b.topic, b.text, b.attempt];
   return `cwt-${sid.slice(0, 8)}-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16)}`;
+}
+
+// Чем кончилась удачная попытка: <stateDir>/<sid>.tgops, строка «<чат> <id> <ключ>». По ней --check той же
+// попытки отвечает, не читая чат: её id уже в .tgsent, и поиск его пропускает как прошлую отправку.
+const opsFile = (env, sid) => join(paths(env).stateDir, `${sid}.tgops`);
+
+function opMessage(env, sid, key) {
+  let text;
+  try { text = readFileSync(opsFile(env, sid), 'utf8'); } catch { return null; }
+  const line = text.split('\n').map((l) => l.split(' ')).find((p) => p.length === 3 && p[2] === key);
+  return line ? Number(line[1]) : null;
+}
+
+// Сперва своя запись, потом .tgsent: наоборот --check пропустил бы свой же id.
+async function record(env, sid, chat, ids, key) {
+  ensureDir(paths(env).stateDir);
+  appendFileSync(opsFile(env, sid), `${chat} ${ids[0]} ${key}\n`, { mode: 0o600 });
+  await noteSent(env, sid, chat, ids);
 }
 
 // cwd - домашний каталог: telegram-assistant берёт ./data/config.yml раньше своего.
@@ -98,7 +121,7 @@ async function send(env, sid, body, timeoutMs) {
   ], timeoutMs);
   const error = notSent(r);
   if (error) {
-    unmarkSending(env, sid);
+    unmarkSending(env, sid, key);
     no(1, error, reason(r));
   }
   const res = r.code === 0 && !r.stopped ? parse(r.stdout) : null;
@@ -107,8 +130,8 @@ async function send(env, sid, body, timeoutMs) {
   const ids = Array.isArray(res.telegram_message_ids) ? res.telegram_message_ids.filter(Number.isSafeInteger) : [res.telegram_message_id];
   // Отправлено: сбой записи эха не делает исход неизвестным.
   try {
-    await noteSent(env, sid, Number.isSafeInteger(res.telegram_chat_id) ? res.telegram_chat_id : body.chatId, ids);
-    unmarkSending(env, sid);
+    await record(env, sid, Number.isSafeInteger(res.telegram_chat_id) ? res.telegram_chat_id : body.chatId, ids, key);
+    unmarkSending(env, sid, key);
   } catch (e) {
     process.stderr.write(`claude-wt telegram send: sent, but not recorded: ${e.message}\n`);
   }
@@ -121,13 +144,28 @@ const plain = (text) => String(text).replace(/\r\n/g, '\n').trim();
 
 // Есть ли сообщение в чате. found:false - только когда всё с начала попытки прочитано и такого текста нет:
 // пикер по нему отпирает карточку, и ошибка здесь - это второе сообщение человеку. recent не говорит, чьё
-// сообщение (в личке у своих нет отправителя), поэтому своё подтверждает поиск `--from me`.
+// сообщение (в личке у своих нет отправителя), поэтому своё подтверждает поиск `--from me`. То, что уже в
+// .tgsent, - прошлые отправки, а не эта попытка.
 async function check(env, sid, body, timeoutMs) {
+  const key = operationId(sid, body);
+  const found = (messageId) => {
+    // Подписку могли сменить после попытки: имя чата - только если он тот же.
+    const chat = connectedChat(env, sid);
+    exit(0, {
+      ok: true, found: true, messageId, title: chat?.chatId === body.chatId ? chat.title : String(body.chatId), replayed: false,
+    });
+  };
+  // Сначала метки, потом запись: отправка пишет запись раньше, чем снимает метку.
+  if (stillSending(env, sid, key)) unknown('the sending is still running');
+  const done = opMessage(env, sid, key);
+  if (done !== null) found(done);
+
   const deadline = Date.now() + timeoutMs;
   const since = body.startedAt - SLACK_MS;
   const minutes = String(Math.max(1, Math.ceil((Date.now() - since) / 60000) + 1));
   const text = plain(body.text);
-  const same = (m) => plain(m?.text) === text && !(Date.parse(m?.date) < since);
+  const sent = sentIds(env, sid);
+  const same = (m) => plain(m?.text) === text && !(Date.parse(m?.date) < since) && !sent.has(sentKey(body.chatId, m.id));
   const read = async (args) => {
     const r = await assistant(env, [...args, '--limit', String(PAGE), '--minutes', minutes], Math.max(1, deadline - Date.now()));
     const res = r.code === 0 && !r.stopped && !r.spawnError ? parse(r.stdout) : null;
@@ -149,16 +187,12 @@ async function check(env, sid, body, timeoutMs) {
     unknown(seen ? 'the text is in the chat, but not confirmed as yours' : `more than ${PAGE} messages since the attempt`);
   }
   try {
-    await noteSent(env, sid, body.chatId, [mine.id]);
-    unmarkSending(env, sid);
+    await record(env, sid, body.chatId, [mine.id], key);
+    dropSending(env, sid, key);
   } catch (e) {
     process.stderr.write(`claude-wt telegram send --check: found, but not recorded: ${e.message}\n`);
   }
-  // Подписку могли сменить после попытки: имя чата - только если он тот же.
-  const now = connectedChat(env, sid);
-  exit(0, {
-    ok: true, found: true, messageId: mine.id, title: now?.chatId === body.chatId ? now.title : String(body.chatId), replayed: false,
-  });
+  found(mine.id);
 }
 
 export default async function telegramSend(argv, env) {

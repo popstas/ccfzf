@@ -3439,10 +3439,11 @@ open in a turn (`<sid>.toolpending`, state `active` or `question`), a batch with
 an own message that is not listed stays in `out/`, and the newer ones wait behind
 it. Such a letter would be held anyway; after the turn ends it arrives within 15 s.
 
-`telegram send` has no hook, so while it runs it keeps `<sid>.tgsending`, and
-such a batch waits behind it too. The file is removed once the ids are written or
-the send is surely refused; after an `unknown` it stays until `--check` finds the
-message, and counts for 3 minutes at most.
+`telegram send` has no hook, so while it runs it keeps its own
+`<sid>.<key>.<pid>.tgsending`, and such a batch waits behind it too. The file is
+removed once the ids are written or the send is surely refused; after an
+`unknown` it stays until `--check` finds the message, and counts for 3 minutes at
+most.
 
 Every line of a message starts with `> `, names are one line and their round
 brackets become square: a message can't fake a header or the mark of an own
@@ -3496,8 +3497,10 @@ and runs `telegram-assistant messages send --entity=<chatId> [--topic-id N]
 directory, for at most 40 s. The key is `cwt-<sid8>-<16 hex>`, a hash of the
 session, `source`, `block`, `chatId`, `topic`, `text` and `attempt`: the same
 attempt repeated is not sent twice. The ids sent are added to `<sid>.tgsent`, so
-the message does not come back as a letter; `<sid>.tgsending` holds the batch
-while the command runs ([Telegram replies](#telegram-replies-into-a-session)).
+the message does not come back as a letter, and to `<sid>.tgops` with the key;
+`<sid>.<key>.<pid>.tgsending` holds the batch while the command runs
+([Telegram replies](#telegram-replies-into-a-session)). Text that is not
+well-formed Unicode is refused: it would be silently altered on the way.
 
 The answer is one JSON line:
 
@@ -3515,16 +3518,21 @@ Every refusal with code 1 means nothing was sent. After `unknown` the same
 attempt must not be repeated (`telegram-assistant` answers a failed key only with
 the failure); `--check` with the same stdin — `chatId`, `topic`, `text` and
 `startedAt` **of that attempt** — looks for the message and sends nothing. It does
-not need the subscription. It reads the last 100 messages of the chat since
-`startedAt` minus 60 s, and confirms that a message with exactly this text is your
-own by `messages search --from me` (`messages recent` does not say who sent what):
+not need the subscription. While the process of that attempt is still running (a
+dropped ssh) it answers `unknown`; an attempt already recorded in `<sid>.tgops`
+is answered from the record. Otherwise it reads the last 100 messages of the chat
+since `startedAt` minus 60 s, skips those listed in `<sid>.tgsent` (earlier
+sendings, not this one), and confirms that a message with exactly this text is
+your own by `messages search --from me` (`messages recent` does not say who sent
+what). A message with the same text that you typed into the chat yourself within
+those 60 s counts as this one:
 
 - `{ok: true, found: true, messageId, title, replayed: false}` — found; `title`
   is the chat's number if the session is connected elsewhere now;
 - `{ok: true, found: false}` — everything since the attempt was read and no
   message has this text; only this unlocks another attempt;
-- `{ok: false, error: "unknown", why}`, code 3 — not sure: the reading failed,
-  the text is there but not confirmed as yours (a text with no words can't be
+- `{ok: false, error: "unknown", why}`, code 3 — not sure: the sending is still
+  running, the reading failed, the text is there but not confirmed as yours (a text with no words can't be
   searched), or there are more than 100 messages since the attempt and the search
   finds none.
 

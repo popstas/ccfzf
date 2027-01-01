@@ -80,7 +80,7 @@ export function writeSub(env, id, sub) {
 
 // telegram-assistant отдаёт чат голым id, пачка - помеченным (-100… у супергруппы и канала, -… у группы).
 const bareChat = (id) => { const n = Number(id); return n <= -1e12 ? -n - 1e12 : Math.abs(n); };
-const sentKey = (chat, id) => `${bareChat(chat)}:${id}`;
+export const sentKey = (chat, id) => `${bareChat(chat)}:${id}`;
 
 // Что сессия отправила сама: <stateDir>/<sid>.tgsent пишут хук wt-progress.sh и `telegram send` (noteSent),
 // строка «<чат> <id>». Нет файла или строка не та - пусто: письмо придёт.
@@ -116,19 +116,39 @@ export async function noteSent(env, sid, chat, ids) {
   } finally { closeSync(fd); }
 }
 
-// Метка «идёт отправка» пикера: resender может записать пачку с эхом раньше, чем id попал в .tgsent. Старше
+// Метка «идёт отправка» пикера: resender может записать пачку с эхом раньше, чем id попал в .tgsent. Своя у
+// каждого процесса - <sid>.<ключ попытки>.<pid>.tgsending: отказ одной отправки не снимает метку другой. Старше
 // SENDING_MS не считается: отправка оборвалась, а пачка не должна ждать вечно.
 const SENDING_MS = 3 * 60 * 1000;
-const sendingFile = (env, sid) => join(paths(env).stateDir, `${sid}.tgsending`);
+const SENDING = '.tgsending';
+const sendingFile = (env, sid, key) => join(paths(env).stateDir, `${sid}.${key}.${process.pid}${SENDING}`);
 
-export function markSending(env, sid, value) {
-  ensureDir(paths(env).stateDir);
-  writeFileSync(sendingFile(env, sid), value, { mode: 0o600 });
+// Свежие метки сессии, с key - только этой попытки.
+function sendingMarks(env, sid, key) {
+  const dir = paths(env).stateDir;
+  const prefix = key ? `${sid}.${key}.` : `${sid}.`;
+  let names;
+  try { names = readdirSync(dir); } catch { return []; }
+  return names.filter((n) => n.startsWith(prefix) && n.endsWith(SENDING)).flatMap((n) => {
+    const file = join(dir, n);
+    try { if (Date.now() - statSync(file).mtimeMs >= SENDING_MS) return []; } catch { return []; }
+    return [{ file, pid: Number(n.slice(0, -SENDING.length).split('.').pop()) }];
+  });
 }
-export const unmarkSending = (env, sid) => rmSync(sendingFile(env, sid), { force: true });
 
-function sending(env, sid) {
-  try { return Date.now() - statSync(sendingFile(env, sid)).mtimeMs < SENDING_MS; } catch { return false; }
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+// Процесс этой попытки ещё работает: исхода нет, а сообщение может появиться в чате позже.
+export const stillSending = (env, sid, key) => sendingMarks(env, sid, key).some((m) => alive(m.pid));
+
+export function markSending(env, sid, key) {
+  ensureDir(paths(env).stateDir);
+  writeFileSync(sendingFile(env, sid, key), '', { mode: 0o600 });
+}
+// Своя метка; dropSending - все метки попытки: её сообщение найдено.
+export const unmarkSending = (env, sid, key) => rmSync(sendingFile(env, sid, key), { force: true });
+export function dropSending(env, sid, key) {
+  for (const { file } of sendingMarks(env, sid, key)) rmSync(file, { force: true });
 }
 
 // Идёт вызов инструмента: отправка в нём может быть ещё не в .tgsent - хук пишет после конца всей команды
@@ -220,7 +240,7 @@ const letterId = (sid, name, part) => `tg-${createHash('sha256').update(`${sid}/
 
 // Пачки участника id в его ящик, старые первыми; эхо отправленного сессией выброшено. Сколько файлов ушло целиком. Никогда не бросает: ошибка
 // чтения data/connect не должна ронять приёмник. В ящике уже BOX_MAX писем, put отказал или бросил, или в пачке
-// есть своё незнакомое сообщение, а вызов инструмента ещё идёт (toolOpen) или шлёт пикер (sending) - файл остаётся
+// есть своё незнакомое сообщение, а вызов инструмента ещё идёт (toolOpen) или шлёт пикер (метка .tgsending) - файл остаётся
 // до следующего прохода, и более новые тоже (порядок). Битый файл - в .bad. wait: false - не ждать (disconnect).
 export async function importBatches(bus, id, { wait = true } = {}) {
   const dir = batchDir(bus.env, id);
@@ -240,7 +260,7 @@ export async function importBatches(bus, id, { wait = true } = {}) {
     try {
       const text = readFileSync(file, 'utf8');
       // Метки смотрим до .tgsent: хук и noteSent пишут id раньше, чем метку снимают.
-      const busy = wait && (toolOpen(bus.env, id) || sending(bus.env, id));
+      const busy = wait && (toolOpen(bus.env, id) || sendingMarks(bus.env, id).length > 0);
       const sent = sentIds(bus.env, id);
       let batch;
       let parts;

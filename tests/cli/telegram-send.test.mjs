@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
-  chmodSync, existsSync, readFileSync, writeFileSync,
+  chmodSync, existsSync, readFileSync, readdirSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { legacyWorld } from './legacy-world.mjs';
@@ -20,8 +20,9 @@ const TITLE = 'Анна Тестова';
 const FAKE = `#!${process.execPath}
 const fs = require('node:fs');
 const argv = process.argv.slice(2);
-const marker = process.env.FAKE_MARKER;
-fs.appendFileSync(process.env.FAKE_TG_LOG, JSON.stringify({ argv, cwd: process.cwd(), marked: fs.existsSync(marker) }) + '\\n');
+let marked = false;
+try { marked = fs.readdirSync(process.env.FAKE_STATE).some((n) => n.endsWith('.tgsending')); } catch {}
+fs.appendFileSync(process.env.FAKE_TG_LOG, JSON.stringify({ argv, cwd: process.cwd(), marked }) + '\\n');
 const plan = JSON.parse(process.env.FAKE_TG)[argv[1]] ?? { code: 99, stderr: 'unplanned call' };
 if (plan.hang) {
   fs.writeFileSync(process.env.FAKE_TG_LOG + '.pid', String(process.pid));
@@ -60,7 +61,7 @@ beforeEach(() => {
     TELEGRAM_ASSISTANT_BIN: bin,
     CLAUDE_WT_TELEGRAM_DIR: tg,
     FAKE_TG_LOG: log,
-    FAKE_MARKER: join(stateDir, `${sid}.tgsending`),
+    FAKE_STATE: stateDir,
   };
   delete env.CLAUDE_CODE_SESSION_ID;
   delete env.CLAUDE_PID;
@@ -105,7 +106,8 @@ const tgsent = () => {
   const p = join(stateDir, `${sid}.tgsent`);
   return existsSync(p) ? readFileSync(p, 'utf8') : '';
 };
-const marked = () => existsSync(join(stateDir, `${sid}.tgsending`));
+const marks = () => (existsSync(stateDir) ? readdirSync(stateDir).filter((n) => n.startsWith(`${sid}.`) && n.endsWith('.tgsending')) : []);
+const marked = () => marks().length > 0;
 const outcome = (r) => [r.code, r.json?.error];
 
 test('удача: один ответ, точные аргументы, id дописан в .tgsent, метка стояла и снята', async () => {
@@ -277,7 +279,6 @@ const check = (over = {}, opts = {}) => send(body({ startedAt: AT, ...over }), {
 const TEXT = body().text;
 
 test('--check: нашёл своё - found с messageId, эхо записано, метка снята', async () => {
-  e.write(`.claude/claude-wt/${sid}.tgsending`, 'x');
   plan({
     recent: page([msg(901, 'другое'), msg(900, `${TEXT}  `)]),
     search: page([msg(900, TEXT)]),
@@ -344,6 +345,75 @@ test('--check: текст без слов нельзя найти среди с�
   plan({ recent: page([msg(900, '🎉🎉')]) });
   assert.deepEqual(outcome(await check({ text: '🎉🎉' })), [3, 'unknown']);
   assert.equal(calls().length, 1);
+});
+
+test('--check: прошлая отправка этой сессии с тем же текстом не засчитывается', async () => {
+  e.write(`.claude/claude-wt/${sid}.tgsent`, `${BARE} 900\n`);
+  plan({ recent: page([msg(900, TEXT, -30)]) });
+  assert.deepEqual((await check()).json, { ok: true, found: false });
+});
+
+test('--check после удачной отправки той же попытки отвечает по записи, не читая чат, и повторяется', async () => {
+  assert.equal((await send(body({ startedAt: Date.now() }))).code, 0);
+  for (let i = 0; i < 2; i++) {
+    const r = await check();
+    assert.deepEqual(r.json, { ok: true, found: true, messageId: 555, title: TITLE, replayed: false }, r.stdout);
+  }
+  assert.equal(calls().length, 1);
+  // Следующая попытка с тем же текстом - не она: 555 уже занят.
+  plan({ recent: page([msg(555, TEXT)]) });
+  assert.deepEqual((await check({ attempt: 1 })).json, { ok: true, found: false });
+});
+
+test('--check нашёл и повторён: тот же ответ, а не found:false', async () => {
+  plan({ recent: page([msg(900, TEXT)]), search: page([msg(900, TEXT)]) });
+  const first = await check();
+  assert.deepEqual((await check()).json, first.json);
+  assert.equal(calls().length, 2);
+});
+
+const until = async (cond) => {
+  const t0 = Date.now();
+  while (!cond()) {
+    assert.ok(Date.now() - t0 < 10000, 'не дождались');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+};
+
+test('отправка ещё идёт (ssh оборвался): --check - unknown; отказ второй отправки метку первой не снимает', async () => {
+  plan({ send: { hang: true }, recent: page([]) });
+  const first = send(body(), { vars: { TELEGRAM_SEND_TIMEOUT_MS: '6000' } });
+  await until(() => existsSync(`${log}.pid`));
+  const r = await check();
+  assert.deepEqual(outcome(r), [3, 'unknown']);
+  assert.match(r.json.why, /still running/);
+  assert.equal(calls().length, 1);
+  plan({ send: { code: 1, stderr: "session locked: Telegram session 'x' is already locked" } });
+  assert.deepEqual(outcome(await send(body({ text: 'вторая карточка' }))), [1, 'busy']);
+  assert.equal(marks().length, 1);
+  assert.deepEqual(outcome(await first), [3, 'unknown']);
+  // Процесс отправки кончился: метка держит эхо, но проверке больше не мешает.
+  assert.equal(marks().length, 1);
+  plan({ recent: page([]) });
+  assert.deepEqual((await check()).json, { ok: true, found: false });
+});
+
+test('битый UTF-8 и одиночный суррогат не отправляются: ушёл бы не тот текст', async () => {
+  const raw = JSON.stringify(body({ text: 'a@b' }));
+  const broken = Buffer.from(raw);
+  broken[broken.indexOf('@')] = 0xff;
+  for (const input of [broken, raw.replace('@', '\\ud800')]) {
+    const r = await new Promise((resolve) => {
+      const c = spawn(process.execPath, [CLI, 'telegram', 'send', '--session-id', sid], { env });
+      let stdout = '';
+      c.stdout.on('data', (d) => (stdout += d));
+      c.stdin.end(input);
+      c.on('close', (code) => resolve({ code, json: JSON.parse(stdout) }));
+    });
+    assert.deepEqual(outcome(r), [1, 'usage']);
+  }
+  assert.deepEqual(calls(), []);
+  assert.equal((await send(body({ text: 'эмодзи 🎉' }))).code, 0);
 });
 
 test('--check не требует подписки: ищет в чате попытки', async () => {

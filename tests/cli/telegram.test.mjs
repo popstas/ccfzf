@@ -224,7 +224,7 @@ test('importBatches: пока пикер шлёт (.tgsending), своё ждё�
   assert.equal(await importBatches(w.bus, A), 0);
   assert.deepEqual(w.letters(), []);
   await noteSent(w.bus.env, A, 100, [7]);
-  unmarkSending(w.bus.env, A);
+  unmarkSending(w.bus.env, A, 'op');
   assert.equal(await importBatches(w.bus, A), 1);
   assert.deepEqual(w.letters().map((l) => l.body.split('\n').at(-1)), ['> чужое']);
 });
@@ -236,7 +236,7 @@ test('importBatches: метка отправки старше 3 минут не 
   w.file('100-7.json', batch([own(7, 'своё')]));
   assert.equal(await importBatches(w.bus, A), 0);
   assert.equal(await importBatches(w.bus, A, { wait: false }), 1);
-  const mark = join(w.bus.env.CLAUDE_WT_STATE_DIR, `${A}.tgsending`);
+  const mark = join(w.bus.env.CLAUDE_WT_STATE_DIR, `${A}.op.${process.pid}.tgsending`);
   const old = new Date(Date.now() - 4 * 60 * 1000);
   utimesSync(mark, old, old);
   w.file('200-9.json', batch([own(9, 'позже')]));

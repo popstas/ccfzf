@@ -54,8 +54,9 @@ marks after 7 days without a change.
 
 A message the picker sends ([`telegram send`](claude-wt.md#telegram-send-a-proofread-message-to-the-connected-chat))
 runs outside any session, so the command writes the same lines itself, under the
-same lock, and marks the sending with `<id>.tgsending`; the hook only prunes an
-abandoned one with the other marks.
+same lock, keeps what each attempt ended with in `<id>.tgops` and marks a running
+one with `<id>.<key>.<pid>.tgsending`; the hook only prunes them with the other
+marks.
 
 The ids come only from a send result: a line of stdout that is a JSON object with
 `is_service_command` (`messages send`) or `kind` (`send-poll`, `send-location`,
