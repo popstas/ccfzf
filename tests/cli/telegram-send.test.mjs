@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
-  chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { legacyWorld } from './legacy-world.mjs';
@@ -24,6 +24,13 @@ let marked = false;
 try { marked = fs.readdirSync(process.env.FAKE_STATE).some((n) => n.endsWith('.tgsending')); } catch {}
 fs.appendFileSync(process.env.FAKE_TG_LOG, JSON.stringify({ argv, cwd: process.cwd(), marked }) + '\\n');
 const plan = JSON.parse(process.env.FAKE_TG)[argv[1]] ?? { code: 99, stderr: 'unplanned call' };
+if (plan.breakMark) {
+  for (const n of fs.readdirSync(process.env.FAKE_STATE).filter((x) => x.endsWith('.tgsending'))) {
+    const file = process.env.FAKE_STATE + '/' + n;
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+  }
+}
 if (plan.hang) {
   fs.writeFileSync(process.env.FAKE_TG_LOG + '.pid', String(process.pid));
   setTimeout(() => {}, 30000);
@@ -425,6 +432,34 @@ test('--check: нечитаемая запись попыток и кривой 
   const r = await check();
   assert.deepEqual(outcome(r), [3, 'unknown']);
   assert.match(r.json.why, /EISDIR/);
+});
+
+test('метку не переписать после неясного исхода - всё равно unknown, а не код 1', async () => {
+  plan({ send: { code: 1, stderr: 'messages send failed: connection reset', breakMark: true } });
+  assert.deepEqual(outcome(await send()), [3, 'unknown']);
+});
+
+test('--check: метка или .tgsent не читаются - unknown, а не ответ наугад', async () => {
+  plan({ send: { code: 130 } });
+  await send();
+  const [mark] = marks();
+  rmSync(join(stateDir, mark));
+  mkdirSync(join(stateDir, mark));
+  plan({ recent: page([msg(900, TEXT)]), search: page([msg(900, TEXT)]) });
+  assert.deepEqual(outcome(await check()), [3, 'unknown']);
+  rmSync(join(stateDir, mark), { recursive: true });
+  mkdirSync(join(stateDir, `${sid}.tgsent`));
+  const r = await check();
+  assert.deepEqual(outcome(r), [3, 'unknown']);
+  assert.match(r.json.why, /EISDIR/);
+  assert.equal(calls().length, 1);
+});
+
+test('пустой список id при удаче: пишется главный id', async () => {
+  plan({ send: { stdout: { ...SENT, telegram_message_ids: [] } } });
+  assert.equal((await send()).json.messageId, 555);
+  assert.equal(tgsent(), `${BARE} 555\n`);
+  assert.equal((await check()).json.messageId, 555);
 });
 
 test('битый UTF-8 и одиночный суррогат не отправляются: ушёл бы не тот текст', async () => {

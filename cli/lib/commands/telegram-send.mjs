@@ -131,10 +131,12 @@ async function send(env, sid, body, timeoutMs) {
   const res = r.code === 0 && !r.stopped ? parse(r.stdout) : null;
   // Метка остаётся: сообщение могло уйти, и эхо не должно прийти раньше, чем --check найдёт его id.
   if (!Number.isSafeInteger(res?.telegram_message_id)) {
-    endSending(env, sid, key);
+    // Не переписалась метка - --check подождёт её срок; ответ всё равно «неизвестно», а не отказ с кодом 1.
+    try { endSending(env, sid, key); } catch (e) { process.stderr.write(`claude-wt telegram send: ${e.message}\n`); }
     unknown(reason(r));
   }
-  const ids = Array.isArray(res.telegram_message_ids) ? res.telegram_message_ids.filter(Number.isSafeInteger) : [res.telegram_message_id];
+  const more = Array.isArray(res.telegram_message_ids) ? res.telegram_message_ids.filter(Number.isSafeInteger) : [];
+  const ids = [...new Set([res.telegram_message_id, ...more])];
   // Отправлено: сбой записи эха не делает исход неизвестным.
   try {
     await record(env, sid, Number.isSafeInteger(res.telegram_chat_id) ? res.telegram_chat_id : body.chatId, ids, key);
@@ -164,8 +166,13 @@ async function check(env, sid, body, timeoutMs) {
   };
   // Порядок чтения обратен порядку записи (.tgops, .tgsent, снятие метки): что бы ни дописала отправка или
   // другая проверка посередине, id из .tgsent этой попытки уже виден в .tgops.
-  if (stillSending(env, sid, key)) unknown('the sending is still running');
-  const sent = sentIds(env, sid);
+  let running;
+  let sent;
+  try {
+    running = stillSending(env, sid, key);
+    sent = sentIds(env, sid, { strict: true });
+  } catch (e) { unknown(`cannot read the state of the sendings: ${e.code ?? e.message}`); }
+  if (running) unknown('the sending is still running');
   const done = opMessage(env, sid, key);
   if (done !== null) found(done);
 

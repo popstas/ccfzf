@@ -83,12 +83,16 @@ const bareChat = (id) => { const n = Number(id); return n <= -1e12 ? -n - 1e12 :
 export const sentKey = (chat, id) => `${bareChat(chat)}:${id}`;
 
 // Что сессия отправила сама: <stateDir>/<sid>.tgsent пишут хук wt-progress.sh и `telegram send` (noteSent),
-// строка «<чат> <id>». Нет файла или строка не та - пусто: письмо придёт.
-export function sentIds(env, sid) {
+// строка «<чат> <id>». Нет файла или строка не та - пусто: письмо придёт. strict (telegram send --check): файл
+// есть, а не читается - бросок.
+export function sentIds(env, sid, { strict = false } = {}) {
   const sent = new Set();
   if (!SID.test(sid)) return sent;
   let text;
-  try { text = readFileSync(join(paths(env).stateDir, `${sid}.tgsent`), 'utf8'); } catch { return sent; }
+  try { text = readFileSync(join(paths(env).stateDir, `${sid}.tgsent`), 'utf8'); } catch (e) {
+    if (strict && e.code !== 'ENOENT') throw e;
+    return sent;
+  }
   for (const line of text.split('\n')) {
     const m = /^(-?\d+) (\d+)$/.exec(line);
     if (m) sent.add(sentKey(m[1], m[2]));
@@ -123,16 +127,17 @@ const SENDING_MS = 3 * 60 * 1000;
 const SENDING = '.tgsending';
 const sendingFile = (env, sid, key) => join(paths(env).stateDir, `${sid}.${key}.${process.pid}${SENDING}`);
 
-// Свежие метки сессии, с key - только этой попытки.
+// Свежие метки сессии, с key - только этой попытки. Нет папки или метку уже сняли - пусто; прочий сбой - бросок:
+// «не узнали» не значит «отправки нет».
+const gone = (e) => { if (e.code === 'ENOENT') return []; throw e; };
 function sendingMarks(env, sid, key) {
   const dir = paths(env).stateDir;
   const prefix = key ? `${sid}.${key}.` : `${sid}.`;
   let names;
-  try { names = readdirSync(dir); } catch { return []; }
+  try { names = readdirSync(dir); } catch (e) { return gone(e); }
   return names.filter((n) => n.startsWith(prefix) && n.endsWith(SENDING)).flatMap((n) => {
     const file = join(dir, n);
-    try { if (Date.now() - statSync(file).mtimeMs >= SENDING_MS) return []; } catch { return []; }
-    return [file];
+    try { return Date.now() - statSync(file).mtimeMs < SENDING_MS ? [file] : []; } catch (e) { return gone(e); }
   });
 }
 
@@ -140,7 +145,7 @@ function sendingMarks(env, sid, key) {
 // telegram-assistant мог остаться жив. Сообщение может появиться в чате позже.
 const ENDED = 'ended';
 export const stillSending = (env, sid, key) => sendingMarks(env, sid, key).some((file) => {
-  try { return readFileSync(file, 'utf8') !== ENDED; } catch { return false; } // сняли - отправка кончилась
+  try { return readFileSync(file, 'utf8') !== ENDED; } catch (e) { gone(e); return false; } // сняли - кончилась
 });
 
 export function markSending(env, sid, key) {
