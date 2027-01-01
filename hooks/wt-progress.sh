@@ -635,7 +635,7 @@ save_state() {
   # остаются при своих начальных значениях, как и раньше без файла.
   local snap="" s_summary_at s_last_summary s_prompt s_question s_turn_at s_branch
   local s_pr_url s_turn_from s_quiet s_state s_choices s_turn_asked s_loud_at
-  local s_free_question s_api_error s_fresh s_turn_command s_cb_command s_model s_asked_at s_human_first
+  local s_user_input_at s_free_question s_api_error s_fresh s_turn_command s_cb_command s_model s_asked_at s_human_first
   local s_choices_fast=0
   load_snap() {
     [ -z "$snap" ] || return 0
@@ -648,6 +648,7 @@ save_state() {
       s_prompt r '.prompt // empty' '' \
       s_question r '.question // empty' '' \
       s_turn_at r '.turnAt // 0' 0 \
+      s_user_input_at r '.userInputAt // 0' 0 \
       s_human_at r '.humanAt // 0' 0 \
       s_human_first r 'if .humanFirst == true then "true" else "false" end' false \
       s_branch r '.branch // empty' '' \
@@ -815,15 +816,27 @@ save_state() {
   # прошлого хода. turnFrom и turnAt этим не меняются.
   # humanFirst — этот humanAt поставил первый промпт сессии: его мог прислать
   # inbox, а не человек, поэтому присутствие по нему не считают (away.py).
-  local human_at=0 human_first=false prev_human=0
+  local user_input_at=0 human_at=0 human_first=false prev_human=0
   if [ "$snap" = 1 ]; then
+    user_input_at="$s_user_input_at"
+    case "$user_input_at" in '' | *[!0-9]*) user_input_at=0 ;; esac
     prev_human="$s_human_at"
     case "$prev_human" in '' | *[!0-9]*) prev_human=0 ;; esac
     human_first="$s_human_first"
   fi
   if [ "$event" = "start" ] && [ -n "$raw_prompt" ]; then
     case "${TURN_ORIGIN:-$(turn_origin)}" in
-      human | head) is_handback || human_at="$now" ;;
+      head) human_at="$now" ;;
+      human)
+        if ! is_handback; then
+          human_at="$now"
+          # Продление сбрасывает только человек. Служебная точка может прийти
+          # и после истечения срока строки-намерения из typed.jsonl.
+          case "${raw_prompt#"${raw_prompt%%[![:space:]]*}"}" in
+            . | /compact | '/compact '* | '[claude-wt mail '* | '[claude-wt wake '* | '[claude-wt bell-mail '*) ;;
+            *) user_input_at="$now" ;;
+          esac
+        fi ;;
     esac
   fi
   if [ "$human_at" = 0 ]; then
@@ -1239,7 +1252,7 @@ save_state() {
       --arg model "$model" \
       --argjson summary_at "$summary_at" \
       --argjson turn_at "$turn_at" \
-      --argjson human_at "$human_at" \
+      --argjson user_input_at "$user_input_at" --argjson human_at "$human_at" \
       --argjson human_first "$human_first" \
       --argjson updated "$stamp" \
       --arg turn_from "$turn_from" \
@@ -1262,7 +1275,7 @@ save_state() {
         | if type == "array" then . else [] end) as $code_blocks
        | {sessionId: $id, state: $state, event: $event, message: $message,
         summary: $summary, lastSummary: $last_summary, summaryAt: $summary_at,
-        turnAt: $turn_at, humanAt: $human_at, humanFirst: $human_first, turnFrom: $turn_from, quiet: $quiet,
+        turnAt: $turn_at, humanAt: $human_at, userInputAt: $user_input_at, humanFirst: $human_first, turnFrom: $turn_from, quiet: $quiet,
         loudAt: $loud_at, turnAsked: $turn_asked, askedAt: $asked_at, mailAt: $mail_at,
         prompt: $prompt, question: $question, choices: $choices,
         freeQuestion: $free_question, apiError: $api_error, fresh: $fresh,

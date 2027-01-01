@@ -274,3 +274,29 @@ def test_agent_of_reads_human_at():
     with tempfile.TemporaryDirectory() as d:
         _write(d, UUID_A, ".state.json", {"state": "active", "updated": NOW, "turnAt": TURN})
         assert _agent_of(d, UUID_A)["humanAt"] == 0
+
+
+def test_global_extend_clock():
+    with tempfile.TemporaryDirectory() as d:
+        CC["STATUS_DIR"] = d
+
+        def read(at):
+            return CC["state_agent"](CC["agent_of"](UUID_A, now=at))
+
+        _write(d, UUID_A, ".state.json", {"state": "idle", "humanAt": NOW})
+        assert read(NOW)["userInputAt"] == 0
+        _write(d, UUID_A, ".extend.json", {"startedAt": NOW, "notified": True})
+        assert read(NOW)["extendStartedAt"] == NOW
+        assert read(NOW)["extendNotified"]
+        assert read(NOW + 43199)["extendExpired"] is False
+        assert read(NOW + 43200)["extendExpired"] is True
+        _write(d, UUID_A, ".state.json", {"state": "idle", "userInputAt": NOW + 1})
+        assert read(NOW + 43201)["extendStartedAt"] == 0
+        assert not read(NOW + 43201)["extendExpired"]
+
+
+def test_global_extend_only_for_claude():
+    with tempfile.TemporaryDirectory() as d:
+        for source in ("agy", "codex", "unknown-agent"):
+            _write(d, UUID_A, ".state.json", {"source": source, "state": "idle"})
+            assert "extendStartedAt" not in _agent_of(d, UUID_A)

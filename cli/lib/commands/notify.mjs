@@ -56,7 +56,7 @@ export const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 };
 
-export default async function notify(args, opts, env) {
+export default async function notify(args, opts, env, { stdin } = {}) {
   const session = opts.session;
   const op = opts.op;
   const refuse = (error, code = EXIT.REFUSED) => ({ code, error });
@@ -77,7 +77,7 @@ export default async function notify(args, opts, env) {
 
   let text;
   try {
-    text = fromStdin ? readFileSync(0, 'utf8') : readFileSync(opts.file, 'utf8');
+    text = fromStdin ? (stdin ?? readFileSync(0, 'utf8')) : readFileSync(opts.file, 'utf8');
   } catch (e) {
     return refuse(`cannot read ${fromStdin ? 'stdin' : opts.file}: ${e.code || e.message}`);
   }

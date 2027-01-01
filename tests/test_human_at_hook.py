@@ -157,3 +157,20 @@ def test_human_first_stays_false_without_a_human_prompt():
         assert w.start("сделай X")["humanFirst"] is False
     finally:
         w.close()
+
+
+def test_user_input_at_only_moves_for_people():
+    w = World()
+    try:
+        assert w.start(peer(HEAD_PID))["userInputAt"] == 0
+        assert w.start("задача")["userInputAt"] > 0
+        p = w.state_dir / (SID + ".state.json")
+        p.write_text(json.dumps(dict(w.state(), userInputAt=100)))
+        for prompt in (peer(HEAD_PID), peer(CHILD_PID), HANDBACK, BARE_HANDBACK,
+                       IDLE_NOTICE, ".", "[claude-wt mail abc] текст", "/compact"):
+            assert w.start(prompt)["userInputAt"] == 100, prompt
+        for phase in ("PreCompact", "PostCompact"):
+            assert w.hook("compact", hook_event_name=phase)["userInputAt"] == 100
+        assert w.start("1a")["userInputAt"] > 100
+    finally:
+        w.close()
