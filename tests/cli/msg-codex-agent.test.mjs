@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import {
   X, Y, Z, N, U, CX, WINDOW, done, ev, boxIds, boxes, mid, letter, startEv, codexProc, hold, world, STOPS, TITLE, NO_TITLE, agentWorld, SPAWN, spawnWorld, BELL_SCALE,
 } from './msg-codex-world.mjs';
-import { codex, FIRST_PROMPT } from '../../cli/lib/bus/adapters/codex.mjs';
+import { codex, FIRST_PROMPT, RESUME_PROMPT } from '../../cli/lib/bus/adapters/codex.mjs';
 import { FLAGS_ENV, readCodexSessions, sessionsFile } from '../../cli/lib/bus/adapters/codex-sessions.mjs';
 import { openBus } from '../../cli/lib/bus/adapters/index.mjs';
 import { bellGeneration } from '../../cli/lib/bus/adapters/codex-bell-mail.mjs';
@@ -511,7 +511,7 @@ test('agent codex ставит заголовок: stdout начинается �
   r = a.run(['codex', '--resume', X]);
   assert.equal(r.code, 0, r.err);
   assert.ok(r.out.startsWith(TITLE('older')), JSON.stringify(r.out));
-  assert.deepEqual(a.stub.calls().at(-1).args, ['resume', X, '--no-daemon', ...NO_TITLE, FIRST_PROMPT]);
+  assert.deepEqual(a.stub.calls().at(-1).args, ['resume', X, '--no-daemon', ...NO_TITLE, RESUME_PROMPT]);
 });
 
 test('agent codex: имя занято живым участником - номер и в имени для хука, и в заголовке', async (t) => {

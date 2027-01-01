@@ -100,6 +100,13 @@ test('ждёт появления сессии до --timeout', async () => {
   assert.equal(r.json.name, 'late');
 });
 
+test('срок короче интервала опроса: интервал не досыпается', () => {
+  const from = Date.now();
+  const r = run(FIND, ['--session-id', X, '--timeout', '0.1', '--interval', '20'], e.env);
+  assert.equal(r.code, 2, r.stdout + r.stderr);
+  assert.ok(Date.now() - from < 10000, `ждал ${Date.now() - from} мс`);
+});
+
 test('--name: одна — объект; тёзки — массив с duplicateName; нет — код 2', () => {
   e.agents([e.meAgent, agent(X, 'kid'), agent(Y, 'twin', { pid: 1 }), agent('33333333-3333-4333-8333-333333333333', 'twin', { pid: 2 })]);
   let r = run(FIND, ['--name', 'kid'], e.env);

@@ -184,6 +184,8 @@ def main():
         q_item = {'id': turn_id, 'at': int(at), 'kind': 'questions', 'questions': full['questions']}
         if 'message' in full:
             q_item['message'] = full['message']
+        if is_marked:
+            q_item['marked'] = True
         record_answer(answers, q_item, turn_at=prev_turn_start)
     elif is_marked:
         record_answer(answers, {

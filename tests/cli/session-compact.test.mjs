@@ -203,11 +203,36 @@ test('ssh не дошёл — ssh; оборвался после отправк�
   });
 });
 
-test('текст не встал в поле — not-landed, Enter не нажат', () => withSetup({ responses: { ...GOOD, text: [sent('')] } }, (s) => {
+test('текст не встал в поле — not-landed, Enter не нажат', () => withSetup({
+  responses: { ...GOOD, probe: ok({ list: LIST, screen: screen('') }), text: [sent('')] },
+}, (s) => {
   const r = s.run([CHILD1]);
   refused(r, 'not-landed');
-  assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe', 'text']);
+  assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe', 'text', 'probe', 'probe', 'probe']);
 }));
+
+test('после not-landed в поле /compact с пробелом — набранное человеком, не наше', () => {
+  const probe = [1, 2, 3, 4].map(() => ok({ list: LIST, screen: screen('') }));
+  probe.push(ok({ list: LIST, screen: screen('/com pact') }));
+  withSetup({ responses: { ...GOOD, probe, text: [sent('')] } }, (s) => {
+    refused(s.run([CHILD1]), 'not-landed');
+    const r = s.run([CHILD1]);
+    refused(r, 'input-busy');
+    assert.ok(!r.calls.some((c) => c.payload.mode === 'enter'));
+  });
+});
+
+test('/compact, не увиденный в прошлый раз, дожимается одним Enter', () => {
+  const probe = [1, 2, 3, 4].map(() => ok({ list: LIST, screen: screen('') }));
+  probe.push(ok({ list: LIST, screen: screen('/compact') }));
+  withSetup({ responses: { ...GOOD, probe, text: [sent('')] } }, (s) => {
+    refused(s.run([CHILD1]), 'not-landed');
+    const r = s.run([CHILD1]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.o.already, true);
+    assert.deepEqual(r.calls.slice(5).map((c) => c.payload.mode), ['probe', 'enter']);
+  });
+});
 
 test('не найдена, лишние аргументы, кривой --min-idle', () => withSetup({ responses: GOOD }, (s) => {
   refused(s.run(['cccccccc-0000-4000-8000-000000000009']), 'not-found', 2);

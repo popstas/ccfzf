@@ -974,10 +974,14 @@ def main() -> int:
                 tracker.clear_if_turn_started(_read_state_snapshot(state_dir, cid)[1])
 
         def set_title(raw_name: str) -> tuple[bool, str]:
+            nonlocal hangup_requested
             clean = _CTRL_RE.sub(" ", raw_name).strip()
             if not clean:
                 return False, "empty title"
-            _write_all(1, f"\x1b]0;{clean}\x07".encode("utf-8"))
+            if not _write_all(1, f"\x1b]0;{clean}\x07".encode("utf-8")):
+                # Тот же признак обрыва окна, что у пересылки вывода ребёнка.
+                hangup_requested = hangup_requested or stdin_is_tty
+                return False, "stdout write failed"
             return True, ""
 
         def get_status(now: float) -> dict:

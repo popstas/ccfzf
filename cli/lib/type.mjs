@@ -1,7 +1,7 @@
 // Чистые части `claude-wt session type`: проверка текста и готовности ребёнка,
 // разбор экрана (поле ввода Claude Code), сборка скрипта PowerShell для nb,
 // разбор его ответа, строка журнала. Сеть и файлы — в commands/session-type.mjs.
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { jsonFiles, readJson } from './sources.mjs';
 
@@ -177,6 +177,15 @@ export function boxHasText(box, text) {
   return Boolean(tail) && squash(box).includes(tail);
 }
 
+// То же для экрана, перечитанного позже: рядом мог успеть набрать человек,
+// поэтому в поле должен быть ровно текст или одна только свёрнутая вставка.
+// Длинный и многострочный сравниваются без пробелов: поле переносит строки.
+export function boxHasTextLate(box, text) {
+  if (box === text) return true;
+  if (!(text.length > 30 || text.includes('\n'))) return false;
+  return boxIsText(box, text) || /^\[Pasted text #\d+[^\]]*\]$/.test(box ?? '');
+}
+
 // --- скрипт для nb ---
 
 // Одна панель окна WezTerm, сокет — gui-sock-<pid> процесса окна. Каждый вызов
@@ -291,4 +300,20 @@ export const sshNotConnected = (status, stderr) => status === 255 && NOT_CONNECT
 export function journal(file, entry, now = new Date()) {
   mkdirSync(dirname(file), { recursive: true });
   appendFileSync(file, `${JSON.stringify({ at: now.toISOString(), ...entry })}\n`);
+}
+
+// Прошлая попытка вставила этот текст, не увидела его и Enter не нажала:
+// последняя запись журнала об этой сессии — not-landed с typed: true. Тогда
+// такой же текст в поле — наш, а не человека.
+export function leftInBox(file, id, text) {
+  let lines;
+  try { lines = readFileSync(file, 'utf8').split('\n'); } catch { return false; }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes(id)) continue;
+    let e;
+    try { e = JSON.parse(lines[i]); } catch { continue; }
+    if (e.id !== id && e.childId !== id) continue; // session type пишет childId
+    return e.reason === 'not-landed' && e.typed === true && e.text === text;
+  }
+  return false;
 }

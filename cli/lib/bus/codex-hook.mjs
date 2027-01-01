@@ -15,9 +15,10 @@ const file = (bus, member) => join(bus.dir, 'mail-hooks', checkId(member.id) + '
 // снимает additionalContextLimit: 0 в hooks.json, для reason у Stop его не снять.
 const CONTEXT_BYTES = 32 * 1024;
 const STOP_BYTES = 8000;
-function fit(bus, member, letters, kind) {
+export function fit(bus, member, letters, kind) {
   let left = kind === 'Stop' ? STOP_BYTES : CONTEXT_BYTES;
-  const count = letters.findIndex((l) => (left -= Buffer.byteLength(renderFor(bus, member.id)(l), 'utf8') + 2) < 0);
+  const render = renderFor(bus, member.id);
+  const count = letters.findIndex((l) => (left -= Buffer.byteLength(render(l), 'utf8') + 2) < 0);
   if (count === -1) return letters;
   return letters.slice(0, kind === 'Stop' ? count : Math.max(count, 1));
 }

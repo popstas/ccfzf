@@ -167,6 +167,8 @@ def turn_items(texts, final, marked, asked):
         questions_text = text
         break
     if marked and texts:
+        for item in items:  # вопросы помеченного хода: по этому полю их видит self-closed.json
+            item["marked"] = True
         text, at = max(reversed(texts), key=lambda t: len(t[0]))
         if text != questions_text:
             items.append({"id": uuid.uuid4().hex, "at": int(at), "kind": "marked", "text": choices.limited(text)})
@@ -304,9 +306,15 @@ def stop(args, last):
         return
     kinds = {item["kind"] for item in new}
     old = read_json(base + ".answers.json").get("items")
-    # Второй stop того же хода (Stop-хук вернул его в работу) заменяет свой пункт.
-    old = [i for i in (old if isinstance(old, list) else []) if isinstance(i, dict)
-           and not (start and i.get("kind") in kinds and i.get("at", 0) > start)]
+    # Второй stop того же хода (Stop-хук вернул его в работу) заменяет свой пункт. Пометку забрал первый stop:
+    # вопросы получают marked по любому помеченному пункту хода, отчёт это или прежние вопросы.
+    old = [i for i in (old if isinstance(old, list) else []) if isinstance(i, dict)]
+    turn = [i for i in old if start and i.get("at", 0) > start]
+    if any(i.get("kind") == "marked" or i.get("marked") for i in turn):
+        for item in new:
+            if item["kind"] == "questions":
+                item["marked"] = True
+    old = [i for i in old if not (i in turn and i.get("kind") in kinds)]
     choices.write_atomic(base + ".answers.json", {"items": (old + new)[-KEEP:]})
 
 

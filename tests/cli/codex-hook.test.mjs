@@ -10,7 +10,7 @@ import { RETRY_PAUSES_MS } from '../../cli/lib/bus/adapters/common.mjs';
 import { register } from '../../cli/lib/bus/members.mjs';
 import { memberFile, writeJson } from '../../cli/lib/bus/store.mjs';
 import { deliver, send } from '../../cli/lib/bus/core.mjs';
-import { preview, saveHookState, sweepHookMail } from '../../cli/lib/bus/codex-hook.mjs';
+import { fit, preview, saveHookState, sweepHookMail } from '../../cli/lib/bus/codex-hook.mjs';
 import { peek } from '../../cli/lib/bus/mailbox.mjs';
 import { renderLetter } from '../../cli/lib/bus/render.mjs';
 import { hook } from '../../cli/lib/commands/msg-hook.mjs';
@@ -521,4 +521,16 @@ test('начало длинного хода дальше хвоста rollout: 
   bus.now = () => later;
   assert.equal(await sweep(), 0);
   assert.equal(wakes(calls), 1);
+});
+
+// fit зовётся под замками delivery и members: участники и записи детей читаются раз на пачку.
+test('fit: число чтений не растёт с числом писем', () => {
+  const reads = (count) => {
+    let n = 0;
+    const bus = { dir: '/nonexistent', adapters: {}, get env() { n += 1; return { HOME: '/nonexistent' }; } };
+    const letters = Array.from({ length: count }, (_, i) => ({ id: `l${i}`, from: { id: 'x', name: 'n' }, body: 'hi' }));
+    assert.equal(fit(bus, { id }, letters, 'PostToolUse').length, count);
+    return n;
+  };
+  assert.equal(reads(32), reads(1));
 });

@@ -68,6 +68,9 @@ export function globalExtend(id, env, opts, type, send, clock = () => Math.floor
     if (expired()) return stop();
     let cacheAt;
     const result = type((row) => {
+      // Незнакомый id резолвер ищет ещё по имени и заголовку: срок и замок
+      // здесь по id, и печатать можно только в него.
+      if (row.id !== id) return refused('not-found', `session not found: ${id}`);
       cacheAt = row.agent?.cacheAt;
       if (cacheAt && budget?.cacheAt === cacheAt) return refused('duplicate', 'already extended this cache');
       return null;

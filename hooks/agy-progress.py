@@ -206,6 +206,8 @@ def handle(payload: dict) -> None:
                     }
                     if "message" in full:
                         q_item["message"] = full["message"]
+                    if is_marked:
+                        q_item["marked"] = True
                     record_answer(answers_path, q_item, turn_at=turn_at)
                 else:
                     _unlink(asked_path)
