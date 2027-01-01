@@ -279,6 +279,15 @@ test('справка называет команду', () => {
   assert.match(r.stdout, /session extend <session> \[--min-idle <min>\] \[--force \| --global \[--notify-only\]\] \[--dry-run\]/);
 });
 
+test('--global не печатает сессии, которую нашли по заголовку вместо id', () => {
+  const absent = '99999999-9999-4999-8999-999999999999';
+  withSetup({ row: { title: absent }, child: { name: absent }, win: { title: absent }, responses: GOOD }, (s) => {
+    const r = s.run([absent, '--global', '--min-idle', '52']);
+    refused(r, 'not-found');
+    assert.equal(r.calls.length, 0);
+  });
+});
+
 test('два пикера с одной отметкой кеша отправляют одну точку', () => withSetup({ responses: GOOD }, (s) => {
   const args = [CHILD1, '--global', '--min-idle', '52'];
   assert.equal(s.run(args).o.result, 'ok');
@@ -323,7 +332,7 @@ test('бюджет сериализует одновременные точки 
   t.after(s.cleanup);
   let calls = 0;
   const run = (cacheAt, result) => globalExtend(CHILD1, { HOME: s.dir }, {}, (check) => {
-    const refusal = check({ agent: { cacheAt } });
+    const refusal = check({ id: CHILD1, agent: { cacheAt } });
     if (refusal) return refusal;
     calls++;
     return { result };
