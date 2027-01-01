@@ -120,8 +120,9 @@ export async function waitForSession(env, id, timeoutMs, intervalMs) {
     const all = visible(p, env);
     const s = all.find((x) => x.sessionId === id || x.agentId === id);
     if (s) return describe(p, s, all);
-    if (Date.now() >= deadline) break;
-    await sleep(intervalMs);
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    await sleep(Math.min(intervalMs, left));
   }
   // Что записали session spawn / claude-wt-new о ребёнке, если что-то записали.
   const c = readJson(join(p.childrenDir, `${id}.json`));

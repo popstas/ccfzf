@@ -1116,6 +1116,50 @@ def test_hangup_signals_child_foreground_pgrp(tmp_path, short_bus_dir):
             pass
 
 
+def test_title_on_broken_stdout_fails_and_triggers_hangup(tmp_path, short_bus_dir):
+    """stdout разорван, stdin — TTY: title отвечает отказом и прокси гасит ребёнка."""
+    bus_dir = short_bus_dir
+    pid_file = tmp_path / "child.pid"
+    ready_file = tmp_path / "child.ready"
+    # Ребёнок молчит: иначе разрыв stdout заметил бы сам цикл пересылки вывода.
+    child_code = (
+        "import os, time\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        f"open({str(ready_file)!r}, 'w').write('READY')\n"
+        "time.sleep(30)\n"
+    )
+    stdin_m, stdin_s = pty.openpty()
+    env = {**os.environ, "CCFZF_AGY_PTY_HANGUP_GRACE_MS": "200", "CCFZF_AGY_PTY_TERM_GRACE_MS": "200"}
+    proc = subprocess.Popen(
+        [sys.executable, str(PROXY), "--bus-dir", str(bus_dir), "--", sys.executable, "-c", child_code],
+        stdin=stdin_s, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+    )
+    os.close(stdin_s)
+    child_pid = None
+    try:
+        sock = wait_for_sock(bus_dir / "pty")
+        wait_for_file_text(ready_file, "READY")
+        child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        proc.stdout.close()
+        resp = send_wake(sock, {"action": "title", "name": "co-cifra-done"})
+        assert resp == {"ok": False, "reason": "stdout write failed"}
+        proc.wait(timeout=3.0)
+        assert _wait_pid_gone(child_pid, timeout=1.0)
+    finally:
+        try:
+            os.close(stdin_m)
+        except OSError:
+            pass
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=3)
+        if child_pid and _pid_alive(child_pid):
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 def test_outer_tty_stdout_error_triggers_hangup(tmp_path, short_bus_dir):
     """_write_all возвращает False при EBADF/EPIPE; при ошибке stdout и TTY-stdin прокси завершает ребёнка."""
     _sig = signal
