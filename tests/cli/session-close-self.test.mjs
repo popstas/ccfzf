@@ -3,7 +3,7 @@ import './bus-guard.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -755,3 +755,79 @@ test('--self codex: после movedTo пишет activeId; ребёнок че�
   assert.equal((await result(r)).result, 'closed', JSON.stringify(logLines(r)));
   assert.deepEqual(e.read(SELF_CLOSED).items, []);
 });
+
+// Помеченный ход, чей текст - вопросы: отдельного пункта marked нет, итог всё равно должен остаться в Closed.
+const QUESTIONS = 'Итог: всё сделано.\n\n**1.** Какой вариант нужно применить?\n- a) Первый (рекомендую)\n- b) Второй';
+const HOOKS = new URL('../../hooks/', import.meta.url).pathname;
+
+function runHook(args, input, env = {}) {
+  const r = spawnSync('python3', args, { input, encoding: 'utf8', env: { ...process.env, ...e.env, ...env } });
+  assert.equal(r.status, 0, r.stderr);
+}
+
+// Ход с `claude-wt mark important` и ответом texts (последний - финальный) через настоящий хук агента.
+function markedTurn(agent, id, texts, { mark = true } = {}) {
+  const dir = join(e.home, '.claude', 'claude-wt');
+  const turnAt = nowSec() - 5;
+  const putMark = () => mark && e.write(`.claude/claude-wt/${id}.mark.json`, { at: turnAt + 1 });
+  const transcript = join(e.home, `${id}.jsonl`);
+  const at = new Date(turnAt * 1000).toISOString();
+  writeFileSync(transcript, [
+    { type: 'user', promptId: 'p1', timestamp: at, message: { content: 'сделай и закройся' } },
+    ...texts.slice(0, -1).map((text, i) => (
+      { type: 'assistant', timestamp: at, message: { id: `m${i}`, content: [{ type: 'text', text }] } })),
+  ].map((row) => JSON.stringify(row) + '\n').join(''));
+  putMark();
+  const final = texts.at(-1);
+  if (agent === 'claude') {
+    runHook([`${HOOKS}answers.py`, 'stop', '--dir', dir, '--session', id, '--transcript', transcript,
+      '--turn-at', String(turnAt)], final);
+  } else if (agent === 'codex') {
+    e.write(`.claude/claude-wt/${id}.state.json`, { source: 'codex-choices', state: 'active', turnStart: turnAt });
+    runHook(['-I', `${HOOKS}codex-choices.py`],
+      JSON.stringify({ session_id: id, hook_event_name: 'Stop', last_assistant_message: final }),
+      { CLAUDE_WT_AGENT: 'codex', CLAUDE_WT_STATE_DIR: dir });
+  } else {
+    e.write(`.claude/claude-wt/${id}.state.json`, { source: 'agy', state: 'active', turnAt });
+    runHook([`${HOOKS}agy-progress.py`],
+      JSON.stringify({ conversationId: id, hookEventName: 'Stop', lastAssistantMessage: final }),
+      { CLAUDE_WT_STATE_DIR: dir, CCFZF_AGY_DIR: join(e.home, 'agy'), ANTIGRAVITY_ROOT_CONVERSATION_ID: id });
+  }
+  return e.read(`.claude/claude-wt/${id}.answers.json`).items;
+}
+
+for (const agent of ['claude', 'codex', 'agy']) {
+  test(`self-closed.json ${agent}: помеченный ход с вопросами пишется, непомеченный - нет`, async () => {
+    const id = randomUUID();
+    const items = markedTurn(agent, id, [QUESTIONS]);
+    assert.deepEqual(items.map((i) => i.kind), ['questions'], 'показ вопросов в Answer прежний');
+    await noteSelfClosed(e.env, legacyPaths(e.env), id, 'demo', { agent });
+    assert.equal(e.read(SELF_CLOSED).items.at(-1)?.id, id);
+    assert.equal(e.read(SELF_CLOSED).items.at(-1).at, items.at(-1).at);
+
+    const plain = randomUUID();
+    markedTurn(agent, plain, [QUESTIONS], { mark: false });
+    await noteSelfClosed(e.env, legacyPaths(e.env), plain, 'demo', { agent });
+    assert.equal(e.read(SELF_CLOSED).items.some((i) => i.id === plain), false);
+  });
+}
+
+test('self-closed.json claude: длинный помеченный итог до вопросов того же хода пишется', async () => {
+  const id = randomUUID();
+  const report = 'Подробный отчёт. '.repeat(40);
+  const items = markedTurn('claude', id, [report, QUESTIONS]);
+  assert.equal(items.at(-1).kind, 'questions');
+  assert.ok(items.some((i) => i.kind === 'marked'));
+  await noteSelfClosed(e.env, legacyPaths(e.env), id, 'demo', { agent: 'claude' });
+  assert.equal(e.read(SELF_CLOSED).items.at(-1)?.id, id);
+});
+
+for (const agent of ['claude', 'codex', 'agy']) {
+  test(`self-closed.json ${agent}: повторный stop того же хода (пометка уже забрана) итог не теряет`, async () => {
+    const id = randomUUID();
+    markedTurn(agent, id, [QUESTIONS]);
+    markedTurn(agent, id, [QUESTIONS], { mark: false });
+    await noteSelfClosed(e.env, legacyPaths(e.env), id, 'demo', { agent });
+    assert.equal(e.read(SELF_CLOSED).items.at(-1)?.id, id);
+  });
+}

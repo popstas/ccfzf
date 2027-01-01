@@ -610,15 +610,19 @@ def record_answer(answers_path, item, turn_at=0, keep=10):
         pass
     kind = item.get("kind")
     if turn_at and turn_at > 0 and kind:
-        old = [
+        same = [
             i for i in old
-            if not (
+            if (
                 i.get("kind") == kind
                 and isinstance(i.get("at"), (int, float))
                 and not isinstance(i.get("at"), bool)
                 and i["at"] > turn_at
             )
         ]
+        # Пометку забрал первый stop хода: поле marked переходит с заменяемого пункта.
+        if any(i.get("marked") for i in same):
+            item = {**item, "marked": True}
+        old = [i for i in old if i not in same]
     write_atomic(answers_path, {"items": (old + [item])[-keep:]})
 
 

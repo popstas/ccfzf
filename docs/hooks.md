@@ -523,7 +523,8 @@ Each appends:
   (`agy`, Codex), when `claude-wt mark important` was called in it
   (`<id>.mark.json` `{"at": <sec>}`, consumed by the `stop`; a mark older than
   the turn is dropped). Not added when it is the same text as the `questions`
-  item.
+  item. The `questions` item of a marked turn carries `"marked": true`, and
+  keeps it through a second `stop` of the same turn.
 
 Items go from old to new, at most 10. `at` is the time of the text in the
 transcript, for the last text of the turn — the time of the `stop`. Texts are
@@ -542,7 +543,7 @@ in the Answer queue until they are read. No hook writes it: the watcher of
 ```
 
 A session (Claude Code, `agy`, or Codex) is added only when the last item of
-its `<id>.answers.json` is `marked`. A Claude Code or `agy` session is also
+its `<id>.answers.json` is `marked`, or `questions` with `"marked": true`. A Claude Code or `agy` session is also
 skipped, and its earlier entry removed, when `humanAt` of `state.json` is
 strictly newer than that item: the user wrote after the result, so it has been
 seen. Without `humanAt` the item is added. Codex is not checked, because a bus
