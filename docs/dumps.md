@@ -111,6 +111,13 @@ cold. A new mark alone does not force a rewrite: `--state` replaces the file
 only once it is older than `CCFZF_STATE_DUMP_MAX_AGE` (30 s), and when nothing
 calls `--state` or `--dump`, the mark in the file does not move.
 
+`lost` is `true` on a session whose window the tracker still shows while no
+agent process has answered for it for at least 60 seconds — the same value as
+in [`--state`](state.md), and like it present only when true; Claude, codex and
+agy rows alike. windows11-manager closes the dead window by it before it opens
+the session again. The dump has no `disconnected`. Both modes write it, and the
+count behind it lives in `CCFZF_LOST_FILE`.
+
 For codex and agy, optional `spawnId` is the launch UUID from `--spawn-id` or
 `session spawn`. It lets the window manager match the new session to its
 window before the final session ID is known, even without a child record.

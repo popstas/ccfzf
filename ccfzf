@@ -5953,6 +5953,46 @@ def disconnected_ids(procs, proc_root="/proc", state_path=None, now=None):
     return {owner[k] for k in disc}
 
 
+LOST_FILE = cache_file("CCFZF_LOST_FILE", "lost.json")
+LOST_SECS = 60
+
+
+def lost_ids(windows, alive, source, state_path=None, now=None):
+    """id с открытым окном трекера, у которых процесса агента нет не меньше LOST_SECS.
+
+    Минута отсекает запуск (процесса ещё нет) и смену id после /clear (привязка
+    окна отстаёт). Отсчёт лежит в файле: `{source: {id: с какого момента}}`, где
+    `source` - чьи окна: файл общий у нескольких служб, и каждая правит только
+    свой ключ. Пишется только при изменении.
+    """
+    path = LOST_FILE if state_path is None else state_path
+    if not path:
+        return set()
+    path = os.path.expanduser(path)
+    now = time.time() if now is None else now
+    try:
+        with open(path, encoding="utf-8") as fh:
+            prev = json.load(fh)
+    except (OSError, ValueError):
+        prev = {}
+    if not isinstance(prev, dict):
+        prev = {}
+    old = prev.get(source)
+    if not isinstance(old, dict):
+        old = {}
+    since = {sid: old[sid] if isinstance(old.get(sid), (int, float)) else now
+             for sid in windows - alive}
+    state = dict(prev)
+    if since:
+        state[source] = since
+    else:
+        state.pop(source, None)
+    if state != prev:
+        # ensure_ascii по умолчанию: суррогат в id из чужого файла не роняет запись.
+        atomic_write(path, lambda fh: json.dump(state, fh), mkdir=True)
+    return {sid for sid, at in since.items() if now - at >= LOST_SECS}
+
+
 def proc_args(pid, proc_dir=None):
     if DARWIN and proc_dir is None:
         return list(ps_field(pid, "args", []))
@@ -7522,8 +7562,10 @@ DUMP_KEEP = ("id", "title", "cwd", "live", "mtime", "kind", "parent", "activityA
 # `agent.cacheAt` у `--state`): менеджер по ней красит карточки, у которых кеш
 # скоро остынет. Только у живой Claude-сессии и по её собственному
 # транскрипту — см. dump_cache_at.
+# `lost` — окно есть, а процесса агента нет (lost_ids): по нему менеджер
+# закрывает мёртвое окно, прежде чем поднять сессию заново.
 # Ключа нет, когда значения нет: у почти всех сессий все поля пусты.
-DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task", "deploy", "cacheAt")
+DUMP_OPTIONAL = ("projectCwd", "worktree", "headId", "task", "deploy", "cacheAt", "lost")
 # Строка codex (codex_sessions) несёт ещё `vendor` и компактное `agent`: файлов
 # хуков состояния у codex нет, и менеджеру показать его состояние больше нечем.
 DUMP_CODEX_AGENT = {"state": "", "summary": "", "turnAt": 0, "contextPct": 0,
@@ -9015,6 +9057,8 @@ elif mode == "dump":
     stamps = hook_stamps()
     windows, _, _, _, window_projects, _ = read_window_sources(
         windows_path, sys.argv[7] if len(sys.argv) > 7 else "", now)
+    # Кто жив по процессам — до окон, для lost_ids.
+    alive = set(live)
     # То же объединение, что в режиме `state`, и по той же причине — плюс одна
     # своя: `$SESSIONS_FILE` пишут оба режима, и без этой строки значение `live`
     # в общем файле зависело бы от того, кто записал последним. Про сам зачёт
@@ -9109,6 +9153,10 @@ elif mode == "dump":
             r["leaf"] = r["id"] not in parents
         for r in extra_rows:
             r["task"] = pick_task(vault_tasks.get(r["title"])) or ""
+        lost = lost_ids(set(windows), alive | {r["id"] for r in extra_rows if r["live"]},
+                        "%s:%s" % (windows_path, sys.argv[7] if len(sys.argv) > 7 else ""))
+        for r in rows + extra_rows:
+            r["lost"] = r["id"] in lost
         # Скрытые уходят последними: `leaf` посчитан по всем.
         patterns = hide_patterns()
         sessions = [dump_record(r) for r in put_deploy(rows + extra_rows, deploys)
@@ -9198,6 +9246,7 @@ elif mode == "state":
     # старую привязку: его вид дампа отстаёт секунд на тридцать. Расхождение
     # проходит само, но оно ровно того рода, против которого reattribute и
     # заведена.
+    alive = set(live)  # по процессам, без окон — для lost_ids
     live |= set(windows)
 
     files = []
@@ -9404,6 +9453,14 @@ elif mode == "state":
             r["task"] = task
         r.update(steps.get(r["id"], {}))
     sessions += extra_rows
+    # Окно есть, а агента нет (ssh оборвался вместе с ним): пикер рисует такую
+    # разорванной и предлагает поднять заново. `live` не меняется.
+    lost = lost_ids(set(windows), alive | {r["id"] for r in extra_rows if r["live"]},
+                    "%s:%s" % (sys.argv[3] if len(sys.argv) > 3 else "",
+                               sys.argv[6] if len(sys.argv) > 6 else ""))
+    for r in sessions:
+        if r["id"] in lost:
+            r["lost"] = r["disconnected"] = True
     # Автопилот head-сессии (Claude, Codex и agy); у coord (`co-…`, `.co-…`) его нет. В дамп не едет.
     autopilot = autopilot_marks({r["id"] for r in sessions})
     for r in sessions:

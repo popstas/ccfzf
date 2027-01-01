@@ -17,7 +17,7 @@ The sessions are the same set as in [the dump](dumps.md). Each record carries
 what is set: `pid`, `tty`, `tmux`, `zellij`, `parent`, `frozen`, `prompts`,
 `todo`, `comment`, `autoCompact`, `task`, `entrypoint`, `createdAt`, `spec`/`plan`, `agent`, `window`/`windows`,
 `projectCwd`/`projectType`, `worktree`,
-`shell`/`shellCmd`, `disconnected`, `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `snooze` (the request of `claude-wt session snooze`, from `<id>.snooze.json`: `{until, at}`, Unix seconds; `until: 0` — the request is withdrawn; no key without a readable file with whole numbers and `at` above 0; the reader applies each `at` once; on Claude, Codex and agy rows; a Codex row has no `humanAt`, `askedAt`, `mailAt` or `loudAt`, so only the deadline or an unsnooze by hand wakes it, and Codex has no quiet turn end — it leaves Answer while its taskbar button stays; `--state` only, not the dumps), `steps` (execution steps set by `claude-wt steps`, read from `<id>.steps.json` in the hook state directory: `[{name, percent, done, type, color}]`, numbered by place from 1, integer percents that the command keeps at a total of 100; `type` is the id of the step type — the one stored by `claude-wt steps set 'N code: …'`, else guessed from the words of `name`, else `other` — and `color` its palette key, both from `claude-wt steps types` (`~/.config/claude-wt-step-types.json`, else [`cli/lib/step-types.json`](../cli/lib/step-types.json)) as it is at this read; neither key when the list cannot be read: a broken file, or, without a file of the user's own, the python block run on its own (the picker's local mode on Windows), which has no built-in list next to it; no key without a list, one bad entry drops the whole list; Claude, Codex and agy rows alike; `--state` only, not the dumps), `stepsTime` (the clock of that list, from the same file: `{startedAt, forecastMin?, finishedAt?, nowStartedAt?}` — Unix seconds, the forecast in minutes for the whole task from its start; whole numbers above 0; `startedAt` is always there, `forecastMin` and `finishedAt` only when set; `nowStartedAt` is when the current step began: the latest `doneAt` of the done steps, `startedAt` when none is done, absent when every step is done or a done one has no valid `doneAt`; no key without `steps` or without a valid `startedAt`, a bad `forecastMin` or `finishedAt` drops only itself; `--state` only, not the dumps), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), `autopilot` (see below), `telegram` (see below), and the `head`/`headId` of a session started by
+`shell`/`shellCmd`, `disconnected`, `lost` (see below), `wait` (declared by `claude-wt wait set`: `{kind, ask, clearBy?, setAt}`, see [claude-wt.md](claude-wt.md)), `snooze` (the request of `claude-wt session snooze`, from `<id>.snooze.json`: `{until, at}`, Unix seconds; `until: 0` — the request is withdrawn; no key without a readable file with whole numbers and `at` above 0; the reader applies each `at` once; on Claude, Codex and agy rows; a Codex row has no `humanAt`, `askedAt`, `mailAt` or `loudAt`, so only the deadline or an unsnooze by hand wakes it, and Codex has no quiet turn end — it leaves Answer while its taskbar button stays; `--state` only, not the dumps), `steps` (execution steps set by `claude-wt steps`, read from `<id>.steps.json` in the hook state directory: `[{name, percent, done, type, color}]`, numbered by place from 1, integer percents that the command keeps at a total of 100; `type` is the id of the step type — the one stored by `claude-wt steps set 'N code: …'`, else guessed from the words of `name`, else `other` — and `color` its palette key, both from `claude-wt steps types` (`~/.config/claude-wt-step-types.json`, else [`cli/lib/step-types.json`](../cli/lib/step-types.json)) as it is at this read; neither key when the list cannot be read: a broken file, or, without a file of the user's own, the python block run on its own (the picker's local mode on Windows), which has no built-in list next to it; no key without a list, one bad entry drops the whole list; Claude, Codex and agy rows alike; `--state` only, not the dumps), `stepsTime` (the clock of that list, from the same file: `{startedAt, forecastMin?, finishedAt?, nowStartedAt?}` — Unix seconds, the forecast in minutes for the whole task from its start; whole numbers above 0; `startedAt` is always there, `forecastMin` and `finishedAt` only when set; `nowStartedAt` is when the current step began: the latest `doneAt` of the done steps, `startedAt` when none is done, absent when every step is done or a done one has no valid `doneAt`; no key without `steps` or without a valid `startedAt`, a bad `forecastMin` or `finishedAt` drops only itself; `--state` only, not the dumps), `deploy` (deploy targets the session holds, see below), `taskStatus` (see below), `leaf` (see below), `treeCostUsd`/`treeCostLowerBound` (see below), `subagents` (see below), `vendor` (`"codex"` on a codex row, absent on Claude's), `autopilot` (see below), `telegram` (see below), and the `head`/`headId` of a session started by
 [`claude-wt-new`](children.md). An
 empty value — `""`, `0`, `false`, `null`, `[]` — is left out rather than sent;
 the reader treats a missing key exactly as it treated the empty one. Two
@@ -76,8 +76,21 @@ and so absent, when the command line could not be read (always on Windows,
 where the registry answers for Claude but no process list does). `shellCmd` is
 sent only in `--state`, never in the dump.
 
-`disconnected` is `true` on a live session whose ssh link is gone while the
-agent lives on: the client side slept or lost the network, sshd still moves
+`lost` is `true` when a window tracker still shows a window of the session but
+no agent process has answered for it for at least 60 seconds — typically the
+ssh connection dropped and took the agent with it, while the window stayed.
+Such a row also carries `disconnected: true`; `live` is not changed, so a
+Claude row stays `live` (the window makes it so) and a Codex or agy row stays
+not `live`. The minute covers a session that is still starting and the window
+still bound to the old id after `/clear`. A Claude session also counts as alive
+for 2 minutes after its last hook mark, so the flag can take about 3 minutes to
+appear. The count lives in `CCFZF_LOST_FILE` (`$XDG_CACHE_HOME/ccfzf/lost.json`),
+keyed by the windows file and windows directory of the caller, so services
+that watch different trackers can share the file. `--state` and `--dump` both
+set it; a reader without it should treat the row as before.
+
+`disconnected` without `lost` is `true` on a live session whose ssh link is
+gone while the agent lives on: the client side slept or lost the network, sshd still moves
 the agent's output into TCP, and nobody acknowledges it. The sign is the send
 queue of that ssh socket — non-empty, not shrinking between samples, and
 stalled, for at least 8 seconds. Stalled means the kernel is retrying: the
@@ -97,7 +110,7 @@ a client that may be long gone, while the session is fine), sessions without
 `SSH_CONNECTION`, and sessions whose socket is already closed. A session moved
 by `reptyr -T` is judged by the connection of the reptyr that holds it, not by
 the stale one in the agent's own environment. Linux only; an agent that writes
-nothing leaves no trace in the queue. The dump does not carry the flag.
+nothing leaves no trace in the queue. The dump does not carry `disconnected`.
 
 `taskStatus` is whose move it is, judged from the session's last answer:
 `{name, turn, confidence, manual, at, color?}`. `claude-wt task status` writes the
