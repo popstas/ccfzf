@@ -203,11 +203,14 @@ split("\n")
 | map((.message.content // []) | map(select(.type == "text") | .text) | join("\n"))
 | map(select(length > 0))
 | (last // "")
+# Сводке хватает начала ответа: разбор всех строк с их префиксами квадратичен,
+# и 4000 строк считались 20 с.
+| .[0:4000]
 | split("\n") | map(strip_md) | map(select(length >= 3))
 | . as $l
 | (if ($l | length) == 0 then ""
-   else ([range(1; ($l | length) + 1) | $l[0:.] | join(" ")]
-         | map(select(length >= 12)) | first // ($l | join(" ")))
+   else (first(range(1; ($l | length) + 1) | $l[0:.] | join(" ") | select(length >= 12))
+         // ($l | join(" ")))
    end)
 | if length == 0 then ""
   elif length <= 200 then .
