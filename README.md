@@ -279,6 +279,8 @@ claude-wt window focus <session>        # raise an existing window; never opens 
 claude-wt window layout <head>          # lay out the head's group
 claude-wt window place <session> --zone 3:1  # move an existing window into a FancyZones zone (Windows)
 claude-wt snapshot restore last         # restore the newest snapshot of your own sessions
+claude-wt session extend <uuid> --global --min-idle 52  # Claude only, shared 12-hour limit
+claude-wt session extend <uuid> --global --notify-only  # check the 3-hour reminder without typing
 claude-wt session open <session>        # open a window for your session that has none
 claude-wt session false-call --session-id <id>  # the human marked a needless call (picker Shift+Q); stdin {kind, text}
 claude-wt notify-desktop "Testing once you are idle"  # a toast on the desktop of nb, stays until OK

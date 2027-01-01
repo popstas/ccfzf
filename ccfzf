@@ -1603,6 +1603,16 @@ def agent_of(sid, transcript="", turn_at=0, tail=None, mtime=0, now=None):
     # ход залипшей `active` не закончен, и вопросы в ней от прошлого ответа.
     # У записи из хвоста транскрипта признака нет: вопросы разбирает хук.
     # Ложь state_agent выбрасывает.
+    if agent_rec(state.get("source")) is AGENTS["claude"]:
+        # Новый ввод завершает серию сразу, даже если пикер уже не запускает extend.
+        budget = load(".extend.json")
+        user_at = num(state.get("userInputAt"))
+        start = num(budget.get("startedAt"))
+        if user_at > start:
+            start = 0
+        out.update(userInputAt=user_at, extendStartedAt=start,
+                   extendExpired=bool(start and now >= start + 43200),
+                   extendNotified=bool(start and budget.get("notified") is True))
     out["asks"] = out["state"] in ASKS_STATES and has_choices(state.get("choices"))
     return settle_stale(out, now)
 
@@ -7684,7 +7694,7 @@ def state_agent(agent):
     """
     if not isinstance(agent, dict):
         return agent
-    out = {k: v for k, v in agent.items() if k == "updated" or not _empty(v)}
+    out = {k: v for k, v in agent.items() if k in ("updated", "userInputAt", "extendStartedAt", "extendExpired") or not _empty(v)}
     if str(agent.get("summary") or "").strip():
         out.pop("lastSummary", None)
     return out

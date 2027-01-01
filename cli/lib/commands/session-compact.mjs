@@ -33,7 +33,7 @@ const FOREIGN = ['url', 'machine', 'enter', 'check', 'clear', 'tree', 'sessions'
 // (обход только `disabled`, с записью `force: true` в журнал).
 export function idleType(spec, args, opts, env) {
   const allowForce = spec.allowForce === true;
-  const USAGE = `usage: session ${spec.name} <session> [--min-idle <min>]${allowForce ? ' [--force]' : ''} [--dry-run]`;
+  const USAGE = `usage: session ${spec.name} <session> [--min-idle <min>]${allowForce ? ' [--force | --global [--notify-only]]' : ''} [--dry-run]`;
   const dry = opts['dry-run'] === true;
   const force = allowForce && opts.force === true;
   const minIdleRaw = opts['min-idle'];

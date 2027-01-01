@@ -204,5 +204,61 @@ test('лишние аргументы и чужие флаги — usage', () =>
 
 test('справка называет команду', () => {
   const r = runCli(['--help']);
-  assert.match(r.stdout, /session extend <session> \[--min-idle <min>\] \[--force\] \[--dry-run\]/);
+  assert.match(r.stdout, /session extend <session> \[--min-idle <min>\] \[--force \| --global \[--notify-only\]\] \[--dry-run\]/);
+});
+
+test('два пикера с одной отметкой кеша отправляют одну точку', () => withSetup({ responses: GOOD }, (s) => {
+  const args = [CHILD1, '--global', '--min-idle', '52'];
+  assert.equal(s.run(args).o.result, 'ok');
+  const second = s.run(args);
+  refused(second, 'duplicate');
+  assert.equal(second.calls.length, 3);
+  refused(s.run([CHILD1, '--force', '--global']), 'usage');
+}));
+
+test('бюджет переживает рестарт, уведомляет один раз после 3ч, истекает в 12ч', async (t) => {
+  const { globalExtend } = await import('../../cli/lib/commands/session-extend.mjs');
+  const s = setup();
+  t.after(s.cleanup);
+  const dir = join(s.dir, '.claude', 'claude-wt');
+  const start = 1800000000;
+  const ops = [];
+  const run = (age, result = 'ok', only = false) => globalExtend(CHILD1, { HOME: s.dir },
+    { 'notify-only': only }, () => ({ result }), async (op) => {
+      ops.push(op);
+      return { code: ops.length === 1 ? 1 : 0 };
+    }, () => start + age);
+  await run(-60, 'refused');
+  assert.equal(existsSync(join(dir, CHILD1 + '.extend.json')), false);
+  await run(0);
+  await run(10799, 'ok', true);
+  assert.deepEqual(ops, []);
+  await run(10800, 'ok', true);
+  assert.equal(ops.length, 1);
+  await Promise.all([run(10801, 'ok', true), run(10801, 'ok', true)]);
+  assert.equal(ops.length, 2);
+  assert.equal(ops[0], ops[1]);
+  assert.equal((await run(43199)).result, 'ok');
+  assert.equal((await run(43200)).reason, 'expired');
+  writeFileSync(join(dir, CHILD1 + '.state.json'), JSON.stringify({ userInputAt: start + 43201 }));
+  assert.equal((await run(43202)).result, 'ok');
+  assert.equal(JSON.parse(readFileSync(join(dir, CHILD1 + '.extend.json'))).startedAt, start + 43202);
+});
+
+test('бюджет сериализует одновременные точки и не повторяет неизвестный исход', async (t) => {
+  const { globalExtend } = await import('../../cli/lib/commands/session-extend.mjs');
+  const s = setup();
+  t.after(s.cleanup);
+  let calls = 0;
+  const run = (cacheAt, result) => globalExtend(CHILD1, { HOME: s.dir }, {}, (check) => {
+    const refusal = check({ agent: { cacheAt } });
+    if (refusal) return refusal;
+    calls++;
+    return { result };
+  }, assert.fail);
+  await run(10, 'unknown');
+  assert.equal((await run(10, 'ok')).reason, 'duplicate');
+  const results = await Promise.all([run(11, 'ok'), run(11, 'ok')]);
+  assert.equal(results.filter(r => r.reason === 'duplicate').length, 1);
+  assert.equal(calls, 2);
 });

@@ -241,6 +241,14 @@ or a limit not below the window gives `0`. Agy: the sum of `current_usage`
 (`current_usage: null`, `used_percentage: 0`) keeps the previous values.
 A reader that gets neither key shows `contextPct` as before.
 
+Claude hook rows include `agent.userInputAt` (Unix seconds, 0 before the first
+user prompt), `agent.extendStartedAt` (Unix seconds of the first successful
+global dot, 0 without a series) and `agent.extendExpired` (true from hour 12).
+`agent.extendNotified` appears when the three-hour notification succeeded.
+A newer user prompt resets the series. Dots, letters even from the head,
+subagent hand-backs and compaction preserve it. See
+[session extend](claude-wt.md#session-extend-the-pickers-cache-extension).
+
 `agent.humanAt` is the time of the last prompt from the human or the session's
 own head (hook field `humanAt`, [hooks.md](hooks.md#turn-origin-and-quiet));
 unlike `agent.turnAt`, a subagent hand-back or a wrapper does not move it. It is

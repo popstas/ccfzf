@@ -39,7 +39,7 @@ claude-wt session type <child> <text> [--enter]  type into your child's input bo
 claude-wt session type <child> --check   show your child's input box, type nothing
 claude-wt session compact <session> [--min-idle <min>] [--dry-run]
                                          /compact into an idle session's empty input box (the picker's auto-compact)
-claude-wt session extend <session> [--min-idle <min>] [--force] [--dry-run]
+claude-wt session extend <session> [--min-idle <min>] [--force | --global [--notify-only]] [--dry-run]
                                          "." into an idle session's empty input box (the picker's cache extension)
 claude-wt say (<text> | --stdin) [--machine HOST | --url URL] [--voice <name>]   speak the text on a machine (Silero, SAPI fallback)
 claude-wt notify-desktop (<text> | --stdin)   a toast on the desktop of nb, stays until OK
@@ -607,7 +607,7 @@ else, and `session type` keeps its children-only rule.
 
 ### `session extend`: the picker's cache extension
 
-`session extend <session> [--min-idle <min>] [--force] [--dry-run]` types `.` into the
+`session extend <session> [--min-idle <min>] [--force | --global [--notify-only]] [--dry-run]` types `.` into the
 input box of an idle session and presses Enter. The picker calls it instead of
 `session compact` for a child of a live project (Stas's decisions of
 2026-12-19): while at least one ancestor is not dimmed, the child keeps its
@@ -629,6 +629,21 @@ context, and the dot keeps its prompt cache warm. The intro of
   gates (`not-claude`, live idle Claude session, WezTerm, empty `❯` box,
   `--min-idle`, quiet hook) still apply. `session compact --force` is refused
   with `reason: "usage"`.
+- **`--global`** requires the Claude session UUID and excludes `--force`.
+  The picker's global mode uses `--min-idle 52` by default. A per-session
+  flock covers the check, typing and atomic update of
+  `~/.claude/claude-wt/<id>.extend.json`. Global callers sharing a `cacheAt`
+  get `duplicate` after success or an unknown outcome. Only the first
+  successful Enter starts the clock. At 12 hours calls return `expired`
+  until a new user prompt. Both refusals have code 1. Manual and family
+  extensions keep their own rules. Codex and agy are unsupported.
+- **`--global --notify-only`** checks the reminder without touching the
+  terminal. Call while global mode is enabled, from hour 3 until hour 12
+  when `agent.extendNotified` is absent. Regular global calls check it too.
+  The command uses `notify` with the session name in the header and a stable
+  operation id per session and start time. A definite failure can be retried.
+  An ambiguous Telegram outcome retains the operation id to prevent duplicates.
+  Dry runs neither notify nor update the budget.
 - **One character is checked like any text.** The box must be empty before
   the paste (`input-busy` otherwise), so a `.` seen in it after the paste is
   ours; not seen — `not-landed`, Enter not sent.
