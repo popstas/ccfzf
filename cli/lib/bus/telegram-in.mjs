@@ -3,7 +3,8 @@
 // subs/<sid>.json пишем мы (mtime - признак жизни), state/<sid>.json и out/<sid>/*.json - он.
 // Текст сообщений и сообщения ошибок разбора (в них кусок файла) в журнал не попадают.
 import {
-  chmodSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync,
+  appendFileSync, chmodSync, closeSync, existsSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync,
+  utimesSync, writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -14,6 +15,7 @@ import {
 import { cleanName, cutName, errorCode } from './render.mjs';
 import { telegramDir } from '../telegram-config.mjs';
 import { paths } from '../sources.mjs';
+import { flockFd } from '../journal.mjs';
 
 // Другое имя обе стороны пропускают: ни пути, ни обращения к папке.
 export const SID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -78,20 +80,84 @@ export function writeSub(env, id, sub) {
 
 // telegram-assistant отдаёт чат голым id, пачка - помеченным (-100… у супергруппы и канала, -… у группы).
 const bareChat = (id) => { const n = Number(id); return n <= -1e12 ? -n - 1e12 : Math.abs(n); };
-const sentKey = (chat, id) => `${bareChat(chat)}:${id}`;
+export const sentKey = (chat, id) => `${bareChat(chat)}:${id}`;
 
-// Что сессия отправила сама: <stateDir>/<sid>.tgsent пишет хук wt-progress.sh, строка «<чат> <id>». Нет файла
-// или строка не та - пусто: письмо придёт.
-export function sentIds(env, sid) {
+// Что сессия отправила сама: <stateDir>/<sid>.tgsent пишут хук wt-progress.sh и `telegram send` (noteSent),
+// строка «<чат> <id>». Нет файла или строка не та - пусто: письмо придёт. strict (telegram send --check): файл
+// есть, а не читается - бросок.
+export function sentIds(env, sid, { strict = false } = {}) {
   const sent = new Set();
   if (!SID.test(sid)) return sent;
   let text;
-  try { text = readFileSync(join(paths(env).stateDir, `${sid}.tgsent`), 'utf8'); } catch { return sent; }
+  try { text = readFileSync(join(paths(env).stateDir, `${sid}.tgsent`), 'utf8'); } catch (e) {
+    if (strict && e.code !== 'ENOENT') throw e;
+    return sent;
+  }
   for (const line of text.split('\n')) {
     const m = /^(-?\d+) (\d+)$/.exec(line);
     if (m) sent.add(sentKey(m[1], m[2]));
   }
   return sent;
+}
+
+// Дописать отправленное пикером: хука у той отправки нет. Тот же замок на каталог и те же последние 200 строк,
+// что у хука; не взяли замок - строка всё равно дописана, обрезка ждёт следующего раза.
+const SENT_KEEP = 200;
+export async function noteSent(env, sid, chat, ids) {
+  const dir = paths(env).stateDir;
+  const file = join(dir, `${sid}.tgsent`);
+  ensureDir(dir);
+  const fd = openSync(dir, 'r');
+  try {
+    const locked = await flockFd(fd, 2000).then(() => true, () => false);
+    appendFileSync(file, ids.map((id) => `${chat} ${id}\n`).join(''), { mode: 0o600 });
+    if (!locked) return;
+    const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+    if (lines.length <= SENT_KEEP) return;
+    const tmp = `${file}.${process.pid}`;
+    writeFileSync(tmp, lines.slice(-SENT_KEEP).map((l) => `${l}\n`).join(''), { mode: 0o600 });
+    renameSync(tmp, file);
+  } finally { closeSync(fd); }
+}
+
+// Метка «идёт отправка» пикера: resender может записать пачку с эхом раньше, чем id попал в .tgsent. Своя у
+// каждого процесса - <sid>.<ключ попытки>.<pid>.tgsending: отказ одной отправки не снимает метку другой. Старше
+// SENDING_MS не считается: отправка оборвалась, а пачка не должна ждать вечно.
+const SENDING_MS = 3 * 60 * 1000;
+const SENDING = '.tgsending';
+const sendingFile = (env, sid, key) => join(paths(env).stateDir, `${sid}.${key}.${process.pid}${SENDING}`);
+
+// Свежие метки сессии, с key - только этой попытки. Нет папки или метку уже сняли - пусто; прочий сбой - бросок:
+// «не узнали» не значит «отправки нет».
+const gone = (e) => { if (e.code === 'ENOENT') return []; throw e; };
+function sendingMarks(env, sid, key) {
+  const dir = paths(env).stateDir;
+  const prefix = key ? `${sid}.${key}.` : `${sid}.`;
+  let names;
+  try { names = readdirSync(dir); } catch (e) { return gone(e); }
+  return names.filter((n) => n.startsWith(prefix) && n.endsWith(SENDING)).flatMap((n) => {
+    const file = join(dir, n);
+    try { return Date.now() - statSync(file).mtimeMs < SENDING_MS ? [file] : []; } catch (e) { return gone(e); }
+  });
+}
+
+// Метка без отметки о конце (endSending): отправка ещё идёт, или её процесс убит, а запущенный им
+// telegram-assistant мог остаться жив. Сообщение может появиться в чате позже.
+const ENDED = 'ended';
+export const stillSending = (env, sid, key) => sendingMarks(env, sid, key).some((file) => {
+  try { return readFileSync(file, 'utf8') !== ENDED; } catch (e) { gone(e); return false; } // сняли - кончилась
+});
+
+export function markSending(env, sid, key) {
+  ensureDir(paths(env).stateDir);
+  writeFileSync(sendingFile(env, sid, key), '', { mode: 0o600 });
+}
+// Исход неизвестен, но отправка кончилась: метка остаётся против эха, а --check уже не мешает.
+export const endSending = (env, sid, key) => writeFileSync(sendingFile(env, sid, key), ENDED, { mode: 0o600 });
+// Своя метка; dropSending - все метки попытки: её сообщение найдено.
+export const unmarkSending = (env, sid, key) => rmSync(sendingFile(env, sid, key), { force: true });
+export function dropSending(env, sid, key) {
+  for (const file of sendingMarks(env, sid, key)) rmSync(file, { force: true });
 }
 
 // Идёт вызов инструмента: отправка в нём может быть ещё не в .tgsent - хук пишет после конца всей команды
@@ -183,8 +249,8 @@ const letterId = (sid, name, part) => `tg-${createHash('sha256').update(`${sid}/
 
 // Пачки участника id в его ящик, старые первыми; эхо отправленного сессией выброшено. Сколько файлов ушло целиком. Никогда не бросает: ошибка
 // чтения data/connect не должна ронять приёмник. В ящике уже BOX_MAX писем, put отказал или бросил, или в пачке
-// есть своё незнакомое сообщение, а вызов инструмента ещё идёт (toolOpen) - файл остаётся до следующего прохода,
-// и более новые тоже (порядок). Битый файл - в .bad. wait: false - конца вызова не ждать (disconnect).
+// есть своё незнакомое сообщение, а вызов инструмента ещё идёт (toolOpen) или шлёт пикер (метка .tgsending) - файл остаётся
+// до следующего прохода, и более новые тоже (порядок). Битый файл - в .bad. wait: false - не ждать (disconnect).
 export async function importBatches(bus, id, { wait = true } = {}) {
   const dir = batchDir(bus.env, id);
   if (!dir) return 0;
@@ -202,8 +268,8 @@ export async function importBatches(bus, id, { wait = true } = {}) {
     const [, base, from = '0'] = BATCH.exec(name);
     try {
       const text = readFileSync(file, 'utf8');
-      // Метку смотрим до .tgsent: хук пишет id раньше, чем снимает её.
-      const busy = wait && toolOpen(bus.env, id);
+      // Метки смотрим до .tgsent: хук и noteSent пишут id раньше, чем метку снимают.
+      const busy = wait && (toolOpen(bus.env, id) || sendingMarks(bus.env, id).length > 0);
       const sent = sentIds(bus.env, id);
       let batch;
       let parts;

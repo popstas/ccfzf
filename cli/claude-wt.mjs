@@ -312,6 +312,11 @@ an unknown flag is refused with exit 1 before anything is done):
                                          effort, tools denied by a hook, nothing saved, 120 s; JSON {ok, text, costUsd,
                                          cacheRead, cacheWrite, ms} or {ok:false, error: usage|unknown-session|
                                          unsupported-agent|failed|empty|timeout, why}; codex and agy: unsupported-agent
+  session rewrite-message --session-id <id>
+                                         the same fork rewrites a draft message to a person (picker Alt+Q in a message
+                                         card); stdin {text, quote?, ask}; JSON {ok, text, costUsd, cacheRead,
+                                         cacheWrite, ms} - text is the whole new message - or {ok:false, error: usage|
+                                         unknown-session|unsupported-agent|failed|bad-text|timeout, why}
   session false-call --session-id <id>   the human marked that this session called for nothing (picker Shift+Q); stdin
                                          {kind: review|choices|dialog|none, text}, one row of
                                          ~/.ccfzf/stats/false-calls.jsonl, the same text once; Claude Code, codex and
@@ -397,6 +402,13 @@ telegram-resender service and its exchange folder, CLAUDE_WT_TELEGRAM_DIR in
   telegram disconnect                    drop the subscription and the batch files not yet turned into
                                          letters (letters already in the mailbox still arrive)
   telegram status                        chat, topic and delay of this session
+  telegram send --session-id <id> [--check]
+                                         send a message the human has proofread in the picker to the chat connected to
+                                         that session, via telegram-assistant --approved; refused inside an agent session;
+                                         stdin {v:1, key, block, source, attempt, chatId, topic, text, startedAt?}; JSON
+                                         {ok, messageId, title, replayed} or {ok:false, error: usage|from-agent|
+                                         not-connected|chat-changed|denied|busy|flood, why}, exit 3 error unknown: sent
+                                         or not is not known, --check then looks for the message ({ok, found})
 
 <session> is a sessionId, a unique prefix of it (6+ chars) or a name; wait set/clear/show, session snooze and steps default to this session.
 Only your own sessions can be acted on: this session and its descendants. Exception: msg send writes to any
@@ -410,7 +422,8 @@ Options:
                     notify-card: take the card off; session snooze: drop your request
   --tree            waiting: group by head -> children
   --enter           session type: press Enter after the text (sends it)
-  --check           session type: only read the child's input box
+  --check           session type: only read the child's input box; telegram send: look for a message whose
+                    sending ended unknown, send nothing
   --min-idle MIN    session compact, extend: refuse unless idle this many minutes (since cacheAt)
   --since DATE      stats models, decisions, codex, review, spend, outcomes, durations, deploy, tasks, calls: only
                     events on or after this day (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data;
@@ -637,7 +650,9 @@ const LEGACY = {
   'session close': cmd('session-close'),
   'session end': cmd('session-end'),
   'session clarify': cmd('session-clarify'),
+  'session rewrite-message': cmd('session-rewrite-message'),
   'session false-call': cmd('session-false-call'),
+  'telegram send': cmd('telegram-send'),
   'session context': cmd('session-context'),
   'head adopt': cmd('head-adopt'),
   'session spawn': cmd('session-spawn'),
@@ -662,7 +677,9 @@ const LEGACY_FLAGS = {
   'session close': 'session-id force kill wait self wait-idle silent',
   'session end': 'session-id',
   'session clarify': 'session-id',
+  'session rewrite-message': 'session-id',
   'session false-call': 'session-id',
+  'telegram send': 'session-id check',
   'session context': 'session-id',
   'task status': 'session-id detect auto force write min-confidence set undo',
   'steps types': 'save reset',
@@ -674,7 +691,7 @@ const LEGACY_FLAGS = {
 };
 // Флаги без значения: слово с дефисом после них - ещё один флаг, а не значение.
 const LEGACY_BOOL_FLAGS = new Set(['--release', '--list', '--cancel', '--force', '--kill', '--self', '--fork', '--no-advisor', '--dry-run', '--full', '--handshake',
-  '--table', '--save', '--reset', '--test',
+  '--table', '--save', '--reset', '--test', '--check',
   '--detect', '--write', '--set', '--undo']);
 
 function unknownFlag(key, args) {
@@ -711,8 +728,8 @@ async function legacy(argv) {
     const twin = LEGACY_FLAGS[key].split(' ').includes(name) && !bad.startsWith('--')
       ? ` (flags take two dashes: --${name})` : '';
     const why = `${flag === undefined ? 'unexpected argument' : 'unknown flag'}: ${bad}${twin}`;
-    // У end, clarify, false-call и task `error` - перечисление, его читает пикер.
-    const error = ['session end', 'session clarify', 'session false-call'].includes(key) || argv[0] === 'task' ? 'usage' : why;
+    // У end, clarify, rewrite-message, false-call, telegram send и task `error` - перечисление, его читает пикер.
+    const error = ['session end', 'session clarify', 'session rewrite-message', 'session false-call', 'telegram send'].includes(key) || argv[0] === 'task' ? 'usage' : why;
     return emitLegacy({ code: EXIT.REFUSED, out: { ok: false, error, why, ...(key === 'session close' && { closed: false }) } });
   }
   const run = await LEGACY[key]();

@@ -3098,7 +3098,9 @@ def telegram_links(sids):
                 topic = sub.get("topic")
         except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
             continue
+        chat_id = state.get("chatId")
         out[sid] = {"title": title, "chat": chat,
+                    **({"chatId": chat_id} if type(chat_id) is int and chat_id else {}),
                     **({"topic": topic} if type(topic) is int and topic > 0 else {})}
     return out
 

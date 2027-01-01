@@ -13,7 +13,7 @@ import { register, getMember, removeMember } from '../../cli/lib/bus/members.mjs
 import { ADAPTERS } from '../../cli/lib/bus/adapters/index.mjs';
 import { tryLock } from '../../cli/lib/bus/store.mjs';
 import {
-  dropConnect, hasBatches, hasSub, importBatches, ownWriteAt, renderTelegram,
+  dropConnect, hasBatches, hasSub, importBatches, markSending, noteSent, ownWriteAt, renderTelegram, unmarkSending,
 } from '../../cli/lib/bus/telegram-in.mjs';
 import { telegramDir } from '../../cli/lib/telegram-config.mjs';
 import * as telegram from '../../cli/lib/commands/telegram.mjs';
@@ -214,6 +214,33 @@ test('importBatches: при открытом вызове не ждут чужи
   w.turn('review', 'toolu_1');
   assert.equal(await importBatches(w.bus, A), 1);
   assert.equal(w.letters().length, 2);
+});
+
+test('importBatches: пока пикер шлёт (.tgsending), своё ждёт; после записи в .tgsent эхо отсеяно', async (t) => {
+  const w = world(t);
+  await w.add();
+  await markSending(w.bus.env, A, 'op');
+  w.file('100-7.json', batch([own(7, 'эхо'), msg(8, 'чужое')]));
+  assert.equal(await importBatches(w.bus, A), 0);
+  assert.deepEqual(w.letters(), []);
+  await noteSent(w.bus.env, A, 100, [7]);
+  unmarkSending(w.bus.env, A, 'op');
+  assert.equal(await importBatches(w.bus, A), 1);
+  assert.deepEqual(w.letters().map((l) => l.body.split('\n').at(-1)), ['> чужое']);
+});
+
+test('importBatches: метка отправки старше 3 минут не держит; disconnect её не ждёт', async (t) => {
+  const w = world(t);
+  await w.add();
+  await markSending(w.bus.env, A, 'op');
+  w.file('100-7.json', batch([own(7, 'своё')]));
+  assert.equal(await importBatches(w.bus, A), 0);
+  assert.equal(await importBatches(w.bus, A, { wait: false }), 1);
+  const mark = join(w.bus.env.CLAUDE_WT_STATE_DIR, `${A}.op.${process.pid}.tgsending`);
+  const old = new Date(Date.now() - 4 * 60 * 1000);
+  utimesSync(mark, old, old);
+  w.file('200-9.json', batch([own(9, 'позже')]));
+  assert.equal(await importBatches(w.bus, A), 1);
 });
 
 test('importBatches: чужое с тем же id и своё из другого чата остаются', async (t) => {

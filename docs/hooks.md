@@ -52,6 +52,12 @@ text), before it removes `<id>.toolpending`. The bus receiver reads it to drop t
 subagent count, the session id is the same. The file is removed with the other
 marks after 7 days without a change.
 
+A message the picker sends ([`telegram send`](claude-wt.md#telegram-send-a-proofread-message-to-the-connected-chat))
+runs outside any session, so the command writes the same lines itself, under the
+same lock, keeps what each attempt ended with in `<id>.tgops` and marks a running
+one with `<id>.<key>.<pid>.tgsending`; the hook only prunes them with the other
+marks.
+
 The ids come only from a send result: a line of stdout that is a JSON object with
 `is_service_command` (`messages send`) or `kind` (`send-poll`, `send-location`,
 `send-contact`, `send-sticker`), and not `scheduled` (a scheduled message has an
@@ -68,8 +74,9 @@ one per session, so a parallel call of the main thread that ends first (a quick
 
 ## Clarification forks
 
-[`claude-wt session clarify`](claude-wt.md#session-clarify-the-pickers--key)
-runs a throwaway fork of a session with `CLAUDE_WT_CLARIFY=1` in its
+[`claude-wt session clarify`](claude-wt.md#session-clarify-the-pickers--key) and
+[`session rewrite-message`](claude-wt.md#session-rewrite-message-a-draft-to-a-person-rewritten)
+run a throwaway fork of a session with `CLAUDE_WT_CLARIFY=1` in its
 environment. Under it `wt-progress.sh`, `claude-wt-agent-state.sh`,
 `claude-wt-statusline.sh`, `ccfzf-dump.sh` and `claude-wt msg hook claude` exit
 0 before anything else: no `state.json`, no journal line, no bell, no bus

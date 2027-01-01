@@ -221,12 +221,14 @@ def test_old_file_pruned_on_start():
     try:
         old = w.state_dir / "99999999-2222-4333-8444-555555555555.tgsent"
         tmp = w.state_dir / (old.name + ".4321")  # хук убит до mv
-        for f in (old, tmp):
+        mark = old.with_suffix(".cwt-9999-ab.4321.tgsending")  # `telegram send` оборвался: метка остаётся
+        ops = old.with_suffix(".tgops")
+        for f in (old, tmp, mark, ops):
             f.write_text("1 1\n")
             os.utime(f, (1, 1))
         bash(w, SEND, out(sent(101)))
         w.start(prompt="дальше")
-        assert not old.exists() and not tmp.exists()
+        assert not old.exists() and not tmp.exists() and not mark.exists() and not ops.exists()
         assert lines(w) == ["%d 101" % CHAT]
     finally:
         w.close()
