@@ -8,7 +8,7 @@ import { runCli, world, now } from './helpers.mjs';
 import { loadState, trackers, CHILDREN, HEADS, HEAD, CHILD1, GRAND, OTHER } from './fixtures.mjs';
 import { adoptedLink } from '../../cli/lib/commands/session-type.mjs';
 import {
-  checkText, readiness, normTitle, plainScreen, titleMatches, pickPane, inputBox, boxHasText, boxIsText,
+  checkText, readiness, normTitle, plainScreen, titleMatches, pickPane, inputBox, boxHasText, boxHasTextLate, boxIsText,
   parseOut, payload, encodeScript, sshCommand, stdinFor, BOOT, SCRIPT, sshNotConnected,
 } from '../../cli/lib/type.mjs';
 
@@ -169,6 +169,19 @@ test('boxHasText и boxIsText', () => {
   assert.ok(boxIsText('hello  child', 'hello child'));
   assert.ok(!boxIsText('[Pasted text #1 +12 lines]', 'many\nlines'));
   assert.ok(!boxIsText('hello child and more', 'hello child'));
+});
+
+test('boxHasTextLate: на перечитанном экране черновик человека рядом с текстом не засчитывается', () => {
+  const long = 'a long text that surely is longer than thirty characters';
+  assert.ok(boxHasTextLate('.', '.'));
+  assert.ok(boxHasTextLate('a long text that surely is longer than\n  thirty characters', long));
+  assert.ok(boxHasTextLate('[Pasted text #1 +2 lines]', 'one\ntwo\nthree'));
+  assert.ok(!boxHasTextLate(`черновик ${long}`, long));
+  assert.ok(!boxHasTextLate('черновик [Pasted text #1 +2 lines]', 'one\ntwo\nthree'));
+  assert.ok(!boxHasTextLate('[Pasted text #1 +2 lines] и ещё', 'one\ntwo\nthree'));
+  assert.ok(!boxHasTextLate('[Pasted text #1 +2 lines]', '.'));
+  assert.ok(!boxHasTextLate('/com pact', '/compact'));
+  assert.ok(!boxHasTextLate(null, '.'));
 });
 
 test('скрипт: каждый вызов wezterm cli несёт --no-auto-start', () => {

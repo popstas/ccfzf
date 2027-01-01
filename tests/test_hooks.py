@@ -165,7 +165,7 @@ def test_ask_user_question_sets_question():
         h.close()
 
 
-def _pr_stop(h, sid, branch, answer, answer_in_stdin=None):
+def _pr_stop(h, sid, branch, answer, answer_in_stdin=None, no_transcript=False):
     """Stop сессии sid с ответом answer в репозитории o/r на ветке branch; вернуть её pr_url."""
     git = ["git", "-C", str(h.cwd), "-c", "user.name=t", "-c", "user.email=t@example.com"]
     env = {"HOME": str(h.home), "PATH": PATH}
@@ -175,7 +175,8 @@ def _pr_stop(h, sid, branch, answer, answer_in_stdin=None):
             subprocess.run(git + cmd, check=True, env=env)
     subprocess.run(git + ["checkout", "-q", "-B", branch], check=True, env=env)
     path = h.root / (sid + ".jsonl")
-    transcript(path, "сделай", answer)
+    if not no_transcript:
+        transcript(path, "сделай", answer)
     extra = {"last_assistant_message": answer_in_stdin} if answer_in_stdin else {}
     res = h.run("wt-progress.sh", "stop", stdin=h.stdin(
         hook_event_name="Stop", session_id=sid, transcript_path=str(path), **extra))
@@ -189,6 +190,15 @@ def test_pr_link_of_a_not_yet_written_answer_is_seen():
     try:
         url = "https://github.com/o/r/pull/7"
         assert _pr_stop(h, SID, "feat/x", "сделано, PR открою", answer_in_stdin="Готово: " + url) == url
+    finally:
+        h.close()
+
+
+def test_pr_link_of_the_answer_is_seen_without_a_transcript():
+    h = Home()
+    try:
+        url = "https://github.com/o/r/pull/9"
+        assert _pr_stop(h, SID, "feat/x", "не пишется", answer_in_stdin="Готово: " + url, no_transcript=True) == url
     finally:
         h.close()
 

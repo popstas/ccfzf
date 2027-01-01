@@ -211,6 +211,17 @@ test('текст не встал в поле — not-landed, Enter не нажа
   assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe', 'text', 'probe', 'probe', 'probe']);
 }));
 
+test('после not-landed в поле /compact с пробелом — набранное человеком, не наше', () => {
+  const probe = [1, 2, 3, 4].map(() => ok({ list: LIST, screen: screen('') }));
+  probe.push(ok({ list: LIST, screen: screen('/com pact') }));
+  withSetup({ responses: { ...GOOD, probe, text: [sent('')] } }, (s) => {
+    refused(s.run([CHILD1]), 'not-landed');
+    const r = s.run([CHILD1]);
+    refused(r, 'input-busy');
+    assert.ok(!r.calls.some((c) => c.payload.mode === 'enter'));
+  });
+});
+
 test('/compact, не увиденный в прошлый раз, дожимается одним Enter', () => {
   const probe = [1, 2, 3, 4].map(() => ok({ list: LIST, screen: screen('') }));
   probe.push(ok({ list: LIST, screen: screen('/compact') }));

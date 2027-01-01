@@ -448,11 +448,10 @@ prompt_from_transcript() { grow_jq "$1" "$prompt_program"; }
 # один раз выполнившая `gh pr list` или прочитавшая чужое ревью, навсегда
 # прикрепляла бы чужой PR к своей ветке.
 pr_from_transcript() {
-  local file="$1" answer="${2:-}" size
-  [ -n "$file" ] && [ -f "$file" ] || return 0
-  size="$(stat -c %s "$file" 2>/dev/null || echo 0)"
+  local file="$1" answer="${2:-}" size=0
+  [ -n "$file" ] && [ -f "$file" ] && size="$(stat -c %s "$file" 2>/dev/null || echo 0)" || file=""
   # answer — финальный ответ из stdin stop: в файле его может ещё не быть.
-  { tail_jq "$file" "$size" 262144 "$assistant_text_program"; printf '\n%s\n' "$answer"; } \
+  { [ -z "$file" ] || tail_jq "$file" "$size" 262144 "$assistant_text_program"; printf '\n%s\n' "$answer"; } \
      | grep -oE 'https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[0-9]+' \
      | tail -n 1 || true
   return 0

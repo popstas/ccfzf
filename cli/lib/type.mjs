@@ -177,10 +177,14 @@ export function boxHasText(box, text) {
   return Boolean(tail) && squash(box).includes(tail);
 }
 
-// То же для экрана, перечитанного позже: рядом с коротким текстом мог успеть
-// набрать человек, поэтому он засчитывается, только если в поле ровно он.
-export const boxHasTextLate = (box, text) => boxIsText(box, text)
-  || ((text.length > 30 || text.includes('\n')) && boxHasText(box, text));
+// То же для экрана, перечитанного позже: рядом мог успеть набрать человек,
+// поэтому в поле должен быть ровно текст или одна только свёрнутая вставка.
+// Длинный и многострочный сравниваются без пробелов: поле переносит строки.
+export function boxHasTextLate(box, text) {
+  if (box === text) return true;
+  if (!(text.length > 30 || text.includes('\n'))) return false;
+  return boxIsText(box, text) || /^\[Pasted text #\d+[^\]]*\]$/.test(box ?? '');
+}
 
 // --- скрипт для nb ---
 

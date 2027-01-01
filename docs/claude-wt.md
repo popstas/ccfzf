@@ -568,7 +568,8 @@ else, and `session type` keeps its children-only rule.
 - **A late redraw is waited out.** A session idle for an hour may draw the paste
   later than the first look at the screen, so before `not-landed` the box is
   read again up to 3 times (one more ssh probe each; a failed probe ends it). On
-  a re-read a short one-line text counts only if the box holds exactly it.
+  a re-read the box must hold exactly the text, or, for a long or multi-line
+  one, nothing but the `[Pasted text #N]` mark.
 - **Our own leftover is finished.** If the last journal line about the session is
   `not-landed` with `typed: true` for this same text and the box holds exactly
   it, nothing is typed again: only Enter is pressed, and the result carries

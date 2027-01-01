@@ -119,8 +119,9 @@ export function typeSession(env, ref, text, { entry: extra = {}, dry = false, al
   const box0 = inputBox(pr.result.screen);
   if (box0 === null) return refuse('dialog', 'no input box on screen: a dialog may be open');
   // Ровно этот текст уже в поле, и он разрешён или наш с прошлой попытки —
-  // второй раз не печатается.
-  const inBox = Boolean(box0) && boxIsText(box0, text) && (already || leftInBox(w.log, row.id, text));
+  // второй раз не печатается. Свой по журналу — только знак в знак: `/com pact`
+  // набрал человек.
+  const inBox = Boolean(box0) && ((already && boxIsText(box0, text)) || (box0 === text && leftInBox(w.log, row.id, text)));
   // Любой другой текст в поле — человек здесь: печатать поверх незачем.
   if (box0 && !inBox) return refuse('input-busy', `input box is not empty: "${box0.slice(0, 80)}"`);
   if (dry) return { ...base(), code: EXIT.OK, ok: true, result: 'dry-run', pane: pane.pane, text: `would type ${short} into ${entry.name ?? row.id} and press Enter` };
