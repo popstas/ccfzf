@@ -366,6 +366,14 @@ grow_jq() {
 
 summarize_transcript() { grow_jq "$1" "$summary_program"; }
 
+# Та же сводка из самого ответа (`last_assistant_message` в stdin stop): ответ
+# заворачивается в запись транскрипта и идёт той же программой.
+summarize_answer() {
+  printf '%s' "$in_answer" \
+    | jq -Rs -c '{type: "assistant", message: {content: [{type: "text", text: .}]}}' 2>/dev/null \
+    | jq -Rs -r "$summary_program" 2>/dev/null || true
+}
+
 turn_closed() {
   local file="$1" size out
   [ -n "$file" ] && [ -f "$file" ] || return 1
@@ -375,6 +383,10 @@ turn_closed() {
 }
 
 # То же, что summarize_transcript, но с ожиданием дописи финального ответа.
+# Только для stop без `last_assistant_message`: с ним сводка берётся из ответа
+# (summarize_answer). По хвосту транскрипта конец ЭТОГО хода не узнать: пока
+# его финальный текст не дописан, последний ответ в файле — `end_turn`
+# прошлого, и ждать цикл не станет.
 #
 # Признак «ответ дописан» — метка end_turn у последнего ответа в хвосте
 # (turn_closed). Сменившаяся сводка на эту роль не годится, и это стоило
@@ -433,10 +445,11 @@ prompt_from_transcript() { grow_jq "$1" "$prompt_program"; }
 # один раз выполнившая `gh pr list` или прочитавшая чужое ревью, навсегда
 # прикрепляла бы чужой PR к своей ветке.
 pr_from_transcript() {
-  local file="$1" size
+  local file="$1" answer="${2:-}" size
   [ -n "$file" ] && [ -f "$file" ] || return 0
   size="$(stat -c %s "$file" 2>/dev/null || echo 0)"
-  tail_jq "$file" "$size" 262144 "$assistant_text_program" \
+  # answer — финальный ответ из stdin stop: в файле его может ещё не быть.
+  { tail_jq "$file" "$size" 262144 "$assistant_text_program"; printf '\n%s\n' "$answer"; } \
      | grep -oE 'https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[0-9]+' \
      | tail -n 1 || true
   return 0
@@ -685,8 +698,13 @@ save_state() {
       [ -n "$prompt" ] || prompt="$(prompt_from_transcript "$transcript")"
       ;;
     stop)
-      # Конец хода: финальный ответ ещё дописывается, поэтому с ожиданием.
-      summary="$(summarize_after_turn "$transcript")"
+      # Конец хода: финальный ответ ещё дописывается, поэтому берётся из stdin,
+      # а без него читается из транскрипта с ожиданием.
+      if [ -n "$in_answer" ]; then
+        summary="$(summarize_answer)"
+      else
+        summary="$(summarize_after_turn "$transcript")"
+      fi
       prompt="$(prompt_from_transcript "$transcript")"
       rescan=1
       ;;
@@ -854,7 +872,7 @@ save_state() {
   local branch="" pr_url="" found_pr="" repo="" found_repo=""
   if [ "$rescan" = "1" ]; then
     branch="$(git_branch "$cwd")"
-    found_pr="$(pr_from_transcript "$transcript")"
+    found_pr="$(pr_from_transcript "$transcript" "$in_answer")"
     if [ -n "$found_pr" ]; then
       repo="$(git_repo "$cwd")"
       # Ссылка идёт в карту и в состояние только если её репозиторий и есть

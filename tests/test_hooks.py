@@ -120,6 +120,30 @@ def test_stop_writes_review_with_summary():
         h.close()
 
 
+def test_stop_takes_summary_from_the_final_message():
+    """Финальный ответ ещё не дописан: в хвосте `end_turn` прошлого хода, а он сам — в stdin."""
+    h = Home()
+    try:
+        transcript(h.transcript, "прошлый запрос", "Прошлый ответ агента целиком")
+        with h.transcript.open("a", encoding="utf-8") as f:
+            for row in (
+                    {"type": "user", "message": {"role": "user", "content": "почини"}},
+                    {"type": "assistant", "message": {"role": "assistant", "stop_reason": "tool_use",
+                     "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}},
+                    {"type": "user", "message": {"role": "user", "content": [
+                        {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}):
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        res = h.run("wt-progress.sh", "stop", stdin=h.stdin(
+            hook_event_name="Stop",
+            last_assistant_message="**Тест починен**, причина была в кодировке\n\nПодробности ниже."))
+        assert res.returncode == 0, res.stderr
+        st = h.state()
+        assert st["summary"] == "Тест починен, причина была в кодировке"
+        assert st["lastSummary"] == st["summary"]
+    finally:
+        h.close()
+
+
 def test_ask_user_question_sets_question():
     """PreToolUse AskUserQuestion кладёт вопрос, PostToolUse той же команды снимает."""
     h = Home()
@@ -141,7 +165,7 @@ def test_ask_user_question_sets_question():
         h.close()
 
 
-def _pr_stop(h, sid, branch, answer):
+def _pr_stop(h, sid, branch, answer, answer_in_stdin=None):
     """Stop сессии sid с ответом answer в репозитории o/r на ветке branch; вернуть её pr_url."""
     git = ["git", "-C", str(h.cwd), "-c", "user.name=t", "-c", "user.email=t@example.com"]
     env = {"HOME": str(h.home), "PATH": PATH}
@@ -152,10 +176,21 @@ def _pr_stop(h, sid, branch, answer):
     subprocess.run(git + ["checkout", "-q", "-B", branch], check=True, env=env)
     path = h.root / (sid + ".jsonl")
     transcript(path, "сделай", answer)
+    extra = {"last_assistant_message": answer_in_stdin} if answer_in_stdin else {}
     res = h.run("wt-progress.sh", "stop", stdin=h.stdin(
-        hook_event_name="Stop", session_id=sid, transcript_path=str(path)))
+        hook_event_name="Stop", session_id=sid, transcript_path=str(path), **extra))
     assert res.returncode == 0, res.stderr
     return json.loads((h.state_dir / (sid + ".state.json")).read_text(encoding="utf-8"))["pr_url"]
+
+
+def test_pr_link_of_a_not_yet_written_answer_is_seen():
+    """Ссылка на PR есть только в ответе из stdin: до транскрипта он ещё не дошёл."""
+    h = Home()
+    try:
+        url = "https://github.com/o/r/pull/7"
+        assert _pr_stop(h, SID, "feat/x", "сделано, PR открою", answer_in_stdin="Готово: " + url) == url
+    finally:
+        h.close()
 
 
 def test_pr_map_is_not_used_on_the_main_branch():
@@ -795,7 +830,8 @@ def test_broken_choices_keep_state():
             assert time.time() - t0 < 5, "%s: хук ждёт разбор не дольше 2 с" % name
             assert "choices" in st and st["choices"] is None, (name, st)
             assert st["state"] == "review", (name, st)
-            assert st["summary"] == "Ответ агента целиком готов", (name, st)
+            # Сводка — из ответа в stdin (ASK), а не из транскрипта.
+            assert st["summary"] == "Выкатываем сегодня или ждём завтра?", (name, st)
     finally:
         h.close()
 

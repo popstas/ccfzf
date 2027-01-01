@@ -450,6 +450,17 @@ orphan left by a killed session goes this way). It is kept out of `state.json`
 on purpose: the text is up to 16 KB and `ccfzf --state` is polled every
 second. `<id>.asked.json` is untouched (its "exists iff `choices`" rule holds).
 
+## Summary
+
+On `stop` the `summary` is cut from `last_assistant_message` of the hook input,
+with the same rules as a reply read from the transcript. The transcript is not
+trusted there: the final text of a turn may not be written yet, and the last
+reply of its tail is then the `end_turn` of the previous turn. An input without
+the field falls back to the transcript, waiting up to `STOP_WAIT_MS` for an
+`end_turn`. The PR link is looked for in the field as well as in the transcript.
+On the other events (`tool-start`, `tool-done`, `attention`, `fail`) the
+summary still comes from the transcript.
+
 ## Answer file
 
 `<id>.answer.json` next to `state.json` holds the whole last answer of the
