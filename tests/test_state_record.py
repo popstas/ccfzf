@@ -87,3 +87,13 @@ def test_disconnected_only_when_true():
     row = dict(HISTORY, live=True, pid=7)
     assert "disconnected" not in CC["state_record"](dict(row, disconnected=False))
     assert CC["state_record"](dict(row, disconnected=True))["disconnected"] is True
+
+
+def test_lost_only_when_true():
+    # Ложь не пишется ни в ответ, ни в дамп; правда едет и туда, и туда.
+    row = dict(HISTORY, live=True, pid=0)
+    assert "lost" not in CC["state_record"](dict(row, lost=False))
+    assert CC["state_record"](dict(row, lost=True))["lost"] is True
+    full = {k: "" for k in CC["DUMP_KEEP"]}
+    assert "lost" not in CC["dump_record"](dict(full, lost=False))
+    assert CC["dump_record"](dict(full, lost=True))["lost"] is True
