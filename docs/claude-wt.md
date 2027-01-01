@@ -805,6 +805,28 @@ in more detail".
   | `empty` | 1 | an answer without text |
   | `timeout` | 3 | no answer in 120 s |
 
+### `session rewrite-message`: a draft to a person, rewritten
+
+`session rewrite-message --session-id <uuid>` rewrites the draft of a message the
+agent prepared for a person, by the instruction of the human who is proofreading
+it: `Alt+Q` inside a message card of the picker calls it over ssh. The session
+sees nothing of it. Input on stdin: `{"text": "…", "quote": "…", "ask": "…"}`;
+`text` is the whole draft, `ask` the instruction, `quote` the selected fragment
+the instruction is about (optional; the rest of the draft is kept word for word).
+
+The fork is the one of [`session clarify`](#session-clarify-the-pickers--key)
+(same code, `cli/lib/fork-ask.mjs`): same model, effort, cache, denied tools,
+`CLAUDE_WT_CLARIFY=1`, 120 s. A separate command and not a mode of `clarify`: an
+older ccfzf would answer with an explanation, and it would land in a message to a
+person.
+
+The answer is one JSON line: `{ok: true, text, costUsd, cacheRead, cacheWrite,
+ms}` with code 0, where `text` is only the whole new message (one code fence
+around the whole answer is removed), or `{ok: false, error, why}`: `usage`,
+`unknown-session`, `unsupported-agent` (codex, `agy`), `failed`, `bad-text` (no
+text, or over 4096 characters) with code 1, `timeout` with code 3. An older
+ccfzf prints nothing on stdout.
+
 ### `session false-call`: the picker's `Shift+Q`
 
 `session false-call --session-id <uuid>` records that a session called the human for nothing: `Shift+Q` in the picker's Answer window, over ssh. Input on stdin: `{"kind": "review"|"choices"|"dialog"|"none", "text": "…"}`, the text of the frame up to 64 KB. It only writes a row; marking the session seen is the picker's job.
@@ -3402,7 +3424,8 @@ a split batch is labelled letter by letter.
 
 What the session sent itself with `telegram-assistant` does not come back to it.
 The hook `wt-progress.sh` writes the ids of what was sent to `<sid>.tgsent` in the
-state directory ([hooks.md](hooks.md#sent-telegram-messages)), and the receiver
+state directory ([hooks.md](hooks.md#sent-telegram-messages)), as does
+[`telegram send`](#telegram-send-a-proofread-message-to-the-connected-chat), and the receiver
 drops own messages of the batch that are listed there (the chat id is compared
 without the `-100` or `-` mark). A batch with nothing else makes no letter and
 starts no turn. Only own messages are dropped: another person's message with the
@@ -3415,6 +3438,11 @@ before that (`send … && sleep 30`). So while a tool call of the main thread is
 open in a turn (`<sid>.toolpending`, state `active` or `question`), a batch with
 an own message that is not listed stays in `out/`, and the newer ones wait behind
 it. Such a letter would be held anyway; after the turn ends it arrives within 15 s.
+
+`telegram send` has no hook, so while it runs it keeps `<sid>.tgsending`, and
+such a batch waits behind it too. The file is removed once the ids are written or
+the send is surely refused; after an `unknown` it stays until `--check` finds the
+message, and counts for 3 minutes at most.
 
 Every line of a message starts with `> `, names are one line and their round
 brackets become square: a message can't fake a header or the mark of an own
@@ -3443,6 +3471,62 @@ dot file and renamed; `<sid>` is a lowercase UUID:
 
 If only some letters of a split batch went into the mailbox, the file is renamed
 to `….from<N>.json`, so the delivered ones don't come twice.
+
+### `telegram send`: a proofread message to the connected chat
+
+`claude-wt telegram send --session-id <uuid>` sends a message the agent drafted
+and the human proofread in the picker to the chat connected to that session
+([ADR 0015](adr/0015-picker-sends-messages.md)). The picker calls it over ssh;
+**an agent session may not**: with `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
+`ANTIGRAVITY_CONVERSATION_ID` in the environment it answers `from-agent` (codex
+and `agy` sessions get the same refusal, and have no `telegram connect` at all).
+
+Input on stdin: `{"v": 1, "key", "block", "source", "attempt", "chatId",
+"topic", "text", "startedAt"}`. `chatId` is the number of
+[`telegram.chatId`](state.md) that the card showed, `topic` the forum topic or
+`null`; `text` is not empty and at most 4096 characters, and goes out byte for
+byte (`--parse-mode plain`). `source` (a hash of the agent's message), `block`
+(the number of the block in it) and `attempt` tell one sending from another;
+`key` is the picker's draft key and is not used. `startedAt` (Unix milliseconds)
+is required by `--check` only.
+
+The command compares `chatId` and `topic` with the subscription of the session
+and runs `telegram-assistant messages send --entity=<chatId> [--topic-id N]
+--text=… --parse-mode plain --approved --operation-id <key>` from the home
+directory, for at most 40 s. The key is `cwt-<sid8>-<16 hex>`, a hash of the
+session, `source`, `block`, `chatId`, `topic`, `text` and `attempt`: the same
+attempt repeated is not sent twice. The ids sent are added to `<sid>.tgsent`, so
+the message does not come back as a letter; `<sid>.tgsending` holds the batch
+while the command runs ([Telegram replies](#telegram-replies-into-a-session)).
+
+The answer is one JSON line:
+
+| Answer | code | meaning |
+|---|---|---|
+| `{ok: true, messageId, title, replayed}` | 0 | sent; `replayed` — this attempt had been sent before |
+| `error: "usage"` | 1 | bad arguments or stdin; no `telegram-assistant`, or one without `--approved`; the chat is not found |
+| `error: "from-agent"` | 1 | called from an agent session |
+| `error: "not-connected"` | 1 | no chat is connected to the session |
+| `error: "chat-changed"` | 1 | the session is connected to another chat or topic now |
+| `error: "denied"`, `"busy"`, `"flood"` | 1 | refused by the access rule, the Telethon session is locked by another process, FLOOD_WAIT |
+| `error: "unknown"` | 3 | sent or not is not known: a timeout, any other failure, an unreadable answer |
+
+Every refusal with code 1 means nothing was sent. After `unknown` the same
+attempt must not be repeated (`telegram-assistant` answers a failed key only with
+the failure); `--check` with the same stdin — `chatId`, `topic`, `text` and
+`startedAt` **of that attempt** — looks for the message and sends nothing. It does
+not need the subscription. It reads the last 100 messages of the chat since
+`startedAt` minus 60 s, and confirms that a message with exactly this text is your
+own by `messages search --from me` (`messages recent` does not say who sent what):
+
+- `{ok: true, found: true, messageId, title, replayed: false}` — found; `title`
+  is the chat's number if the session is connected elsewhere now;
+- `{ok: true, found: false}` — everything since the attempt was read and no
+  message has this text; only this unlocks another attempt;
+- `{ok: false, error: "unknown", why}`, code 3 — not sure: the reading failed,
+  the text is there but not confirmed as yours (a text with no words can't be
+  searched), or there are more than 100 messages since the attempt and the search
+  finds none.
 
 ## Telegram bot
 

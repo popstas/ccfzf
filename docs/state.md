@@ -144,12 +144,15 @@ dump does not carry it.
 
 `telegram` is the Telegram chat connected to the session by `claude-wt telegram
 connect` ([claude-wt.md](claude-wt.md#telegram-replies-into-a-session)):
-`{title, chat, topic?}`. The key is present only on a live Claude row (`connect`
+`{title, chat, chatId?, topic?}`. The key is present only on a live Claude row (`connect`
 refuses codex and agy) for which
 telegram-resender has confirmed the current subscription: `subs/<id>.json` and
 `state/<id>.json` in the exchange folder carry the same `requestId` and `state`
 says `ok: true`. `chat` is what was passed to `connect`, `title` is the chat
-title (at most 120 characters, the `chat` when it is empty), `topic` is the forum
+title (at most 120 characters, the `chat` when it is empty), `chatId` the chat's
+number from `state` (a whole number; `chat` may be the word `last`), absent
+without one — it is what [`telegram send`](claude-wt.md#telegram-send-a-proofread-message-to-the-connected-chat)
+is told to send to, `topic` is the forum
 topic, from `state`, else from `subs`, absent without one. Both strings are one
 line, a lone surrogate in them becomes `?`. The folder is
 `CLAUDE_WT_TELEGRAM_DIR`, from the environment or

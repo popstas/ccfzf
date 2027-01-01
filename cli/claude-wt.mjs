@@ -422,7 +422,8 @@ Options:
                     notify-card: take the card off; session snooze: drop your request
   --tree            waiting: group by head -> children
   --enter           session type: press Enter after the text (sends it)
-  --check           session type: only read the child's input box
+  --check           session type: only read the child's input box; telegram send: look for a message whose
+                    sending ended unknown, send nothing
   --min-idle MIN    session compact, extend: refuse unless idle this many minutes (since cacheAt)
   --since DATE      stats models, decisions, codex, review, spend, outcomes, durations, deploy, tasks, calls: only
                     events on or after this day (YYYY-MM-DD, Europe/Belgrade day; spend: default the start of Loki data;
