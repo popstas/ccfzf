@@ -137,7 +137,7 @@ export function typeSession(env, ref, text, { entry: extra = {}, dry = false, al
       if (tx.code === EXIT.UNKNOWN) return unknown('text', tx.error);
       return refuse('ssh', tx.error, { step: 'text' }, tx.code);
     }
-    if (!landed(w, tw.sshHost, pid, tx.result.screen, text)) {
+    if (!landed(w, tw.sshHost, { pid, pane: pane.pane, names }, tx.result.screen, text)) {
       return refuse('not-landed', `${short} is not seen in the input box; Enter not sent`, { step: 'enter', typed: true });
     }
   }

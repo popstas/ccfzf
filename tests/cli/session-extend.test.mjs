@@ -216,6 +216,16 @@ test('на перечитанном экране рядом с точкой чу
   });
 });
 
+test('на перечитанном экране уже другая панель — Enter не нажат', () => {
+  const other = JSON.stringify([{ window_id: 0, tab_id: 0, pane_id: 0, title: '✳ чужая' }]);
+  const probe = [ok({ list: LIST, screen: screen('') }), ok({ list: other, screen: screen('.') })];
+  withSetup({ responses: { ...GOOD, probe, text: [sent('')] } }, (s) => {
+    const r = s.run([CHILD1]);
+    refused(r, 'not-landed');
+    assert.deepEqual(r.calls.map((c) => c.payload.mode), ['probe', 'text', 'probe']);
+  });
+});
+
 // Прошлая попытка: not-landed, а точка всё-таки дошла до поля.
 const lateDot = (second) => ({
   probe: [ok({ list: LIST, screen: screen('') }), ...[1, 2, 3].map(() => ok({ list: LIST, screen: screen('') })), ok({ list: LIST, screen: screen(second) })],

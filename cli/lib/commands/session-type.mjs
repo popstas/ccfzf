@@ -100,12 +100,13 @@ export const REREADS = 3;
 // Встал ли напечатанный текст в поле. screen — экран сразу после вставки; у
 // долго простоявшей сессии Claude Code рисует вставленное позже, поэтому поле
 // ещё до REREADS раз перечитывается пробой (каждая — ssh, это и есть пауза).
-// Не ответившая проба конец: ждать по 45 с за каждую незачем.
-export function landed(w, host, pid, screen, text) {
+// Не ответившая проба конец: ждать по 45 с за каждую незачем. Конец и когда в
+// окне уже не та панель (zellij переключили): Enter ушёл бы чужой сессии.
+export function landed(w, host, { pid, pane, names }, screen, text) {
   if (boxHasText(inputBox(screen), text)) return true;
   for (let i = 0; i < REREADS; i++) {
     const r = call(w, host, 'probe', { pid });
-    if (!r.ok) return false;
+    if (!r.ok || pickPane(r.result.list, names).pane !== pane) return false;
     if (boxHasTextLate(inputBox(r.result.screen), text)) return true;
   }
   return false;
@@ -235,7 +236,7 @@ export default async function sessionType(args, opts, env) {
       if (tx.code === EXIT.UNKNOWN) return log({ ...base, code: EXIT.UNKNOWN, result: 'unknown', step: 'text', error: `${tx.error}; run session type ${s.id} --check before anything else` });
       return refuse(tx.error, { ...base, step: 'text' }, tx.code);
     }
-    seen = landed(w, tw.sshHost, pid, tx.result.screen, text);
+    seen = landed(w, tw.sshHost, { pid, pane: pane.pane, names }, tx.result.screen, text);
     if (!enter) {
       const warnings = seen ? [] : ['the text is not seen in the input box; check with --check'];
       return log({ ...base, code: EXIT.OK, result: 'ok', typed: true, entered: false, warnings, text: `typed into ${entry.childName}` });

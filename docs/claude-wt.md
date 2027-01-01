@@ -567,7 +567,8 @@ else, and `session type` keeps its children-only rule.
   and `/compact` is seen in the box.
 - **A late redraw is waited out.** A session idle for an hour may draw the paste
   later than the first look at the screen, so before `not-landed` the box is
-  read again up to 3 times (one more ssh probe each; a failed probe ends it). On
+  read again up to 3 times (one more ssh probe each; a failed probe, or another
+  pane in the window, ends it). On
   a re-read the box must hold exactly the text, or, for a long or multi-line
   one, nothing but the `[Pasted text #N]` mark.
 - **Our own leftover is finished.** If the last journal line about the session is
