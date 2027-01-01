@@ -14,6 +14,9 @@ The newest sessions across **all** projects (`--limit`, 500 by default), newest
 first, plus every live session and every session with a window open, so the file
 always holds whoever a window on screen might belong to. The exception is
 [sessions hidden by name](state.md#hidden-sessions): they are never in the file.
+A 0-byte Claude transcript with no window and no process (power was lost right
+after the start) is in neither the file, `total` nor `--state`; the `sessions`
+count of its project still includes it.
 
 The reader is a window tracker on another machine, and the fields are the ones
 it needs — nothing else:
