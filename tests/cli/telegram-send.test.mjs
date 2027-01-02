@@ -1,45 +1,18 @@
-// claude-wt telegram send [--check]: пикер отправляет вычитанное сообщение в подключённый чат. Вместо
-// telegram-assistant - скрипт, который пишет argv в файл и отвечает тем, что велел тест. Настоящая команда
-// недостижима: в PATH нет ~/.local/bin, и задана TELEGRAM_ASSISTANT_BIN. Чаты и тексты выдуманы.
+// claude-wt telegram send [--check]: пикер отправляет вычитанное сообщение в чат. telegram-assistant подставной
+// (telegram-world.mjs).
 import './bus-guard.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
-  chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { legacyWorld } from './legacy-world.mjs';
+import { CHAT, TITLE, telegramWorld } from './telegram-world.mjs';
 import { CLI } from './helpers.mjs';
 
-const CHAT = -1001234567890;
 const BARE = 1234567890;
-const TITLE = 'Анна Тестова';
-
-const FAKE = `#!${process.execPath}
-const fs = require('node:fs');
-const argv = process.argv.slice(2);
-let marked = false;
-try { marked = fs.readdirSync(process.env.FAKE_STATE).some((n) => n.endsWith('.tgsending')); } catch {}
-fs.appendFileSync(process.env.FAKE_TG_LOG, JSON.stringify({ argv, cwd: process.cwd(), marked }) + '\\n');
-const plan = JSON.parse(process.env.FAKE_TG)[argv[1]] ?? { code: 99, stderr: 'unplanned call' };
-if (plan.breakMark) {
-  for (const n of fs.readdirSync(process.env.FAKE_STATE).filter((x) => x.endsWith('.tgsending'))) {
-    const file = process.env.FAKE_STATE + '/' + n;
-    fs.rmSync(file);
-    fs.mkdirSync(file);
-  }
-}
-if (plan.hang) {
-  fs.writeFileSync(process.env.FAKE_TG_LOG + '.pid', String(process.pid));
-  setTimeout(() => {}, 30000);
-} else {
-  if (plan.stderr) process.stderr.write(plan.stderr + '\\n');
-  if (plan.stdout !== undefined) process.stdout.write((typeof plan.stdout === 'string' ? plan.stdout : JSON.stringify(plan.stdout)) + '\\n');
-  process.exitCode = plan.code ?? 0;
-}
-`;
 
 const SENT = {
   telegram_chat_id: BARE, telegram_topic_id: null, telegram_message_id: 555, telegram_message_ids: [555],
@@ -50,63 +23,29 @@ let e;
 let sid;
 let env;
 let log;
-let tg;
 let stateDir;
+let plan;
+let connect;
+let run;
+let calls;
 
 beforeEach(() => {
-  e = legacyWorld();
-  sid = randomUUID();
-  tg = join(e.home, 'tg');
-  stateDir = join(e.home, '.claude', 'claude-wt');
-  log = join(e.home, 'calls.jsonl');
-  const bin = join(e.home, 'bin', 'telegram-assistant');
-  writeFileSync(bin, FAKE);
-  chmodSync(bin, 0o755);
-  env = {
-    ...e.env,
-    PATH: `${join(e.home, 'bin')}:/usr/bin:/bin`,
-    TELEGRAM_ASSISTANT_BIN: bin,
-    CLAUDE_WT_TELEGRAM_DIR: tg,
-    FAKE_TG_LOG: log,
-    FAKE_STATE: stateDir,
-  };
-  delete env.CLAUDE_CODE_SESSION_ID;
-  delete env.CLAUDE_PID;
+  ({
+    e, sid, env, log, plan, connect, run, calls,
+  } = telegramWorld());
+  stateDir = env.FAKE_STATE;
   plan({ send: { stdout: SENT } });
   connect();
 });
 afterEach(() => e.cleanup());
-
-function plan(p) { env.FAKE_TG = JSON.stringify(p); }
-function connect({ sub = {}, state = {} } = {}) {
-  e.write(`tg/subs/${sid}.json`, {
-    v: 1, sessionId: sid, chat: '@anna_test', topic: null, requestId: 'r1', ...sub,
-  });
-  e.write(`tg/state/${sid}.json`, {
-    v: 1, requestId: 'r1', ok: true, chatId: CHAT, title: TITLE, topic: null, ...state,
-  });
-}
 
 const body = (over = {}) => ({
   v: 1, key: 'k1', block: 0, source: 'src-hash', attempt: 0, chatId: CHAT, topic: null,
   text: 'Договор получил, проверю сегодня', ...over,
 });
 
-const send = (input = body(), { args = [], vars = {}, session = sid } = {}) => new Promise((resolve) => {
-  const c = spawn(process.execPath, [CLI, 'telegram', 'send', '--session-id', session, ...args], { env: { ...env, ...vars } });
-  let stdout = '';
-  let stderr = '';
-  c.stdout.on('data', (d) => (stdout += d));
-  c.stderr.on('data', (d) => (stderr += d));
-  c.stdin.end(typeof input === 'string' ? input : JSON.stringify(input));
-  c.on('close', (code) => {
-    let json = null;
-    try { json = JSON.parse(stdout); } catch {}
-    resolve({ code, stdout, stderr, json });
-  });
-});
+const send = (input = body(), opts = {}) => run('send', input, opts);
 
-const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
 const argOf = (argv, flag) => argv[argv.indexOf(flag) + 1];
 const opId = () => argOf(calls().at(-1).argv, '--operation-id');
 const tgsent = () => {

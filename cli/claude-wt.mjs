@@ -653,6 +653,7 @@ const LEGACY = {
   'session rewrite-message': cmd('session-rewrite-message'),
   'session false-call': cmd('session-false-call'),
   'telegram send': cmd('telegram-send'),
+  'telegram resolve': cmd('telegram-resolve'),
   'session context': cmd('session-context'),
   'head adopt': cmd('head-adopt'),
   'session spawn': cmd('session-spawn'),
@@ -680,6 +681,7 @@ const LEGACY_FLAGS = {
   'session rewrite-message': 'session-id',
   'session false-call': 'session-id',
   'telegram send': 'session-id check',
+  'telegram resolve': 'session-id',
   'session context': 'session-id',
   'task status': 'session-id detect auto force write min-confidence set undo',
   'steps types': 'save reset',
@@ -728,8 +730,8 @@ async function legacy(argv) {
     const twin = LEGACY_FLAGS[key].split(' ').includes(name) && !bad.startsWith('--')
       ? ` (flags take two dashes: --${name})` : '';
     const why = `${flag === undefined ? 'unexpected argument' : 'unknown flag'}: ${bad}${twin}`;
-    // У end, clarify, rewrite-message, false-call, telegram send и task `error` - перечисление, его читает пикер.
-    const error = ['session end', 'session clarify', 'session rewrite-message', 'session false-call', 'telegram send'].includes(key) || argv[0] === 'task' ? 'usage' : why;
+    // У end, clarify, rewrite-message, false-call, telegram send и resolve, task `error` - перечисление, его читает пикер.
+    const error = ['session end', 'session clarify', 'session rewrite-message', 'session false-call', 'telegram send', 'telegram resolve'].includes(key) || argv[0] === 'task' ? 'usage' : why;
     return emitLegacy({ code: EXIT.REFUSED, out: { ok: false, error, why, ...(key === 'session close' && { closed: false }) } });
   }
   const run = await LEGACY[key]();
