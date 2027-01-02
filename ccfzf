@@ -43,7 +43,8 @@
 #                               line 1 of stdin, line 2 (optional) is the same
 #                               in the other keyboard layout; json on stdout
 #                               (docs/search.md)
-#   ccfzf --messages            letters Claude sessions sent each other: the
+#   ccfzf --messages            letters agent sessions sent each other (Claude
+#                               SendMessage and claude-wt msg bus): the
 #                               request is a json object on stdin (may be
 #                               empty); json on stdout (docs/messages.md)
 #   ccfzf --answers <sessionId> past answers of a Claude session as json, from its

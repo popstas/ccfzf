@@ -1,11 +1,13 @@
 # `ccfzf --messages`: what sessions wrote to each other
 
-Letters Claude Code sessions of this machine sent one another with
-`SendMessage`, over the last 14 days (`MESSAGES_DAYS` in `ccfzf`), grouped by
-pairs of sessions. Read only: nothing is sent.
+Letters agent sessions of this machine sent one another — Claude Code
+`SendMessage` and accepted peer letters of the
+[`claude-wt` bus](claude-wt.md#bus-mail-between-agents) (`agy`, `codex`, and
+cross-vendor pairs with Claude) — over the last 14 days (`MESSAGES_DAYS` in
+`ccfzf`), grouped by pairs of sessions. Read only: nothing is sent.
 
-Claude sessions only: codex and agy sessions, and letters of the
-[`claude-wt` bus](claude-wt.md#bus-mail-between-agents), are not included.
+System bus notices (`notice: true`, `from: null`, including `telegram-connect`)
+and rejected sends are not recorded.
 
 ## Call
 
@@ -47,16 +49,24 @@ fzf is not needed.
 * `messages` — the last 500 letters of `pair`, the oldest first; empty without
   `pair`. They come even when the pair itself is not in `pairs` (related, or
   beyond `limit`).
-* `name` — the session's present title; without one, the name it signed a
-  letter with. `live` — a process or a terminal window, as in `--state`.
+* `name` — the session's present title/name: Claude transcript title →
+  `bus/members/<id>.json` `name` → `agy` `annotations/<id>.pbtxt` title →
+  `codex-sessions.jsonl` `name` → `children` record (`sessionId` / `agentId`) →
+  saved `peer_names` (from bus `srcName` / `dstName`, kept for 14 days even
+  after a member is pruned without replying) → `letters.name` → `sid[:8]`.
+* `live` — a process, a terminal window, or a live bus member (`codex`, `agy`,
+  `claude`) without `movedTo`, as in `--state`.
 * Pairs with a session [hidden by name](state.md#hidden-sessions) are left out.
 
 ## Related sessions
 
 Ancestors come from the `claude-wt-new` records in `~/.ccfzf/children`, at any
-depth, over both `headId` and `prevHeadId`: a child that was handed over stays
-related to its previous head. Siblings are not related. Once a pair has been
-seen as related, it stays so, even when the record changes later.
+depth, over both `headId` and `prevHeadId`, indexed by both `sessionId` and
+`agentId`, and expanded across `movedTo` / `movedFrom` chains
+(`~/.ccfzf/bus/members/*.json` and `~/.ccfzf/codex-sessions.jsonl`): a child
+that was handed over stays related to its previous head, and a session whose id
+changed stays related to its ancestors. Siblings are not related. Once a pair
+has been seen as related, it stays so, even when the record changes later.
 
 ## Task
 
@@ -79,14 +89,24 @@ marked `hit`.
 ## The store
 
 `~/.ccfzf/messages.db` (`CCFZF_MESSAGES_DB`), mode 600: it holds the text of
-the letters. A letter is joined by its `msg_id` from two transcript records —
+the letters and a `peer_names` table for bus participant names. A Claude
+`SendMessage` letter is joined by its `msg_id` from two transcript records —
 the `SendMessage` result in the sender's session and the `origin` of kind `peer`
 in the recipient's — so it appears once both are read. Subagent hand-backs have
 no `msg_id` and are not letters.
 
+An accepted peer letter of the `claude-wt` bus is appended by `msg send` to
+`~/.ccfzf/bus/history/YYYY-MM-DD.jsonl` (UTC day, directory mode 0700, file
+mode 0600, fail-open; files strictly older than 15 days are removed by bus
+`prune`). Each line is stored whole in `letters` under the key
+`bus:<msgId>:<dst>`, so multi-recipient sends (`--to A --to B`) do not collide.
+`srcName` and `dstName` are saved in `peer_names`.
+
 There is no daemon: every call first reads what was appended to
-`~/.claude/projects/*/*.jsonl` since the last one. A transcript not modified for
-14 days is not opened, and letters older than that are deleted. The first call
-reads every recent transcript and takes about ten seconds; later ones take under
-half a second. Deleting the file (with its `-wal` and `-shm`) rebuilds it, but
-loses the saved relations and the tasks of earlier versions.
+`~/.claude/projects/*/*.jsonl` and `~/.ccfzf/bus/history/*.jsonl` since the
+last one. A file not modified for 14 days is not opened, and letters and
+`peer_names` older than that are deleted (along with `files` entries for pruned
+history files). The first call reads every recent transcript and takes about
+ten seconds; later ones take under half a second. Deleting the file (with its
+`-wal` and `-shm`) rebuilds it from remaining transcripts and history files,
+but loses the saved relations and the tasks of earlier versions.
