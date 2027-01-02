@@ -43,7 +43,8 @@
 #                               line 1 of stdin, line 2 (optional) is the same
 #                               in the other keyboard layout; json on stdout
 #                               (docs/search.md)
-#   ccfzf --messages            letters Claude sessions sent each other: the
+#   ccfzf --messages            letters agent sessions sent each other (Claude
+#                               SendMessage and claude-wt msg bus): the
 #                               request is a json object on stdin (may be
 #                               empty); json on stdout (docs/messages.md)
 #   ccfzf --answers <sessionId> past answers of a Claude session as json, from its
@@ -576,7 +577,7 @@ Nothing here reads a history in full: cwd sits in the first jsonl line, the
 title (custom-title/ai-title) and the latest activity sit in the tail, and the
 first prompt is looked up from the start of the file under a size cap.
 """
-import contextlib, datetime, fnmatch, glob, hashlib, itertools, json, os, re, stat, subprocess, sys, time, unicodedata
+import contextlib, datetime, fnmatch, glob, hashlib, itertools, json, math, os, re, stat, subprocess, sys, time, unicodedata
 
 # Служба состояния (serve/engine.py) исполняет этот блок много раз в одном процессе и передаёт память
 # прочитанных файлов: чтения идут через неё, и так служба узнаёт входы прохода. `memo` помнит результат
@@ -2283,7 +2284,30 @@ def messages_open(path):
         "create table if not exists kin(a text, b text, primary key(a, b))",
         # Задачи, сохранённые до общего хранилища (task_labels): только читаются.
         "create table if not exists tasks(sid text primary key, task text)",
-        "create table if not exists titles(path text primary key, mtime real, title text)")
+        "create table if not exists titles(path text primary key, mtime real, title text)",
+        "create table if not exists peer_names(sid text primary key, at real, name text)")
+
+
+BUS_HISTORY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.jsonl$")
+
+
+def bus_history_stats(bus=None):
+    """[(путь, stat)] дневных файлов истории шины (<bus>/history/YYYY-MM-DD.jsonl)."""
+    d = os.path.join(bus or bus_dir(), "history")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    out = []
+    for name in sorted(names):
+        if not BUS_HISTORY_RE.match(name):
+            continue
+        path = os.path.join(d, name)
+        try:
+            out.append((path, os.stat(path)))
+        except OSError:
+            continue
+    return out
 
 
 def transcript_stats(projects_dir):
@@ -2297,12 +2321,12 @@ def transcript_stats(projects_dir):
     return out
 
 
-def messages_sync(db, files, related, now):
-    """Дочитать письма из транскриптов и сохранить то, что потом не восстановить.
+def messages_sync(db, files, related, now, bus_files=()):
+    """Дочитать письма из транскриптов и архива шины и сохранить то, что потом не восстановить.
 
-    Письмо собирается по msg_id из двух записей: отправителя и получателя; пока
-    сторона одна, `src` или `dst` пуст. Родство пар (`related`) только
-    накапливается: ребёнка отпускают.
+    Письмо SendMessage собирается по msg_id из двух записей: отправителя и получателя; пока
+    сторона одна, `src` или `dst` пуст. Письма шины пишутся сразу целыми и лежат под ключом
+    `bus:<msgId>:<dst>`. Родство пар (`related`) только накапливается: ребёнка отпускают.
     """
     cut = now - MESSAGES_DAYS * 86400
     with search_lock(db.execute("pragma database_list").fetchone()[2]):
@@ -2345,7 +2369,58 @@ def messages_sync(db, files, related, now):
                 continue
             db.execute("insert or replace into files values (?,?)", (path, offset))
             db.commit()
+        bus_paths = set()
+        for path, info in bus_files:
+            bus_paths.add(path)
+            offset = seen.get(path, 0)
+            if info.st_mtime < cut or info.st_size == offset:
+                continue
+            if info.st_size < offset:
+                offset = 0  # переписан короче: письма лягут на те же bus:<id>:<dst>
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(offset)
+                    for line in fh:
+                        if not line.endswith(b"\n"):
+                            break   # дописывается прямо сейчас — в следующий раз
+                        offset += len(line)
+                        try:
+                            o = json.loads(line)
+                        except (ValueError, RecursionError):
+                            continue
+                        if not isinstance(o, dict):
+                            continue
+                        raw_id, src, dst = utf8(o.get("id")), utf8(o.get("src")), utf8(o.get("dst"))
+                        at = o.get("at")
+                        if not (raw_id and src and dst and isinstance(o.get("body"), str)):
+                            continue
+                        if not (isinstance(at, (int, float)) and not isinstance(at, bool)
+                                and math.isfinite(at) and at >= cut):
+                            continue
+                        mid = "bus:%s:%s" % (raw_id, dst)
+                        src_name, dst_name, body = utf8(o.get("srcName")), utf8(o.get("dstName")), utf8(o["body"])
+                        db.execute(
+                            "insert into letters(id, src, dst, sent, at, name, body) values (?,?,?,?,?,?,?)"
+                            " on conflict(id) do nothing", (mid, src, dst, at, at, src_name, body))
+                        for peer_id, peer_name in ((src, src_name), (dst, dst_name)):
+                            if peer_name:
+                                db.execute(
+                                    "insert into peer_names(sid, at, name) values (?,?,?)"
+                                    " on conflict(sid) do update set at = excluded.at, name = excluded.name"
+                                    " where excluded.at >= peer_names.at", (peer_id, at, peer_name))
+            except OSError:
+                db.rollback()
+                continue
+            db.execute("insert or replace into files values (?,?)", (path, offset))
+            db.commit()
         db.execute("delete from letters where coalesce(at, sent) < ?", (cut,))
+        db.execute("delete from peer_names where at < ?", (cut,))
+        for path in seen:
+            if path in bus_paths:
+                continue
+            if os.path.basename(os.path.dirname(path)) == "history" \
+                    and BUS_HISTORY_RE.match(os.path.basename(path)) and not os.path.exists(path):
+                db.execute("delete from files where path = ?", (path,))
         pairs = db.execute("select distinct min(src, dst), max(src, dst) from letters"
                            " where src is not null and dst is not null").fetchall()
         for a, b in pairs:
@@ -2382,24 +2457,89 @@ def messages_request(raw):
 
 
 def session_parents(children_dir):
-    """(родители, имена) по записям детей: id → [headId, prevHeadId] и id → имя."""
+    """(родители, имена) по записям детей: id (и agentId) → [headId, prevHeadId] и id → имя."""
     parents, names = {}, {}
     for sid, rec in child_records(os.path.expanduser(children_dir or "")):
-        parents[sid] = [up for up in (rec.get("headId"), rec.get("prevHeadId"))
-                        if isinstance(up, str) and UUID_RE.match(up) and up != sid]
+        ups = [up for up in (rec.get("headId"), rec.get("prevHeadId"))
+               if isinstance(up, str) and UUID_RE.match(up) and up != sid]
+        parents[sid] = ups
         head = child_head(rec)
         if "head" in head and "headId" in head:
             names.setdefault(head["headId"], head["head"])
-        if isinstance(rec.get("name"), str) and rec["name"]:
-            names[sid] = rec["name"]
+        rec_name = rec.get("name") if isinstance(rec.get("name"), str) and rec["name"] else ""
+        if rec_name:
+            names[sid] = rec_name
+        aid = rec.get("agentId")
+        if isinstance(aid, str) and UUID_RE.match(aid):
+            parents[aid] = [up for up in ups if up != aid]
+            if rec_name:
+                names[aid] = rec_name
     return parents, names
 
 
-def ancestors_of(sid, parents):
+def bus_thread_equiv(bus_members, codex_journal):
+    """Компоненты связности переездов id (movedTo/movedFrom): {id: set(все id цепочки)}."""
+    adj = {}
+
+    def link(a, b):
+        if a and b and a != b:
+            adj.setdefault(a, set()).add(b)
+            adj.setdefault(b, set()).add(a)
+
+    for m in (bus_members or {}).values():
+        if isinstance(m, dict):
+            link(bus_id(m.get("id")), bus_id(m.get("movedTo")))
+    for sid, rec in (codex_journal or {}).items():
+        if isinstance(rec, dict):
+            cur = bus_id(sid)
+            for old in rec.get("movedFrom") or ():
+                link(bus_id(old), cur)
+    equiv = {}
+    for start in adj:
+        if start in equiv:
+            continue
+        comp, stack = set(), [start]
+        while stack:
+            cur = stack.pop()
+            if cur in comp:
+                continue
+            comp.add(cur)
+            stack.extend(adj.get(cur, ()) - comp)
+        if len(comp) > 1:
+            for node in comp:
+                equiv[node] = comp
+    return equiv
+
+
+def bus_live_ids(bus=None, started_of=None, boot=None):
+    """id живых участников шины (codex, agy, claude) без movedTo."""
+    cur_boot = boot_id() if boot is None else boot
+    out = set()
+    for m in read_bus_members(bus or bus_dir(), ("codex", "agy", "claude")).values():
+        if m.get("movedTo"):
+            continue
+        try:
+            if member_alive(m, started_of=started_of, boot=cur_boot):
+                out.add(m["id"])
+        except Exception:
+            continue
+    return out
+
+
+def ancestors_of(sid, parents, equiv=None):
     """`sid` и его предки, ближние раньше; петля в записях обход не вешает."""
     chain = [sid]
+    seen = {sid}
     for node in chain:  # список растёт по ходу обхода
-        chain += [up for up in parents.get(node, ()) if up not in chain]
+        if equiv:
+            for alt in sorted(equiv.get(node, ())):
+                if alt not in seen:
+                    seen.add(alt)
+                    chain.append(alt)
+        for up in parents.get(node, ()):
+            if up not in seen:
+                seen.add(up)
+                chain.append(up)
     return chain
 
 
@@ -2413,8 +2553,14 @@ def task_labels():
         return {}
 
 
-def messages_run(db, request, projects_dir, children_dir, vaults_config, patterns, live):
-    """Ответ `--messages`: дочитать письма и собрать пары и переписку пары."""
+def messages_run(db, request, projects_dir, children_dir, vaults_config, patterns, live,
+                 bus_path=None, adir=None, codex_journal_path=None):
+    """Ответ `--messages`: дочитать письма (транскрипты Claude и шина) и собрать пары и переписку пары."""
+    bus = bus_path or bus_dir()
+    adir_val = agy_dir(adir)
+    bus_members = read_bus_members(bus, ("codex", "agy", "claude"))
+    codex_journal = read_codex_journal(codex_journal_path)
+    equiv = bus_thread_equiv(bus_members, codex_journal)
     parents, record_names = session_parents(children_dir)
     vault, facts = vault_task_index(vaults_config), load_facts(FACTS_FILE)
     files, paths, names = transcript_stats(projects_dir), {}, {}
@@ -2439,9 +2585,20 @@ def messages_run(db, request, projects_dir, children_dir, vaults_config, pattern
         titles[path] = (mtime, got)
         return got
 
+    def dict_name(rec):
+        val = (rec or {}).get("name")
+        return val if isinstance(val, str) else ""
+
+    peer_names = {}
+
     def name(sid):
         if sid not in names:
-            got = title(sid) or record_names.get(sid)
+            got = (title(sid)
+                   or dict_name(bus_members.get(sid))
+                   or agy_pbtxt_title(sid, adir_val)
+                   or dict_name(codex_journal.get(sid))
+                   or record_names.get(sid)
+                   or peer_names.get(sid))
             if not got:  # у сессии без заголовка — как она подписала письмо
                 row = db.execute("select name from letters where src = ? and name != ''"
                                  " order by at desc", (sid,)).fetchone()
@@ -2450,12 +2607,14 @@ def messages_run(db, request, projects_dir, children_dir, vaults_config, pattern
         return names[sid]
 
     def chain(sid):
-        return ancestors_of(sid, parents)
+        return ancestors_of(sid, parents, equiv)
 
     def own_task(sid):
         return (pick_task(vault.get(name(sid))) or {}).get("text")
 
-    messages_sync(db, files, lambda a, b: b in chain(a) or a in chain(b), time.time())
+    messages_sync(db, files, lambda a, b: b in chain(a) or a in chain(b), time.time(),
+                  bus_files=bus_history_stats(bus))
+    peer_names = dict(db.execute("select sid, name from peer_names"))
     older, labels = dict(db.execute("select sid, task from tasks")), task_labels()
     kin = set(db.execute("select a, b from kin"))
     words, recent = request["words"], request["recent"]
@@ -9697,8 +9856,10 @@ elif mode == "messages":
     path = os.environ.get("CCFZF_MESSAGES_DB") or "~/.ccfzf/messages.db"
     try:
         db = messages_open(path)
-        # Живые — как в `--state`: процессы и окна трекера.
-        live = running_sessions()[0] | set(read_window_sources(sys.argv[2], sys.argv[3], time.time())[0])
+        # Живые — как в `--state`: процессы, окна трекера и живые участники шины.
+        live = (running_sessions()[0]
+                | set(read_window_sources(sys.argv[2], sys.argv[3], time.time())[0])
+                | bus_live_ids())
         answer = messages_run(db, request, PROJECTS_DIR, sys.argv[4], sys.argv[5], hide_patterns(), live)
     except (sqlite3.Error, OSError) as e:
         sys.stderr.write("ccfzf: messages failed: %s: %s\n" % (os.path.expanduser(path), e))

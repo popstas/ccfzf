@@ -227,7 +227,7 @@ A picker polling once a second passes back the answer's `fingerprint` with `--if
 
 `ccfzf --search` finds a session by the words of its conversation, across all Claude transcripts of the machine: the query goes on stdin, the answer is JSON. → [docs/search.md](docs/search.md).
 
-`ccfzf --messages` returns the letters Claude sessions sent each other with `SendMessage` in the last 14 days, grouped by pairs of sessions: who wrote to whom, when, and the text. The request is a JSON object on stdin. → [docs/messages.md](docs/messages.md).
+`ccfzf --messages` returns the letters agent sessions sent each other (Claude `SendMessage` and accepted peer letters of the `claude-wt msg` bus) in the last 14 days, grouped by pairs of sessions: who wrote to whom, when, and the text. The request is a JSON object on stdin. → [docs/messages.md](docs/messages.md).
 
 `ccfzf --answers <sessionId>` returns up to 50 past answers of a Claude Code session, read from its transcript, so a picker can page back through them. → [docs/hooks.md](docs/hooks.md#past-answers-from-the-transcript-ccfzf---answers).
 

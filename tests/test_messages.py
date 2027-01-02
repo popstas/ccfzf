@@ -82,8 +82,9 @@ class Store:
         self.path = str(tmp_path / "idx" / "messages.db")
         self.db = CC["messages_open"](self.path)
 
-    def sync(self, related=lambda a, b: False, now=None):
-        CC["messages_sync"](self.db, CC["transcript_stats"](str(self.projects)), related, NOW if now is None else now)
+    def sync(self, related=lambda a, b: False, now=None, bus_files=()):
+        CC["messages_sync"](self.db, CC["transcript_stats"](str(self.projects)), related,
+                            NOW if now is None else now, bus_files=bus_files)
 
     def letters(self):
         return self.db.execute("select id, src, dst, at, body from letters "
@@ -202,6 +203,121 @@ def test_related_is_kept_when_it_disappears(store):
     assert store.db.execute("select a, b from kin").fetchall() == [(sid(1), sid(2))]
 
 
+def write_bus_history(bus_dir, day, *records, raw=""):
+    d = os.path.join(str(bus_dir), "history")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, day + ".jsonl")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records) + raw)
+    return path
+
+
+def bus_rec(mid, src, dst, body="hello", at=None, src_name="alpha", dst_name="beta"):
+    return {"id": mid, "src": src, "dst": dst, "at": NOW if at is None else at,
+            "srcName": src_name, "dstName": dst_name, "body": body}
+
+
+def test_bus_history_letters_are_synced_incrementally(store, tmp_path):
+    bus = tmp_path / "bus"
+    path = write_bus_history(
+        bus, "2027-01-02",
+        bus_rec("b1", sid(1), sid(2), "раз", NOW - 20, "s1", "d2"),
+        bus_rec("b2", sid(2), sid(1), "два", NOW - 10, "s2", "d1"),
+    )
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert store.letters() == [
+        ("bus:b1:" + sid(2), sid(1), sid(2), NOW - 20, "раз"),
+        ("bus:b2:" + sid(1), sid(2), sid(1), NOW - 10, "два"),
+    ]
+    peer_names = dict(store.db.execute("select sid, name from peer_names"))
+    assert peer_names == {sid(1): "d1", sid(2): "s2"}
+    offset = lambda: store.db.execute("select offset from files where path = ?", (path,)).fetchone()[0]
+    assert offset() == os.path.getsize(path)
+
+    # Переписываем начало тем же числом байт и дописываем третью строку: читаются только новые байты.
+    with open(path, "r+b") as fh:
+        data = fh.read().replace(b'"b1"', b'"x9"')
+        fh.seek(0)
+        fh.write(data)
+    write_bus_history(bus, "2027-01-02", bus_rec("b3", sid(1), sid(2), "три", NOW - 5, "s1-new", "d2-new"))
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert offset() == os.path.getsize(path)
+    assert [r[0] for r in store.letters()] == ["bus:b1:" + sid(2), "bus:b2:" + sid(1), "bus:b3:" + sid(2)]
+    assert dict(store.db.execute("select sid, name from peer_names")) == {sid(1): "s1-new", sid(2): "d2-new"}
+
+
+def test_bus_history_multi_recipient_same_id_keeps_both(store, tmp_path):
+    bus = tmp_path / "bus"
+    write_bus_history(
+        bus, "2027-01-02",
+        bus_rec("same", sid(1), sid(2), "обоим", NOW - 10, "head", "exec-a"),
+        bus_rec("same", sid(1), sid(3), "обоим", NOW - 10, "head", "exec-b"),
+    )
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert [(r[0], r[2]) for r in store.letters()] == [
+        ("bus:same:" + sid(2), sid(2)),
+        ("bus:same:" + sid(3), sid(3)),
+    ]
+
+
+def test_bus_history_incomplete_bad_old_and_surrogates(store, tmp_path):
+    bus = tmp_path / "bus"
+    old_rec = bus_rec("old", sid(1), sid(2), "старое", NOW - 15 * DAY, "old-s", "old-d")
+    bad_shape = {"id": "no-body", "src": sid(1), "dst": sid(2), "at": NOW - 5}
+    bad_at = {"id": "bool-at", "src": sid(1), "dst": sid(2), "at": True, "body": "x"}
+    surrogate_raw = (
+        '{"id":"surr","src":"%s","dst":"%s","at":%d,"srcName":"a\\ud800","dstName":"b\\ud800","body":"hi\\ud800"}\n'
+        % (sid(1), sid(2), NOW - 5)
+    )
+    partial = json.dumps(bus_rec("part", sid(1), sid(2), "ждать", NOW - 2), ensure_ascii=False) + "\n"
+    path = write_bus_history(
+        bus, "2027-01-02",
+        old_rec, bad_shape, bad_at,
+        raw="{broken json\n" + surrogate_raw + partial[:25],
+    )
+    # Протухшие записи в letters и peer_names должны удалиться при sync.
+    store.db.execute("insert into peer_names values (?, ?, ?)", (sid(9), NOW - 15 * DAY, "expired"))
+    store.db.commit()
+
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    rows = store.letters()
+    assert len(rows) == 1
+    assert rows[0][0] == "bus:surr:" + sid(2)
+    assert rows[0][4] == "hi?"
+    peer_names = dict(store.db.execute("select sid, name from peer_names"))
+    assert peer_names == {sid(1): "a?", sid(2): "b?"}
+
+    # Дописываем хвост недописанной строки — подхватывается на следующем sync.
+    write_bus_history(bus, "2027-01-02", raw=partial[25:])
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert [r[0] for r in store.letters()] == ["bus:surr:" + sid(2), "bus:part:" + sid(2)]
+
+    # Удалённый файл истории чистится из таблицы files.
+    os.unlink(path)
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert store.db.execute("select count(*) from files where path = ?", (path,)).fetchone() == (0,)
+
+
+def test_messages_open_upgrades_existing_db_with_peer_names(tmp_path):
+    db_path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        "create table files(path text primary key, offset integer);"
+        "create table letters(id text primary key, src text, dst text, sent real, at real, name text, body text);"
+        "create table kin(a text, b text, primary key(a, b));"
+        "create table tasks(sid text primary key, task text);"
+        "create table titles(path text primary key, mtime real, title text);"
+    )
+    conn.execute("insert into letters values (?,?,?,?,?,?,?)", ("old1", sid(1), sid(2), NOW, NOW, "n", "старое"))
+    conn.commit()
+    conn.close()
+
+    upgraded = CC["messages_open"](db_path)
+    assert upgraded.execute("select name from sqlite_master where type='table' and name='peer_names'").fetchone() == ("peer_names",)
+    assert upgraded.execute("select id, body from letters").fetchall() == [("old1", "старое")]
+    upgraded.close()
+
+
 def test_db_file_is_private(store):
     assert stat.S_IMODE(os.stat(store.path).st_mode) == 0o600
 
@@ -239,6 +355,30 @@ class Box:
 
     def child(self, n, head, **extra):
         self.put(".ccfzf/children/%s.json" % sid(n), {"sessionId": sid(n), "headId": sid(head), **extra})
+
+    def bus_send(self, src, dst, body="hello", at=None, src_name="src", dst_name="dst", day="2027-01-02", mid=None):
+        self.letters += 1
+        mid = mid or ("bm%04d" % self.letters)
+        at = NOW - 1000 + self.letters if at is None else at
+        write_bus_history(self.home / ".ccfzf" / "bus", day,
+                          bus_rec(mid, src, dst, body, at, src_name, dst_name))
+        return mid
+
+    def bus_member(self, member_id, tool="agy", name="", **extra):
+        rec = {"id": member_id, "tool": tool, "name": name, "pid": 0, "pidStarted": 0, "boot": "b", **extra}
+        self.put(".ccfzf/bus/members/%s.json" % member_id, rec)
+
+    def agy_title(self, member_id, text):
+        self.put(".gemini/antigravity-cli/annotations/%s.pbtxt" % member_id, 'title: "%s"\n' % text)
+
+    def codex_entry(self, member_id, name="", moved_from=(), **extra):
+        path = self.home / ".ccfzf" / "codex-sessions.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"id": member_id, "name": name, **extra}
+        if moved_from:
+            rec["movedFrom"] = list(moved_from)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     def vault(self, text):
         self.put("vault/tasks.md", text)
@@ -470,3 +610,126 @@ def test_a_broken_database_exits_1(box):
 def test_messages_takes_no_other_mode(box, flag):
     p = box.run("", flag)
     assert p.returncode == 2 and "other mode flags" in p.stderr, (p.stdout, p.stderr)
+
+
+# --- шина agy/codex в --messages ---
+
+def test_bus_agy_codex_pair_names_and_fallback(box):
+    agy_id, codex_id, renamed_id, gone_id = sid(10), sid(11), sid(12), sid(13)
+    box.agy_title(agy_id, "agy-pbtxt")
+    box.codex_entry(codex_id, name="codex-journal")
+    box.agy_title(renamed_id, "stale-pbtxt")
+    box.bus_member(renamed_id, tool="agy", name="fresh-bus-name")
+    # gone_id не отвечает, его нет ни в members, ни в children, ни в pbtxt/journal — имя только из dstName.
+    box.bus_send(agy_id, codex_id, "agy->codex", src_name="old-agy", dst_name="old-codex")
+    box.bus_send(renamed_id, gone_id, "rename->gone", src_name="old-ren", dst_name="saved-dst-name")
+    box.bus_send(agy_id, sid(1), "agy->claude", src_name="old-agy", dst_name="stale-claude")
+    box.bus_member(sid(1), tool="claude", name="bus-claude-name")
+
+    answer = box.ask()
+    by_pair = {tuple(sorted((p["a"]["id"], p["b"]["id"]))): (p["a"]["name"], p["b"]["name"])
+               for p in answer["pairs"]}
+    assert by_pair[tuple(sorted((agy_id, codex_id)))] == ("agy-pbtxt", "codex-journal")
+    assert by_pair[tuple(sorted((renamed_id, gone_id)))] == ("fresh-bus-name", "saved-dst-name")
+    # У Claude приоритет custom-title из транскрипта выше bus_members.name.
+    assert by_pair[tuple(sorted((sid(1), agy_id)))] == ("alpha", "agy-pbtxt")
+
+
+def test_bus_related_uses_agent_id_and_three_level_chain(box):
+    head_id = sid(20)
+    coord_spawn, coord_agent = sid(21), sid(22)
+    exec1_spawn, exec1_agent = sid(23), sid(24)
+    exec2_spawn, exec2_agent = sid(25), sid(26)
+
+    box.agy_title(head_id, "proj-head")
+    box.bus_member(coord_agent, tool="agy", name="proj-coord")
+    box.bus_member(exec1_agent, tool="codex", name="exec-one")
+    box.bus_member(exec2_agent, tool="codex", name="exec-two")
+    box.put(".ccfzf/children/%s.json" % coord_spawn,
+            {"sessionId": coord_spawn, "agentId": coord_agent, "headId": head_id, "name": "proj-coord"})
+    box.put(".ccfzf/children/%s.json" % exec1_spawn,
+            {"sessionId": exec1_spawn, "agentId": exec1_agent, "headId": coord_agent, "name": "exec-one"})
+    box.put(".ccfzf/children/%s.json" % exec2_spawn,
+            {"sessionId": exec2_spawn, "agentId": exec2_agent, "headId": coord_agent, "name": "exec-two"})
+    box.vault("- [ ] главная задача\n\t- Сессия proj-head\n")
+
+    box.bus_send(head_id, coord_agent, "h->c")
+    box.bus_send(coord_agent, exec1_agent, "c->e1")
+    box.bus_send(head_id, exec1_agent, "h->e1")
+    box.bus_send(exec1_agent, exec2_agent, "e1->e2")
+
+    # По умолчанию (related=False) видны только братья exec-one <-> exec-two, задача наследуется от proj-head.
+    only_unrelated = box.ask()
+    assert ends(only_unrelated) == [("exec-one", "exec-two")]
+    pair = only_unrelated["pairs"][0]
+    assert pair["a"]["task"] == "главная задача" and pair["b"]["task"] == "главная задача"
+    assert pair["related"] is False
+
+    # При related=True все 4 пары на месте, предки/потомки помечены related=True.
+    all_pairs = box.ask(related=True)["pairs"]
+    rel_map = {tuple(sorted((p["a"]["id"], p["b"]["id"]))): p["related"] for p in all_pairs}
+    assert rel_map == {
+        tuple(sorted((head_id, coord_agent))): True,
+        tuple(sorted((coord_agent, exec1_agent))): True,
+        tuple(sorted((head_id, exec1_agent))): True,
+        tuple(sorted((exec1_agent, exec2_agent))): False,
+    }
+
+
+def test_bus_related_and_task_survive_codex_moved_id(box):
+    h1, h2 = sid(30), sid(31)
+    c_spawn, c1, c2 = sid(32), sid(33), sid(34)
+
+    box.agy_title(h1, "head-old")
+    box.agy_title(h2, "head-new")
+    box.bus_member(h1, tool="agy", name="head-old", movedTo=h2)
+    box.bus_member(h2, tool="agy", name="head-new")
+    box.put(".ccfzf/children/%s.json" % c_spawn,
+            {"sessionId": c_spawn, "agentId": c1, "headId": h1, "name": "codex-exec"})
+    box.codex_entry(c2, name="codex-exec", moved_from=[c1])
+    box.bus_member(c1, tool="codex", name="codex-exec", movedTo=c2)
+    box.bus_member(c2, tool="codex", name="codex-exec")
+    box.vault("- [ ] задача переехавшей головы\n\t- Сессия head-old\n")
+
+    box.bus_send(c2, h2, "после переезда обоих")
+    box.bus_send(c2, sid(1), "постороннему")
+
+    assert ends(box.ask()) == [("alpha", "codex-exec")]
+    pair_unrel = box.ask()["pairs"][0]
+    assert pair_unrel["b"]["task"] == "задача переехавшей головы"
+
+    rel_map = {tuple(sorted((p["a"]["id"], p["b"]["id"]))): p["related"]
+               for p in box.ask(related=True)["pairs"]}
+    assert rel_map[tuple(sorted((c2, h2)))] is True
+    assert rel_map[tuple(sorted((c2, sid(1))))] is False
+
+
+def test_bus_live_member_without_window_is_live(box):
+    alive_id, dead_id, moved_id = sid(40), sid(41), sid(42)
+    started = CC["live_proc_started"](os.getpid())
+    boot = CC["boot_id"]()
+    box.bus_member(alive_id, tool="agy", name="live-agy", pid=os.getpid(), pidStarted=started, boot=boot)
+    box.bus_member(dead_id, tool="codex", name="dead-codex", pid=999999, pidStarted=1, boot=boot)
+    box.bus_member(moved_id, tool="agy", name="moved-agy", pid=os.getpid(), pidStarted=started, boot=boot,
+                   movedTo=alive_id)
+
+    box.bus_send(alive_id, dead_id, "one")
+    box.bus_send(alive_id, moved_id, "two")
+    live_map = {p[k]["id"]: p[k]["live"] for p in box.ask(related=True)["pairs"] for k in "ab"}
+    assert live_map == {alive_id: True, dead_id: False, moved_id: False}
+
+
+def test_bus_letters_work_with_recent_query_and_hide(box):
+    a_id, b_id, c_id = sid(50), sid(51), sid(52)
+    box.bus_member(a_id, tool="agy", name="агент-йод")
+    box.bus_member(b_id, tool="codex", name="скрытый-тест")
+    box.bus_member(c_id, tool="codex", name="публичный-воркер")
+    box.put(".ccfzf/hide-config.json", {"names": ["скрытый-*"]})
+
+    box.bus_send(a_id, b_id, "секретная Ёлка", at=NOW - 10)
+    box.bus_send(a_id, c_id, "обычная ёлка готова", at=NOW - 5)
+
+    answer = box.ask(recent=3600, query="елка готова")
+    assert ends(answer) == [("агент-йод", "публичный-воркер")]
+    pair = answer["pairs"][0]
+    assert pair["letters"] == [{"at": NOW - 5, "from": a_id, "text": "обычная ёлка готова"}]

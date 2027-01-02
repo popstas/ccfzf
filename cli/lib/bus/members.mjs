@@ -12,6 +12,7 @@ import { moveExpect, removeOwned } from './expect.mjs';
 import {
   dropHanded, pruneHanded, uncertain, windowStart, handedTime, noticeId, WEEK,
 } from './handed.mjs';
+import { pruneHistory } from './history.mjs';
 import {
   cleanName, cutName, errorMessage, NAME_MAX, renderUncertain,
 } from './render.mjs';
@@ -605,6 +606,7 @@ async function pruneLocked(bus) {
     }
   }
   try { pruneHanded(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorMessage(e) }); }
+  try { pruneHistory(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorMessage(e) }); }
   return removed;
 }
 

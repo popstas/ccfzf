@@ -3059,6 +3059,7 @@ locks/<name>.lock             lock files: never deleted, one per member and per 
                               children (codex writes agentId into its child record) and
                               codex-config (session spawn --agent codex writes config.toml
                               and rules/default.rules)
+history/YYYY-MM-DD.jsonl    daily archive of accepted peer letters for ccfzf --messages (15 days)
 journal.jsonl                 the journal, without letter text
 ```
 
@@ -3067,8 +3068,12 @@ The codex journal is not here: it is `~/.ccfzf/codex-sessions.jsonl`, see
 
 Directories are 0700, files 0600. Limits: 64 KB (65536 bytes) per letter, 256
 letters and 1 MB per mailbox (a full mailbox refuses only its own recipient),
-32 letters per read. Letter text never goes to the journal, `handed/` or a
-notice.
+32 letters per read. Letter text never goes to the journal, `handed/` or a notice. Accepted peer
+letters (not `notice: true` or rejected sends) are appended to
+`history/YYYY-MM-DD.jsonl` (UTC day, mode 0600, fail-open; failures log
+`ev: "history-failed"` in `journal.jsonl`) for
+[`ccfzf --messages`](messages.md), and daily files strictly older than 15 days
+are removed by cleanup.
 
 - A mailbox lives 7 more days after its process ends, so a letter waits for a
   resume. A record with `movedTo` lives while the member at the end of its
