@@ -8,8 +8,10 @@ import { decisionsFile, readTree } from '../decisions.mjs';
 import { paths } from '../sources.mjs';
 
 const DECISIONS_PY = fileURLToPath(new URL('../../../hooks/decisions.py', import.meta.url));
-const HAS_NUMBER = /(?:^|\n)\s*(?:\*\*)?\d{1,3}(?:\*\*)?[.)]/;
-const HAS_OPTION_A = /(?:^|\n)\s*(?:[-*]\s+)?(?:\*\*)?a(?:\*\*)?[).:]/i;
+// Не уже, чем разбирает hooks/choices.py (PREFIX, NUMBER, NUMBERED, OPTION, INLINE):
+// лишний запуск Python дешевле потерянного вопроса.
+const HAS_NUMBER = /^\s*(?:(?:[-*+]|#+)\s+|\*\*|__)*\d{1,3}(?:(?:\*\*|__)?\\?[.)]|a)/m;
+const HAS_OPTION_A = /(?<!\p{L})a(?:\*\*|__)?(?:\s*\([^()]{1,40}\))?(?:\*\*)?(?:[).:]|\s+[-–—]\s)/iu;
 
 function runDecisions(args, body, env) {
   spawnSync('python3', ['-I', '-B', env.DECISIONS_PY || DECISIONS_PY, ...args], {

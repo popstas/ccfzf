@@ -2392,10 +2392,11 @@ def messages_sync(db, files, related, now, bus_files=()):
                             continue
                         raw_id, src, dst = utf8(o.get("id")), utf8(o.get("src")), utf8(o.get("dst"))
                         at = o.get("at")
-                        if not (raw_id and src and dst and isinstance(o.get("body"), str)):
+                        # id идут в имена файлов (agy_pbtxt_title): чужую форму в базу не берём.
+                        if not (raw_id and bus_id(src) and bus_id(dst) and isinstance(o.get("body"), str)):
                             continue
                         if not (isinstance(at, (int, float)) and not isinstance(at, bool)
-                                and math.isfinite(at) and at >= cut):
+                                and cut <= at < 1e11):   # заодно NaN, inf и огромные целые
                             continue
                         mid = "bus:%s:%s" % (raw_id, dst)
                         src_name, dst_name, body = utf8(o.get("srcName")), utf8(o.get("dstName")), utf8(o["body"])
@@ -4476,13 +4477,14 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
         if f.get("state") or hook_state or mail_at:
             rollout_updated = int(num(mtime))
             hook_updated_raw = num(hook_state.get("updated")) if hook_state else 0
-            use_hook_core = bool(hook_state) and (not f.get("state") or hook_updated_raw >= rollout_updated)
+            use_hook_core = bool(hook_state) and (not f.get("state") or hook_updated_raw >= num(mtime))
             hook_summary = hook_state.get("summary") if isinstance(hook_state.get("summary"), str) else ""
             agent = {
                 "state": hook_state.get("state", "") if use_hook_core else f.get("state", ""),
                 "summary": (hook_summary or f.get("summary", "")) if use_hook_core else f.get("summary", ""),
                 "updated": int(hook_updated_raw) if use_hook_core else rollout_updated,
-                "turnAt": num(hook_state.get("turnAt")) if use_hook_core else num(f.get("turnAt")),
+                "turnAt": (num(hook_state.get("turnStart")) or num(f.get("turnAt")) or num(hook_state.get("turnAt")))
+                          if use_hook_core else num(f.get("turnAt")),
                 "contextPct": int(num(f.get("contextPct"))),
                 "contextTokens": int(num(f.get("contextTokens"))),
                 "compactPct": int(num(f.get("compactPct"))),
@@ -4495,7 +4497,9 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
                     "quiet": hook_state.get("quiet") is True,
                     "loudAt": num(hook_state.get("loudAt")),
                     "askedAt": num(hook_state.get("askedAt")),
-                    "asks": hook_state.get("state") in ASKS_STATES and has_choices(hook_state.get("choices")),
+                    # agent["state"]: свежий rollout уже мог начать новый ход поверх вопросов хука.
+                    "asks": (hook_state.get("state") in ASKS_STATES and agent["state"] in ASKS_STATES
+                             and has_choices(hook_state.get("choices"))),
                 })
             if mail_at:
                 agent["mailAt"] = mail_at
@@ -6148,6 +6152,27 @@ LOST_FILE = cache_file("CCFZF_LOST_FILE", "lost.json")
 LOST_SECS = 60
 
 
+@contextlib.contextmanager
+def lost_lock(path):
+    """Замок на чтение и запись lost.json: иначе службы затирают отсчёты друг друга.
+
+    Нет fcntl (Windows) или файл замка не открыть - без замка, `--state` важнее.
+    """
+    fd = None
+    try:
+        import fcntl
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except (ImportError, OSError):
+        pass
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def lost_ids(windows, alive, source, state_path=None, now=None):
     """id с открытым окном трекера, у которых процесса агента нет не меньше LOST_SECS.
 
@@ -6161,26 +6186,35 @@ def lost_ids(windows, alive, source, state_path=None, now=None):
         return set()
     path = os.path.expanduser(path)
     now = time.time() if now is None else now
-    try:
-        with open(path, encoding="utf-8") as fh:
-            prev = json.load(fh)
-    except (OSError, ValueError):
-        prev = {}
-    if not isinstance(prev, dict):
-        prev = {}
-    old = prev.get(source)
-    if not isinstance(old, dict):
-        old = {}
-    since = {sid: old[sid] if isinstance(old.get(sid), (int, float)) else now
-             for sid in windows - alive}
-    state = dict(prev)
-    if since:
-        state[source] = since
-    else:
-        state.pop(source, None)
+    def step():
+        try:
+            with open(path, encoding="utf-8") as fh:
+                prev = json.load(fh)
+        except (OSError, ValueError):
+            prev = {}
+        if not isinstance(prev, dict):
+            prev = {}
+        old = prev.get(source)
+        if not isinstance(old, dict):
+            old = {}
+        since = {sid: old[sid] if isinstance(old.get(sid), (int, float)) else now
+                 for sid in windows - alive}
+        state = dict(prev)
+        if since:
+            state[source] = since
+        else:
+            state.pop(source, None)
+        return prev, state, since
+
+    prev, state, since = step()
     if state != prev:
-        # ensure_ascii по умолчанию: суррогат в id из чужого файла не роняет запись.
-        atomic_write(path, lambda fh: json.dump(state, fh), mkdir=True)
+        # Замок только на запись: проход без перемен не создаёт и не открывает файлов (serve/engine.py).
+        # Под ним файл перечитывается - иначе чужие отсчёты, записанные тем временем, пропали бы.
+        with lost_lock(path):
+            prev, state, since = step()
+            if state != prev:
+                # ensure_ascii по умолчанию: суррогат в id из чужого файла не роняет запись.
+                atomic_write(path, lambda fh: json.dump(state, fh), mkdir=True)
     return {sid for sid, at in since.items() if now - at >= LOST_SECS}
 
 

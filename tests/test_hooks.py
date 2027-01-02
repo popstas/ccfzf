@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -483,6 +484,22 @@ def test_statusline_cost_is_not_doubled_by_a_clean_resume():
         with claude_processes(2) as (first, second):
             assert costs(h, first, 4.0) == [4.0]
             assert costs(h, second, 4.0, 5.0) == [4.0, 5.0]
+    finally:
+        h.close()
+
+
+def test_statusline_clean_resume_after_a_kill_keeps_the_carry():
+    """Процесс с переносом вышел чисто, потратив после последней записи: восстановленный
+    счётчик (3) больше виденного (2), но перенос 5 остаётся."""
+    h = Home()
+    try:
+        with claude_processes(3) as (first, second, third):
+            assert costs(h, first, 5.0) == [5.0]
+            assert costs(h, second, 0, 2.0) == [5.0, 7.0]
+            os.kill(second, signal.SIGKILL)
+            os.waitpid(second, 0)  # зомби ещё числится в /proc
+            st = cost_statusline(h, 3.0, third)
+            assert (st["costUsdExact"], st["costCarry"]) == (8.0, 5.0), st
     finally:
         h.close()
 

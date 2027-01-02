@@ -38,7 +38,9 @@ the counter falls back to the last clean exit, or to 0 if there never was one.
 So `status.json` also keeps `costProc` — `CLAUDE_PID` and the process start time
 from `/proc` — and `costCarry`. On the first reading of another process the
 status line sets `costCarry` to the previous sum minus that reading (in cents,
-never below 0); within one process it does not change. `costUsd` and
+never below 0); within one process it does not change. If the previous process
+is gone, the new carry is not lower than the old one: a clean exit restores the
+spend the status line never saw. `costUsd` and
 `costUsdExact` are the counter plus `costCarry`, so readers see one number.
 Without `CLAUDE_PID` or `/proc` the previous carry stays. What the killed
 process spent after its last write (up to `refreshInterval`, 30 s here) is

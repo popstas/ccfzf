@@ -872,7 +872,7 @@ def test_codex_choices_state_and_mail_overlay_in_state(w):
     with open(os.path.join(state_dir, X + ".state.json"), "w", encoding="utf-8") as fh:
         json.dump({
             "source": "codex-choices", "state": "review", "summary": "Из хука",
-            "updated": now - 5, "turnAt": now - 10, "humanAt": now - 30,
+            "updated": now - 5, "turnAt": now - 10, "turnStart": now - 30, "humanAt": now - 30,
             "turnFrom": "human", "quiet": True, "loudAt": now - 15, "askedAt": now - 5,
             "choices": {"id": "c1", "questions": [{"n": 1, "options": ["a", "b"]}], "marks": ["12345678901234567890"]},
         }, fh)
@@ -882,7 +882,7 @@ def test_codex_choices_state_and_mail_overlay_in_state(w):
     a = w.state()[X]["agent"]
     assert a["source"] == "codex", a
     assert a["state"] == "review" and a["summary"] == "Из хука", a
-    assert a["updated"] == now - 5 and a["turnAt"] == now - 10, a
+    assert a["updated"] == now - 5 and a["turnAt"] == now - 30, a
     assert a["contextPct"] == 20 and a["contextTokens"] == 50000, a
     assert a["humanAt"] == now - 30 and a["turnFrom"] == "human", a
     assert a["quiet"] is True and a["loudAt"] == now - 15 and a["askedAt"] == now - 5, a
@@ -930,3 +930,31 @@ def test_codex_choices_state_and_mail_overlay_in_state(w):
     with open(os.path.join(state_dir, E + ".state.json"), "w", encoding="utf-8") as fh:
         json.dump({"source": "codex-choices", "state": "active", "updated": now - 3700, "turnAt": now - 3700}, fh)
     assert w.state()[E]["agent"]["state"] == "idle"
+
+
+@with_world
+def test_newer_rollout_beats_the_hook_within_the_same_second(w):
+    now = int(time.time())
+    state_dir = os.path.join(w.tmp, ".claude", "claude-wt")
+    os.makedirs(state_dir, exist_ok=True)
+
+    def hook(sid, **kw):
+        with open(os.path.join(state_dir, sid + ".state.json"), "w", encoding="utf-8") as fh:
+            json.dump(dict(source="codex-choices", **kw), fh)
+
+    # Esc сразу после ввода: turn_aborted в ту же секунду, что и active хука.
+    w.journal(X, flags=[])
+    w.member(X)
+    w.rollout(X, [started_ev(now - 10), ev("turn_aborted", turn_id="t1", reason="interrupted")],
+              mtime=now - 10 + 0.7)
+    hook(X, state="active", updated=now - 10 + 0.3, turnAt=now - 10)
+    # Новый ход в rollout поверх вопросов хука: asks не отдаётся.
+    w.journal(N, flags=[])
+    w.member(N)
+    w.rollout(N, [started_ev(now - 5)], mtime=now - 5)
+    hook(N, state="review", updated=now - 20, turnStart=now - 30,
+         choices={"id": "c1", "questions": [{"n": 1, "options": ["a", "b"]}], "marks": ["12345678901234567890"]})
+
+    rows = w.state()
+    assert rows[X]["agent"]["state"] == "idle", rows[X]["agent"]
+    assert rows[N]["agent"]["state"] == "active" and "asks" not in rows[N]["agent"], rows[N]["agent"]

@@ -118,7 +118,7 @@ JQ_RESCALE='def rescale($t; $p):
 save_status() {
   command -v jq >/dev/null 2>&1 || return 0
 
-  local id target prev now tokens transcript model est="" line="" last="" proc="" stat="" fields=()
+  local id target prev now tokens transcript model est="" line="" last="" proc="" stat="" fields=() gone=""
   # Разделитель \x1f, а не таб: таб для read — пробельный, и пустое поле
   # посередине схлопнулось бы, сдвинув транскрипт на место токенов.
   #
@@ -191,6 +191,15 @@ save_status() {
   # Claude Code обнулил до следующего запроса (см. context_estimate).
   [ "$tokens" = 0 ] && est="$(context_estimate "$transcript")"
   [ -f "$target" ] && last="$(<"$target")"
+  # Прежний процесс вышел - его перенос не уменьшается: чистый выход восстанавливает
+  # в счётчике и расход после последней записи статуслайна, а прежняя сумма его не
+  # видела. Жив - две claude на одной сессии, и такой перенос рос бы на каждой смене.
+  if [[ $last =~ \"costProc\":\"([0-9]+):([0-9]+)\" ]]; then
+    stat=
+    { read -r stat <"/proc/${BASH_REMATCH[1]}/stat"; } 2>/dev/null || true
+    read -ra fields <<<"${stat##*) }"
+    [ "${fields[19]:-}" = "${BASH_REMATCH[2]}" ] || gone=1
+  fi
   # Атомарно, как и всё остальное в этом каталоге: читатель на стороне
   # Windows никогда не увидит половину записи.
   #
@@ -198,7 +207,7 @@ save_status() {
   # автокомпакта, `used_percentage` самого Claude Code. Он null или 0 после
   # /compact и --resume - тогда доля пересчитывается по прошлой записи.
   jq_replace "$target" -c --argjson now "$now" --arg est "$est" --arg model "$model" \
-    --arg last "$last" --arg proc "$proc" "$JQ_RESCALE"'
+    --arg last "$last" --arg proc "$proc" --arg gone "$gone" "$JQ_RESCALE"'
       (.context_window // {}) as $c
       | (($c.context_window_size // 0)) as $size
       | (($c.total_input_tokens // 0) + ($c.total_output_tokens // 0)) as $used
@@ -209,7 +218,8 @@ save_status() {
       | (((.cost // {}).total_cost_usd | numbers) // null) as $cost
       | (($p.costProc | strings) // "") as $wasproc
       | (if $proc != "" and $proc != $wasproc and $cost != null
-         then {proc: $proc, carry: (([($was * 100 | round) - ($cost * 100 | round), 0] | max) / 100)}
+         then {proc: $proc, carry: (([($was * 100 | round) - ($cost * 100 | round), 0,
+                if $gone == "1" then ($p.costCarry | numbers) * 100 | round else empty end] | max) / 100)}
          else {proc: $wasproc, carry: (($p.costCarry | numbers) // 0)} end) as $k
       | (if $cost == null then $was else $cost + $k.carry end) as $total
       | {

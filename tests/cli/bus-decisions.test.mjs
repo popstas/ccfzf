@@ -105,6 +105,34 @@ test('bus-up и bus-answer: кросс-вендорная пара agy-coord <->
   assert.equal(rows[3].childId, COORD_AGENT);
 });
 
+test('префильтр пропускает все формы вопросов, которые разбирает choices.py', async (t) => {
+  const w = fakeBus();
+  t.after(w.cleanup);
+  const { bus, procs } = w;
+  bus.adapters = { claude, agy };
+  const pHead = fakeProc(221, { comm: 'claude' });
+  const pCoord = fakeProc(222, { comm: 'agy', argv: ['agy'] });
+  procs.set(221, pHead);
+  procs.set(222, pCoord);
+  writeJsonFile(join(bus.env.HOME, '.ccfzf', 'children', `${COORD_SPAWN}.json`), {
+    sessionId: COORD_SPAWN, headId: HEAD, agent: 'agy', agentId: COORD_AGENT, name: 'co-forms',
+  });
+  await register(bus, { id: HEAD, tool: 'claude', name: 'head', cwd: '/tmp', proc: pHead, reason: 'startup', at: T0 });
+  await register(bus, { id: COORD_AGENT, tool: 'agy', name: 'co-forms', cwd: '/tmp', proc: pCoord, reason: 'startup', at: T0 });
+
+  const forms = [
+    '**1.** Мержить 1?\n(a) Да\n(b) Нет',
+    '+ 1\\. Мержить 2?\n+ a) Да\n+ b) Нет',
+    '1. Мержить 3? a) да b) нет',
+    'Мержить 4?\n1a) Да\n1b) Нет',
+    '## 1) Мержить 5?\n__a)__ Да\n__b)__ Нет',
+  ];
+  for (const [i, body] of forms.entries()) {
+    await send(bus, { from: { id: COORD_AGENT, tool: 'agy' }, to: [HEAD], body });
+    assert.equal(readRows(bus.env).length, i + 1, body);
+  }
+});
+
 test('обычное письмо без вопросов не пишет в decisions.jsonl и fail-open при пустом CCFZF_DECISIONS_LOG', async (t) => {
   const w = fakeBus();
   t.after(w.cleanup);
