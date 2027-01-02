@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -79,6 +80,29 @@ def test_a_surrogate_id_from_the_tracker_does_not_raise():
         path = os.path.join(tmp, "lost.json")
         assert CC["lost_ids"]({"\udcff"}, set(), "nb", path, 0) == set()
         assert CC["lost_ids"]({"\udcff"}, set(), "nb", path, 60) == {"\udcff"}
+
+
+def test_concurrent_sources_do_not_overwrite_each_other():
+    real = CC["atomic_write"]
+
+    def slow(*args, **kw):
+        time.sleep(0.2)  # держим окно между чтением и записью
+        return real(*args, **kw)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "lost.json")
+        CC["atomic_write"] = slow
+        try:
+            threads = [threading.Thread(target=CC["lost_ids"], args=({"a"}, set(), src, path, 0))
+                       for src in ("nb", "mac")]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        finally:
+            CC["atomic_write"] = real
+        with open(path, encoding="utf-8") as fh:
+            assert set(json.load(fh)) == {"nb", "mac"}
 
 
 # --- проводка веток: сквозной прогон обёртки ---------------------------------

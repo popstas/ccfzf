@@ -876,6 +876,8 @@ def test_non_tty_stdin_eof_does_not_kill_child(short_bus_dir):
     assert not list((bus_dir / "pty").glob("agy-*.sock"))
 
 
+# Дети ниже получают SIGHUP дважды (killpg прокси и закрытие PTY). Лог - без буфера: второй сигнал
+# посреди буферизованной записи роняет обработчик (reentrant call), и ребёнок выходит с 120.
 def test_outer_tty_hangup_under_trapped_sighup_terminates_child(tmp_path, short_bus_dir):
     """Закрытие внешнего PTY под trap ':' HUP INT TERM завершает bash, agy-pty.py и ребёнка."""
     bus_dir = short_bus_dir
@@ -884,12 +886,12 @@ def test_outer_tty_hangup_under_trapped_sighup_terminates_child(tmp_path, short_
     child_code = (
         "import os, signal, time\n"
         f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
-        f"log = open({str(log_file)!r}, 'a', buffering=1)\n"
+        f"log = open({str(log_file)!r}, 'ab', buffering=0)\n"
         "def on_sig(sig, _frm):\n"
-        "  log.write(f'SIG:{sig}\\n')\n"
+        "  log.write(f'SIG:{sig}\\n'.encode())\n"
         "  raise SystemExit(128 + sig)\n"
         "signal.signal(signal.SIGHUP, on_sig)\n"
-        "log.write('READY\\n')\n"
+        "log.write(b'READY\\n')\n"
         "time.sleep(30)\n"
     )
     shell_cmd = (
@@ -949,14 +951,14 @@ def test_hangup_escalates_sighup_to_sigterm_and_sigkill(tmp_path, short_bus_dir)
     code_a = (
         "import os, signal, time\n"
         f"open({str(pid_a_file)!r}, 'w').write(str(os.getpid()))\n"
-        f"log = open({str(log_a)!r}, 'a', buffering=1)\n"
-        "def on_hup(sig, _frm): log.write('HUP\\n')\n"
+        f"log = open({str(log_a)!r}, 'ab', buffering=0)\n"
+        "def on_hup(sig, _frm): log.write(b'HUP\\n')\n"
         "def on_term(sig, _frm):\n"
-        "  log.write('TERM\\n')\n"
+        "  log.write(b'TERM\\n')\n"
         "  raise SystemExit(0)\n"
         "signal.signal(signal.SIGHUP, on_hup)\n"
         "signal.signal(signal.SIGTERM, on_term)\n"
-        "log.write('READY\\n')\n"
+        "log.write(b'READY\\n')\n"
         "time.sleep(30)\n"
     )
     env_a = {
@@ -1001,10 +1003,10 @@ def test_hangup_escalates_sighup_to_sigterm_and_sigkill(tmp_path, short_bus_dir)
     code_b = (
         "import os, signal, time\n"
         f"open({str(pid_b_file)!r}, 'w').write(str(os.getpid()))\n"
-        f"log = open({str(log_b)!r}, 'a', buffering=1)\n"
-        "signal.signal(signal.SIGHUP, lambda s, f: log.write('HUP\\n'))\n"
-        "signal.signal(signal.SIGTERM, lambda s, f: log.write('TERM\\n'))\n"
-        "log.write('READY\\n')\n"
+        f"log = open({str(log_b)!r}, 'ab', buffering=0)\n"
+        "signal.signal(signal.SIGHUP, lambda s, f: log.write(b'HUP\\n'))\n"
+        "signal.signal(signal.SIGTERM, lambda s, f: log.write(b'TERM\\n'))\n"
+        "log.write(b'READY\\n')\n"
         "time.sleep(30)\n"
     )
     proc_b = subprocess.Popen(
@@ -1054,9 +1056,9 @@ def test_hangup_signals_child_foreground_pgrp(tmp_path, short_bus_dir):
         "  'import os, signal, time\\n'\n"
         "  'os.setpgrp()\\n'\n"
         f"  'open({json.dumps(str(gpid_file))}, \"w\").write(str(os.getpid()))\\n'\n"
-        f"  'log = open({json.dumps(str(log_file))}, \"a\", buffering=1)\\n'\n"
-        "  'signal.signal(signal.SIGHUP, lambda s, f: (log.write(\"GRAND_HUP\\\\n\"), os._exit(0)))\\n'\n"
-        "  'log.write(\"GRAND_READY\\\\n\")\\n'\n"
+        f"  'log = open({json.dumps(str(log_file))}, \"ab\", buffering=0)\\n'\n"
+        "  'signal.signal(signal.SIGHUP, lambda s, f: (log.write(b\"GRAND_HUP\\\\n\"), os._exit(0)))\\n'\n"
+        "  'log.write(b\"GRAND_READY\\\\n\")\\n'\n"
         "  'time.sleep(30)\\n'\n"
         ")\n"
         "p = subprocess.Popen([sys.executable, '-c', grand_code])\n"
@@ -1065,9 +1067,9 @@ def test_hangup_signals_child_foreground_pgrp(tmp_path, short_bus_dir):
         "  time.sleep(0.02)\n"
         f"gpid = int(open({json.dumps(str(gpid_file))}).read().strip())\n"
         "os.tcsetpgrp(0, gpid)\n"
-        f"log = open({json.dumps(str(log_file))}, 'a', buffering=1)\n"
-        "signal.signal(signal.SIGHUP, lambda s, f: (log.write('CHILD_HUP\\n'), os._exit(0)))\n"
-        "log.write('CHILD_READY\\n')\n"
+        f"log = open({json.dumps(str(log_file))}, 'ab', buffering=0)\n"
+        "signal.signal(signal.SIGHUP, lambda s, f: (log.write(b'CHILD_HUP\\n'), os._exit(0)))\n"
+        "log.write(b'CHILD_READY\\n')\n"
         "time.sleep(30)\n"
     )
     env = {

@@ -292,6 +292,16 @@ def test_bus_history_incomplete_bad_old_and_surrogates(store, tmp_path):
     store.sync(bus_files=CC["bus_history_stats"](str(bus)))
     assert [r[0] for r in store.letters()] == ["bus:surr:" + sid(2), "bus:part:" + sid(2)]
 
+    # Чужая форма id и время вне диапазона пропускаются, чтение идёт дальше.
+    write_bus_history(
+        bus, "2027-01-02",
+        bus_rec("nul", sid(1) + "\x00", sid(2)), bus_rec("abs", sid(1), "/etc/passwd"),
+        bus_rec("huge", sid(1), sid(2), at=10 ** 400), bus_rec("inf", sid(1), sid(2), at=float("inf")),
+        bus_rec("next", sid(1), sid(2), "дальше", NOW - 1),
+    )
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert [r[0] for r in store.letters()] == ["bus:surr:" + sid(2), "bus:part:" + sid(2), "bus:next:" + sid(2)]
+
     # Удалённый файл истории чистится из таблицы files.
     os.unlink(path)
     store.sync(bus_files=CC["bus_history_stats"](str(bus)))

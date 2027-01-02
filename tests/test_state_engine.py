@@ -651,7 +651,7 @@ def test_a_new_kind_of_read_in_the_block_is_caught():
                             "O_CREAT", "O_RDWR", "chmod", "close")} | {"glob.escape"}
     outside = {"os.walk": {"_skill_files"}, "os.path.realpath": {"vault_task_items", "enabled_plugin_skills"},
                "os.fstat": {"session_by_name"}, "os.fdopen": {""},
-               "os.open": {"search_lock", "private_db"},
+               "os.open": {"search_lock", "private_db", "lost_lock"},  # замок: не читается
                # База agy: за файлом и его -wal движок следит по isfile рядом.
                "sqlite3.connect": {"private_db", "agy_read_db_rows"}, "io": set(), "pathlib": set(),
                "shutil": set(), "codecs": set(), "tomllib": set(), "configparser": set(), "mmap": set()}
