@@ -142,6 +142,9 @@ def handle(payload: dict) -> dict:
             turn_at = now_f
             raw_user_in = payload.get("lastUserInput")
             raw_user_in = raw_user_in if isinstance(raw_user_in, str) else ""
+            # В режиме plan (`agentMode` в настройках agy) он сам приписывает `/plan ` к каждому вводу:
+            # без среза письмо шины выглядит словами человека, а `1a` и «вето» не попадают в журналы.
+            raw_user_in = raw_user_in.removeprefix("/plan ")
             user_in = clean_text(raw_user_in, 200)
             is_bus_wake = raw_user_in.strip() == WAKE_TRIGGER
             turn_from = "bus" if is_bus_wake else "human"
