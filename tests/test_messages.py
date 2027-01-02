@@ -82,8 +82,9 @@ class Store:
         self.path = str(tmp_path / "idx" / "messages.db")
         self.db = CC["messages_open"](self.path)
 
-    def sync(self, related=lambda a, b: False, now=None):
-        CC["messages_sync"](self.db, CC["transcript_stats"](str(self.projects)), related, NOW if now is None else now)
+    def sync(self, related=lambda a, b: False, now=None, bus_files=()):
+        CC["messages_sync"](self.db, CC["transcript_stats"](str(self.projects)), related,
+                            NOW if now is None else now, bus_files=bus_files)
 
     def letters(self):
         return self.db.execute("select id, src, dst, at, body from letters "
@@ -200,6 +201,121 @@ def test_related_is_kept_when_it_disappears(store):
     store.sync(related=lambda a, b: True)
     store.sync()
     assert store.db.execute("select a, b from kin").fetchall() == [(sid(1), sid(2))]
+
+
+def write_bus_history(bus_dir, day, *records, raw=""):
+    d = os.path.join(str(bus_dir), "history")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, day + ".jsonl")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records) + raw)
+    return path
+
+
+def bus_rec(mid, src, dst, body="hello", at=None, src_name="alpha", dst_name="beta"):
+    return {"id": mid, "src": src, "dst": dst, "at": NOW if at is None else at,
+            "srcName": src_name, "dstName": dst_name, "body": body}
+
+
+def test_bus_history_letters_are_synced_incrementally(store, tmp_path):
+    bus = tmp_path / "bus"
+    path = write_bus_history(
+        bus, "2027-01-02",
+        bus_rec("b1", sid(1), sid(2), "раз", NOW - 20, "s1", "d2"),
+        bus_rec("b2", sid(2), sid(1), "два", NOW - 10, "s2", "d1"),
+    )
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert store.letters() == [
+        ("bus:b1:" + sid(2), sid(1), sid(2), NOW - 20, "раз"),
+        ("bus:b2:" + sid(1), sid(2), sid(1), NOW - 10, "два"),
+    ]
+    peer_names = dict(store.db.execute("select sid, name from peer_names"))
+    assert peer_names == {sid(1): "d1", sid(2): "s2"}
+    offset = lambda: store.db.execute("select offset from files where path = ?", (path,)).fetchone()[0]
+    assert offset() == os.path.getsize(path)
+
+    # Переписываем начало тем же числом байт и дописываем третью строку: читаются только новые байты.
+    with open(path, "r+b") as fh:
+        data = fh.read().replace(b'"b1"', b'"x9"')
+        fh.seek(0)
+        fh.write(data)
+    write_bus_history(bus, "2027-01-02", bus_rec("b3", sid(1), sid(2), "три", NOW - 5, "s1-new", "d2-new"))
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert offset() == os.path.getsize(path)
+    assert [r[0] for r in store.letters()] == ["bus:b1:" + sid(2), "bus:b2:" + sid(1), "bus:b3:" + sid(2)]
+    assert dict(store.db.execute("select sid, name from peer_names")) == {sid(1): "s1-new", sid(2): "d2-new"}
+
+
+def test_bus_history_multi_recipient_same_id_keeps_both(store, tmp_path):
+    bus = tmp_path / "bus"
+    write_bus_history(
+        bus, "2027-01-02",
+        bus_rec("same", sid(1), sid(2), "обоим", NOW - 10, "head", "exec-a"),
+        bus_rec("same", sid(1), sid(3), "обоим", NOW - 10, "head", "exec-b"),
+    )
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert [(r[0], r[2]) for r in store.letters()] == [
+        ("bus:same:" + sid(2), sid(2)),
+        ("bus:same:" + sid(3), sid(3)),
+    ]
+
+
+def test_bus_history_incomplete_bad_old_and_surrogates(store, tmp_path):
+    bus = tmp_path / "bus"
+    old_rec = bus_rec("old", sid(1), sid(2), "старое", NOW - 15 * DAY, "old-s", "old-d")
+    bad_shape = {"id": "no-body", "src": sid(1), "dst": sid(2), "at": NOW - 5}
+    bad_at = {"id": "bool-at", "src": sid(1), "dst": sid(2), "at": True, "body": "x"}
+    surrogate_raw = (
+        '{"id":"surr","src":"%s","dst":"%s","at":%d,"srcName":"a\\ud800","dstName":"b\\ud800","body":"hi\\ud800"}\n'
+        % (sid(1), sid(2), NOW - 5)
+    )
+    partial = json.dumps(bus_rec("part", sid(1), sid(2), "ждать", NOW - 2), ensure_ascii=False) + "\n"
+    path = write_bus_history(
+        bus, "2027-01-02",
+        old_rec, bad_shape, bad_at,
+        raw="{broken json\n" + surrogate_raw + partial[:25],
+    )
+    # Протухшие записи в letters и peer_names должны удалиться при sync.
+    store.db.execute("insert into peer_names values (?, ?, ?)", (sid(9), NOW - 15 * DAY, "expired"))
+    store.db.commit()
+
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    rows = store.letters()
+    assert len(rows) == 1
+    assert rows[0][0] == "bus:surr:" + sid(2)
+    assert rows[0][4] == "hi?"
+    peer_names = dict(store.db.execute("select sid, name from peer_names"))
+    assert peer_names == {sid(1): "a?", sid(2): "b?"}
+
+    # Дописываем хвост недописанной строки — подхватывается на следующем sync.
+    write_bus_history(bus, "2027-01-02", raw=partial[25:])
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert [r[0] for r in store.letters()] == ["bus:surr:" + sid(2), "bus:part:" + sid(2)]
+
+    # Удалённый файл истории чистится из таблицы files.
+    os.unlink(path)
+    store.sync(bus_files=CC["bus_history_stats"](str(bus)))
+    assert store.db.execute("select count(*) from files where path = ?", (path,)).fetchone() == (0,)
+
+
+def test_messages_open_upgrades_existing_db_with_peer_names(tmp_path):
+    db_path = str(tmp_path / "old.db")
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        "create table files(path text primary key, offset integer);"
+        "create table letters(id text primary key, src text, dst text, sent real, at real, name text, body text);"
+        "create table kin(a text, b text, primary key(a, b));"
+        "create table tasks(sid text primary key, task text);"
+        "create table titles(path text primary key, mtime real, title text);"
+    )
+    conn.execute("insert into letters values (?,?,?,?,?,?,?)", ("old1", sid(1), sid(2), NOW, NOW, "n", "старое"))
+    conn.commit()
+    conn.close()
+
+    upgraded = CC["messages_open"](db_path)
+    assert upgraded.execute("select name from sqlite_master where type='table' and name='peer_names'").fetchone() == ("peer_names",)
+    assert upgraded.execute("select id, body from letters").fetchall() == [("old1", "старое")]
+    upgraded.close()
 
 
 def test_db_file_is_private(store):

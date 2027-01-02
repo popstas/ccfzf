@@ -576,7 +576,7 @@ Nothing here reads a history in full: cwd sits in the first jsonl line, the
 title (custom-title/ai-title) and the latest activity sit in the tail, and the
 first prompt is looked up from the start of the file under a size cap.
 """
-import contextlib, datetime, fnmatch, glob, hashlib, itertools, json, os, re, stat, subprocess, sys, time, unicodedata
+import contextlib, datetime, fnmatch, glob, hashlib, itertools, json, math, os, re, stat, subprocess, sys, time, unicodedata
 
 # Служба состояния (serve/engine.py) исполняет этот блок много раз в одном процессе и передаёт память
 # прочитанных файлов: чтения идут через неё, и так служба узнаёт входы прохода. `memo` помнит результат
@@ -2283,7 +2283,30 @@ def messages_open(path):
         "create table if not exists kin(a text, b text, primary key(a, b))",
         # Задачи, сохранённые до общего хранилища (task_labels): только читаются.
         "create table if not exists tasks(sid text primary key, task text)",
-        "create table if not exists titles(path text primary key, mtime real, title text)")
+        "create table if not exists titles(path text primary key, mtime real, title text)",
+        "create table if not exists peer_names(sid text primary key, at real, name text)")
+
+
+BUS_HISTORY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.jsonl$")
+
+
+def bus_history_stats(bus=None):
+    """[(путь, stat)] дневных файлов истории шины (<bus>/history/YYYY-MM-DD.jsonl)."""
+    d = os.path.join(bus or bus_dir(), "history")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return []
+    out = []
+    for name in sorted(names):
+        if not BUS_HISTORY_RE.match(name):
+            continue
+        path = os.path.join(d, name)
+        try:
+            out.append((path, os.stat(path)))
+        except OSError:
+            continue
+    return out
 
 
 def transcript_stats(projects_dir):
@@ -2297,12 +2320,12 @@ def transcript_stats(projects_dir):
     return out
 
 
-def messages_sync(db, files, related, now):
-    """Дочитать письма из транскриптов и сохранить то, что потом не восстановить.
+def messages_sync(db, files, related, now, bus_files=()):
+    """Дочитать письма из транскриптов и архива шины и сохранить то, что потом не восстановить.
 
-    Письмо собирается по msg_id из двух записей: отправителя и получателя; пока
-    сторона одна, `src` или `dst` пуст. Родство пар (`related`) только
-    накапливается: ребёнка отпускают.
+    Письмо SendMessage собирается по msg_id из двух записей: отправителя и получателя; пока
+    сторона одна, `src` или `dst` пуст. Письма шины пишутся сразу целыми и лежат под ключом
+    `bus:<msgId>:<dst>`. Родство пар (`related`) только накапливается: ребёнка отпускают.
     """
     cut = now - MESSAGES_DAYS * 86400
     with search_lock(db.execute("pragma database_list").fetchone()[2]):
@@ -2345,7 +2368,58 @@ def messages_sync(db, files, related, now):
                 continue
             db.execute("insert or replace into files values (?,?)", (path, offset))
             db.commit()
+        bus_paths = set()
+        for path, info in bus_files:
+            bus_paths.add(path)
+            offset = seen.get(path, 0)
+            if info.st_mtime < cut or info.st_size == offset:
+                continue
+            if info.st_size < offset:
+                offset = 0  # переписан короче: письма лягут на те же bus:<id>:<dst>
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(offset)
+                    for line in fh:
+                        if not line.endswith(b"\n"):
+                            break   # дописывается прямо сейчас — в следующий раз
+                        offset += len(line)
+                        try:
+                            o = json.loads(line)
+                        except (ValueError, RecursionError):
+                            continue
+                        if not isinstance(o, dict):
+                            continue
+                        raw_id, src, dst = utf8(o.get("id")), utf8(o.get("src")), utf8(o.get("dst"))
+                        at = o.get("at")
+                        if not (raw_id and src and dst and isinstance(o.get("body"), str)):
+                            continue
+                        if not (isinstance(at, (int, float)) and not isinstance(at, bool)
+                                and math.isfinite(at) and at >= cut):
+                            continue
+                        mid = "bus:%s:%s" % (raw_id, dst)
+                        src_name, dst_name, body = utf8(o.get("srcName")), utf8(o.get("dstName")), utf8(o["body"])
+                        db.execute(
+                            "insert into letters(id, src, dst, sent, at, name, body) values (?,?,?,?,?,?,?)"
+                            " on conflict(id) do nothing", (mid, src, dst, at, at, src_name, body))
+                        for peer_id, peer_name in ((src, src_name), (dst, dst_name)):
+                            if peer_name:
+                                db.execute(
+                                    "insert into peer_names(sid, at, name) values (?,?,?)"
+                                    " on conflict(sid) do update set at = excluded.at, name = excluded.name"
+                                    " where excluded.at >= peer_names.at", (peer_id, at, peer_name))
+            except OSError:
+                db.rollback()
+                continue
+            db.execute("insert or replace into files values (?,?)", (path, offset))
+            db.commit()
         db.execute("delete from letters where coalesce(at, sent) < ?", (cut,))
+        db.execute("delete from peer_names where at < ?", (cut,))
+        for path in seen:
+            if path in bus_paths:
+                continue
+            if os.path.basename(os.path.dirname(path)) == "history" \
+                    and BUS_HISTORY_RE.match(os.path.basename(path)) and not os.path.exists(path):
+                db.execute("delete from files where path = ?", (path,))
         pairs = db.execute("select distinct min(src, dst), max(src, dst) from letters"
                            " where src is not null and dst is not null").fetchall()
         for a, b in pairs:
