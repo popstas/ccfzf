@@ -7185,28 +7185,43 @@ def background_shell(proc, agent_state, shells=agent_shells):
 
 @memo
 def _scan_dir(d):
-    """(cwd, ((путь, mtime), …)) каталога проекта, или None: транскриптов нет, cwd не нашёлся."""
+    """(cwd, ((путь, mtime), …), пути пустых) каталога проекта, или None: транскриптов нет, cwd не нашёлся."""
     if not os.path.isdir(d):
         return None
-    files = []
+    files, empty = [], set()
     for f in glob.glob(os.path.join(d, "*.jsonl")):
         try:
-            files.append((f, os.path.getmtime(f)))
+            st = os.stat(f)
         except OSError:
-            pass
+            continue
+        files.append((f, st.st_mtime))
+        if not st.st_size:
+            empty.add(f)
     files.sort(key=lambda x: -x[1])
     cwd = dir_cwd([f for f, _ in files])
-    return (cwd, tuple(files)) if cwd else None
+    return (cwd, tuple(files), frozenset(empty)) if cwd else None
 
 
 def scan_dirs():
-    """[{dir, cwd, files: [(path, mtime)]}] over ~/.claude/projects."""
+    """[{dir, cwd, files: [(path, mtime)], empty: {path}}] over ~/.claude/projects."""
     out = []
     for d in glob.glob(os.path.join(PROJECTS_DIR, "*")):
         found = _scan_dir(d)
         if found:
-            out.append({"dir": d, "cwd": found[0], "files": found[1]})
+            out.append({"dir": d, "cwd": found[0], "files": found[1], "empty": found[2]})
     return out
+
+
+def listed_files(dirs, live):
+    """[(путь, mtime, cwd)] для `--state` и дампа, новейшие первыми.
+
+    Транскрипт в 0 байт берётся, только пока у сессии есть окно или процесс
+    (`live`): возобновлять в нём нечего, а сессия на старте ещё не пропала.
+    """
+    files = [(f, mt, e["cwd"]) for e in dirs for f, mt in e["files"]
+             if f not in e["empty"] or sid_of(f) in live]
+    files.sort(key=lambda x: -x[1])
+    return files
 
 
 def frozen_ids():
@@ -9078,10 +9093,7 @@ elif mode == "dump":
         })
 
     if sessions_path:
-        files = []
-        for entry in dirs:
-            files += [(f, mt, entry["cwd"]) for f, mt in entry["files"]]
-        files.sort(key=lambda x: -x[1])
+        files = listed_files(dirs, live)
         total = len(files)
 
         # `live` здесь уже вобрал сессии с открытым окном (`live |= set(windows)`
@@ -9251,10 +9263,7 @@ elif mode == "state":
     alive = set(live)  # по процессам, без окон — для lost_ids
     live |= set(windows)
 
-    files = []
-    for entry in dirs:
-        files += [(f, mt, entry["cwd"]) for f, mt in entry["files"]]
-    files.sort(key=lambda x: -x[1])
+    files = listed_files(dirs, live)
 
     # `live` здесь уже вобрал сессии с открытым окном (`live |= set(windows)`
     # выше), так что второго множества не нужно.
