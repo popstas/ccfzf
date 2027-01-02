@@ -223,7 +223,8 @@ by `leaf` and `headId`. The dump carries the same field.
 session itself plus every descendant by the records in `CCFZF_CHILDREN_DIR`,
 followed by `headId` down any depth, closed descendants included. Each cost is
 read straight from `~/.claude/claude-wt/<id>.status.json` — `costUsdExact`
-(cents, written by the status line), else the whole-dollar `costUsd` of an
+(cents, written by the status line; it includes what earlier processes of the
+session spent, [hooks.md](hooks.md#cost-across-restarts)), else the whole-dollar `costUsd` of an
 older file — not from the rows of this answer, so a closed executor outside the
 `--limit` newest still counts while its `status.json` lives (pruned after a
 week of silence). A codex child is also looked up by its thread id. The walk

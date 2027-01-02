@@ -6,6 +6,8 @@
 каталоге; финальный ответ в нём помечен `end_turn`, иначе stop выстаивал бы
 всё ожидание дописи (STOP_WAIT_MS).
 """
+import concurrent.futures
+import contextlib
 import json
 import os
 import pathlib
@@ -412,6 +414,200 @@ def compacted_transcript(path, tail="boundary"):
     if tail == "reply":
         rows.append(reply(70000))
     path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def cost_statusline(h, cost, pid=None, age=60):
+    """Перерисовка статуслайна процессом `pid` со счётчиком `cost`; `age` — сколько
+    секунд назад писан прошлый status.json (MIN_AGE = 5)."""
+    stub = h.root / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "ccstatusline").write_text("#!/bin/sh\ncat >/dev/null\n")
+    (stub / "ccstatusline").chmod(0o755)
+    status = h.state_dir / (SID + ".status.json")
+    if status.exists():
+        old = time.time() - age
+        os.utime(str(status), (old, old))
+    env = {"PATH": "%s:%s" % (stub, PATH)}
+    if pid is not None:
+        env["CLAUDE_PID"] = str(pid)
+    extra = {} if cost is None else {"cost": {"total_cost_usd": cost}}
+    res = h.run("claude-wt-statusline.sh", env=env, stdin=h.stdin(**extra))
+    assert res.returncode == 0 and res.stderr == "", res.stderr
+    return json.loads(status.read_text())
+
+
+@contextlib.contextmanager
+def claude_processes(count):
+    """`count` живых процессов: статуслайн берёт из /proc время старта."""
+    procs = [subprocess.Popen(["sleep", "60"]) for _ in range(count)]
+    try:
+        yield [p.pid for p in procs]
+    finally:
+        for p in procs:
+            p.kill()
+            p.wait()
+
+
+def costs(h, pid, *readings):
+    return [cost_statusline(h, r, pid)["costUsdExact"] for r in readings]
+
+
+def test_statusline_cost_survives_a_killed_process():
+    """kill -9: счётчик откатывается к последнему чистому выходу (5.61), а не в
+    ноль. Переносится только потерянное — без второго счёта восстановленного."""
+    h = Home()
+    try:
+        with claude_processes(2) as (first, second):
+            assert costs(h, first, 5.61, 6.61) == [5.61, 6.61]
+            assert costs(h, second, 5.61, 5.70) == [6.61, 6.70]
+            assert cost_statusline(h, 5.70, second)["costUsd"] == 7, "целый — тоже сумма"
+    finally:
+        h.close()
+
+
+def test_statusline_cost_survives_two_kills_without_a_clean_exit():
+    """Чистого выхода не было: новый процесс считает с нуля, 0 решает сразу."""
+    h = Home()
+    try:
+        with claude_processes(3) as (first, second, third):
+            assert costs(h, first, 10) == [10]
+            assert costs(h, second, 0, 3) == [10, 13]
+            assert costs(h, third, 0, 2) == [13, 15]
+    finally:
+        h.close()
+
+
+def test_statusline_cost_is_not_doubled_by_a_clean_resume():
+    h = Home()
+    try:
+        with claude_processes(2) as (first, second):
+            assert costs(h, first, 4.0) == [4.0]
+            assert costs(h, second, 4.0, 5.0) == [4.0, 5.0]
+    finally:
+        h.close()
+
+
+def test_statusline_clean_resume_carries_no_rounding():
+    """Прежняя сумма хранится в центах, счётчик точнее: хвост округления не
+    перенос, иначе он копился бы с каждым перезапуском."""
+    h = Home()
+    try:
+        with claude_processes(3) as (first, second, third):
+            costs(h, first, 0.00707)
+            assert cost_statusline(h, 0.00707, second)["costCarry"] == 0
+            assert cost_statusline(h, 0.00707, third)["costCarry"] == 0
+    finally:
+        h.close()
+
+
+def test_statusline_late_smaller_reading_is_not_a_restart():
+    """Тот же процесс, меньшее число (поздняя запись): перенос не меняется."""
+    h = Home()
+    try:
+        with claude_processes(2) as (first, second):
+            assert costs(h, first, 5.0, 4.9, 5.0) == [5.0, 4.9, 5.0]
+            assert costs(h, second, 0, 2.0, 1.9, 2.0) == [5.0, 7.0, 6.9, 7.0]
+    finally:
+        h.close()
+
+
+def test_statusline_cost_of_an_old_status_file():
+    """Файл без признака процесса (сессии в минуту выкатки) — смена процесса:
+    у того же счётчика перенос 0, у откатившегося — разница."""
+    h = Home()
+    try:
+        h.state_dir.mkdir(parents=True)
+        status = h.state_dir / (SID + ".status.json")
+        with claude_processes(1) as (pid,):
+            for old, reading, want in (({"costUsdExact": 3.0}, 3.2, 3.2),
+                                       ({"costUsdExact": 3.0}, 1.0, 3.0),
+                                       ({"costUsd": 3}, 1.0, 3.0)):
+                status.write_text(json.dumps(old))
+                assert cost_statusline(h, reading, pid)["costUsdExact"] == want, old
+    finally:
+        h.close()
+
+
+def test_statusline_cost_without_a_usable_status_file():
+    """Нет файла, битый файл, чужие типы — показание как есть."""
+    h = Home()
+    try:
+        with claude_processes(1) as (pid,):
+            assert costs(h, pid, 1.5) == [1.5], "файла не было"
+            status = h.state_dir / (SID + ".status.json")
+            for broken in ("{oops", "[1]", '{"costUsdExact":"7","costCarry":"x"}'):
+                status.write_text(broken)
+                assert costs(h, pid, 1.5) == [1.5], broken
+    finally:
+        h.close()
+
+
+def test_statusline_cost_keeps_the_carry_when_the_process_is_unknown():
+    """Нет CLAUDE_PID, /proc не читается или во входе нет cost — перенос и признак
+    процесса остаются прежними."""
+    h = Home()
+    try:
+        with claude_processes(2) as (first, second):
+            costs(h, first, 10)
+            before = cost_statusline(h, 0, second)
+            for pid in (None, 999999999):
+                st = cost_statusline(h, 1.0, pid)
+                assert st["costUsdExact"] == 11.0, pid
+                assert st["costProc"] == before["costProc"], pid
+            st = cost_statusline(h, None, first)
+            assert st["costCarry"] == 10 and st["costProc"] == before["costProc"]
+            assert costs(h, second, 2.0) == [12.0]
+    finally:
+        h.close()
+
+
+def test_statusline_process_change_skips_the_throttle():
+    """Первое показание нового процесса пишется и в MIN_AGE: к следующей
+    перерисовке в нём уже был бы новый расход, и он ушёл бы из переноса."""
+    h = Home()
+    try:
+        with claude_processes(2) as (first, second):
+            costs(h, first, 5.0)
+            assert cost_statusline(h, 1.0, second, age=0)["costCarry"] == 4.0
+            assert cost_statusline(h, 2.0, second, age=0)["costUsdExact"] == 5.0, "тот же — троттлинг"
+    finally:
+        h.close()
+
+
+def test_statusline_parallel_calls_after_a_restart_carry_once():
+    """Перенос не накапливается, а выводится из прежней суммы: второй вызов даёт то
+    же, прочитал он старый файл или уже новый."""
+    h = Home()
+    try:
+        with claude_processes(2) as (first, second):
+            status = h.state_dir / (SID + ".status.json")
+            for _ in range(5):
+                status.unlink(missing_ok=True)
+                costs(h, first, 6.61)
+                with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                    list(pool.map(lambda _: cost_statusline(h, 5.61, second, age=0), range(4)))
+                st = json.loads(status.read_text())
+                assert st["costUsdExact"] == 6.61 and st["costCarry"] == 1.0, st
+    finally:
+        h.close()
+
+
+def test_statusline_compact_keeps_the_carry():
+    h = Home()
+    try:
+        compacted_transcript(h.transcript)
+        h.state_dir.mkdir(parents=True)
+        status = h.state_dir / (SID + ".status.json")
+        status.write_text(json.dumps({"sessionId": SID, "costUsd": 7, "costUsdExact": 6.61,
+                                      "costCarry": 1.0, "costProc": "1:2",
+                                      "contextSize": 1000000, "updated": 1}))
+        res = h.run("claude-wt-statusline.sh", "--compact", SID, str(h.transcript))
+        assert res.returncode == 0, res.stderr
+        st = json.loads(status.read_text())
+        assert st["contextPct"] == 8, st
+        assert (st["costUsdExact"], st["costCarry"], st["costProc"]) == (6.61, 1.0, "1:2")
+    finally:
+        h.close()
 
 
 def statusline(h, **context_window):

@@ -118,7 +118,7 @@ JQ_RESCALE='def rescale($t; $p):
 save_status() {
   command -v jq >/dev/null 2>&1 || return 0
 
-  local id target prev now tokens transcript model est="" line="" last=""
+  local id target prev now tokens transcript model est="" line="" last="" proc="" stat="" fields=()
   # Разделитель \x1f, а не таб: таб для read — пробельный, и пустое поле
   # посередине схлопнулось бы, сдвинув транскрипт на место токенов.
   #
@@ -136,16 +136,31 @@ save_status() {
   mkdir -p "$state_dir" 2>/dev/null || return 0
   target="$state_dir/$id.status.json"
 
+  # Признак процесса claude для переноса расхода: pid и время старта (22-е поле
+  # /proc/<pid>/stat — один pid после перезагрузки повторяется). Чтение средствами
+  # bash, без новых процессов. Нет CLAUDE_PID или /proc не читается — пусто,
+  # перенос не пересчитывается.
+  if [[ ${CLAUDE_PID:-} =~ ^[0-9]+$ ]]; then
+    { read -r stat <"/proc/$CLAUDE_PID/stat"; } 2>/dev/null || true
+    # comm в скобках бывает с пробелами: поля считаются после последней `)`.
+    read -ra fields <<<"${stat##*) }"
+    [ -z "${fields[19]:-}" ] || proc="$CLAUDE_PID:${fields[19]}"
+  fi
+
   now="$(date +%s)"
   prev="$(stat -c %Y "$target" 2>/dev/null || echo 0)"
   if [ $((now - prev)) -lt "$MIN_AGE" ]; then
-    # Свежий файл не переписывается — кроме смены модели: /model перерисовывает
-    # строку один раз, и без этого исключения новая модель ждала бы следующей
-    # перерисовки (refreshInterval). Проверка без запуска процессов: jq -c
-    # пишет поле ровно так, `"model":"<id>"`.
-    [ -n "$model" ] || return 0
+    # Свежий файл не переписывается — кроме двух случаев. Смена процесса: перенос
+    # расхода считается по первому показанию нового, а к следующей перерисовке в
+    # нём уже был бы новый расход. Смена модели: /model перерисовывает строку один
+    # раз, и без исключения новая модель ждала бы следующей перерисовки
+    # (refreshInterval). Проверка без запуска процессов: jq -c пишет поля ровно
+    # так, `"costProc":"<pid:старт>"` и `"model":"<id>"`.
     IFS= read -r line <"$target" 2>/dev/null || true
-    case "$line" in *"\"model\":\"$model\""*) return 0 ;; esac
+    if [ -z "$proc" ] || [[ $line == *"\"costProc\":\"$proc\""* ]]; then
+      [ -n "$model" ] || return 0
+      case "$line" in *"\"model\":\"$model\""*) return 0 ;; esac
+    fi
   fi
 
   # Округление здесь, а не у того, кто показывает: доллары нужны с точностью до
@@ -163,6 +178,15 @@ save_status() {
   # `costUsd` остаётся целым — его читают пикер, сортировка и windows11-manager.
   # В state.json точное поле не едет: wt-progress.sh переносит только costUsd.
   #
+  # `total_cost_usd` — счётчик процесса, а не сессии. После --resume он берётся
+  # из записи `cost-state` транскрипта, а та пишется только при чистом выходе:
+  # после kill или отключения питания счётчик откатывается к последнему чистому
+  # выходу, без него — к нулю. Поэтому при смене процесса один раз запоминается
+  # `costCarry` = прежняя сумма − первое показание (не меньше 0; обе в центах,
+  # иначе хвост округления копился бы с каждым перезапуском), и `costUsd`,
+  # `costUsdExact` — уже счётчик плюс перенос. Перенос не накапливается, а
+  # выводится из прежней суммы: два вызова разом получают одно и то же.
+  #
   # Ноль токенов при известном окне — не пустой контекст, а счётчики, которые
   # Claude Code обнулил до следующего запроса (см. context_estimate).
   [ "$tokens" = 0 ] && est="$(context_estimate "$transcript")"
@@ -174,22 +198,32 @@ save_status() {
   # автокомпакта, `used_percentage` самого Claude Code. Он null или 0 после
   # /compact и --resume - тогда доля пересчитывается по прошлой записи.
   jq_replace "$target" -c --argjson now "$now" --arg est "$est" --arg model "$model" \
-    --arg last "$last" "$JQ_RESCALE"'
+    --arg last "$last" --arg proc "$proc" "$JQ_RESCALE"'
       (.context_window // {}) as $c
       | (($c.context_window_size // 0)) as $size
       | (($c.total_input_tokens // 0) + ($c.total_output_tokens // 0)) as $used
       | (if $used == 0 then ($est | tonumber? // 0) else $used end) as $used
       | ((($c.used_percentage | numbers | select(. > 0)) // 0) | round | [., 100] | min) as $up
+      | (($last | fromjson? | objects) // {}) as $p
+      | (($p.costUsdExact | numbers) // ($p.costUsd | numbers) // 0) as $was
+      | (((.cost // {}).total_cost_usd | numbers) // null) as $cost
+      | (($p.costProc | strings) // "") as $wasproc
+      | (if $proc != "" and $proc != $wasproc and $cost != null
+         then {proc: $proc, carry: (([($was * 100 | round) - ($cost * 100 | round), 0] | max) / 100)}
+         else {proc: $wasproc, carry: (($p.costCarry | numbers) // 0)} end) as $k
+      | (if $cost == null then $was else $cost + $k.carry end) as $total
       | {
           sessionId: (.session_id // ""),
-          costUsd: (((.cost // {}).total_cost_usd // 0) | round),
-          costUsdExact: (((.cost // {}).total_cost_usd // 0) * 100 | round / 100),
+          costUsd: ($total | round),
+          costUsdExact: ($total * 100 | round / 100),
+          costCarry: $k.carry,
           contextPct: (if $size > 0 then ($used / $size * 100 | round) else 0 end),
           contextSize: $size,
           contextTokens: $used,
-          compactPct: (if $up > 0 then $up else rescale($used; ($last | fromjson? | objects) // {}) end),
+          compactPct: (if $up > 0 then $up else rescale($used; $p) end),
           updated: $now
         }
+      | if $k.proc != "" then .costProc = $k.proc else . end
       | if $model != "" then .model = $model else . end' <<<"$input"
   return 0
 }
