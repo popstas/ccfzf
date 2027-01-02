@@ -16,6 +16,7 @@ import {
   FLAGS_ENV, parseFlags, recordCodexSession, validFlags,
 } from './codex-sessions.mjs';
 import { claimMail as claimCodexMail, dropHookState, hookState, mailOutput, reserveWake, saveHookState, wakeToken } from '../codex-hook.mjs';
+import { markExternalMail } from '../mail-marks.mjs';
 import { firstGroup } from '../mailbox.mjs';
 import { sameServed, getMember, currentMember, listMembers, register, servedBy } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState, sameProcess } from '../proc.mjs';
@@ -616,6 +617,9 @@ export const codex = {
         if (opts.writeMail) await opts.writeMail(value);
         else stdout = value;
       });
+      if (result.letters.length) {
+        markExternalMail(member.id, result.letters, bus.env, true);
+      }
       if (result.letters.length && token) {
         try {
           await bus.adapters[TOOL].syncWakeMute(wakeMuteRequest(event, result.letters[0]), bus.env);

@@ -324,19 +324,10 @@ def valid_pending(data, head):
             and isinstance(data.get("at"), (int, float)) and time.time() - data["at"] < PENDING_TTL)
 
 
-def cmd_up(args, stdin, tree):
-    event = json.loads(stdin)
-    tool = event.get("tool_input") or {}
-    message = tool.get("message")
-    if not isinstance(message, str):
-        return
-    head = tree.is_head_address(args["--session"], tool.get("to"))
-    if not head:
-        return
+def _record_up(sid, head, cwd, log, message, tree):
     qs = choices.questions(message)
     if not qs:
         return
-    sid, log = args["--session"], args["--log"]
     digest = hashlib.sha1(json.dumps(
         [[q["n"], q["text"], q["options"], q.get("recommended"), q.get("ok") is True] for q in qs],
         ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
@@ -355,8 +346,30 @@ def cmd_up(args, stdin, tree):
                             "to": head, "at": time.time(),
                             "questions": kept + [{**q, "askedId": digest} for q in qs]})
     ok = sum(1 for q in qs if q.get("ok") is True)
-    divergence.append(log, [tree.row(sid, args.get("--cwd"), "up", len(qs) - ok, ok=ok, to=head,
+    divergence.append(log, [tree.row(sid, cwd, "up", len(qs) - ok, ok=ok, to=head,
                                      askedId=digest, questions=[brief(q) for q in qs])])
+
+
+def cmd_up(args, stdin, tree):
+    event = json.loads(stdin)
+    tool = event.get("tool_input") or {}
+    message = tool.get("message")
+    if not isinstance(message, str):
+        return
+    head = tree.is_head_address(args["--session"], tool.get("to"))
+    if not head:
+        return
+    _record_up(args["--session"], head, args.get("--cwd"), args["--log"], message, tree)
+
+
+def cmd_bus_up(args, stdin, tree):
+    """Письмо шины своему head с вопросами (сырой текст письма на stdin, без обёртки tool_input)."""
+    sid = args["--session"]
+    head = tree.head_of(sid)
+    to = args.get("--to")
+    if not head or (to and head != to):
+        return
+    _record_up(sid, head, args.get("--cwd"), args["--log"], stdin, tree)
 
 
 def find_answers(body, questions):
@@ -394,12 +407,11 @@ def questions_of(data):
             if isinstance(q, dict) and isinstance(q.get("n"), int) and isinstance(q.get("options"), dict)]
 
 
-def cmd_answer(args, stdin, tree):
+def _record_answer(args, body, tree):
     sid, log = args["--session"], args["--log"]
     answerer = tree.head_of(sid)
     if not answerer:
         return
-    body = WRAPPER.sub("", stdin, count=1).split("</cross-session-message>", 1)[0]
     pend = pending_path(log, sid)
     with Lock(pend):
         pending = read_json(pend)
@@ -452,6 +464,16 @@ def cmd_answer(args, stdin, tree):
                 pass
 
 
+def cmd_answer(args, stdin, tree):
+    body = WRAPPER.sub("", stdin, count=1).split("</cross-session-message>", 1)[0]
+    _record_answer(args, body, tree)
+
+
+def cmd_bus_answer(args, stdin, tree):
+    """Ответ head ребёнку по шине: на stdin сырой текст письма без `<cross-session-message>`."""
+    _record_answer(args, stdin, tree)
+
+
 def cmd_veto(args, stdin, tree):
     k = VETO_CONSULTANT.match(stdin)
     if k:
@@ -465,7 +487,10 @@ def cmd_veto(args, stdin, tree):
     divergence.append(args["--log"], [tree.row(sid, args.get("--cwd"), "veto", 1, by="stas", **extra)])
 
 
-COMMANDS = {"up": cmd_up, "answer": cmd_answer, "veto": cmd_veto}
+COMMANDS = {
+    "up": cmd_up, "answer": cmd_answer, "veto": cmd_veto,
+    "bus-up": cmd_bus_up, "bus-answer": cmd_bus_answer,
+}
 
 
 def tree_of(args):
