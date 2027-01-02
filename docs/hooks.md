@@ -13,11 +13,11 @@ context fill. Most of that is written by Claude Code hooks into
 | [`claude-wt-statusline.sh`](../hooks/claude-wt-statusline.sh) | `statusLine`, plus `--hook` on UserPromptSubmit and PreToolUse:Skill | `<id>.status.json` — cost (`costUsd` in whole dollars; `costUsdExact` with cents, for the tree cost of `ccfzf --tree-cost` and `treeCostUsd`, never copied to `state.json`; both are the sum over the session's processes, [below](#cost-across-restarts)), context % (`contextPct`), tokens in context (`contextTokens`) and the share to auto-compact (`compactPct`, 0 = unknown; recomputed from the previous record when the status line sends no `used_percentage`, and by `--compact` after `/compact`), and the model (`model`, the raw `model.id`, no key without one). Hooks get none of them; the status line gets all, together with the context window size. A fresh file (under 5 s) is not rewritten, except when the model changed (`/model` redraws the line once) or the claude process did. Then it runs `ccstatusline` with the untouched input and prints its output. With `--hook` it writes nothing and prints nothing: it only passes the hook input to `ccstatusline --hook` |
 | [`claude-wt-agent-state.sh`](../hooks/claude-wt-agent-state.sh) | SessionStart, PostCompact | `<id>.meta.json` — id, cwd, transcript, source, the claude pid and its start time. The pid is what ties a process to the session it writes after `/clear` or compaction — see [live-detection.md](live-detection.md). On SessionStart of a new session (`startup`, `clear`) it also passes its stdin to `wt-progress.sh session`, the first `state.json` of the session ([below](#board-fields)) |
 | [`ccfzf-dump.sh`](../hooks/ccfzf-dump.sh) | SessionStart | Runs `ccfzf --dump` in the background (≈0.4 s wall, on every SessionStart: startup, resume, clear, compact) |
-| [`claude-wt-neighbors.sh`](../hooks/claude-wt-neighbors.sh) | SessionStart, UserPromptSubmit, PostToolUse | Claude Code head sessions only: `additionalContext` with the [neighbors note](#neighbors-note); `~/.ccfzf/neighbors/<id>.json` (the list sent last) and `<id>.checked` (when) |
+| [`claude-wt-neighbors.sh`](../hooks/claude-wt-neighbors.sh) | SessionStart, UserPromptSubmit, PostToolUse (Claude Code, Codex); SessionStart, PreInvocation (`agy`) | Head sessions (`claude-wt-neighbors.sh [claude\|codex\|agy]`): `additionalContext` (Claude/Codex) or `injectSteps` (`agy`) with the [neighbors note](#neighbors-note); `~/.ccfzf/neighbors/<id>.json` (the list sent last) and `<id>.checked` (when). For Codex, `SessionStart` resets both files inside `claude-wt msg hook codex` |
 | [`claude-wt-hints.sh`](../hooks/claude-wt-hints.sh) | UserPromptSubmit, PostToolUse (Claude Code, Codex), PreInvocation (`agy`) | the [limit hint](#limit-hint); `~/.ccfzf/hints/<id>.json` (what this session was told), `~/.ccfzf/limits/waiting/<id>.json` (a Codex or `agy` session on the bus that was told to stop) and a line in `~/.ccfzf/stats/hints.jsonl`. On a Codex prompt of the human removes that `waiting` record |
 | `claude-wt msg hook claude` (the CLI, not a file here) | SessionStart, Stop | Bus mail: registers a member's new id and stays as its receiver; writes under `~/.ccfzf/bus/`, and next to the files above only `<id>.mail.json` and `<id>.mailin` ([below](#wake-marks)), never `state.json` ([below](#bus-mail-hooks)) |
-| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop, plus PostToolUse with [`--mail`](#codex-mail-delivery) | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` (`state: "active"` with `humanAt` on submit, `state: "idle"` on empty Stop, `state: "review"` with summary, turn identity, `humanAt`, choices or `freeQuestion` on non-empty Stop); `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text; `<id>.answers.json` for questions and `mark important` results. Invalidates its own state before clearing its data on the next accepted prompt or final Stop ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting) before reading those records, which can update `bell-mail-down.json` there. A prompt that is not a bus letter, wake or notice removes `<id>.snooze.json` ([below](#snooze-request)). |
-| [`agy-progress.py`](../hooks/agy-progress.py) | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | Antigravity CLI (`agy`) lifecycle hook (`source: "agy"`): `<id>.state.json` with state, summary, `turnAt`, `humanAt`, `turnId`, `turnFrom`, `quiet`, `loudAt`, `choices`, `freeQuestion`, context tokens/pct; `<id>.asked.json` for numbered `1a` questions, `<id>.answer.json` for the full last answer (reading `transcript_full.jsonl` when `transcript.jsonl` truncates `content`), and `<id>.answers.json` for questions and `mark important` results. Publishes data files before `state.json` and clears them on `SessionStart`, human `PreInvocation`, error/empty `Stop`, or quiet external `Stop` (unless `wait.ask == "-"`). A turn with its own snooze request ends quiet; a human `PreInvocation` removes `<id>.snooze.json` ([below](#snooze-request)) |
+| [`codex-choices.py`](../hooks/codex-choices.py) | UserPromptSubmit, Stop, plus PostToolUse with [`--mail`](#codex-mail-delivery) | For `CLAUDE_WT_AGENT=codex` only: `<id>.state.json` (`state: "active"` with `humanAt`, `humanFirst`, `turnFrom`, `loudAt`, `askedAt` on submit; `state: "idle"` on empty Stop; `state: "review"` with summary, turn identity, `humanAt`, `humanFirst`, `turnFrom`, `quiet`, `loudAt`, `askedAt`, choices or `freeQuestion` on non-empty Stop); `<id>.asked.json` for numbered questions, otherwise `<id>.answer.json` for the final text; `<id>.answers.json` for questions and `mark important` results; `<id>.attention.json` and `<id>.task-status.json` via `task status --detect --auto`. Runs `divergence.py` and `decisions.py veto` on human prompts before clearing `asked.json`; clears `<id>.wait.json`, `<id>.mark.json`, `<id>.snooze.json` on human prompts (keeps them and `asked.json` on bus turns); runs `consult.py` and `away.py` on Stop (skipped when `--mail` already returned `decision: "block"`), respects `<id>.mailin`→`<id>.mailturn`, `wait.json` (`external`), and `snooze.json` ([below](#codex-answers-and-questions)). On submit it also synchronizes [Codex mail bell muting](#codex-mail-bell-muting). |
+| [`agy-progress.py`](../hooks/agy-progress.py) | SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop | Antigravity CLI (`agy`) lifecycle hook (`source: "agy"`): `<id>.state.json` with state, summary, `turnAt`, `humanAt`, `humanFirst`, `askedAt`, `turnId`, `turnFrom`, `quiet`, `loudAt`, `choices`, `freeQuestion`, context tokens/pct; `<id>.asked.json` for numbered `1a` questions, `<id>.answer.json` for the full last answer (reading `transcript_full.jsonl` when `transcript.jsonl` truncates `content`), `<id>.answers.json` for questions and `mark important` results, and `<id>.attention.json`/`<id>.task-status.json` via `task status --detect --auto`. Runs `divergence.py` and `decisions.py veto` on raw human `lastUserInput` before clearing `asked.json`; runs `consult.py` and `away.py` on Stop (returning `{"decision": "continue", "reason": ...}`); handles `<id>.mailin`→`<id>.mailturn`, `wait.json` (`external`), and `<id>.snooze.json` ([below](#snooze-request)) |
 
 `wt-progress.sh` folds the numbers from `status.json` into `state.json` on its
 next event, so a reader that only gets one file per session still has them.
@@ -140,7 +140,8 @@ what to do.
 
 - Only a top head on autopilot: `autopilot: true` in
   `~/.ccfzf/heads/<id>.json` (`claude-wt head autopilot on`) and no `headId` in
-  `~/.ccfzf/children/<id>.json`.
+  `~/.ccfzf/children/*.json` (matched by `sessionId` or vendor `agentId`, so a
+  coordinator on `agy` or Codex is never gated).
 - Only a question: a `?` in its text or a recommended option. A report with
   lettered sub-items is not one.
 - A question marked `(ок)` or `(ok)` is a permission and goes to the human as
@@ -152,9 +153,11 @@ what to do.
   the answer without the line, and the second stop lets it through (`repeat`).
   `Консультант K1: …` is a report of a past answer, not that line.
 - Once per turn, by `~/.claude/claude-wt/<id>.consult.json`
-  (`{open, returned}`), not by `stop_hook_active`: a turn woken by a bus letter
-  (`asyncRewake`) ends with that flag set too. So a turn already returned for a
-  scratchpad file can be returned here once more.
+  (`{open, returned, turn?}`), not by `stop_hook_active` alone: a turn woken by
+  a bus letter (`asyncRewake`) ends with that flag set too, while Codex may omit
+  `stop_hook_active` on a repeated Stop (matched by `open: true` + `turn` =
+  `codexTurnId`). So a turn already returned for a scratchpad file can be
+  returned here once more, and Codex never loops on Stop.
 - A turn returned by the [reply hint](#reply-hint) is not returned here
   (`repeat`).
 - A returned turn records nothing. `returned` keeps the hashes of the last ten
@@ -162,7 +165,10 @@ what to do.
   question would still show up in the Answer window.
 - Any failure lets the turn end as usual, a journal that can't be written
   included.
-- Claude Code only: a head on Codex or `agy` has no consultant.
+- Supported on Claude Code (`wt-progress.sh`, `decision: "block"`), Codex
+  (`codex-choices.py`, `decision: "block"`, skipped when `--mail` already
+  returned `block`) and `agy` (`agy-progress.py`, `decision: "continue"` with
+  `continuationActive`). Shared logic lives in [`hook_common.py`](../hooks/hook_common.py).
 
 The mode is the first line of `~/.ccfzf/consult-gate`: `on`, `shadow` (log
 only) or `off`; no file means `shadow`, any other value `off`. It is read on
@@ -238,20 +244,21 @@ It returns only when all of these hold:
 - and one of:
   - **gone** — no input on any computer (`lastInputAt` of the tracker files) and
     no message of the human for 30 minutes. A message is `humanAt` of a Claude
-    Code session without `headId`, unless `humanFirst` (the first prompt of a
-    session may come from an inbox). With no mark at all there is no data, and
-    the turn is not returned;
+    Code, Codex (`codex-choices`) or `agy` session without `headId`, unless
+    `humanFirst` (the first prompt of a session may come from an inbox). With
+    no mark at all there is no data, and the turn is not returned;
   - **backlog** — the median wait of the last three answered question messages
     (`askedAt` in the divergence log, at most 12 hours old, not `snoozed`) is
-    over 15 minutes, and at least 2 other sessions wait: alive, Claude Code,
-    without `headId`, with open `choices` asked within 12 hours, not snoozed
-    (`~/.ccfzf/hints/snoozed.json`, `<id>.snooze.json`).
+    over 15 minutes, and at least 2 other sessions wait: alive (Claude registry,
+    bus `members/*.json` + `/proc`, or `agy` `presence/*.lock`), without
+    `headId` (matched by `sessionId` or `agentId`), with open `choices` asked
+    within 12 hours, not snoozed (`~/.ccfzf/hints/snoozed.json`, `<id>.snooze.json`).
 
 A head whose question has no `(ок)` and no `Консультант:` line is also reminded
 to ask the consultant first.
 
 At most once per turn and once an hour per session, by
-`~/.claude/claude-wt/<id>.away.json` `{open, at, returned}`. A turn already
+`~/.claude/claude-wt/<id>.away.json` `{open, at, returned, turn?}`. A turn already
 returned by the consultant gate or for a [scratchpad file](#scratchpad-files)
 (`<id>.scratch.json`, removed on the next `stop`) is not returned, and a turn
 returned here is not returned by the consultant gate. A session told to stop by
@@ -259,7 +266,9 @@ the [limit hint](#limit-hint) is not returned either. `returned` keeps the hashe
 `answers.py` leaves them out of `<id>.answers.json`. Each return, and the next
 `stop` of that turn, is a line in `~/.ccfzf/stats/hints.jsonl`:
 `{at, sessionId, agent, hint: "away", level: "gone"|"backlog"|"repeat", data:
-{idleMin|waitMin, waiting, consult}}`. Claude Code only.
+{idleMin|waitMin, waiting, consult}}`. Supported on Claude Code, Codex
+(`decision: "block"`, `agent: "codex"`) and `agy` (`decision: "continue"`,
+`agent: "agy"`).
 
 Both hints are on unless `~/.ccfzf/hints.conf` (`CCFZF_HINTS_CONF`) says
 otherwise: the lines `limits=on` and `away=on`; any other value is `off`, no
@@ -515,7 +524,7 @@ questions. The hook writes it on `stop`:
 
 ## Task status at the end of a turn
 
-On Stop, `wt-progress.sh` starts `claude-wt task status --session-id <id> --detect --auto` ([claude-wt.md](claude-wt.md#task-status-the-task-status-of-a-session)) when `settings.atTurnEnd` is true in `~/.config/claude-wt-statuses.json`. Off, it costs one read of that file and starts nothing. On, the call runs detached: nothing reaches the hook's stdout, stderr or exit code, and the turn does not wait for it unless the [quiet label](#quiet-label) is asked for (1 s at most). It starts before `state.json` is written. It sends `text` and `at` from `<id>.answer.json` and `questions` (is there an `<id>.asked.json`); the result is `<id>.task-status.json`, written by the CLI. A failure is one line in `~/.ccfzf/task-status.log`. Skipped: a subagent, `claude -p` (`CLAUDE_CODE_ENTRYPOINT` is `sdk-*`), a clarification fork, a cache ping, a turn with no text or with the answer `.`. The command is the `cli/` next to the hook, so both come from one checkout. Claude Code only: the codex and agy hooks do not call it.
+On Stop, `wt-progress.sh`, `agy-progress.py` and `codex-choices.py` start `claude-wt task status --session-id <id> --detect --auto` ([claude-wt.md](claude-wt.md#task-status-the-task-status-of-a-session)) when `settings.atTurnEnd` is true in `~/.config/claude-wt-statuses.json`. Off, it costs one read of that file and starts nothing. On, the call runs detached: nothing reaches the hook's stdout, stderr or exit code, and the turn does not wait for it unless the [quiet label](#quiet-label) is asked for (1 s at most). It starts before `state.json` is written. It sends `text`, answer identity `at` (`answer.at`, or `asked.turnId` for a Codex turn with questions) and `questions` (is there an `<id>.asked.json`); the result is `<id>.task-status.json`, written by the CLI. A failure is one line in `~/.ccfzf/task-status.log`. Skipped: a subagent, `claude -p` (`CLAUDE_CODE_ENTRYPOINT` is `sdk-*`), a clarification fork, a cache ping, a turn with no text or with the answer `.`. The command is the `cli/` next to the hook, so both come from one checkout. Shared Python helper: [`hook_common.py`](../hooks/hook_common.py).
 
 ## Answers history
 
@@ -1006,14 +1015,10 @@ the main thread after a finished turn (`review`, `idle`) marks the file
 checks ([scratchpad](#scratchpad-files), [consultant](#consultant-gate)) records
 no state and stays quiet; one returned by another blocking `Stop` hook ends loud.
 
-Codex rows of `--state` are built from the rollout and carry no `humanAt` or
-question marks, so nothing in the session wakes a snoozed Codex one, only the
-deadline or an unsnooze by hand (the same holds for a snooze set by hand).
-
-`agy-progress.py` applies the same rule on `Stop` and removes the file on a human
-prompt (not on a bus wake). Codex has no quiet turns: `codex-choices.py` only
-removes the file, on a prompt that is not a bus letter or notice (with or
-without the bell-mail marker). The `.` of `claude-wt session extend` reaches
+`agy-progress.py` and `codex-choices.py` apply the same rule on `Stop` and remove the file on a human
+prompt (not on a bus wake or bus letter). `ccfzf --state` overlays `codex-choices` `state.json` and `<id>.mail.json`
+on top of the Codex rollout, so snooze wake marks (`humanAt`, `askedAt`, `mailAt`, `loudAt`, `quiet`) work across
+Claude Code, Codex and `agy` alike. The `.` of `claude-wt session extend` reaches
 only Claude Code, where the whole turn is absorbed ([below](#auto-extend)):
 the request stays and nothing rings.
 
@@ -1120,35 +1125,41 @@ notification and compaction do not move it.
 
 `mailAt` is the arrival of the last letter **from outside**: a `telegram-connect`
 chat or a `claude-wt msg` letter from a session that is neither an ancestor nor a
-descendant of this one (reports of children and words of the head do not wake).
-Only a Claude recipient has it. The bus receiver
-([below](#bus-mail-hooks)) writes `<id>.mail.json` `{"at"}` as soon as it sees
-the letter, so a letter it holds back (open questions, a declared wait) counts
-too; the value is the time the letter reached the mailbox, so seeing it again
-does not move it. A letter that comes while no receiver runs (closed window,
-a turn going on after the last delivery) is marked when a receiver next sees it,
-with that same arrival time. `wt-progress.sh` copies it into `state.json` on its
-next event; `--state` reads the file, so a held letter shows at once.
+descendant of this one (reports of children — including multi-level trees with
+vendor `agentId` — and words of the head do not wake).
+All three agents (Claude, Codex, `agy`) have it via shared
+[`mail-marks.mjs`](../cli/lib/bus/mail-marks.mjs): `claude-wt msg send` writes
+`<id>.mail.json` `{"at"}` as soon as the letter is stored in the mailbox (and
+the Claude receiver also marks held letters it sees), so a letter that waits
+counts too; the value is the mailbox arrival time, so seeing it again does not
+move it. `ccfzf --state` reads `<id>.mail.json` directly for Claude, `agy` and
+Codex, so a held letter shows at once.
 
-A letter **handed** to the session also leaves `<id>.mailin`. `stop` takes it
-(renaming it to `<id>.mailturn` until the turn end is written, so a `stop` that
+A letter **handed** to the session (by the Claude waiter, `agy` `take`, or
+Codex `claim`) also leaves `<id>.mailin`. `Stop` takes it
+(renaming it to `<id>.mailturn` until the turn end is written, so a `Stop` that
 returns the turn keeps it) and ends the turn loud, whether the letter started
 the turn or came in the middle of it. A wake by mail fires no
-`UserPromptSubmit`, so `turnFrom`, `turnAt` and `humanAt` do not change.
+`UserPromptSubmit` in Claude, so `turnFrom`, `turnAt` and `humanAt` do not change.
 `SendMessage` between Claude sessions is not mail here: its turn is judged by
 the rules below.
 
-**Codex and `agy`** get no `askedAt` or `mailAt`, and their mail does not make
-a turn loud, though both track `humanAt` in `<id>.state.json` (human prompts
-advance it; `agy` `WAKE_TRIGGER` and Codex mail wakes and `codex-bell-mail` prompts preserve
-the previous `humanAt` and leave `<id>.mark.json` intact):
+**Bus decisions journal (`decisions.py bus-up` / `bus-answer`).** When a child
+or head sends a letter over the bus (`claude-wt msg send`),
+[`bus-decisions.mjs`](../cli/lib/bus/bus-decisions.mjs) checks the head tree
+(including `agentId` links) and records numbered questions sent up to the head
+(`bus-up`) and head answers to waiting questions (`bus-answer`) in
+`~/.ccfzf/decisions/decisions.jsonl`, with a fast prefilter and 2 s fail-open
+timeout. Human `1a` answers (`divergence.py`) and `вето` (`decisions.py veto`)
+run on human prompts in `wt-progress.sh`, `agy-progress.py` and
+`codex-choices.py`.
 
 | In the `--state` row | Codex | `agy` |
 |---|---|---|
-| a human prompt | `state: active`, `turnAt`, `humanAt` (from `codex-choices.py`; no `turnFrom`) | `turnFrom: human` (`bus` for a mail wake), `humanAt` |
-| a letter | preserves `humanAt` on a mail wake or `codex-bell-mail` prompt | `turnFrom: bus`, preserves `humanAt` |
-| a question | `choices` / `freeQuestion` from `codex-choices.py`; no `askedAt` | `state: question` on a tool confirmation, `asks` for numbered choices; no `askedAt` |
-| a loud turn end | no `quiet`, `loudAt`; only `state: review` and `updated` | `quiet`, `loudAt` |
+| a human prompt | `state: active`, `turnFrom: human`, `turnAt`, `humanAt`, `humanFirst`; clears `wait`/`snooze`/`asked` (after `divergence`/`veto`) | `turnFrom: human`, `humanAt`, `humanFirst`; clears `wait`/`snooze`/`asked` (after `divergence`/`veto`) |
+| a letter | `turnFrom: bus`, preserves `humanAt`, `asked`, `wait`, `snooze`; external mail sets `mailAt` and `mailin`→`mailturn` | `turnFrom: bus`, preserves `humanAt`, `asked`, `wait`, `snooze`; external mail sets `mailAt` and `mailin`→`mailturn` |
+| a question | `choices` / `freeQuestion`, `asks`, `askedAt` | `state: question` on a tool confirmation, `asks`, `askedAt` |
+| a turn end | `quiet`, `loudAt`, `askedAt`, `mailAt` (overlaid in `codex_sessions`; fresh rollout wins over stale `active` hook state) | `quiet`, `loudAt`, `askedAt`, `mailAt` |
 
 `CLAUDE_WT_STATE_DIR` and `CCFZF_CHILDREN_DIR` override the state and children
 directories, the same variables the CLI reads. `ccfzf --state` passes the three
@@ -1295,11 +1306,20 @@ session appeared or closed, or its name, directory, branch or task changed.
 `working` against `waiting` is printed but is not a change. It comes with the
 next prompt or tool result, so an idle session is not woken.
 
-The wrapper starts Node only for a head, not for a subagent (`agent_id` in the
-input) and at most once a minute per session; a non-head costs one `bash` and one
-`cat`. Any failure is silent with exit 0: a broken input, no `node`, `ccfzf` that
-does not answer (the stored list stays, so nothing is reported as closed). A
-clarification fork (`CLAUDE_WT_CLARIFY=1`) is skipped.
+[`claude-wt-neighbors.sh`](../hooks/claude-wt-neighbors.sh) takes an optional
+agent argument (`claude` by default, `codex`, or `agy`). For `codex` and `agy`
+it requires `CLAUDE_WT_AGENT=<agent>` and filters subagents (`agent_id` or
+`ANTIGRAVITY_ROOT_CONVERSATION_ID != conversationId`). Output is
+`hookSpecificOutput.additionalContext` for Claude/Codex and `injectSteps` with
+a `systemMessage` (`{}` on silence) for `agy`. For Codex, `SessionStart` resets
+`~/.ccfzf/neighbors/<id>.json` and `<id>.checked` inside
+`claude-wt msg hook codex`.
+
+The wrapper starts Node only for a head, not for a subagent
+and at most once a minute per session; a non-head costs one `bash` and one
+`cat`. Any failure is silent with exit 0 (`{}` for `agy`): a broken input, no
+`node`, `ccfzf` that does not answer (the stored list stays, so nothing is
+reported as closed). A clarification fork (`CLAUDE_WT_CLARIFY=1`) is skipped.
 
 ## Why the dump hook
 
@@ -1525,17 +1545,27 @@ well as checking its time: even two completions within one second have
 different identities. The full text stays out of the session dump.
 
 On an accepted prompt or final Stop the hook removes its own state, then its own
-answer and asked files. On `UserPromptSubmit` it writes `state: "active"` with
-`updated`, `turnAt`, `turnStart`, and `humanAt` (a mail wake or `codex-bell-mail` prompt
-preserves the previous `humanAt` and keeps `<id>.mark.json`; any other prompt
-advances `humanAt` and clears stale `<id>.mark.json`). On an empty `Stop`
-(including whitespace) it consumes `<id>.mark.json` and writes `state: "idle"`
-preserving `humanAt`. On a non-empty `Stop` it publishes new data (`asked.json`
-or `answer.json`, plus `<id>.answers.json` for numbered questions or a turn
-marked with `claude-wt mark important`) atomically, confirms the write, and
-publishes `state: "review"` (preserving `humanAt`) last. A new prompt, empty
-Stop, or interrupted turn therefore cannot restore old buttons or pair a new
-answer with an old question. Files left by an interrupted publication are
+answer and asked files (except on a bus turn, which preserves `<id>.asked.json`,
+`choices`, `<id>.wait.json`, `<id>.mark.json`, and `<id>.snooze.json`). On
+`UserPromptSubmit` it writes `state: "active"` with `updated`, `turnAt`,
+`turnStart`, `humanAt`, `humanFirst`, `turnFrom` (`human` or `bus`), `loudAt`,
+`askedAt`, and `quiet: false`; a human prompt runs `divergence.py` and
+`decisions.py veto` before removing `<id>.asked.json` and clears `wait`, `mark`,
+`snooze`, `attention`, and `mailturn`. On an empty `Stop` (including whitespace)
+it consumes `<id>.mark.json` and writes `state: "idle"` preserving `humanAt`,
+`humanFirst`, `turnFrom`, `loudAt`, and `askedAt`. On a non-empty `Stop` (after
+`--mail` had nothing to block) it moves `<id>.mailin` to `<id>.mailturn` and
+runs `consult.py` / `away.py` (using `open: true` + `turn` = `codexTurnId` so
+Codex never loops even without `stop_hook_active`); if a gate returns
+`decision: "block"` it prints that JSON and exits without touching state or data
+files. Otherwise it publishes new data (`asked.json` or `answer.json` — or
+carries previous `asked.json`/`choices` on a bus turn without new questions when
+`not quiet or wait.ask == "-"` — plus `<id>.answers.json`), starts detached
+`task status --detect --auto` (polling `<id>.attention.json` when applicable),
+and publishes `state: "review"` with `turnFrom`, `humanFirst`, `quiet`,
+`loudAt`, and `askedAt` last, then removes `<id>.mailturn`. A new human prompt,
+empty Stop, or interrupted turn therefore cannot restore old buttons or pair a
+new answer with an old question. Files left by an interrupted publication are
 removed on the next event.
 
 The hook preserves a state whose `source` belongs to another writer.
