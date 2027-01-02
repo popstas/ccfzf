@@ -438,10 +438,10 @@ const body2 = (over = {}) => body({
 const answer = (over = {}) => ({
   ok: true,
   chat: {
-    chat_id: 555, kind: 'user', title: 'Марина', username: 'login', participants_count: null,
+    chat_id: 555, kind: 'user', title: 'Тест Адресат', username: 'login', participants_count: null,
   },
   message: {
-    id: 12, date: iso(-100), author: 'Марина', text: 'когда?', media: null, topic_id: null,
+    id: 12, date: iso(-100), author: 'Тест Адресат', text: 'когда?', media: null, topic_id: null,
   },
   ...over,
 });
