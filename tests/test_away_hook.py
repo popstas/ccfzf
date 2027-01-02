@@ -158,14 +158,25 @@ def test_recent_message_of_a_headless_session_means_present(g):
 
 
 @with_away
-def test_first_prompt_child_and_codex_messages_are_not_presence(g):
+def test_first_prompt_and_child_messages_are_not_presence(g):
     g.input_ago(47)
     g.session(3, humanAt=g.now - 600, humanFirst=True)
     child = g.session(4, humanAt=g.now - 600)
     g.put(g.ccfzf / "children" / (child + ".json"), {"sessionId": child, "headId": sid_of(9)})
-    g.session(5, humanAt=g.now - 600, source="codex-choices")
-    g.session(6, humanAt=g.now - 600, source="agy")
+    g.session(5, humanAt=g.now - 600, source="codex-choices", humanFirst=True)
+    g.session(6, humanAt=g.now - 600, source="agy", humanFirst=True)
+    g.session(7, humanAt=g.now - 600, source="transcript")
     assert "его нет 47 минут" in g.reason()
+
+
+@with_away
+def test_agy_and_codex_human_messages_count_as_presence(g):
+    g.input_ago(47)
+    g.session(5, alive=False, humanAt=g.now - 600, source="codex-choices", humanFirst=False)
+    assert g.reason() is None
+    (g.state_dir / (sid_of(5) + ".state.json")).unlink()
+    g.session(6, alive=False, humanAt=g.now - 600, source="agy", humanFirst=False)
+    assert g.reason() is None
 
 
 @with_away
@@ -249,13 +260,64 @@ def test_who_does_not_wait(g):
     g.put(g.state_dir / (own + ".snooze.json"), {"until": g.now + 600, "at": g.now})
     g.waiting(6, choices=None)
     g.waiting(7, asked_ago=13 * 60)
-    g.waiting(8, source="codex-choices")
-    g.waiting(9, source="agy")
+    g.waiting(8, alive=False, source="codex-choices")
+    g.waiting(9, alive=False, source="agy")
+    g.waiting(11, source="transcript")
     # Своя прежняя запись с открытым вопросом тоже не очередь перед своим.
     g.put(g.state_dir / (SID + ".state.json"), {"sessionId": SID, "choices": {"id": "x"}})
     assert g.reason() is None
     g.waiting(10)
     assert "перед твоим ещё 2" in g.reason()
+
+
+@with_away
+def test_agy_and_codex_live_waiting_count_and_agent_id_child_and_agent_arg(g):
+    import fcntl
+    g.input_ago(1)
+    for i, wait in enumerate((20, 36, 50)):
+        g.answered(sid_of(90 + i), wait=wait, ago=60 - i)
+    # 1) Живой codex в шине (members/*.json + /proc)
+    codex_sid = g.waiting(12, alive=False, source="codex-choices")
+    proc = subprocess.Popen(["sleep", "60"])
+    g.procs.append(proc)
+    with open("/proc/%d/stat" % proc.pid) as f:
+        start = int(f.read().rsplit(")", 1)[1].split()[19])
+    boot = open("/proc/sys/kernel/random/boot_id").read().strip()
+    g.put(g.ccfzf / "bus" / "members" / (codex_sid + ".json"), {
+        "id": codex_sid, "tool": "codex", "pid": proc.pid, "pidStarted": start, "boot": boot, "movedTo": None,
+    })
+    # 2) Живой agy по presence/<id>.lock с удержанным flock (даже вне шины)
+    agy_sid = g.waiting(13, alive=False, source="agy")
+    lock_path = g.home / ".gemini" / "antigravity-cli" / "presence" / (agy_sid + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = open(lock_path, "w")
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert "перед твоим ещё 2" in g.reason()
+    finally:
+        lock_fd.close()
+
+    # 3) 5-й аргумент CLI `agent` пишется в hints.jsonl, а ребёнок по agentId не гейтится
+    away_py = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "away.py")
+    env = dict(os.environ, HOME=str(g.home), CLAUDE_WT_STATE_DIR=str(g.state_dir))
+    agy_me = sid_of(50)
+    g.answered(agy_me, wait=1, ago=24 * 60)
+    g.input_ago(47)
+    r = subprocess.run([sys.executable, "-I", "-B", away_py, agy_me, str(g.state_dir), "", "", "agy"],
+                       input=ASK, text=True, capture_output=True, env=env)
+    assert r.returncode == 0 and json.loads(r.stdout)["decision"] == "block"
+    assert [row for row in g.rows() if row["sessionId"] == agy_me][-1]["agent"] == "agy"
+
+    # Ребёнок (coord) по agentId не гейтится
+    coord_spawn = sid_of(51)
+    coord_agent = sid_of(52)
+    g.answered(coord_agent, wait=1, ago=24 * 60)
+    g.put(g.ccfzf / "children" / (coord_spawn + ".json"), {
+        "sessionId": coord_spawn, "headId": SID, "agent": "agy", "agentId": coord_agent, "name": "co-test",
+    })
+    r2 = subprocess.run([sys.executable, "-I", "-B", away_py, coord_agent, str(g.state_dir), "", "", "agy"],
+                        input=ASK, text=True, capture_output=True, env=env)
+    assert r2.returncode == 0 and r2.stdout == ""
 
 
 @with_away

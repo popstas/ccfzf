@@ -147,12 +147,24 @@ class Tree:
             if not isinstance(rec, dict) or not isinstance(rec.get("sessionId"), str):
                 continue
             self.records[rec["sessionId"]] = rec
+            aid = rec.get("agentId")
+            if isinstance(aid, str) and aid:
+                self.records[aid] = rec
             if isinstance(rec.get("headId"), str) and rec["headId"]:
                 self.has_kids.add(rec["headId"])
         self._registry = None
 
     def kids_of(self, sid):
-        return [k for k, rec in self.records.items() if rec.get("headId") == sid and k != sid]
+        seen, out = set(), []
+        for rec in self.records.values():
+            if rec.get("headId") != sid:
+                continue
+            aid = rec.get("agentId")
+            kid = aid if isinstance(aid, str) and aid else rec.get("sessionId")
+            if isinstance(kid, str) and kid and kid != sid and kid not in seen:
+                seen.add(kid)
+                out.append(kid)
+        return out
 
     def head_of(self, sid):
         h = (self.records.get(sid) or {}).get("headId")
