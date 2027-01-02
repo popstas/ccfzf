@@ -167,18 +167,24 @@ EOF
 
 cat <<EOF
 
-limit hint for codex and agy: the installer edits neither file. Back each up
-and add the entry by hand next to your own hooks.
+limit hint and neighbors note for codex and agy: the installer edits neither
+file. Back each up and add the entries by hand next to your own hooks.
 
-codex, ~/.codex/hooks.json (then trust the hook in codex with /hooks):
+codex, ~/.codex/hooks.json (then trust the hooks in codex with /hooks):
 
 {
   "hooks": {
     "UserPromptSubmit": [
-      { "hooks": [ { "type": "command", "command": "bash $dst_dir/claude-wt-hints.sh codex", "timeout": 5 } ] }
+      { "hooks": [
+        { "type": "command", "command": "bash $dst_dir/claude-wt-neighbors.sh codex", "timeout": 15 },
+        { "type": "command", "command": "bash $dst_dir/claude-wt-hints.sh codex", "timeout": 5 }
+      ] }
     ],
     "PostToolUse": [
-      { "hooks": [ { "type": "command", "command": "bash $dst_dir/claude-wt-hints.sh codex", "timeout": 5 } ] }
+      { "hooks": [
+        { "type": "command", "command": "bash $dst_dir/claude-wt-neighbors.sh codex", "timeout": 15 },
+        { "type": "command", "command": "bash $dst_dir/claude-wt-hints.sh codex", "timeout": 5 }
+      ] }
     ]
   }
 }
@@ -186,6 +192,14 @@ codex, ~/.codex/hooks.json (then trust the hook in codex with /hooks):
 agy, ~/.gemini/config/hooks.json:
 
 {
+  "claude-wt-neighbors": {
+    "SessionStart": [
+      { "type": "command", "command": "bash $dst_dir/claude-wt-neighbors.sh agy", "timeout": 15 }
+    ],
+    "PreInvocation": [
+      { "type": "command", "command": "bash $dst_dir/claude-wt-neighbors.sh agy", "timeout": 15 }
+    ]
+  },
   "claude-wt-hints": {
     "PreInvocation": [
       { "type": "command", "command": "bash $dst_dir/claude-wt-hints.sh agy", "timeout": 5 }

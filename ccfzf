@@ -4302,15 +4302,45 @@ def codex_sessions(now, cache, facts, marks=None, projects=(), children_dir="", 
         if not mtime:
             at = at_of(sid)
             mtime = at / 1000.0 if at else 0.0
+        def load_hook(suffix):
+            try:
+                with open(os.path.join(STATUS_DIR, sid + suffix), encoding="utf-8") as fh:
+                    o = json.load(fh)
+                    return o if isinstance(o, dict) else {}
+            except (OSError, ValueError):
+                return {}
+
+        raw_hook = load_hook(".state.json")
+        hook_state = raw_hook if raw_hook.get("source") == "codex-choices" else {}
+        mail_at = num(load_hook(".mail.json").get("at"))
         agent = None
-        if f.get("state"):
-            agent = settle_stale({
-                "state": f["state"], "summary": f.get("summary", ""), "updated": int(num(mtime)),
-                "turnAt": num(f.get("turnAt")), "contextPct": int(num(f.get("contextPct"))),
+        if f.get("state") or hook_state or mail_at:
+            rollout_updated = int(num(mtime))
+            hook_updated_raw = num(hook_state.get("updated")) if hook_state else 0
+            use_hook_core = bool(hook_state) and (not f.get("state") or hook_updated_raw >= rollout_updated)
+            hook_summary = hook_state.get("summary") if isinstance(hook_state.get("summary"), str) else ""
+            agent = {
+                "state": hook_state.get("state", "") if use_hook_core else f.get("state", ""),
+                "summary": (hook_summary or f.get("summary", "")) if use_hook_core else f.get("summary", ""),
+                "updated": int(hook_updated_raw) if use_hook_core else rollout_updated,
+                "turnAt": num(hook_state.get("turnAt")) if use_hook_core else num(f.get("turnAt")),
+                "contextPct": int(num(f.get("contextPct"))),
                 "contextTokens": int(num(f.get("contextTokens"))),
                 "compactPct": int(num(f.get("compactPct"))),
                 "source": "codex",
-            }, now)
+            }
+            if hook_state:
+                agent.update({
+                    "humanAt": num(hook_state.get("humanAt")),
+                    "turnFrom": hook_state.get("turnFrom") if isinstance(hook_state.get("turnFrom"), str) else "",
+                    "quiet": hook_state.get("quiet") is True,
+                    "loudAt": num(hook_state.get("loudAt")),
+                    "askedAt": num(hook_state.get("askedAt")),
+                    "asks": hook_state.get("state") in ASKS_STATES and has_choices(hook_state.get("choices")),
+                })
+            if mail_at:
+                agent["mailAt"] = mail_at
+            agent = settle_stale(agent, now)
         owner = project_owner(cwd, projects, marks or {}) if cwd else ""
         shell, shell_cmd = background_shell(
             {"pid": m["pid"]} if sid in live and m.get("pid") else None,

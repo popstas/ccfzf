@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Stop: Стас ответит не скоро - вернуть ход с вопросом один раз (docs/hooks.md, "Reply hint").
 
-argv: id сессии, каталог state-файлов, "1" при stop_hook_active, "1", когда этот ход уже вернул consult.py;
+argv: id сессии, каталог state-файлов, "1" при stop_hook_active, "1", когда этот ход уже вернул consult.py,
+опционально имя агента (5-й аргумент, по умолчанию "claude");
 stdin - последний ответ агента, stdout - решение хука Stop или пусто. Субагентов, `claude -p` и форки
-отсекает wt-progress.sh.
+отсекает вызывающий хук.
 
 Один возврат на ход - по `<id>.away.json` `{open, at, returned}`, не чаще раза в час. `returned` - отпечатки
 возвращённых ответов, по ним answers.py не берёт такой вопрос в историю.
 """
 import datetime
+import errno
+import fcntl
 import json
 import os
 import sys
@@ -19,9 +22,11 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import choices  # noqa: E402
 import consult  # noqa: E402
 import decisions  # noqa: E402
+import hook_common  # noqa: E402
 
 USER = os.path.expanduser("~")
 HOME = os.path.join(USER, ".ccfzf")
+KNOWN_SOURCES = (None, "", "agy", "codex-choices")
 GONE_SEC = 30 * 60          # столько нет ни ввода, ни сообщения человека - отошёл
 SLOW_SEC = 15 * 60          # медиана ожидания больше - завал
 SLOW_MESSAGES = 3
@@ -66,7 +71,7 @@ def enabled():
 
 
 def head_of(sid):
-    return record(os.path.join(env_dir("CCFZF_CHILDREN_DIR", HOME, "children"), sid + ".json")).get("headId")
+    return hook_common.head_of(sid, env_dir("CCFZF_CHILDREN_DIR", HOME, "children"))
 
 
 def divergence_rows(sid):
@@ -115,26 +120,96 @@ def recent_states(state_dir, now):
     return out
 
 
+def _proc_started(pid):
+    try:
+        with open("/proc/%d/stat" % int(pid), encoding="utf-8", errors="replace") as f:
+            # Поле 22 (starttime); имя процесса в скобках бывает с пробелами.
+            return f.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, TypeError, ValueError, IndexError):
+        return None
+
+
+def _boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def live_sessions():
-    """sessionId живых процессов Claude Code: pid из реестра есть, и запущен он в тот же момент."""
-    folder = env_dir("CLAUDE_WT_SESSIONS_DIR", USER, ".claude", "sessions")
+    """sessionId живых сессий Claude Code, участников шины (codex/agy) и agy с presence-замком."""
     live = set()
+    # 1. Claude Code: pid из реестра ~/.claude/sessions/*.json и его procStart.
+    folder = env_dir("CLAUDE_WT_SESSIONS_DIR", USER, ".claude", "sessions")
     try:
         names = os.listdir(folder)
     except OSError:
-        return live
+        names = []
     for name in names:
         if not name.endswith(".json"):
             continue
         rec = record(os.path.join(folder, name))
-        try:
-            with open("/proc/%d/stat" % int(rec["pid"]), encoding="utf-8", errors="replace") as f:
-                # Поле 22 (starttime); имя процесса в скобках бывает с пробелами.
-                started = f.read().rsplit(")", 1)[1].split()[19]
-        except (OSError, KeyError, TypeError, ValueError, IndexError):
-            continue
-        if started == str(rec.get("procStart")):
+        started = _proc_started(rec.get("pid"))
+        if started is not None and started == str(rec.get("procStart")):
             live.add(rec.get("sessionId"))
+
+    # 2. Участники шины (codex / agy): ~/.ccfzf/bus/members/*.json + /proc + boot_id.
+    members_dir = os.path.join(env_dir("CCFZF_BUS_DIR", HOME, "bus"), "members")
+    try:
+        mnames = os.listdir(members_dir)
+    except OSError:
+        mnames = []
+    if mnames:
+        cur_boot = _boot_id()
+        for name in mnames:
+            if not name.endswith(".json"):
+                continue
+            rec = record(os.path.join(members_dir, name))
+            if not rec or rec.get("movedTo"):
+                continue
+            rec_boot = rec.get("boot")
+            if rec_boot and cur_boot and rec_boot != cur_boot:
+                continue
+            started = _proc_started(rec.get("pid"))
+            if started is not None and started == str(rec.get("pidStarted")):
+                mid = rec.get("id") or name[:-5]
+                if isinstance(mid, str) and mid:
+                    live.add(mid)
+
+    # 3. Интерактивный agy (в том числе вне шины): неблокирующий flock на presence/<id>.lock.
+    raw_agy = os.environ.get("CCFZF_AGY_DIR") or ""
+    if raw_agy.startswith("~/"):
+        agy_dir = os.path.join(USER, raw_agy[2:])
+    elif raw_agy:
+        agy_dir = raw_agy
+    else:
+        agy_dir = os.path.join(USER, ".gemini", "antigravity-cli")
+    presence_dir = os.path.join(agy_dir, "presence")
+    try:
+        pnames = os.listdir(presence_dir)
+    except OSError:
+        pnames = []
+    for name in pnames:
+        if not name.endswith(".lock"):
+            continue
+        p = os.path.join(presence_dir, name)
+        fd = None
+        try:
+            fd = os.open(p, os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError as e:
+            if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+                stem = name[:-5]
+                live.add(stem)
+                live.add(stem.lower())
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
     return live
 
 
@@ -144,7 +219,8 @@ def waiting_count(states, sid, state_dir, now):
     snoozed = record(os.path.join(env_dir("CCFZF_HINTS_DIR", HOME, "hints"), "snoozed.json"))
     count = 0
     for other, state in states.items():
-        if other == sid or other not in live or state.get("source") or not isinstance(state.get("choices"), dict):
+        if other == sid or other not in live or state.get("source") not in KNOWN_SOURCES \
+                or not isinstance(state.get("choices"), dict):
             continue
         base = os.path.join(state_dir, other)
         until = [record(base + ".snooze.json").get("until")]
@@ -176,8 +252,8 @@ def last_presence(states, now):
                 marks.append(at)
     for sid, state in states.items():
         at = state.get("humanAt")
-        # У codex и agy письмо от человека не отличить; у детей humanAt двигает и head.
-        if number(at) and at > 0 and not state.get("source") and state.get("humanFirst") is not True \
+        # У детей humanAt двигает и head; первый промпт сессии (humanFirst) мог прийти из инбокса.
+        if number(at) and at > 0 and state.get("source") in KNOWN_SOURCES and state.get("humanFirst") is not True \
                 and not head_of(sid):
             marks.append(at)
     return max(marks, default=None)
@@ -189,10 +265,10 @@ def plural(n, one, few, many):
     return few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
 
 
-def log(sid, at, level, data):
+def log(sid, at, level, data, agent="claude"):
     try:
         decisions.append_locked(os.path.join(HOME, "stats", "hints.jsonl"), {
-            "at": at, "sessionId": sid, "agent": "claude", "hint": "away", "level": level, "data": data})
+            "at": at, "sessionId": sid, "agent": agent, "hint": "away", "level": level, "data": data})
     except OSError:
         pass  # журнал не отменяет возврат
 
@@ -222,6 +298,7 @@ def reason_to_wait(sid, state_dir, now):
 
 def main():
     sid, state_dir, again, by_other = sys.argv[1:5]
+    agent = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else "claude"
     path = os.path.join(state_dir, sid + ".away.json")
     old = record(path)
     past = returned(state_dir, sid)
@@ -232,7 +309,7 @@ def main():
     text = sys.stdin.buffer.read().decode("utf-8", "replace")
     now = int(time.time())
     if repeat:
-        log(sid, now, "repeat", {"consult": bool(consult.ASKED.search(text))})
+        log(sid, now, "repeat", {"consult": bool(consult.ASKED.search(text))}, agent=agent)
         return
     if by_other == "1" or not enabled():
         return
@@ -259,7 +336,7 @@ def main():
     choices.write_atomic(path, {"open": True, "at": now, "returned": past[-9:] + [digest]})
     if digest not in returned(state_dir, sid):
         return  # без отметки следующий stop вернул бы ход снова
-    log(sid, now, level, dict(data, consult=bool(phrase)))
+    log(sid, now, level, dict(data, consult=bool(phrase)), agent=agent)
     print(json.dumps({"decision": "block",
                       "reason": "Стас ответит не скоро: %s Этот ответ он не увидел. %s%s" % (why, phrase, TAIL)}))
 

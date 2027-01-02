@@ -15,6 +15,8 @@ import {
 } from './mailbox.mjs';
 import { expectReply, moveExpect, replied } from './expect.mjs';
 import { markStarted, markHanded } from './handed.mjs';
+import { markExternalMail } from './mail-marks.mjs';
+import { recordBusDecision } from './bus-decisions.mjs';
 import {
   cleanName, errorText, REASON_MAX,
 } from './render.mjs';
@@ -353,10 +355,10 @@ function journalReject(bus, letter, { to, reason }) {
 // Сбой одного ящика - отказ только его владельцу.
 async function putOne(bus, letter) {
   try {
-    const r = await put(bus, letter);
-    return r.ok ? null : r.reason;
+    const r = await put(bus, letter, { withTs: true });
+    return r.ok ? { reason: null, ts: r.ts } : { reason: r.reason, ts: null };
   } catch (e) {
-    return errorText(e);
+    return { reason: errorText(e), ts: null };
   }
 }
 
@@ -404,19 +406,24 @@ async function storeLocked(bus, args, check) {
     body,
   };
   for (const entry of entries) {
+    let storedTs = null;
     if (!entry.result) {
-      const reason = await putOne(bus, { ...letter, to: entry.member.id });
+      const { reason, ts } = await putOne(bus, { ...letter, to: entry.member.id });
       if (reason !== null) entry.result = rejected(entry.member.id, reason);
+      else storedTs = ts;
     }
     if (entry.result) {
       journalReject(bus, letter, entry.result);
     } else {
       journal(bus, { ev: 'send', ...aboutLetter(letter), to: entry.member.id });
+      if (bus.env && storedTs != null) {
+        markExternalMail(entry.member.id, [{ ...letter, ts: storedTs }], bus.env, false);
+      }
     }
   }
   const stored = entries.filter((e) => !e.result).map((e) => e.member.id);
   const warnings = stored.length ? await settleDeadlines(bus, letter, stored, replyWithin) : [];
-  return { letter, entries, warnings };
+  return { letter, entries, warnings, sender };
 }
 
 // Письма уже сохранены, и отправку их сбой сроков не отменяет: иначе отправитель повторил бы письмо.
@@ -538,7 +545,11 @@ function waiterStatus(bus, member) {
 export async function send(bus, args, { waitMs = DELIVER_WAIT_MS, check } = {}) {
   checkInput(bus, args);
   try { await prune(bus); } catch (e) { journal(bus, { ev: 'prune-failed', error: errorText(e) }); }
-  const { letter, entries, warnings } = await withLock(bus, 'members', () => storeLocked(bus, args, check));
+  const { letter, entries, warnings, sender } = await withLock(bus, 'members', () => storeLocked(bus, args, check));
+  const accepted = entries.filter((e) => !e.result && e.member).map((e) => e.member);
+  if (bus.env && sender && accepted.length) {
+    recordBusDecision(bus, sender, accepted, args.body);
+  }
   const delivered = [];
   const statuses = [];
   for (const { member, result } of entries) {

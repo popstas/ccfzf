@@ -51,6 +51,8 @@ def run_hook(script: str, payload, env_extra=None):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("ANTIGRAVITY_") and not k.startswith("CCFZF_AGY")}
     env.update(env_extra or {})
+    if "HOME" not in (env_extra or {}) and env.get("CLAUDE_WT_STATE_DIR"):
+        env["HOME"] = str(Path(env["CLAUDE_WT_STATE_DIR"]).parent / "_home")
     raw = payload if isinstance(payload, str) else json.dumps(payload)
     return subprocess.run(
         [sys.executable, str(HOOKS / script)],

@@ -3,7 +3,8 @@
 // которое запустил claude-wt agent codex (метка CLAUDE_WT_AGENT=codex в окружении), и только SessionStart-хуком.
 // Какая это сессия в командах msg, говорит CODEX_THREAD_ID; CLAUDE_CODE_SESSION_ID codex не читает.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -15,6 +16,7 @@ import {
   FLAGS_ENV, parseFlags, recordCodexSession, validFlags,
 } from './codex-sessions.mjs';
 import { claimMail as claimCodexMail, dropHookState, hookState, mailOutput, reserveWake, saveHookState, wakeToken } from '../codex-hook.mjs';
+import { markExternalMail } from '../mail-marks.mjs';
 import { firstGroup } from '../mailbox.mjs';
 import { sameServed, getMember, currentMember, listMembers, register, servedBy } from '../members.mjs';
 import { isFullBoot, PROC_UNKNOWN, processState, sameProcess } from '../proc.mjs';
@@ -240,6 +242,12 @@ async function recordSession(bus, member, flags, spawnId, opts) {
 // отправителя с push (приёмник waiter возьмёт предупреждение сам).
 async function afterRegister(bus, r, reason, opts, spawnId = null, flags = null) {
   if (r.ignored) return;
+  // SessionStart в codex идёт через msg hook codex: сбросить кеш соседей, чтобы следующий ход получил полный список.
+  try {
+    const ndir = join(bus.env?.HOME || homedir(), '.ccfzf', 'neighbors');
+    rmSync(join(ndir, `${r.member.id}.json`), { force: true });
+    rmSync(join(ndir, `${r.member.id}.checked`), { force: true });
+  } catch { /* сброс кеша соседей вторичен */ }
   await linkSpawn(bus, TOOL, spawnId, r.member.id, opts);
   const from = await recordSession(bus, r.member, flags, spawnId, opts);
   try { await retireMovedBellMail(r.member, from, bus.env); } catch {
@@ -609,6 +617,9 @@ export const codex = {
         if (opts.writeMail) await opts.writeMail(value);
         else stdout = value;
       });
+      if (result.letters.length) {
+        markExternalMail(member.id, result.letters, bus.env, true);
+      }
       if (result.letters.length && token) {
         try {
           await bus.adapters[TOOL].syncWakeMute(wakeMuteRequest(event, result.letters[0]), bus.env);

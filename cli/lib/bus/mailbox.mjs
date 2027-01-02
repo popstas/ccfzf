@@ -149,7 +149,8 @@ function putLocked(bus, letter) {
   // Повтор того же письма (другой ts не важен) второго файла не создаёт и лимитами не отклоняется.
   // То же письмо - это id и to: рядом может лежать копия другого получателя. Нечитаемый файл
   // с этим id считаем повтором: он может оказаться этим письмом.
-  if (box.some((e) => e.id === letter.id && (!e.letter || e.letter.to === letter.to))) return { ok: true };
+  const dup = box.find((e) => e.id === letter.id && (!e.letter || e.letter.to === letter.to));
+  if (dup) return { ok: true, ts: dup.ts };
   const used = box.reduce((sum, e) => sum + usedBy(e), 0);
   if (box.length >= LIMITS.count || used + bytesOf(letter) > LIMITS.bytes) return { ok: false, reason: 'mailbox full' };
   // Время ставит ящик: часы могли уйти назад, а порядок письма не должен.
@@ -161,16 +162,17 @@ function putLocked(bus, letter) {
   const stored = storable(letter, ts);
   if (!isLetter(stored, stored.id)) throw new Error('bad letter'); // страховка: проверка до блокировки уже прошла
   writeJson(join(mailDir(bus, letter.to), `${ts}-${letter.id}.json`), stored);
-  return { ok: true };
+  return { ok: true, ts };
 }
 
-export async function put(bus, letter) {
+export async function put(bus, letter, { withTs = false } = {}) {
   checkId(letter?.id);
   checkId(letter.to);
   // Проверяем ровно то, что будет записано (кроме ts), до блокировки и до любых следов на диске:
   // письмо, которое читатель отвергнет, отправитель не должен считать сохранённым.
   if (!isLetter(storable(letter, 0), letter.id)) throw new Error('bad letter');
-  return withLock(bus, `box-${letter.to}`, () => putLocked(bus, letter));
+  const r = await withLock(bus, `box-${letter.to}`, () => putLocked(bus, letter));
+  return !withTs && r.ok ? { ok: true } : r;
 }
 
 // Без блокировки: письмо может исчезнуть во время чтения, тогда его просто нет в ответе.

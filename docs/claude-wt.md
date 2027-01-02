@@ -885,7 +885,7 @@ Success, exit 0:
 
 **Which answer.** The hook and the picker build the text of one answer differently, so the result is kept both by the sha256 of the text and by the identity of the session's latest answer: `at` of `<id>.answer.json` (written by the stop hook), for a codex turn with questions the `turnId` of `<id>.asked.json`. The same text is enough only when the answer cannot be identified (no hooks) or for the plain read of a past answer: two turns ending with the same words are two answers. Every mode that writes is about the latest answer (the picker allows it only there); the plain read also checks that the text is that answer, or a frame of its questions, because the picker reads past answers too. The identity is taken before the model is asked: a status that arrives after a newer answer stays with the old one and is not written into the task file.
 
-**At the end of a turn** (Claude Code only): with `atTurnEnd` the stop hook starts `task status --detect --auto` as a detached process, see [hooks.md](hooks.md#task-status-at-the-end-of-a-turn). **codex** and **agy** have no such call: their status appears when it is determined from Answer (`task status --detect`).
+**At the end of a turn** (Claude Code, Codex and `agy`): with `atTurnEnd` the stop hook starts `task status --detect --auto` as a detached process, see [hooks.md](hooks.md#task-status-at-the-end-of-a-turn).
 
 **The attention label** (`--auto` with `attention: true`, only the stop hook sends it): the same Jev request carries a second question, what the human has to do with the message: `decide` (answer, approve, do something), `read` (a new result, finding or problem) or `nobody` (a report to a head session, waiting for a session, build or tests, old news). The answer goes to `<sid>.attention.json` next to the status memory, at once, before the status and `tasks.md`: `{at, choice, p: {decide, read, nobody}, quiet}`, `quiet` being `nobody` with `p.nobody >= 0.95`; [the hook waits for it](hooks.md#turn-origin-and-quiet). Not asked or failed: `{at, why}`, `why` being `not-linked` (`onlyLinked`), `known` (the status of this answer is already remembered), an `error` of the table above, or `failed` for an answer without a usable label. A late call, or one overtaken by a new turn while the model was asked, leaves the file alone. With a question still on the screen (`questions: true`, `skipQuestions`) the status is `decide` as before and the model is asked for the label only; its failure does not fail the call. Every answer of the model is a row of `~/.ccfzf/stats/attention.jsonl`: the file's content plus `sid`, `ms` and `head` (the first 200 characters of the message, masked as below). Without `attention: true` (the picker) there is no second question, file or row. The label never changes the status.
 
@@ -2907,7 +2907,7 @@ review between agents uses 30 minutes.
   so letters wait for the end of the next turn. A held letter from outside the
   head tree still sets `mailAt` of the session, so a snoozed one wakes up, and
   the turn that gets the letter ends loud ([hooks.md](hooks.md#wake-marks);
-  Claude only, Codex and `agy` have neither).
+  shared across Claude, Codex and `agy`).
 - **Codex with [mail hooks](hooks.md#codex-mail-delivery).** A recognized
   `UserPromptSubmit` opts the current process generation into hook delivery.
   For a busy window, mail stays `stored` until a submit, PostToolUse or Stop

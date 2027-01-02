@@ -140,3 +140,68 @@ def test_through_the_real_cli(h):
     assert (res.returncode, res.stderr) == (0, "")
     out = json.loads(res.stdout)["hookSpecificOutput"]
     assert out["additionalContext"].startswith("Соседи:\nneigh · /w")
+
+
+def run_agent(h, agent, stdin, env=None):
+    res = h.run(HOOK, agent, stdin=stdin, env=dict(h.env, **(env or {})))
+    assert (res.returncode, res.stderr) == (0, ""), (res.returncode, res.stderr)
+    return res.stdout
+
+
+def test_codex_wrapper_requires_env_and_throttles(h):
+    mark(h)
+    payload = h.stdin(hook_event_name="UserPromptSubmit")
+    # Без CLAUDE_WT_AGENT=codex молчит и node не запускает
+    assert run_agent(h, "codex", payload) == "" and calls(h) == 0
+    # С меткой работает и троттлится
+    assert run_agent(h, "codex", payload, env={"CLAUDE_WT_AGENT": "codex"}) == "OUT\n"
+    assert calls(h) == 1
+    assert run_agent(h, "codex", h.stdin(hook_event_name="PostToolUse"), env={"CLAUDE_WT_AGENT": "codex"}) == ""
+    assert calls(h) == 1
+    # Субагент пропускается
+    age(h, 61)
+    assert run_agent(h, "codex", h.stdin(hook_event_name="PostToolUse", agent_id="a1"),
+                     env={"CLAUDE_WT_AGENT": "codex"}) == ""
+    assert calls(h) == 1
+
+
+def test_agy_wrapper_returns_json_always_and_filters_subagent_and_non_head(h):
+    payload = json.dumps({"conversationId": SID, "hookEventName": "PreInvocation"})
+    # Без CLAUDE_WT_AGENT=agy возвращает {} и node не запускает
+    assert run_agent(h, "agy", payload).strip() == "{}" and calls(h) == 0
+    # Не-head -> {}
+    assert run_agent(h, "agy", payload, env={"CLAUDE_WT_AGENT": "agy"}).strip() == "{}" and calls(h) == 0
+    mark(h)
+    # Субагент -> {}
+    assert run_agent(h, "agy", payload, env={
+        "CLAUDE_WT_AGENT": "agy",
+        "ANTIGRAVITY_ROOT_CONVERSATION_ID": "99999999-1111-4222-8333-444444444444",
+    }).strip() == "{}" and calls(h) == 0
+    # Head -> вызывает node
+    assert run_agent(h, "agy", payload, env={"CLAUDE_WT_AGENT": "agy"}) == "OUT\n" and calls(h) == 1
+    # Троттлинг в пределах 60с -> {}
+    assert run_agent(h, "agy", payload, env={"CLAUDE_WT_AGENT": "agy"}).strip() == "{}" and calls(h) == 1
+    # SessionStart сбрасывает троттлинг
+    ss = json.dumps({"conversationId": SID, "hookEventName": "SessionStart"})
+    assert run_agent(h, "agy", ss, env={"CLAUDE_WT_AGENT": "agy"}) == "OUT\n" and calls(h) == 2
+    # Сломанный node -> всё равно {}
+    (h.home / "broken").write_text("")
+    assert run_agent(h, "agy", payload, env={"CLAUDE_WT_AGENT": "agy"}).strip() == "{}"
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="нет node")
+def test_agy_through_the_real_cli(h):
+    mark(h)
+    ccfzf = h.root / "ccfzf"
+    ccfzf.write_text("#!/bin/sh\necho '%s'\n" % json.dumps(
+        {"sessions": [{"id": "x", "title": "neigh", "cwd": "/w", "live": True}]}))
+    ccfzf.chmod(0o755)
+    env = {
+        "PATH": "%s:%s" % (os.path.dirname(shutil.which("node")), PATH),
+        "CCFZF_BIN": str(ccfzf),
+        "CLAUDE_WT_AGENT": "agy",
+    }
+    res = h.run(HOOK, "agy", stdin=json.dumps({"conversationId": SID, "hookEventName": "PreInvocation"}), env=env)
+    assert (res.returncode, res.stderr) == (0, "")
+    out = json.loads(res.stdout)
+    assert out["injectSteps"][0]["systemMessage"]["systemMessage"].startswith("Соседи:\nneigh · /w")

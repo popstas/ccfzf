@@ -12,7 +12,7 @@ HOOKS = pathlib.Path(__file__).resolve().parent.parent / "hooks"
 CLI = pathlib.Path(__file__).resolve().parent.parent / "cli"
 sys.path.insert(0, str(HOOKS))
 sys.dont_write_bytecode = True
-from decisions import VETO, find_answers, project_of  # noqa: E402
+from decisions import VETO, Tree, find_answers, project_of  # noqa: E402
 
 QS = {1: {"n": 1, "options": {"a": "x", "b": "y"}},
       2: {"n": 2, "options": {"a": "x", "b": "y", "c": "z"}},
@@ -108,3 +108,38 @@ def test_auto_mark_does_not_hide_answer():
     assert find_answers("head: 1a!, 2c!+ и 3b+!", QS) == {1: ("a", False), 2: ("c", False), 3: ("b", False)}
     assert find_answers("Решение Стаса: 1a! 2b", QS) == {1: ("a", True), 2: ("b", True)}
     assert find_answers("вопрос 2 - c!, а по 1: b!", QS) == {2: ("c", False), 1: ("b", False)}
+
+
+def test_tree_indexes_agent_id_and_deduplicates_kids(tmp_path):
+    """Ребёнок agy/codex в children/<spawnId>.json находится по agentId, kids_of не двоит."""
+    children = tmp_path / "children"
+    heads = tmp_path / "heads"
+    sessions = tmp_path / "sessions"
+    children.mkdir()
+    heads.mkdir()
+    sessions.mkdir()
+    head_id = "11111111-2222-4333-8444-555555555555"
+    coord_spawn = "22222222-2222-4333-8444-555555555555"
+    coord_agent = "33333333-2222-4333-8444-555555555555"
+    exec_spawn = "44444444-2222-4333-8444-555555555555"
+    exec_agent = "55555555-2222-4333-8444-555555555555"
+
+    (children / f"{coord_spawn}.json").write_text(json.dumps({
+        "sessionId": coord_spawn, "headId": head_id, "agent": "agy",
+        "agentId": coord_agent, "name": "co-parity",
+    }))
+    (children / f"{exec_spawn}.json").write_text(json.dumps({
+        "sessionId": exec_spawn, "headId": coord_agent, "agent": "codex",
+        "agentId": exec_agent, "name": "impl-1",
+    }))
+    tree = Tree(str(children), str(heads), str(sessions))
+    assert tree.head_of(coord_agent) == head_id
+    assert tree.head_of(coord_spawn) == head_id
+    assert tree.head_of(exec_agent) == coord_agent
+    assert tree.root_of(exec_agent) == head_id
+    assert tree.role_of(coord_agent) == "coord"
+    assert tree.name_of(coord_agent) == "co-parity"
+    assert tree.kids_of(head_id) == [coord_agent]
+    assert tree.kids_of(coord_agent) == [exec_agent]
+    assert tree.child_address(head_id, "co-parity") == coord_agent
+    assert tree.row(coord_agent, "/tmp/p", "veto", 1)["headId"] == head_id

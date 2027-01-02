@@ -25,32 +25,44 @@ function collect(env, selfId) {
 
 // Записка - только сессии с меткой head; субагенту ничего.
 function hook(env) {
-  const input = JSON.parse(readFileSync(0, 'utf8'));
-  const { session_id: id, hook_event_name: event, agent_id: subagent } = input;
-  if (!UUID.test(id ?? '') || subagent) return '';
-  const dir = join(env.HOME || homedir(), '.ccfzf', 'neighbors');
-  const file = join(dir, `${id}.json`);
-  // Начало, /clear, resume и compact: список из контекста пропал, следующий придёт полным.
-  if (event === 'SessionStart') { rmSync(file, { force: true }); return ''; }
-  if (event !== 'UserPromptSubmit' && event !== 'PostToolUse') return '';
-  if (readJson(join(paths(env).headsDir, `${id}.json`))?.sessionId !== id) return '';
-  const rows = collect(env, id);
-  const prev = readJson(file)?.rows;
-  const text = Array.isArray(prev) ? renderDiff(diffNeighbors(prev, rows)) : (rows.length ? render(rows) : '');
-  mkdirSync(dir, { recursive: true });
-  const tmp = join(dir, `.${id}.${process.pid}.tmp`);
-  writeFileSync(tmp, `${JSON.stringify({ at: Math.floor(Date.now() / 1000), rows })}\n`);
-  renameSync(tmp, file);
-  return text && JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+  let quiet = agentOfEnv(env)?.hookQuietStdout ?? '';
+  try {
+    const input = JSON.parse(readFileSync(0, 'utf8'));
+    if (!input || typeof input !== 'object') return quiet;
+    const isAgy = Object.hasOwn(input, 'hookEventName') || Object.hasOwn(input, 'conversationId');
+    if (isAgy) quiet = '{}';
+    const rawId = isAgy ? (input.conversationId || env.ANTIGRAVITY_CONVERSATION_ID) : input.session_id;
+    const id = typeof rawId === 'string' ? rawId : '';
+    const event = isAgy ? input.hookEventName : input.hook_event_name;
+    const subagent = isAgy
+      ? Boolean(env.ANTIGRAVITY_ROOT_CONVERSATION_ID && env.ANTIGRAVITY_ROOT_CONVERSATION_ID.toLowerCase() !== id.toLowerCase())
+      : Boolean(input.agent_id);
+    if (!UUID.test(id) || subagent) return quiet;
+    const dir = join(env.HOME || homedir(), '.ccfzf', 'neighbors');
+    const file = join(dir, `${id}.json`);
+    // Начало, /clear, resume и compact: список из контекста пропал, следующий придёт полным.
+    if (event === 'SessionStart') { rmSync(file, { force: true }); return quiet; }
+    if (isAgy ? event !== 'PreInvocation' : (event !== 'UserPromptSubmit' && event !== 'PostToolUse')) return quiet;
+    if (readJson(join(paths(env).headsDir, `${id}.json`))?.sessionId !== id) return quiet;
+    const rows = collect(env, id);
+    const prev = readJson(file)?.rows;
+    const text = Array.isArray(prev) ? renderDiff(diffNeighbors(prev, rows)) : (rows.length ? render(rows) : '');
+    mkdirSync(dir, { recursive: true });
+    const tmp = join(dir, `.${id}.${process.pid}.tmp`);
+    writeFileSync(tmp, `${JSON.stringify({ at: Math.floor(Date.now() / 1000), rows })}\n`);
+    renameSync(tmp, file);
+    if (!text) return quiet;
+    return isAgy
+      ? JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] })
+      : JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
+  } catch {
+    return quiet;
+  }
 }
 
 export default async function neighbors(args, opts, env) {
   if (opts.hook) {
-    try {
-      return { code: EXIT.OK, text: hook(env) };
-    } catch {
-      return { code: EXIT.OK, text: '' };
-    }
+    return { code: EXIT.OK, text: hook(env) };
   }
   if (args.length) return { code: EXIT.REFUSED, error: `neighbors takes no arguments: ${args.join(' ')}` };
   // Своя сессия - по переменной своего агента: id Claude протекает в окружение codex и agy.

@@ -1315,12 +1315,23 @@ def test_install_prints_limit_hint_for_codex_and_agy():
             return json.JSONDecoder().raw_decode(out, out.index("{", out.index(header)))[0]
 
         script = "bash %s/.claude/hooks/claude-wt-hints.sh" % h.home
+        neigh = "bash %s/.claude/hooks/claude-wt-neighbors.sh" % h.home
         codex = fragment("codex, ~/.codex/hooks.json")["hooks"]
         assert sorted(codex) == ["PostToolUse", "UserPromptSubmit"]
         for groups in codex.values():
-            assert groups == [{"hooks": [{"type": "command", "command": script + " codex", "timeout": 5}]}]
-        assert fragment("agy, ~/.gemini/config/hooks.json") == {"claude-wt-hints": {"PreInvocation": [
-            {"type": "command", "command": script + " agy", "timeout": 5}]}}
+            assert groups == [{"hooks": [
+                {"type": "command", "command": neigh + " codex", "timeout": 15},
+                {"type": "command", "command": script + " codex", "timeout": 5},
+            ]}]
+        assert fragment("agy, ~/.gemini/config/hooks.json") == {
+            "claude-wt-neighbors": {
+                "SessionStart": [{"type": "command", "command": neigh + " agy", "timeout": 15}],
+                "PreInvocation": [{"type": "command", "command": neigh + " agy", "timeout": 15}],
+            },
+            "claude-wt-hints": {
+                "PreInvocation": [{"type": "command", "command": script + " agy", "timeout": 5}],
+            },
+        }
     finally:
         h.close()
 

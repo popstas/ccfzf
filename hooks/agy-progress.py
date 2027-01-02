@@ -3,7 +3,7 @@
 
 Регистрируется в ~/.gemini/config/hooks.json на событиях:
 SessionStart, PreInvocation, PreToolUse, PostToolUse, Stop.
-Всегда завершается с кодом 0 и печатает `{}` (fail-open).
+Всегда завершается с кодом 0 и печатает валидный JSON (`{}` при молчании, fail-open).
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import sys
 import time
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from agy_common import (  # noqa: E402
     SOURCE,
     agy_dir_of,
@@ -27,6 +27,12 @@ from agy_common import (  # noqa: E402
     valid_uuid,
 )
 from choices import analyze, free_question, limited, record_answer, take_mark, write_atomic  # noqa: E402
+from hook_common import (  # noqa: E402
+    run_prompt_journals,
+    run_stop_gates,
+    run_task_status_auto,
+    snoozed_now,
+)
 
 WAKE_TRIGGER = "Проверь входящие письма шины."
 
@@ -46,25 +52,18 @@ def is_subagent(sid: str, agy_dir: Path) -> bool:
     return bool(row and row.get("parent"))
 
 
-def snoozed_now(path: Path, turn_at, now: int) -> bool:
-    """Просьба отложить сессию (`claude-wt session snooze`) этого хода, ещё не истёкшая."""
-    req = read_json_dict(path)
-    until, at = req.get("until"), req.get("at")
-    return type(until) is int and until > now and type(at) is int and at >= int(turn_at)
-
-
-def handle(payload: dict) -> None:
+def handle(payload: dict) -> dict:
     if not isinstance(payload, dict):
-        return
+        return {}
     sid = payload.get("conversationId") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "")
     if not valid_uuid(sid):
-        return
+        return {}
     event = payload.get("hookEventName") or ""
     if event not in ("SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"):
-        return
+        return {}
     agy_dir = agy_dir_of()
     if is_subagent(sid, agy_dir):
-        return
+        return {}
 
     state_dir = state_dir_of()
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -76,6 +75,9 @@ def handle(payload: dict) -> None:
     answer_path = state_dir / f"{sid}.answer.json"
     mark_path = state_dir / f"{sid}.mark.json"
     answers_path = state_dir / f"{sid}.answers.json"
+    attention_path = state_dir / f"{sid}.attention.json"
+    mailin_path = state_dir / f"{sid}.mailin"
+    mailturn_path = state_dir / f"{sid}.mailturn"
 
     prev = read_json_dict(state_path)
     status = read_json_dict(status_path)
@@ -93,7 +95,11 @@ def handle(payload: dict) -> None:
     last_summary = prev.get("lastSummary", "")
     summary_at = int(prev.get("summaryAt") or 0)
     turn_at = prev.get("turnAt") or 0
-    human_at = int(prev.get("humanAt") or 0)
+    prev_human_at = int(prev.get("humanAt") or 0)
+    human_at = prev_human_at
+    human_first = bool(prev.get("humanFirst", False))
+    prev_asked_at = int(prev.get("askedAt") or 0)
+    asked_at = prev_asked_at
     turn_from = prev.get("turnFrom") or "human"
     loud_at = int(prev.get("loudAt") or 0)
     quiet = False
@@ -119,19 +125,25 @@ def handle(payload: dict) -> None:
         turn_asked = False
         api_error = False
         fresh = True
+        human_first = False
+        asked_at = 0
         turn_id = ""
         choices = None
         free_question_flag = False
         _unlink(asked_path)
         _unlink(answer_path)
+        _unlink(attention_path)
+        _unlink(mailturn_path)
     elif event == "PreInvocation":
         state = "active"
         ev_name = "start"
         inv_num = payload.get("invocationNum")
         if inv_num == 0 or inv_num is None or not turn_at:
             turn_at = now_f
-            user_in = clean_text(payload.get("lastUserInput") or "", 200)
-            is_bus_wake = user_in == WAKE_TRIGGER
+            raw_user_in = payload.get("lastUserInput")
+            raw_user_in = raw_user_in if isinstance(raw_user_in, str) else ""
+            user_in = clean_text(raw_user_in, 200)
+            is_bus_wake = raw_user_in.strip() == WAKE_TRIGGER
             turn_from = "bus" if is_bus_wake else "human"
             if user_in:
                 prompt = user_in
@@ -139,10 +151,17 @@ def handle(payload: dict) -> None:
             # пробуждение шины external, humanAt, mark.json и прошлые вопросы не трогает.
             if not is_bus_wake:
                 if inv_num in (0, None):
+                    run_prompt_journals(
+                        sid, cwd, raw_user_in,
+                        state_dir=state_dir, asked_path=asked_path, is_human=True,
+                    )
+                    human_first = prev_human_at == 0
                     human_at = now
                     _unlink(mark_path)
                     _unlink(snooze_path)
                 _unlink(wait_path)
+                _unlink(attention_path)
+                _unlink(mailturn_path)
                 turn_id = ""
                 choices = None
                 free_question_flag = False
@@ -158,11 +177,30 @@ def handle(payload: dict) -> None:
         ev_name = "tool-start" if event == "PreToolUse" else "tool-done"
         question = ""
     else:  # Stop
+        # Письмо, с которым шёл ход (шина, `<id>.mailin`), переносим в mailturn до гейтов:
+        # возвращённый ход отметку не гасит, а пришедшее позже пойдёт следующему ходу.
+        if mailin_path.exists():
+            try:
+                os.replace(mailin_path, mailturn_path)
+            except OSError:
+                pass
         state = "review"
         ev_name = "stop"
         question = ""
         api_error = payload.get("terminationReason") == "ERROR"
         facts = transcript_facts(transcript)
+        raw_last = payload.get("lastAssistantMessage") or payload.get("last_assistant_message") or ""
+        answer_text = raw_last if isinstance(raw_last, str) and raw_last.strip() else facts["answer"]
+
+        if answer_text.strip() and not api_error:
+            gate = run_stop_gates(
+                sid, state_dir, answer_text,
+                again=bool(payload.get("continuationActive")),
+                agent="agy",
+            )
+            if gate is not None:
+                return {"decision": "continue", "reason": gate["reason"]}
+
         if facts["summary"]:
             summary = facts["summary"]
             last_summary = summary
@@ -175,24 +213,31 @@ def handle(payload: dict) -> None:
             model = facts["model"]
         mark_at = take_mark(mark_path)
         is_marked = isinstance(mark_at, (int, float)) and mark_at >= int(turn_at)
-        raw_last = payload.get("lastAssistantMessage") or payload.get("last_assistant_message") or ""
-        answer_text = raw_last if isinstance(raw_last, str) and raw_last.strip() else facts["answer"]
+        has_mail_turn = mailturn_path.exists()
+
+        has_answer = bool(answer_text.strip()) and not api_error
+        new_turn_id = uuid.uuid4().hex if has_answer else ""
+        short, full = analyze(answer_text, new_turn_id) if has_answer else (None, None)
+        free_q = has_answer and short is None and free_question(answer_text)
 
         wait_rec = read_json_dict(wait_path)
-        quiet = wait_rec.get("kind") == "external" and not (is_marked and bool(answer_text.strip()) and not api_error)
+        loud_override = (is_marked and has_answer) or has_mail_turn
+        quiet = wait_rec.get("kind") == "external" and not loud_override
         carry = (turn_from == "bus") and (not quiet or wait_rec.get("ask") == "-")
         # Ход, в котором сессия отложила себя, тихий: громкий тут же разбудил бы её. Новый вопрос - громко.
         # На carry выше не влияет: прошлые вопросы решает только ожидание.
         if not api_error and snoozed_now(snooze_path, turn_at, now):
-            quiet = not (analyze(answer_text, "")[0] or free_question(answer_text))
-        if not quiet:
-            loud_at = now
+            quiet = not (bool(short and full) or free_q)
+
+        has_new_q = has_answer and (
+            bool(short and full) or (not (carry and isinstance(prev.get("choices"), dict)) and free_q)
+        )
+        asked_at = now if has_new_q else prev_asked_at
+
         # Вопросы прошлого хода переживают Stop только переносом (carry).
         kept = (choices, free_question_flag, turn_id)
         choices, free_question_flag, turn_id = None, False, ""
-        if answer_text.strip() and not api_error:
-            new_turn_id = uuid.uuid4().hex
-            short, full = analyze(answer_text, new_turn_id)
+        if has_answer:
             ans_data = {"text": limited(answer_text), "at": now_f, "source": SOURCE, "turnId": new_turn_id}
             if short and full:
                 asked_data = {**full, "source": SOURCE, "turnId": new_turn_id}
@@ -213,6 +258,7 @@ def handle(payload: dict) -> None:
                     _unlink(asked_path)
             elif carry and isinstance(prev.get("choices"), dict):
                 choices, free_question_flag, turn_id = kept
+                write_atomic(answer_path, ans_data)
                 if is_marked:
                     record_answer(answers_path, {
                         "id": uuid.uuid4().hex, "at": now, "kind": "marked", "text": limited(answer_text),
@@ -221,15 +267,36 @@ def handle(payload: dict) -> None:
                 _unlink(asked_path)
                 write_atomic(answer_path, ans_data)
                 if read_json_dict(answer_path) == ans_data:
-                    free_question_flag = short is None and free_question(answer_text)
+                    free_question_flag = free_q
                     turn_id = new_turn_id
                 if is_marked:
                     record_answer(answers_path, {
                         "id": uuid.uuid4().hex, "at": now, "kind": "marked", "text": limited(answer_text),
                     }, turn_at=turn_at)
+
+            if quiet:
+                why = "quiet"
+            elif has_new_q:
+                why = "question"
+            elif is_marked:
+                why = "mark"
+            elif wait_path.exists():
+                why = "wait"
+            elif "```" in answer_text:
+                why = "code"
+            else:
+                why = ""
+            if run_task_status_auto(
+                sid, state_dir, answer_text, now_f,
+                asked_exists=bool(short and full), why=why,
+            ) and not has_mail_turn:
+                quiet = True
         else:
             _unlink(asked_path)
             _unlink(answer_path)
+
+        if not quiet:
+            loud_at = now
 
     record = {
         "sessionId": sid,
@@ -242,6 +309,8 @@ def handle(payload: dict) -> None:
         "summaryAt": summary_at,
         "turnAt": turn_at,
         "humanAt": human_at,
+        "humanFirst": human_first,
+        "askedAt": asked_at,
         "turnId": turn_id,
         "turnFrom": turn_from,
         "quiet": quiet,
@@ -270,16 +339,22 @@ def handle(payload: dict) -> None:
         record["model"] = model
 
     write_atomic(state_path, record)
+    if event == "Stop":
+        _unlink(mailturn_path)
+    return {}
 
 
 def main() -> None:
+    out: dict = {}
     try:
         raw = sys.stdin.read()
         if raw.strip():
-            handle(json.loads(raw))
+            res = handle(json.loads(raw))
+            if isinstance(res, dict):
+                out = res
     except Exception:
-        pass
-    sys.stdout.write("{}\n")
+        out = {}
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":

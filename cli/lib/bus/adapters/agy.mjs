@@ -15,6 +15,7 @@ import { paths, UUID } from '../../sources.mjs';
 import { AGENT_ENV, linkSpawn, liveExe, NAME_ENV, SPAWN_ENV } from './codex.mjs';
 import { getMember, register, sameServed } from '../members.mjs';
 import { letterIds, take } from '../mailbox.mjs';
+import { markExternalMail } from '../mail-marks.mjs';
 import { aboutLetter } from '../core.mjs';
 import { PROC_UNKNOWN } from '../proc.mjs';
 import { UNKNOWN_SESSION } from '../identity.mjs';
@@ -285,6 +286,7 @@ async function takeAndFormat(bus, id) {
   if (ids.length === 0) return null;
   const { letters } = await take(bus, id);
   if (!letters.length) return null;
+  markExternalMail(id, letters, bus.env, true);
   for (const l of letters) {
     journal(bus, {
       ev: 'hand', ...aboutLetter(l), to: id, result: 'ok',

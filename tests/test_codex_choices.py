@@ -22,22 +22,31 @@ ANSWER = """Проверка изменений завершена.
 - b) Нет"""
 
 
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+
+
 def run(root, event='Stop', text=ANSWER, sid=SID, agent='codex', turn_id=None, path=None,
-        *, mail=False, prompt=None):
+        *, mail=False, prompt=None, stop_hook_active=False, cwd=None, env_extra=None):
     env = dict(os.environ, CLAUDE_WT_AGENT=agent, CLAUDE_WT_STATE_DIR=str(root))
     if path is not None:
         env['PATH'] = str(path)
+    if env_extra:
+        env.update(env_extra)
     payload = dict(session_id=sid, hook_event_name=event, last_assistant_message=text, turn_id=turn_id)
     if prompt is not None:
         payload['prompt'] = prompt
+    if stop_hook_active:
+        payload['stop_hook_active'] = True
+    if cwd is not None:
+        payload['cwd'] = cwd
     args = [sys.executable, '-I', '-B', str(HOOK)]
     if mail:
         args.append('--mail')
     result = subprocess.run(args, env=env,
                             input=json.dumps(payload), text=True, capture_output=True)
     assert result.returncode == 0 and not result.stderr, result
-    if not mail:
-        assert not result.stdout, result
     return json.loads(result.stdout) if result.stdout else {}
 
 
@@ -353,7 +362,7 @@ def test_mail_context_and_bell_dispatch(mail_hook, prompt):
     output = dict(hookSpecificOutput=dict(hookEventName='UserPromptSubmit', additionalContext='письмо'))
     assert send('UserPromptSubmit', output, prompt=prompt) == output
     assert read(root, 'state')['state'] == 'active'
-    assert not (root / (SID + '.asked.json')).exists()
+    assert (root / (SID + '.asked.json')).exists() == (prompt in (WAKE, WAKE + '\n' + MARKER))
     assert events()[0][1]['prompt'] == prompt
     bells = [e['operation'] for args, e in events() if args[0].endswith('codex-bell-mail.mjs')]
     assert bells == ([] if prompt in (WAKE, WAKE + '\n' + MARKER) else ['human'])
@@ -555,3 +564,161 @@ def test_a_bus_letter_without_the_bell_marker_keeps_the_snooze_request(tmp_path,
     request.write_text(json.dumps({'sessionId': SID, 'until': 200, 'at': 100}))
     run(tmp_path, event='UserPromptSubmit', prompt=prompt)
     assert request.exists()
+
+
+def _wjson(path: Path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+
+
+def test_consult_gate_no_loop_without_stop_hook_active_and_coord_by_agent_id(tmp_path):
+    home = tmp_path / 'home'
+    state_dir = tmp_path / 'state'
+    state_dir.mkdir()
+    _wjson(home / '.ccfzf' / 'heads' / f'{SID}.json', {'sessionId': SID, 'autopilot': True})
+    (home / '.ccfzf' / 'consult-gate').write_text('on\n', encoding='utf-8')
+
+    # Начало хода человека
+    run(state_dir, event='UserPromptSubmit', prompt='Сделай план', turn_id='t-consult')
+    (state_dir / (SID + '.mailin')).write_text('', encoding='utf-8')
+
+    # 1-й Stop: consult возвращает block; state остаётся active, asked не пишется, mailturn сохранён
+    out1 = run(state_dir, event='Stop', text=ANSWER, turn_id='t-consult')
+    assert out1.get('decision') == 'block' and 'Автопилот' in out1.get('reason', '')
+    assert read(state_dir, 'state')['state'] == 'active'
+    assert not (state_dir / (SID + '.asked.json')).exists()
+    assert (state_dir / (SID + '.mailturn')).exists() and not (state_dir / (SID + '.mailin')).exists()
+
+    # 2-й Stop БЕЗ stop_hook_active, но с тем же turn_id -> НЕ зацикливается!
+    out2 = run(state_dir, event='Stop', text=ANSWER, turn_id='t-consult', stop_hook_active=False)
+    assert out2 == {}
+    st = read(state_dir, 'state')
+    assert st['state'] == 'review' and st['choices'] is not None
+    assert not (state_dir / (SID + '.mailturn')).exists()
+
+    # Координатор по agentId не попадает под consult-gate
+    coord_spawn = '22222222-2222-4333-8444-555555555555'
+    coord_agent = '33333333-2222-7333-8444-555555555555'
+    _wjson(home / '.ccfzf' / 'heads' / f'{coord_agent}.json', {'sessionId': coord_agent, 'autopilot': True})
+    _wjson(home / '.ccfzf' / 'children' / f'{coord_spawn}.json', {
+        'sessionId': coord_spawn, 'headId': SID, 'agent': 'codex', 'agentId': coord_agent, 'name': 'co-codex',
+    })
+    assert run(state_dir, event='Stop', text=ANSWER, sid=coord_agent, turn_id='tc-1') == {}
+    assert json.loads((state_dir / f'{coord_agent}.state.json').read_text())['state'] == 'review'
+
+
+def test_mail_stop_block_suppresses_stop_gates_no_double_json(mail_hook, tmp_path):
+    """Review Focus #3: если почта на Stop вернула block, гейты не запускаются и второго JSON нет."""
+    root, send, events = mail_hook
+    home = tmp_path / 'home'
+    _wjson(home / '.ccfzf' / 'heads' / f'{SID}.json', {'sessionId': SID, 'autopilot': True})
+    (home / '.ccfzf' / 'consult-gate').write_text('on\n', encoding='utf-8')
+    res = send('Stop', {'decision': 'block', 'reason': 'новое письмо'}, ANSWER, turn='t-mail')
+    assert res == {'decision': 'block', 'reason': 'новое письмо'}
+    assert not (root / (SID + '.consult.json')).exists()
+    assert not (root / (SID + '.state.json')).exists()
+
+
+def test_away_gate_journals_wait_snooze_mailin_asked_at_and_jev_attention(tmp_path):
+    import datetime, time as _time
+    home = tmp_path / 'home'
+    state_dir = tmp_path / 'state'
+    state_dir.mkdir()
+    now = int(_time.time())
+
+    # 1. Первый промпт человека -> humanFirst=True, снимает wait/snooze
+    _wjson(state_dir / (SID + '.wait.json'), {'kind': 'external', 'ask': 'жду'})
+    _wjson(state_dir / (SID + '.snooze.json'), {'until': now + 600, 'at': now})
+    run(state_dir, event='UserPromptSubmit', prompt='Старт', cwd='/tmp/p')
+    st1 = read(state_dir, 'state')
+    assert st1['humanFirst'] is True and st1['turnFrom'] == 'human'
+    assert not (state_dir / (SID + '.wait.json')).exists()
+    assert not (state_dir / (SID + '.snooze.json')).exists()
+
+    # 2. Stop с вопросами -> askedAt > 0, loudAt > 0, quiet=False
+    run(state_dir, event='Stop', text=ANSWER, turn_id='t1')
+    st_q = read(state_dir, 'state')
+    assert st_q['askedAt'] > 0 and st_q['loudAt'] > 0 and st_q['quiet'] is False
+
+    # 3. Ход шины сохраняет asked.json, wait, snooze и на Stop делает carry (askedAt прежний)
+    _wjson(state_dir / (SID + '.wait.json'), {'kind': 'external', 'ask': '-'})
+    run(state_dir, event='UserPromptSubmit', prompt=BUS_MAIL_PROMPT)
+    assert (state_dir / (SID + '.asked.json')).exists()
+    assert (state_dir / (SID + '.wait.json')).exists()
+    st_bus = read(state_dir, 'state')
+    assert st_bus['turnFrom'] == 'bus' and st_bus['choices'] is not None
+    old_asked_at = st_q['askedAt'] - 100
+    st_bus['askedAt'] = old_asked_at
+    (state_dir / (SID + '.state.json')).write_text(json.dumps(st_bus))
+    run(state_dir, event='Stop', text='Принял отчёт, жду ваших ответов.')
+    st_carry = read(state_dir, 'state')
+    assert st_carry['choices'] is not None and st_carry['askedAt'] == old_asked_at
+    assert (state_dir / (SID + '.asked.json')).exists() and not (state_dir / (SID + '.answer.json')).exists()
+
+    # 4. Второй промпт человека с ответом -> humanFirst=False, divergence.jsonl записан ДО удаления asked.json
+    run(state_dir, event='UserPromptSubmit', prompt='1b 2a\nкомментарий', cwd='/tmp/p')
+    st2 = read(state_dir, 'state')
+    assert st2['humanFirst'] is False and not (state_dir / (SID + '.asked.json')).exists()
+    div_rows = [json.loads(l) for l in (home / '.ccfzf' / 'decisions' / 'divergence.jsonl').read_text().splitlines()]
+    assert len(div_rows) == 2 and div_rows[0]['chosen'] == 'b'
+
+    # 5. Вето человека -> decisions.jsonl
+    run(state_dir, event='UserPromptSubmit', prompt='вето K3 плохо', cwd='/tmp/p')
+    dec_rows = [json.loads(l) for l in (home / '.ccfzf' / 'decisions' / 'decisions.jsonl').read_text().splitlines()]
+    assert len(dec_rows) == 1 and dec_rows[0]['of'] == 'consultant' and dec_rows[0]['k'] == 3
+
+    # 6. away.py на Stop (Стас отошёл 50 мин, его последний промпт тоже был 50 мин назад) -> decision: block, agent: codex
+    st_aged = read(state_dir, 'state')
+    st_aged['humanAt'] = now - 50 * 60
+    (state_dir / (SID + '.state.json')).write_text(json.dumps(st_aged))
+    _wjson(home / '.ccfzf' / 'windows' / 'box.json', {'lastInputAt': now - 50 * 60, 'windows': {}})
+    out_away = run(state_dir, event='Stop', text=ANSWER, turn_id='t-away')
+    assert out_away.get('decision') == 'block' and 'Стас ответит не скоро' in out_away.get('reason', '')
+    hints = [json.loads(l) for l in (home / '.ccfzf' / 'stats' / 'hints.jsonl').read_text().splitlines()]
+    assert hints[-1]['agent'] == 'codex' and hints[-1]['level'] == 'gone'
+    # Повтор без stop_hook_active с тем же turn_id проходит
+    assert run(state_dir, event='Stop', text=ANSWER, turn_id='t-away') == {}
+    assert read(state_dir, 'state')['state'] == 'review'
+
+    # 7. snooze.json и wait external -> quiet=True; mailin бьёт external wait
+    _wjson(home / '.ccfzf' / 'windows' / 'box.json', {'lastInputAt': now, 'windows': {}})
+    run(state_dir, event='UserPromptSubmit', prompt='Отложи')
+    _wjson(state_dir / (SID + '.snooze.json'), {'until': now + 600, 'at': int(_time.time())})
+    run(state_dir, event='Stop', text='Отложил.')
+    assert read(state_dir, 'state')['quiet'] is True
+
+    run(state_dir, event='UserPromptSubmit', prompt='Внешнее')
+    _wjson(state_dir / (SID + '.wait.json'), {'kind': 'external', 'ask': 'жду'})
+    (state_dir / (SID + '.mailin')).write_text('', encoding='utf-8')
+    run(state_dir, event='Stop', text='Пришло письмо.')
+    assert read(state_dir, 'state')['quiet'] is False
+    assert not (state_dir / (SID + '.mailturn')).exists()
+
+    # 8. task status --detect --auto + Jev attention.json (answer.at и asked.turnId)
+    _wjson(home / '.config' / 'claude-wt-statuses.json', {'settings': {'atTurnEnd': True}})
+    fake_bin = tmp_path / 'bin'
+    fake_bin.mkdir()
+    node = fake_bin / 'node'
+    node.write_text(
+        f'#!{sys.executable}\n'
+        'import json, os, sys\n'
+        'from pathlib import Path\n'
+        'body = json.loads(sys.stdin.read())\n'
+        'sid = sys.argv[sys.argv.index("--session-id") + 1]\n'
+        'sd = Path(os.environ["CLAUDE_WT_STATE_DIR"])\n'
+        'if body.get("attention"):\n'
+        '    (sd / f"{sid}.attention.json").write_text(json.dumps({"at": body["at"], "quiet": True}))\n',
+        encoding='utf-8',
+    )
+    node.chmod(0o755)
+    run(state_dir, event='UserPromptSubmit', prompt='Жди сборку')
+    run(state_dir, event='Stop', text='Жду окончания сборки.', path=f'{fake_bin}:{os.environ.get("PATH", "")}')
+    st_jev = read(state_dir, 'state')
+    assert st_jev['quiet'] is True
+    # При вопросах latest_id == asked.turnId и why == "question"
+    run(state_dir, event='UserPromptSubmit', prompt='Спроси')
+    run(state_dir, event='Stop', text=ANSWER, path=f'{fake_bin}:{os.environ.get("PATH", "")}')
+    st_asked = read(state_dir, 'state')
+    att = read(state_dir, 'attention')
+    assert att == {'at': st_asked['turnId'], 'why': 'question'}
+    assert st_asked['quiet'] is False
