@@ -1,24 +1,28 @@
 // claude-wt telegram send --session-id <uuid> [--check]: сообщение, вычитанное человеком в пикере, уходит в чат,
-// подключённый к сессии, через `telegram-assistant messages send --approved` (ADR 0015). Зовёт пикер по ssh;
-// агенту запрещено (from-agent). Вход - JSON в stdin: {v:1, key, block, source, attempt, chatId, topic, text,
-// startedAt?}. Ответ - одна строка: {ok:true, messageId, title, replayed} - 0; у --check {ok:true, found, …};
-// {ok:false, error, why} - 1, error: usage, from-agent, not-connected, chat-changed, denied, busy, flood;
-// error unknown - 3: ушло или нет, неизвестно, проверяет --check.
+// подключённый к сессии (ADR 0015), или адресату из блока сообщения (ADR 0016) через `telegram-assistant messages
+// send --approved`. Зовёт пикер по ssh; агенту запрещено (from-agent). Вход - JSON в stdin: {v:1, key, block,
+// source, attempt, chatId, topic, text, startedAt?}; v:2 - ещё to: string|null (null - подключённый чат) и reply:
+// int|null. Ответ - одна строка: {ok:true, messageId, title, replayed} - 0; у --check {ok:true, found, …};
+// {ok:false, error, why} - 1, error: usage, from-agent, not-connected, chat-changed, reply-gone, lookup, denied, busy,
+// flood; error unknown - 3: ушло или нет, неизвестно, проверяет --check.
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { UUID, paths, readJson } from '../sources.mjs';
+import { UUID, paths } from '../sources.mjs';
 import { parseLegacyArgs } from '../args.mjs';
-import { exit, legacyPaths } from '../legacy.mjs';
-import { runGroup } from '../run-group.mjs';
+import { exit } from '../legacy.mjs';
 import { cleanName } from '../bus/render.mjs';
 import { ensureDir } from '../bus/store.mjs';
 import {
-  dropSending, endSending, markSending, noteSent, sentIds, sentKey, stateFile, stillSending, subFile, unmarkSending,
+  dropSending, endSending, markSending, noteSent, sentIds, sentKey, stillSending, unmarkSending,
 } from '../bus/telegram-in.mjs';
-import { readCapped } from './msg-hook.mjs';
+import {
+  assistant, connectedChat, count, itemFault, lookup, parse, readStdin, reason, topicOf,
+} from '../telegram-assistant.mjs';
 
-const TIMEOUT_MS = 40000;
+// Вместе меньше 55 с: столько пикер ждёт ssh.
+export const LOOKUP_MS = 12000; // сверка reply перед отправкой
+export const SEND_MS = 40000; // сама отправка и чтение в --check
 const TEXT_MAX = 4096; // предел сообщения Telegram
 const PAGE = 100; // сколько последних сообщений читает --check
 const SLACK_MS = 60000; // часы машины и Telegram
@@ -28,40 +32,31 @@ const no = (code, error, why) => exit(code, { ok: false, error, why });
 const unknown = (why) => no(3, 'unknown', why);
 
 const USAGE = 'usage: claude-wt telegram send --session-id <uuid> [--check], '
-  + 'stdin: {"v":1,"key","block","source","attempt","chatId","topic","text","startedAt" (with --check)}';
-
-const count = (v) => Number.isSafeInteger(v) && v >= 0;
+  + 'stdin: {"v":1,"key","block","source","attempt","chatId","topic","text","startedAt" (with --check)}; '
+  + '"v":2 adds "to" and "reply"';
 
 function readBody(check) {
-  let b = null;
-  // Битые байты и одиночный суррогат иначе молча заменились бы: ушёл бы не тот текст, что вычитан.
-  try { b = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(readCapped(0, 1024 * 1024))); } catch { /* не JSON */ }
-  const ok = b?.v === 1 && count(b.block) && count(b.attempt) && typeof b.source === 'string' && b.source !== ''
+  const b = readStdin();
+  const v2 = b?.v === 2;
+  const to = v2 ? b.to ?? null : null;
+  const reply = v2 ? b.reply ?? null : null;
+  const ok = (v2 || b?.v === 1) && count(b.block) && count(b.attempt) && typeof b.source === 'string' && b.source !== ''
     && Number.isSafeInteger(b.chatId) && b.chatId !== 0
     && (b.topic == null || (count(b.topic) && b.topic > 0))
+    && (to === null || (typeof to === 'string' && to !== ''))
+    && (reply === null || (count(reply) && reply > 0))
     && typeof b.text === 'string' && b.text.trim() !== '' && b.text.length <= TEXT_MAX && !b.text.includes('\0')
     && Buffer.from(b.text).toString() === b.text
     && (!check || (Number.isFinite(b.startedAt) && b.startedAt > 0));
-  return ok ? { ...b, topic: b.topic ?? null } : null;
-}
-
-// Подключённый чат сессии по тому же правилу, что telegram_links в ccfzf; null - не подключён.
-function connectedChat(env, sid) {
-  const sub = readJson(subFile(env, sid));
-  const state = readJson(stateFile(env, sid));
-  if (typeof sub?.requestId !== 'string' || state?.requestId !== sub.requestId || state.ok !== true
-    || !Number.isSafeInteger(state.chatId)) return null;
-  const topic = state.topic ?? sub.topic;
-  return {
-    chatId: state.chatId,
-    topic: Number.isInteger(topic) && topic > 0 ? topic : null,
-    title: cleanName(state.title, 120) || cleanName(sub.chat, 120),
-  };
+  return ok ? {
+    ...b, topic: b.topic ?? null, to, reply,
+  } : null;
 }
 
 // Повтор той же попытки отдаёт telegram-assistant тот же ключ и не шлёт второй раз.
 function operationId(sid, b) {
   const parts = [sid, b.source, b.block, b.chatId, b.topic, b.text, b.attempt];
+  if (b.v === 2) parts.push(b.to, b.reply); // ключ v:1 не меняется: по нему помнят отправленное до обновления
   return `cwt-${sid.slice(0, 8)}-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16)}`;
 }
 
@@ -87,20 +82,6 @@ async function record(env, sid, chat, ids, key) {
   await noteSent(env, sid, chat, ids);
 }
 
-// cwd - домашний каталог: telegram-assistant берёт ./data/config.yml раньше своего.
-const assistant = (env, args, timeoutMs) => runGroup(env.TELEGRAM_ASSISTANT_BIN || 'telegram-assistant', args, {
-  cwd: legacyPaths(env).home, env, timeoutMs,
-});
-
-const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
-
-// Причина для человека - последняя непустая строка stderr без рамки справки.
-function reason(r) {
-  if (r.spawnError) return r.spawnError.code === 'ENOENT' ? 'telegram-assistant not found' : r.spawnError.message;
-  const last = r.stderr.split('\n').map((l) => l.replace(/[│╭╮╰╯─]/g, ' ').trim()).filter(Boolean).pop();
-  return (r.stopped ?? last ?? (r.code === 0 ? 'unreadable answer of telegram-assistant' : `telegram-assistant exited with ${r.code}`)).slice(0, 500);
-}
-
 // Точно не ушло - имя ошибки; всё остальное неудачное - unknown. Код 2 у telegram-assistant - это и
 // needs_review после отправки, поэтому «неверный ввод» узнаётся по тексту.
 function notSent(r) {
@@ -113,16 +94,50 @@ function notSent(r) {
   return null;
 }
 
-async function send(env, sid, body, timeoutMs) {
-  const chat = connectedChat(env, sid);
-  if (!chat) no(1, 'not-connected', 'no Telegram chat is connected to this session');
-  if (chat.chatId !== body.chatId || chat.topic !== body.topic) no(1, 'chat-changed', 'the session is connected to another chat now');
+// Без to адресат - подключённый чат: он должен быть тем, что видел человек. У v:2 топик сверяется, только если он есть
+// у подписки: подключён весь форум - топик назвали карточка или reply.
+function chatFault(chat, body) {
+  if (!chat) return { error: 'not-connected', why: 'no Telegram chat is connected to this session' };
+  const otherTopic = chat.topic !== body.topic && !(body.v === 2 && chat.topic === null);
+  return chat.chatId !== body.chatId || otherTopic
+    ? { error: 'chat-changed', why: 'the session is connected to another chat now' } : null;
+}
+
+// Сообщение, на которое отвечаем, ещё есть: без этого текст мог бы уйти без ответа или в ответ на другое.
+async function checkReply(env, body, timeoutMs) {
+  const ask = { entity: String(body.chatId), message_id: body.reply };
+  const r = await lookup(env, [ask], timeoutMs);
+  const fault = r.error ? r : itemFault(r.items[0], ask);
+  if (fault) {
+    const kept = ['reply-gone', 'denied', 'busy', 'flood', 'usage'].includes(fault.error);
+    return { error: kept ? fault.error : 'lookup', why: fault.why };
+  }
+  // Топик - тот, что видел человек: resolve отдаёт топик самого сообщения.
+  return topicOf(r.items[0].message) === body.topic
+    ? null : { error: 'reply-gone', why: 'the message to reply to is in another topic' };
+}
+
+async function send(env, sid, body, timeouts) {
+  const chat = body.to === null ? connectedChat(env, sid) : null;
+  const early = body.to === null ? chatFault(chat, body) : null;
+  if (early) no(1, early.error, early.why);
   const key = operationId(sid, body);
+  // Метка - до сверки reply: иначе --check во время неё ответил бы found:false, а отправка пошла бы следом.
   markSending(env, sid, key);
+  if (body.reply !== null) {
+    // Пока шла сверка, подписку могли сменить.
+    const fault = await checkReply(env, body, timeouts.lookup)
+      ?? (body.to === null ? chatFault(connectedChat(env, sid), body) : null);
+    if (fault) {
+      unmarkSending(env, sid, key);
+      no(1, fault.error, fault.why);
+    }
+  }
   const r = await assistant(env, [
     'messages', 'send', `--entity=${body.chatId}`, ...(body.topic ? ['--topic-id', String(body.topic)] : []),
+    ...(body.reply ? ['--reply-to', String(body.reply)] : []),
     `--text=${body.text}`, '--parse-mode', 'plain', '--approved', '--operation-id', key,
-  ], timeoutMs);
+  ], timeouts.send);
   const error = notSent(r);
   if (error) {
     unmarkSending(env, sid, key);
@@ -145,7 +160,10 @@ async function send(env, sid, body, timeoutMs) {
     process.stderr.write(`claude-wt telegram send: sent, but not recorded: ${e.message}\n`);
   }
   exit(0, {
-    ok: true, messageId: res.telegram_message_id, title: chat.title, replayed: res.replayed === true,
+    ok: true,
+    messageId: res.telegram_message_id,
+    title: chat?.title ?? (cleanName(res.chat_name, 120) || String(body.chatId)),
+    replayed: res.replayed === true,
   });
 }
 
@@ -181,6 +199,8 @@ async function check(env, sid, body, timeoutMs) {
   const minutes = String(Math.max(1, Math.ceil((Date.now() - since) / 60000) + 1));
   const text = plain(body.text);
   const same = (m) => plain(m?.text) === text && !(Date.parse(m?.date) < since) && !sent.has(sentKey(body.chatId, m.id));
+  // С reply тот же текст в ответ на другое сообщение - не эта попытка: занятый им id открыл бы повтор той карточки.
+  const answersIt = (m) => body.reply === null || m.reply_to === body.reply;
   const read = async (args) => {
     const r = await assistant(env, [...args, '--limit', String(PAGE), '--minutes', minutes], Math.max(1, deadline - Date.now()));
     const res = r.code === 0 && !r.stopped && !r.spawnError ? parse(r.stdout) : null;
@@ -199,7 +219,7 @@ async function check(env, sid, body, timeoutMs) {
   const mine = (await read([
     'messages', 'search', chat, '--from', 'me', `--query=${word}`,
     ...(body.topic ? ['--topic-id', String(body.topic)] : []),
-  ])).find(same);
+  ])).find((m) => same(m) && answersIt(m));
   if (!mine) {
     unknown(seen ? 'the text is in the chat, but not confirmed as yours' : `more than ${PAGE} messages since the attempt`);
   }
@@ -219,6 +239,11 @@ export default async function telegramSend(argv, env) {
   if (typeof sessionId !== 'string' || !UUID.test(sessionId)) no(1, 'usage', USAGE);
   const body = readBody(flags.check === true);
   if (!body) no(1, 'usage', USAGE);
-  const timeoutMs = Number(env.TELEGRAM_SEND_TIMEOUT_MS) || TIMEOUT_MS; // shortcut: подмена только для тестов
-  await (flags.check === true ? check : send)(env, sessionId.toLowerCase(), body, timeoutMs);
+  // shortcut: подмены из env - только для тестов
+  const timeouts = {
+    send: Number(env.TELEGRAM_SEND_TIMEOUT_MS) || SEND_MS,
+    lookup: Number(env.TELEGRAM_LOOKUP_TIMEOUT_MS) || LOOKUP_MS,
+  };
+  const sid = sessionId.toLowerCase();
+  await (flags.check === true ? check(env, sid, body, timeouts.send) : send(env, sid, body, timeouts));
 }

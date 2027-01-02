@@ -1,45 +1,19 @@
-// claude-wt telegram send [--check]: пикер отправляет вычитанное сообщение в подключённый чат. Вместо
-// telegram-assistant - скрипт, который пишет argv в файл и отвечает тем, что велел тест. Настоящая команда
-// недостижима: в PATH нет ~/.local/bin, и задана TELEGRAM_ASSISTANT_BIN. Чаты и тексты выдуманы.
+// claude-wt telegram send [--check]: пикер отправляет вычитанное сообщение в чат. telegram-assistant подставной
+// (telegram-world.mjs).
 import './bus-guard.mjs';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
-  chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { legacyWorld } from './legacy-world.mjs';
+import { CHAT, TITLE, telegramWorld } from './telegram-world.mjs';
 import { CLI } from './helpers.mjs';
+import { LOOKUP_MS, SEND_MS } from '../../cli/lib/commands/telegram-send.mjs';
 
-const CHAT = -1001234567890;
 const BARE = 1234567890;
-const TITLE = 'Анна Тестова';
-
-const FAKE = `#!${process.execPath}
-const fs = require('node:fs');
-const argv = process.argv.slice(2);
-let marked = false;
-try { marked = fs.readdirSync(process.env.FAKE_STATE).some((n) => n.endsWith('.tgsending')); } catch {}
-fs.appendFileSync(process.env.FAKE_TG_LOG, JSON.stringify({ argv, cwd: process.cwd(), marked }) + '\\n');
-const plan = JSON.parse(process.env.FAKE_TG)[argv[1]] ?? { code: 99, stderr: 'unplanned call' };
-if (plan.breakMark) {
-  for (const n of fs.readdirSync(process.env.FAKE_STATE).filter((x) => x.endsWith('.tgsending'))) {
-    const file = process.env.FAKE_STATE + '/' + n;
-    fs.rmSync(file);
-    fs.mkdirSync(file);
-  }
-}
-if (plan.hang) {
-  fs.writeFileSync(process.env.FAKE_TG_LOG + '.pid', String(process.pid));
-  setTimeout(() => {}, 30000);
-} else {
-  if (plan.stderr) process.stderr.write(plan.stderr + '\\n');
-  if (plan.stdout !== undefined) process.stdout.write((typeof plan.stdout === 'string' ? plan.stdout : JSON.stringify(plan.stdout)) + '\\n');
-  process.exitCode = plan.code ?? 0;
-}
-`;
 
 const SENT = {
   telegram_chat_id: BARE, telegram_topic_id: null, telegram_message_id: 555, telegram_message_ids: [555],
@@ -50,63 +24,29 @@ let e;
 let sid;
 let env;
 let log;
-let tg;
 let stateDir;
+let plan;
+let connect;
+let run;
+let calls;
 
 beforeEach(() => {
-  e = legacyWorld();
-  sid = randomUUID();
-  tg = join(e.home, 'tg');
-  stateDir = join(e.home, '.claude', 'claude-wt');
-  log = join(e.home, 'calls.jsonl');
-  const bin = join(e.home, 'bin', 'telegram-assistant');
-  writeFileSync(bin, FAKE);
-  chmodSync(bin, 0o755);
-  env = {
-    ...e.env,
-    PATH: `${join(e.home, 'bin')}:/usr/bin:/bin`,
-    TELEGRAM_ASSISTANT_BIN: bin,
-    CLAUDE_WT_TELEGRAM_DIR: tg,
-    FAKE_TG_LOG: log,
-    FAKE_STATE: stateDir,
-  };
-  delete env.CLAUDE_CODE_SESSION_ID;
-  delete env.CLAUDE_PID;
+  ({
+    e, sid, env, log, plan, connect, run, calls,
+  } = telegramWorld());
+  stateDir = env.FAKE_STATE;
   plan({ send: { stdout: SENT } });
   connect();
 });
 afterEach(() => e.cleanup());
-
-function plan(p) { env.FAKE_TG = JSON.stringify(p); }
-function connect({ sub = {}, state = {} } = {}) {
-  e.write(`tg/subs/${sid}.json`, {
-    v: 1, sessionId: sid, chat: '@anna_test', topic: null, requestId: 'r1', ...sub,
-  });
-  e.write(`tg/state/${sid}.json`, {
-    v: 1, requestId: 'r1', ok: true, chatId: CHAT, title: TITLE, topic: null, ...state,
-  });
-}
 
 const body = (over = {}) => ({
   v: 1, key: 'k1', block: 0, source: 'src-hash', attempt: 0, chatId: CHAT, topic: null,
   text: 'Договор получил, проверю сегодня', ...over,
 });
 
-const send = (input = body(), { args = [], vars = {}, session = sid } = {}) => new Promise((resolve) => {
-  const c = spawn(process.execPath, [CLI, 'telegram', 'send', '--session-id', session, ...args], { env: { ...env, ...vars } });
-  let stdout = '';
-  let stderr = '';
-  c.stdout.on('data', (d) => (stdout += d));
-  c.stderr.on('data', (d) => (stderr += d));
-  c.stdin.end(typeof input === 'string' ? input : JSON.stringify(input));
-  c.on('close', (code) => {
-    let json = null;
-    try { json = JSON.parse(stdout); } catch {}
-    resolve({ code, stdout, stderr, json });
-  });
-});
+const send = (input = body(), opts = {}) => run('send', input, opts);
 
-const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
 const argOf = (argv, flag) => argv[argv.indexOf(flag) + 1];
 const opId = () => argOf(calls().at(-1).argv, '--operation-id');
 const tgsent = () => {
@@ -208,7 +148,7 @@ test('from-agent: из процесса сессии агента не шлёт�
 
 test('usage: кривые id, stdin и флаги - команда не вызвана', async () => {
   const bad = [
-    'не json', 'null', body({ v: 2 }), body({ block: -1 }), body({ block: '0' }), body({ source: '' }),
+    'не json', 'null', body({ v: 0 }), body({ block: -1 }), body({ block: '0' }), body({ source: '' }),
     body({ attempt: 1.5 }), body({ chatId: '-100' }), body({ chatId: 0 }), body({ topic: 0 }), body({ text: ' \n ' }),
     body({ text: 'ы'.repeat(4097) }), body({ text: 'a\0b' }), body({ text: 7 }),
   ];
@@ -284,6 +224,7 @@ const msg = (id, text, offset = 5, over = {}) => ({
 const page = (messages, over = {}) => ({ stdout: { count: messages.length, limit: 100, messages, ...over } });
 const check = (over = {}, opts = {}) => send(body({ startedAt: AT, ...over }), { ...opts, args: ['--check'] });
 const TEXT = body().text;
+const check2 = (over = {}, opts = {}) => send(body2({ startedAt: AT, ...over }), { ...opts, args: ['--check'] });
 
 test('--check: нашёл своё - found с messageId, эхо записано, метка снята', async () => {
   plan({
@@ -487,4 +428,234 @@ test('--check не требует подписки: ищет в чате поп�
   assert.equal(r.code, 0, r.stdout);
   assert.deepEqual(r.json, { ok: true, found: true, messageId: 900, title: String(CHAT), replayed: false });
   assert.ok(calls()[0].argv.includes(`--entity=${CHAT}`));
+});
+
+// --- v:2: адресат и reply названы в блоке сообщения ---
+
+const body2 = (over = {}) => body({
+  v: 2, to: '@login', reply: null, chatId: 555, ...over,
+});
+const answer = (over = {}) => ({
+  ok: true,
+  chat: {
+    chat_id: 555, kind: 'user', title: 'Тест Адресат', username: 'login', participants_count: null,
+  },
+  message: {
+    id: 12, date: iso(-100), author: 'Тест Адресат', text: 'когда?', media: null, topic_id: null,
+  },
+  ...over,
+});
+const replied = (over) => ({ stdout: { items: [answer(over)] } });
+const commands = () => calls().map((c) => c.argv[1]);
+
+test('v:2 с to: подписка не нужна и не сверяется, без reply lookup не зовётся', async () => {
+  for (const session of [sid, randomUUID()]) {
+    const r = await send(body2(), { session });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.json, { ok: true, messageId: 555, title: TITLE, replayed: false });
+  }
+  assert.deepEqual(commands(), ['send', 'send']);
+  assert.equal(argOf(calls()[0].argv, '--operation-id').slice(0, 4), 'cwt-');
+  assert.ok(calls()[0].argv.includes('--entity=555'));
+  assert.ok(!calls()[0].argv.includes('--reply-to'));
+});
+
+test('v:2 с to: топик - в --topic-id; без имени чата в ответе title - id', async () => {
+  plan({ send: { stdout: { ...SENT, chat_name: null } } });
+  const r = await send(body2({ topic: 7 }));
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(r.json.title, '555');
+  assert.equal(argOf(calls()[0].argv, '--topic-id'), '7');
+});
+
+test('v:2 без to: прежние not-connected и chat-changed', async () => {
+  const own = (over = {}) => body2({ to: null, chatId: CHAT, ...over });
+  assert.deepEqual(outcome(await send(own(), { session: randomUUID() })), [1, 'not-connected']);
+  assert.deepEqual(outcome(await send(own({ chatId: CHAT - 1 }))), [1, 'chat-changed']);
+  connect({ sub: { topic: 7 } });
+  for (const topic of [null, 12]) assert.deepEqual(outcome(await send(own({ topic }))), [1, 'chat-changed'], String(topic));
+  assert.deepEqual(calls(), []);
+  assert.equal((await send(own({ topic: 7 }))).json.title, TITLE);
+});
+
+test('v:2 без to: подключён весь форум - топик карточки или reply не считается сменой чата', async () => {
+  const r = await send(body2({ to: null, chatId: CHAT, topic: 12 }));
+  assert.equal(r.code, 0, r.stdout);
+  assert.equal(argOf(calls()[0].argv, '--topic-id'), '12');
+  // v:1 - как раньше.
+  assert.deepEqual(outcome(await send(body({ topic: 12 }))), [1, 'chat-changed']);
+});
+
+test('v:2 reply: сверяется lookup до отправки, под меткой, и уходит флагом --reply-to', async () => {
+  plan({ lookup: replied(), send: { stdout: SENT } });
+  const r = await send(body2({ reply: 12 }));
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const [look, sent] = calls();
+  assert.deepEqual(look.argv, ['messages', 'lookup']);
+  assert.deepEqual(JSON.parse(look.stdin), [{ entity: '555', message_id: 12 }]);
+  assert.deepEqual([look.marked, sent.marked], [true, true]);
+  assert.equal(argOf(sent.argv, '--reply-to'), '12');
+  assert.equal(marked(), false);
+  assert.equal(tgsent(), `${BARE} 555\n`);
+});
+
+test('v:2 reply: сообщения нет или lookup не ответил как надо - отправки не было, метка снята', async () => {
+  const locked = { code: 1, stderr: "session locked: Telegram session 'x' is already locked" };
+  const item = (error) => ({ stdout: { items: [{ ok: false, error, why: `why ${error}` }] } });
+  for (const [lookup, error] of [
+    [item('message_not_found'), 'reply-gone'],
+    [item('denied'), 'denied'],
+    [item('not_found'), 'lookup'],
+    [item('failed'), 'lookup'],
+    [replied({ message: null }), 'lookup'],
+    [replied({ message: { id: 13 } }), 'lookup'],
+    [{ stdout: 'не json' }, 'lookup'],
+    [{ code: 1, stderr: 'messages lookup failed: connection reset' }, 'lookup'],
+    [{ code: 1, stderr: 'messages lookup failed: A wait of 30 seconds is required' }, 'flood'],
+    [{ code: 2, stderr: "Error: No such command 'lookup'." }, 'usage'],
+    [locked, 'busy'],
+  ]) {
+    plan({ lookup });
+    const r = await send(body2({ reply: 12 }));
+    assert.deepEqual(outcome(r), [1, error], JSON.stringify(lookup));
+    assert.ok(r.json.why);
+    assert.equal(marked(), false);
+  }
+  assert.ok(!commands().includes('send'));
+  assert.equal(tgsent(), '');
+});
+
+test('v:2 reply: lookup вернул другой чат или другой топик - отправки не было', async () => {
+  const topic = (topic_id) => replied({ message: { id: 12, topic_id } });
+  for (const [lookup, over, error] of [
+    [replied({ chat: { chat_id: 999, kind: 'user' } }), {}, 'lookup'],
+    [topic(9), {}, 'reply-gone'],
+    [topic(9), { topic: 7 }, 'reply-gone'],
+    [topic(null), { topic: 7 }, 'reply-gone'],
+  ]) {
+    plan({ lookup });
+    const r = await send(body2({ reply: 12, ...over }));
+    assert.deepEqual(outcome(r), [1, error], JSON.stringify(lookup));
+    assert.equal(marked(), false);
+  }
+  assert.ok(!commands().includes('send'));
+  plan({ lookup: topic(7), send: { stdout: SENT } });
+  assert.equal((await send(body2({ reply: 12, topic: 7 }))).code, 0);
+});
+
+test('v:2 без to: подписку сменили, пока сверялся reply, - отправки нет', async () => {
+  const chat = { chat_id: BARE, kind: 'supergroup' };
+  const state = join(e.home, 'tg', 'state', `${sid}.json`);
+  const other = JSON.stringify({
+    v: 1, requestId: 'r1', ok: true, chatId: CHAT - 1, title: 'Другой', topic: null,
+  });
+  for (const [content, error] of [[other, 'chat-changed'], ['{}', 'not-connected']]) {
+    connect();
+    plan({ lookup: { ...replied({ chat }), write: [state, content] } });
+    const r = await send(body2({ to: null, chatId: CHAT, reply: 12 }));
+    assert.deepEqual(outcome(r), [1, error], r.stdout);
+    assert.equal(marked(), false);
+  }
+  assert.ok(!commands().includes('send'));
+});
+
+test('v:2 reply: занятая сессия освободилась - отправка идёт', async () => {
+  plan({ lookup: [{ code: 1, stderr: "session locked: x" }, replied()], send: { stdout: SENT } });
+  assert.equal((await send(body2({ reply: 12 }))).code, 0);
+  assert.deepEqual(commands(), ['lookup', 'lookup', 'send']);
+});
+
+test('v:2 reply: lookup молчит - lookup; пока он идёт, --check не говорит found:false', async () => {
+  assert.equal(LOOKUP_MS, 12000);
+  assert.ok(LOOKUP_MS + SEND_MS < 55000);
+  plan({ lookup: { hang: true }, recent: page([]) });
+  const first = send(body2({ reply: 12 }), { vars: { TELEGRAM_LOOKUP_TIMEOUT_MS: '4000' } });
+  await until(() => existsSync(`${log}.pid`));
+  const r = await check2({ reply: 12 });
+  assert.deepEqual(outcome(r), [3, 'unknown']);
+  assert.match(r.json.why, /still running/);
+  const done = await first;
+  assert.deepEqual(outcome(done), [1, 'lookup']);
+  assert.match(done.json.why, /timeout/);
+  assert.equal(marked(), false);
+  assert.ok(!commands().includes('send'));
+});
+
+test('ключ v:1 - прежний знак в знак, to и reply в нём не читаются', async () => {
+  const fixed = '00000000-0000-4000-8000-000000000001';
+  connect({ id: fixed });
+  for (const over of [{}, { to: '@login', reply: 12 }]) {
+    const r = await send(body(over), { session: fixed });
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(opId(), 'cwt-00000000-035f01e6ad4fb6ec');
+  }
+  assert.deepEqual(commands(), ['send', 'send']);
+  assert.ok(!calls()[1].argv.includes('--reply-to'));
+});
+
+test('ключ v:2: тот же stdin - тот же; другие to, reply, chatId, topic - другой', async () => {
+  plan({ lookup: [replied()], send: { stdout: SENT } });
+  await send(body2());
+  const first = opId();
+  await send(body2());
+  assert.equal(opId(), first);
+  const seen = new Set([first]);
+  for (const over of [{ to: '555' }, { to: null, chatId: CHAT }, { chatId: 556 }, { topic: 7 }, { reply: 12 }]) {
+    const r = await send(body2(over));
+    assert.equal(r.code, 0, r.stdout);
+    seen.add(opId());
+  }
+  assert.equal(seen.size, 6);
+});
+
+test('--check v:2: тот же текст двоим - каждый находит только своё, подписка не нужна', async () => {
+  const session = randomUUID();
+  const marina = { telegram_chat_id: 555, telegram_message_id: 901, telegram_message_ids: [901] };
+  plan({ send: { stdout: { ...SENT, ...marina } } });
+  assert.equal((await send(body2({ startedAt: Date.now() }), { session })).code, 0);
+  // Второму не ушло: исход неизвестен, в его чате пусто.
+  const other = { to: '@other', chatId: 777 };
+  plan({ send: { code: 130 }, recent: page([]) });
+  assert.deepEqual(outcome(await send(body2(other), { session })), [3, 'unknown']);
+  const r = await check2(other, { session });
+  assert.deepEqual(r.json, { ok: true, found: false }, r.stdout);
+  assert.equal(argOf(calls().at(-1).argv, '--limit'), '100');
+  assert.ok(calls().at(-1).argv.includes('--entity=777'));
+  const before = calls().length;
+  assert.deepEqual((await check2({}, { session })).json, {
+    ok: true, found: true, messageId: 901, title: '555', replayed: false,
+  });
+  assert.equal(calls().length, before);
+});
+
+test('--check v:2 с reply: тот же текст в ответ на другое сообщение - не эта попытка и не found:false', async () => {
+  const other = msg(900, TEXT, 5, { reply_to: 11 });
+  plan({ recent: page([other]), search: page([other]) });
+  assert.deepEqual(outcome(await check2({ reply: 12 })), [3, 'unknown']);
+  assert.equal(tgsent(), '');
+  const own = msg(901, TEXT, 5, { reply_to: 12 });
+  plan({ recent: page([other, own]), search: page([other, own]) });
+  assert.equal((await check2({ reply: 12 })).json.messageId, 901);
+  // Без reply поле не сверяется: в топике форума там корень топика.
+  plan({ recent: page([msg(902, TEXT, 5, { reply_to: 7 })]), search: page([msg(902, TEXT, 5, { reply_to: 7 })]) });
+  assert.equal((await check2({ topic: 7 })).json.messageId, 902);
+});
+
+test('--check v:2: найденное пишется в .tgsent, метка снимается', async () => {
+  plan({ send: { code: 130 }, recent: page([msg(900, TEXT)]), search: page([msg(900, TEXT)]) });
+  await send(body2());
+  assert.equal(marked(), true);
+  const r = await check2();
+  assert.equal(r.json.messageId, 900, r.stdout);
+  assert.equal(tgsent(), '555 900\n');
+  assert.equal(marked(), false);
+});
+
+test('usage: кривые to, reply и версия - команда не вызвана', async () => {
+  const bad = [
+    body2({ v: 3 }), body2({ to: 555 }), body2({ to: '' }), body2({ reply: 0 }), body2({ reply: '12' }),
+    body2({ reply: -1 }),
+  ];
+  for (const input of bad) assert.deepEqual(outcome(await send(input)), [1, 'usage'], JSON.stringify(input));
+  assert.deepEqual(calls(), []);
 });
