@@ -356,6 +356,30 @@ class Box:
     def child(self, n, head, **extra):
         self.put(".ccfzf/children/%s.json" % sid(n), {"sessionId": sid(n), "headId": sid(head), **extra})
 
+    def bus_send(self, src, dst, body="hello", at=None, src_name="src", dst_name="dst", day="2027-01-02", mid=None):
+        self.letters += 1
+        mid = mid or ("bm%04d" % self.letters)
+        at = NOW - 1000 + self.letters if at is None else at
+        write_bus_history(self.home / ".ccfzf" / "bus", day,
+                          bus_rec(mid, src, dst, body, at, src_name, dst_name))
+        return mid
+
+    def bus_member(self, member_id, tool="agy", name="", **extra):
+        rec = {"id": member_id, "tool": tool, "name": name, "pid": 0, "pidStarted": 0, "boot": "b", **extra}
+        self.put(".ccfzf/bus/members/%s.json" % member_id, rec)
+
+    def agy_title(self, member_id, text):
+        self.put(".gemini/antigravity-cli/annotations/%s.pbtxt" % member_id, 'title: "%s"\n' % text)
+
+    def codex_entry(self, member_id, name="", moved_from=(), **extra):
+        path = self.home / ".ccfzf" / "codex-sessions.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"id": member_id, "name": name, **extra}
+        if moved_from:
+            rec["movedFrom"] = list(moved_from)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
     def vault(self, text):
         self.put("vault/tasks.md", text)
         self.put(".claude/vaults-config.md", "## tasks\n- `vault`: `%s`\n- `tasks`: `tasks.md`\n"
@@ -586,3 +610,126 @@ def test_a_broken_database_exits_1(box):
 def test_messages_takes_no_other_mode(box, flag):
     p = box.run("", flag)
     assert p.returncode == 2 and "other mode flags" in p.stderr, (p.stdout, p.stderr)
+
+
+# --- шина agy/codex в --messages ---
+
+def test_bus_agy_codex_pair_names_and_fallback(box):
+    agy_id, codex_id, renamed_id, gone_id = sid(10), sid(11), sid(12), sid(13)
+    box.agy_title(agy_id, "agy-pbtxt")
+    box.codex_entry(codex_id, name="codex-journal")
+    box.agy_title(renamed_id, "stale-pbtxt")
+    box.bus_member(renamed_id, tool="agy", name="fresh-bus-name")
+    # gone_id не отвечает, его нет ни в members, ни в children, ни в pbtxt/journal — имя только из dstName.
+    box.bus_send(agy_id, codex_id, "agy->codex", src_name="old-agy", dst_name="old-codex")
+    box.bus_send(renamed_id, gone_id, "rename->gone", src_name="old-ren", dst_name="saved-dst-name")
+    box.bus_send(agy_id, sid(1), "agy->claude", src_name="old-agy", dst_name="stale-claude")
+    box.bus_member(sid(1), tool="claude", name="bus-claude-name")
+
+    answer = box.ask()
+    by_pair = {tuple(sorted((p["a"]["id"], p["b"]["id"]))): (p["a"]["name"], p["b"]["name"])
+               for p in answer["pairs"]}
+    assert by_pair[tuple(sorted((agy_id, codex_id)))] == ("agy-pbtxt", "codex-journal")
+    assert by_pair[tuple(sorted((renamed_id, gone_id)))] == ("fresh-bus-name", "saved-dst-name")
+    # У Claude приоритет custom-title из транскрипта выше bus_members.name.
+    assert by_pair[tuple(sorted((sid(1), agy_id)))] == ("alpha", "agy-pbtxt")
+
+
+def test_bus_related_uses_agent_id_and_three_level_chain(box):
+    head_id = sid(20)
+    coord_spawn, coord_agent = sid(21), sid(22)
+    exec1_spawn, exec1_agent = sid(23), sid(24)
+    exec2_spawn, exec2_agent = sid(25), sid(26)
+
+    box.agy_title(head_id, "proj-head")
+    box.bus_member(coord_agent, tool="agy", name="proj-coord")
+    box.bus_member(exec1_agent, tool="codex", name="exec-one")
+    box.bus_member(exec2_agent, tool="codex", name="exec-two")
+    box.put(".ccfzf/children/%s.json" % coord_spawn,
+            {"sessionId": coord_spawn, "agentId": coord_agent, "headId": head_id, "name": "proj-coord"})
+    box.put(".ccfzf/children/%s.json" % exec1_spawn,
+            {"sessionId": exec1_spawn, "agentId": exec1_agent, "headId": coord_agent, "name": "exec-one"})
+    box.put(".ccfzf/children/%s.json" % exec2_spawn,
+            {"sessionId": exec2_spawn, "agentId": exec2_agent, "headId": coord_agent, "name": "exec-two"})
+    box.vault("- [ ] главная задача\n\t- Сессия proj-head\n")
+
+    box.bus_send(head_id, coord_agent, "h->c")
+    box.bus_send(coord_agent, exec1_agent, "c->e1")
+    box.bus_send(head_id, exec1_agent, "h->e1")
+    box.bus_send(exec1_agent, exec2_agent, "e1->e2")
+
+    # По умолчанию (related=False) видны только братья exec-one <-> exec-two, задача наследуется от proj-head.
+    only_unrelated = box.ask()
+    assert ends(only_unrelated) == [("exec-one", "exec-two")]
+    pair = only_unrelated["pairs"][0]
+    assert pair["a"]["task"] == "главная задача" and pair["b"]["task"] == "главная задача"
+    assert pair["related"] is False
+
+    # При related=True все 4 пары на месте, предки/потомки помечены related=True.
+    all_pairs = box.ask(related=True)["pairs"]
+    rel_map = {tuple(sorted((p["a"]["id"], p["b"]["id"]))): p["related"] for p in all_pairs}
+    assert rel_map == {
+        tuple(sorted((head_id, coord_agent))): True,
+        tuple(sorted((coord_agent, exec1_agent))): True,
+        tuple(sorted((head_id, exec1_agent))): True,
+        tuple(sorted((exec1_agent, exec2_agent))): False,
+    }
+
+
+def test_bus_related_and_task_survive_codex_moved_id(box):
+    h1, h2 = sid(30), sid(31)
+    c_spawn, c1, c2 = sid(32), sid(33), sid(34)
+
+    box.agy_title(h1, "head-old")
+    box.agy_title(h2, "head-new")
+    box.bus_member(h1, tool="agy", name="head-old", movedTo=h2)
+    box.bus_member(h2, tool="agy", name="head-new")
+    box.put(".ccfzf/children/%s.json" % c_spawn,
+            {"sessionId": c_spawn, "agentId": c1, "headId": h1, "name": "codex-exec"})
+    box.codex_entry(c2, name="codex-exec", moved_from=[c1])
+    box.bus_member(c1, tool="codex", name="codex-exec", movedTo=c2)
+    box.bus_member(c2, tool="codex", name="codex-exec")
+    box.vault("- [ ] задача переехавшей головы\n\t- Сессия head-old\n")
+
+    box.bus_send(c2, h2, "после переезда обоих")
+    box.bus_send(c2, sid(1), "постороннему")
+
+    assert ends(box.ask()) == [("alpha", "codex-exec")]
+    pair_unrel = box.ask()["pairs"][0]
+    assert pair_unrel["b"]["task"] == "задача переехавшей головы"
+
+    rel_map = {tuple(sorted((p["a"]["id"], p["b"]["id"]))): p["related"]
+               for p in box.ask(related=True)["pairs"]}
+    assert rel_map[tuple(sorted((c2, h2)))] is True
+    assert rel_map[tuple(sorted((c2, sid(1))))] is False
+
+
+def test_bus_live_member_without_window_is_live(box):
+    alive_id, dead_id, moved_id = sid(40), sid(41), sid(42)
+    started = CC["live_proc_started"](os.getpid())
+    boot = CC["boot_id"]()
+    box.bus_member(alive_id, tool="agy", name="live-agy", pid=os.getpid(), pidStarted=started, boot=boot)
+    box.bus_member(dead_id, tool="codex", name="dead-codex", pid=999999, pidStarted=1, boot=boot)
+    box.bus_member(moved_id, tool="agy", name="moved-agy", pid=os.getpid(), pidStarted=started, boot=boot,
+                   movedTo=alive_id)
+
+    box.bus_send(alive_id, dead_id, "one")
+    box.bus_send(alive_id, moved_id, "two")
+    live_map = {p[k]["id"]: p[k]["live"] for p in box.ask(related=True)["pairs"] for k in "ab"}
+    assert live_map == {alive_id: True, dead_id: False, moved_id: False}
+
+
+def test_bus_letters_work_with_recent_query_and_hide(box):
+    a_id, b_id, c_id = sid(50), sid(51), sid(52)
+    box.bus_member(a_id, tool="agy", name="агент-йод")
+    box.bus_member(b_id, tool="codex", name="скрытый-тест")
+    box.bus_member(c_id, tool="codex", name="публичный-воркер")
+    box.put(".ccfzf/hide-config.json", {"names": ["скрытый-*"]})
+
+    box.bus_send(a_id, b_id, "секретная Ёлка", at=NOW - 10)
+    box.bus_send(a_id, c_id, "обычная ёлка готова", at=NOW - 5)
+
+    answer = box.ask(recent=3600, query="елка готова")
+    assert ends(answer) == [("агент-йод", "публичный-воркер")]
+    pair = answer["pairs"][0]
+    assert pair["letters"] == [{"at": NOW - 5, "from": a_id, "text": "обычная ёлка готова"}]
