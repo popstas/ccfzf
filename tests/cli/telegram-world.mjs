@@ -61,11 +61,11 @@ export function telegramWorld() {
 
   const plan = (p) => { env.FAKE_TG = JSON.stringify(p); };
   plan({});
-  const connect = ({ sub = {}, state = {} } = {}) => {
-    e.write(`tg/subs/${sid}.json`, {
-      v: 1, sessionId: sid, chat: '@anna_test', topic: null, requestId: 'r1', ...sub,
+  const connect = ({ sub = {}, state = {}, id = sid } = {}) => {
+    e.write(`tg/subs/${id}.json`, {
+      v: 1, sessionId: id, chat: '@anna_test', topic: null, requestId: 'r1', ...sub,
     });
-    e.write(`tg/state/${sid}.json`, {
+    e.write(`tg/state/${id}.json`, {
       v: 1, requestId: 'r1', ok: true, chatId: CHAT, title: TITLE, topic: null, ...state,
     });
   };
