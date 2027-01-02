@@ -489,9 +489,9 @@ only. More than 30 lines end with `ещё N`; no neighbors answer `Соседе�
 with `state` `working` or `waiting`. Exit 1 when `ccfzf --state` fails.
 
 It works for Claude Code, Codex and `agy` callers (the caller is found by its own
-session variable) and outside a session, where the list has everyone. The note
-that arrives by itself is for Claude Code heads only:
-[hooks.md](hooks.md#neighbors-note); a Codex or `agy` head runs the command.
+session variable) and outside a session, where the list has everyone. The same
+note arrives by itself to Claude Code, Codex and `agy` heads:
+[hooks.md](hooks.md#neighbors-note).
 
 ### `session type`: typing into a child's input box
 

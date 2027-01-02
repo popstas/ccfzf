@@ -238,3 +238,36 @@ def test_mailin_loud_beats_external_wait_and_jev_attention_quiet(tmp_path):
     st_mail = json.loads((state_dir / f"{SID}.state.json").read_text())
     assert st_mail["quiet"] is False and st_mail["loudAt"] == st_mail["updated"]
     assert not (state_dir / f"{SID}.mailin").exists() and not (state_dir / f"{SID}.mailturn").exists()
+
+
+def test_plan_mode_prefix_is_not_part_of_the_prompt(tmp_path):
+    """agy с `agentMode: plan` приписывает `/plan ` к каждому вводу, включая пробуждение шины."""
+    home, state_dir, env = base_env(tmp_path)
+
+    def prompt(text):
+        run_agy({
+            "conversationId": SID, "hookEventName": "PreInvocation", "invocationNum": 0,
+            "cwd": "/tmp/p", "lastUserInput": text,
+        }, env)
+        return json.loads((state_dir / f"{SID}.state.json").read_text())
+
+    def stop():
+        run_agy({"conversationId": SID, "hookEventName": "Stop", "cwd": "/tmp/p",
+                 "lastAssistantMessage": ASK}, env)
+
+    prompt("/plan Начни задачу")
+    stop()
+
+    st = prompt("/plan " + WAKE)
+    assert st["turnFrom"] == "bus"
+    assert (state_dir / f"{SID}.asked.json").exists()
+    stop()
+
+    st = prompt("/plan 1a")
+    assert st["turnFrom"] == "human" and st["prompt"] == "1a"
+    div_rows = (home / ".ccfzf" / "decisions" / "divergence.jsonl").read_text().splitlines()
+    assert [json.loads(r)["chosen"] for r in div_rows] == ["a"]
+
+    prompt("/plan вето 0007 не согласен")
+    dec_rows = (home / ".ccfzf" / "decisions" / "decisions.jsonl").read_text().splitlines()
+    assert [json.loads(r)["kind"] for r in dec_rows] == ["veto"]
