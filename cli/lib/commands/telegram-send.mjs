@@ -96,12 +96,11 @@ function notSent(r) {
 
 // Без to адресат - подключённый чат: он должен быть тем, что видел человек. У v:2 топик сверяется, только если он есть
 // у подписки: подключён весь форум - топик назвали карточка или reply.
-function subscribedChat(env, sid, body) {
-  const chat = connectedChat(env, sid);
-  if (!chat) no(1, 'not-connected', 'no Telegram chat is connected to this session');
+function chatFault(chat, body) {
+  if (!chat) return { error: 'not-connected', why: 'no Telegram chat is connected to this session' };
   const otherTopic = chat.topic !== body.topic && !(body.v === 2 && chat.topic === null);
-  if (chat.chatId !== body.chatId || otherTopic) no(1, 'chat-changed', 'the session is connected to another chat now');
-  return chat;
+  return chat.chatId !== body.chatId || otherTopic
+    ? { error: 'chat-changed', why: 'the session is connected to another chat now' } : null;
 }
 
 // Сообщение, на которое отвечаем, ещё есть: без этого текст мог бы уйти без ответа или в ответ на другое.
@@ -119,12 +118,16 @@ async function checkReply(env, body, timeoutMs) {
 }
 
 async function send(env, sid, body, timeouts) {
-  const chat = body.to === null ? subscribedChat(env, sid, body) : null;
+  const chat = body.to === null ? connectedChat(env, sid) : null;
+  const early = body.to === null ? chatFault(chat, body) : null;
+  if (early) no(1, early.error, early.why);
   const key = operationId(sid, body);
   // Метка - до сверки reply: иначе --check во время неё ответил бы found:false, а отправка пошла бы следом.
   markSending(env, sid, key);
   if (body.reply !== null) {
-    const fault = await checkReply(env, body, timeouts.lookup);
+    // Пока шла сверка, подписку могли сменить.
+    const fault = await checkReply(env, body, timeouts.lookup)
+      ?? (body.to === null ? chatFault(connectedChat(env, sid), body) : null);
     if (fault) {
       unmarkSending(env, sid, key);
       no(1, fault.error, fault.why);

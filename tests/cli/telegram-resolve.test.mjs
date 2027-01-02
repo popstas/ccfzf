@@ -157,6 +157,12 @@ test('lookup по числу вернул другой чат - failed: имя �
   assert.deepEqual(errors(r), ['failed', 'failed', 'ok', 'ok']);
 });
 
+test('без имени чата карточки нет; незнакомое имя ошибки - failed', async () => {
+  answers(found({ title: '' }), found({ title: ' \n ' }), found({ title: null }), { ok: false, error: 'constructor' });
+  const r = await resolve([item(), item(), item(), item()]);
+  assert.deepEqual(errors(r), ['failed', 'failed', 'failed', 'failed']);
+});
+
 test('session locked: до 3 повторов с паузой 1 с, потом busy', async () => {
   const locked = { code: 1, stderr: "session locked: Telegram session 'x' is already locked by another process" };
   plan({ lookup: [locked, locked, locked, { stdout: { items: [found()] } }] });

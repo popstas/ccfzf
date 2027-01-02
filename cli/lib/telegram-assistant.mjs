@@ -68,6 +68,8 @@ export async function lookup(env, asks, timeoutMs) {
   }
 }
 
+const ITEM_ERRORS = new Map([['not_found', 'not-found'], ['message_not_found', 'reply-gone'], ['denied', 'denied']]);
+
 // Топик сообщения из ответа lookup; null - вне топика.
 export const topicOf = (message) => (count(message?.topic_id) && message.topic_id > 0 ? message.topic_id : null);
 
@@ -78,7 +80,7 @@ const sameChat = (entity, chatId) => !/^-?\d+$/.test(entity) || bareChat(entity)
 // отправку без reply, а другой чат показал бы чужое имя.
 export function itemFault(answer, ask) {
   if (answer?.ok === false) {
-    const error = { not_found: 'not-found', message_not_found: 'reply-gone', denied: 'denied' }[answer.error] ?? 'failed';
+    const error = ITEM_ERRORS.get(answer.error) ?? 'failed';
     return { error, why: cleanName(answer.why, 500) || error };
   }
   const ok = answer?.ok === true && Number.isSafeInteger(answer.chat?.chat_id) && answer.chat.chat_id !== 0

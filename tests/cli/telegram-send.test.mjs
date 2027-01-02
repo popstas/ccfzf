@@ -543,6 +543,22 @@ test('v:2 reply: lookup вернул другой чат или другой т�
   assert.equal((await send(body2({ reply: 12, topic: 7 }))).code, 0);
 });
 
+test('v:2 без to: подписку сменили, пока сверялся reply, - отправки нет', async () => {
+  const chat = { chat_id: BARE, kind: 'supergroup' };
+  const state = join(e.home, 'tg', 'state', `${sid}.json`);
+  const other = JSON.stringify({
+    v: 1, requestId: 'r1', ok: true, chatId: CHAT - 1, title: 'Другой', topic: null,
+  });
+  for (const [content, error] of [[other, 'chat-changed'], ['{}', 'not-connected']]) {
+    connect();
+    plan({ lookup: { ...replied({ chat }), write: [state, content] } });
+    const r = await send(body2({ to: null, chatId: CHAT, reply: 12 }));
+    assert.deepEqual(outcome(r), [1, error], r.stdout);
+    assert.equal(marked(), false);
+  }
+  assert.ok(!commands().includes('send'));
+});
+
 test('v:2 reply: занятая сессия освободилась - отправка идёт', async () => {
   plan({ lookup: [{ code: 1, stderr: "session locked: x" }, replied()], send: { stdout: SENT } });
   assert.equal((await send(body2({ reply: 12 }))).code, 0);

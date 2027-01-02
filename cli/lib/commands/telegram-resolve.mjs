@@ -38,7 +38,9 @@ function resolved(item, ask, answer, sub) {
   const fault = itemFault(answer, ask);
   if (fault) return miss(fault.error, fault.why);
   const { chat } = answer;
-  if (!Object.hasOwn(KIND, chat.kind)) return miss('failed', 'unreadable answer of telegram-assistant');
+  const title = cleanName(chat.title, 120);
+  // Без имени человеку нечего проверить.
+  if (!Object.hasOwn(KIND, chat.kind) || title === '') return miss('failed', 'unreadable answer of telegram-assistant');
   const message = ask.message_id === null ? null : answer.message;
   const at = topicOf(message);
   // Без to чат и топик - подписки: send сверяет их с ней, поэтому топик другой, чем у неё, не отдаётся.
@@ -52,7 +54,7 @@ function resolved(item, ask, answer, sub) {
     // Без to - id в форме подписки (-100…): lookup отдаёт его без метки, и send счёл бы это сменой чата.
     chatId: item.to === null ? sub.chatId : chat.chat_id,
     topic: want ?? at,
-    title: cleanName(chat.title, 120),
+    title,
     username: cleanName(chat.username) || null,
     kind: KIND[chat.kind],
     members: count(chat.participants_count) ? chat.participants_count : null,

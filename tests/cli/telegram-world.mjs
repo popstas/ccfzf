@@ -24,6 +24,7 @@ const stdin = argv[1] === 'lookup' ? fs.readFileSync(0, 'utf8') : '';
 fs.appendFileSync(log, JSON.stringify({ argv, stdin, cwd: process.cwd(), marked }) + '\\n');
 let plan = JSON.parse(process.env.FAKE_TG)[argv[1]] ?? { code: 99, stderr: 'unplanned call' };
 if (Array.isArray(plan)) plan = plan[Math.min(nth, plan.length - 1)];
+if (plan.write) fs.writeFileSync(...plan.write);
 if (plan.breakMark) {
   for (const n of fs.readdirSync(process.env.FAKE_STATE).filter((x) => x.endsWith('.tgsending'))) {
     const file = process.env.FAKE_STATE + '/' + n;
