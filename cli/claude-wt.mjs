@@ -402,13 +402,21 @@ telegram-resender service and its exchange folder, CLAUDE_WT_TELEGRAM_DIR in
   telegram disconnect                    drop the subscription and the batch files not yet turned into
                                          letters (letters already in the mailbox still arrive)
   telegram status                        chat, topic and delay of this session
+  telegram resolve --session-id <id>     who the message cards of the picker are addressed to, by Telegram's own
+                                         data; only reads; stdin {v:1, items:[{to, reply, topic}]}, 1-20 items, to null
+                                         is the connected chat; JSON {ok, items:[{ok, chatId, topic, title, username,
+                                         kind, members, reply} or {ok:false, error: not-found|reply-gone|wrong-topic|
+                                         denied|not-connected|failed, why}]} or {ok:false, error: usage|busy|flood|
+                                         failed, why}
   telegram send --session-id <id> [--check]
                                          send a message the human has proofread in the picker to the chat connected to
-                                         that session, via telegram-assistant --approved; refused inside an agent session;
-                                         stdin {v:1, key, block, source, attempt, chatId, topic, text, startedAt?}; JSON
-                                         {ok, messageId, title, replayed} or {ok:false, error: usage|from-agent|
-                                         not-connected|chat-changed|denied|busy|flood, why}, exit 3 error unknown: sent
-                                         or not is not known, --check then looks for the message ({ok, found})
+                                         that session or to the addressee named in the block, via telegram-assistant
+                                         --approved; refused inside an agent session; stdin {v:1, key, block, source,
+                                         attempt, chatId, topic, text, startedAt?}, v:2 adds to (string or null) and
+                                         reply (message id or null); JSON {ok, messageId, title, replayed} or
+                                         {ok:false, error: usage|from-agent|not-connected|chat-changed|reply-gone|lookup|
+                                         denied|busy|flood, why}, exit 3 error unknown: sent or not is not known,
+                                         --check then looks for the message ({ok, found})
 
 <session> is a sessionId, a unique prefix of it (6+ chars) or a name; wait set/clear/show, session snooze and steps default to this session.
 Only your own sessions can be acted on: this session and its descendants. Exception: msg send writes to any

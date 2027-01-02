@@ -151,7 +151,7 @@ telegram-resender has confirmed the current subscription: `subs/<id>.json` and
 says `ok: true`. `chat` is what was passed to `connect`, `title` is the chat
 title (at most 120 characters, the `chat` when it is empty), `chatId` the chat's
 number from `state` (a whole number; `chat` may be the word `last`), absent
-without one — it is what [`telegram send`](claude-wt.md#telegram-send-a-proofread-message-to-the-connected-chat)
+without one — it is what [`telegram send`](claude-wt.md#telegram-send-a-proofread-message-to-a-person-or-a-chat)
 is told to send to, `topic` is the forum
 topic, from `state`, else from `subs`, absent without one. Both strings are one
 line, a lone surrogate in them becomes `?`. The folder is

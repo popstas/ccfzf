@@ -3425,7 +3425,7 @@ a split batch is labelled letter by letter.
 What the session sent itself with `telegram-assistant` does not come back to it.
 The hook `wt-progress.sh` writes the ids of what was sent to `<sid>.tgsent` in the
 state directory ([hooks.md](hooks.md#sent-telegram-messages)), as does
-[`telegram send`](#telegram-send-a-proofread-message-to-the-connected-chat), and the receiver
+[`telegram send`](#telegram-send-a-proofread-message-to-a-person-or-a-chat), and the receiver
 drops own messages of the batch that are listed there (the chat id is compared
 without the `-100` or `-` mark). A batch with nothing else makes no letter and
 starts no turn. Only own messages are dropped: another person's message with the
@@ -3473,11 +3473,48 @@ dot file and renamed; `<sid>` is a lowercase UUID:
 If only some letters of a split batch went into the mailbox, the file is renamed
 to `….from<N>.json`, so the delivered ones don't come twice.
 
-### `telegram send`: a proofread message to the connected chat
+### `telegram resolve`: who a message block is addressed to
+
+`claude-wt telegram resolve --session-id <uuid>` asks Telegram who the addressees
+of the message cards really are and what the messages they reply to say, so that
+the human sees names from Telegram, not from the agent
+([ADR 0016](adr/0016-agent-proposes-addressee.md)). The picker calls it over ssh;
+it only reads. Input on stdin, 1 to 20 items:
+
+```json
+{"v": 1, "items": [{"to": "@login", "reply": 12345, "topic": null}]}
+```
+
+`to` is `@login`, a `t.me/...` link or a numeric id as a string, `null` the chat
+connected to the session; `reply` is a message id in that chat, `topic` a forum
+topic, both may be `null`. The whole list goes into one
+`telegram-assistant messages lookup` (none if no item needs it). Code 0 and
+`{ok: true, items}` in the same order, each item one of:
+
+- `{ok: true, chatId, topic, title, username, kind, members, reply}` — `kind` is
+  `user`, `bot`, `group` or `channel`, `members` a number or `null`, `reply`
+  `null` or `{id, author, date, text}`; `title` and `author` are one line;
+- `{ok: false, error, why}` — `not-found`, `reply-gone` (no such message in that
+  chat), `wrong-topic`, `denied`, `not-connected` (`to: null` with no connected
+  chat), `failed`.
+
+`topic` of the answer is the one named in the item, otherwise that of the message
+replied to; a named topic the message is not in is `wrong-topic`. Without `to`
+the chat and the topic are those of the subscription: `chatId` comes in its form,
+a topic other than the subscription's is `wrong-topic`, and with the whole forum
+connected the topic comes from the card or the message replied to.
+
+The whole command fails with code 1 and `{ok: false, error, why}`: `usage` (bad
+arguments or stdin, a bad address, no `telegram-assistant` or one without
+`messages lookup`), `busy` (the Telethon session is still locked after three more
+tries a second apart), `flood`, `failed`. It takes at most 30 s.
+
+### `telegram send`: a proofread message to a person or a chat
 
 `claude-wt telegram send --session-id <uuid>` sends a message the agent drafted
 and the human proofread in the picker to the chat connected to that session
-([ADR 0015](adr/0015-picker-sends-messages.md)). The picker calls it over ssh;
+([ADR 0015](adr/0015-picker-sends-messages.md)) or to the addressee named in the
+message block ([ADR 0016](adr/0016-agent-proposes-addressee.md)). The picker calls it over ssh;
 **an agent session may not**: with `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` or
 `ANTIGRAVITY_CONVERSATION_ID` in the environment it answers `from-agent` (codex
 and `agy` sessions get the same refusal, and have no `telegram connect` at all).
@@ -3491,12 +3528,23 @@ byte (`--parse-mode plain`). `source` (a hash of the agent's message), `block`
 `key` is the picker's draft key and is not used. `startedAt` (Unix milliseconds)
 is required by `--check` only.
 
-The command compares `chatId` and `topic` with the subscription of the session
+`"v": 2` is the same input plus `"to": string|null` and `"reply": int|null`, sent
+for a card whose block names anything. With `to` the message goes to `chatId` and
+no subscription is needed or compared. With `to: null` it is the connected chat as
+in `v: 1`, but the topic is compared only if the subscription has one: a whole
+forum takes the topic of the card or of the message replied to. With `reply` the
+command first checks by `messages lookup` (at most 12 s, on top of the 40 s of the
+send) that the message is still there, and passes `--reply-to`; otherwise nothing
+is sent. The title in the answer of a `to` send is the chat name that
+`telegram-assistant` reported, or the number.
+
+For `v: 1` the command compares `chatId` and `topic` with the subscription of the session
 and runs `telegram-assistant messages send --entity=<chatId> [--topic-id N]
 --text=… --parse-mode plain --approved --operation-id <key>` from the home
 directory, for at most 40 s. The key is `cwt-<sid8>-<16 hex>`, a hash of the
-session, `source`, `block`, `chatId`, `topic`, `text` and `attempt`: the same
-attempt repeated is not sent twice. The ids sent are added to `<sid>.tgsent`, so
+session, `source`, `block`, `chatId`, `topic`, `text` and `attempt` (`v: 2` adds
+`to` and `reply`, the `v: 1` key is unchanged): the same attempt repeated is not
+sent twice. The ids sent are added to `<sid>.tgsent`, so
 the message does not come back as a letter, and to `<sid>.tgops` with the key;
 `<sid>.<key>.<pid>.tgsending` holds the batch while the command runs
 ([Telegram replies](#telegram-replies-into-a-session)). Text that is not
@@ -3511,6 +3559,8 @@ The answer is one JSON line:
 | `error: "from-agent"` | 1 | called from an agent session |
 | `error: "not-connected"` | 1 | no chat is connected to the session |
 | `error: "chat-changed"` | 1 | the session is connected to another chat or topic now |
+| `error: "reply-gone"` | 1 | the message to reply to is not in that chat (any more) |
+| `error: "lookup"` | 1 | that message could not be checked: no answer in 12 s, any other failure of the reading |
 | `error: "denied"`, `"busy"`, `"flood"` | 1 | refused by the access rule, the Telethon session is locked by another process, FLOOD_WAIT |
 | `error: "unknown"` | 3 | sent or not is not known: a timeout, any other failure, an unreadable answer |
 

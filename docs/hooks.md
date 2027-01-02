@@ -52,11 +52,13 @@ text), before it removes `<id>.toolpending`. The bus receiver reads it to drop t
 subagent count, the session id is the same. The file is removed with the other
 marks after 7 days without a change.
 
-A message the picker sends ([`telegram send`](claude-wt.md#telegram-send-a-proofread-message-to-the-connected-chat))
+A message the picker sends ([`telegram send`](claude-wt.md#telegram-send-a-proofread-message-to-a-person-or-a-chat))
 runs outside any session, so the command writes the same lines itself, under the
 same lock, keeps what each attempt ended with in `<id>.tgops` and marks a running
-one with `<id>.<key>.<pid>.tgsending`; the hook only prunes them with the other
-marks.
+one with `<id>.<key>.<pid>.tgsending` (from before the reply is checked); the
+hook only prunes them with the other marks. A message to an addressee other than
+the connected chat ([ADR 0016](adr/0016-agent-proposes-addressee.md)) is recorded
+the same way, under that chat's id.
 
 The ids come only from a send result: a line of stdout that is a JSON object with
 `is_service_command` (`messages send`) or `kind` (`send-poll`, `send-location`,
