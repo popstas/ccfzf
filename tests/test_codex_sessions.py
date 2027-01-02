@@ -857,3 +857,76 @@ def test_codex_background_shell_suppressed_while_active_or_closed(w):
         assert d_closed["shell"] is False and "shellCmd" not in d_closed, d_closed
     finally:
         _kill_parent_and_kids(proc)
+
+
+@with_world
+def test_codex_choices_state_and_mail_overlay_in_state(w):
+    now = int(time.time())
+    state_dir = os.path.join(w.tmp, ".claude", "claude-wt")
+    os.makedirs(state_dir, exist_ok=True)
+    # 1) Обычное наложение: codex-choices state.json свежее rollout + .mail.json
+    w.journal(X, name="cx-hook", flags=[])
+    w.member(X, name="cx-hook")
+    w.rollout(X, [started_ev(now - 60), tokens_ev(50000, 200000), complete_ev("Из rollout", at=now - 60)],
+              mtime=now - 20)
+    with open(os.path.join(state_dir, X + ".state.json"), "w", encoding="utf-8") as fh:
+        json.dump({
+            "source": "codex-choices", "state": "review", "summary": "Из хука",
+            "updated": now - 5, "turnAt": now - 10, "humanAt": now - 30,
+            "turnFrom": "human", "quiet": True, "loudAt": now - 15, "askedAt": now - 5,
+            "choices": {"id": "c1", "questions": [{"n": 1, "options": ["a", "b"]}], "marks": ["12345678901234567890"]},
+        }, fh)
+    with open(os.path.join(state_dir, X + ".mail.json"), "w", encoding="utf-8") as fh:
+        json.dump({"at": now - 2}, fh)
+
+    a = w.state()[X]["agent"]
+    assert a["source"] == "codex", a
+    assert a["state"] == "review" and a["summary"] == "Из хука", a
+    assert a["updated"] == now - 5 and a["turnAt"] == now - 10, a
+    assert a["contextPct"] == 20 and a["contextTokens"] == 50000, a
+    assert a["humanAt"] == now - 30 and a["turnFrom"] == "human", a
+    assert a["quiet"] is True and a["loudAt"] == now - 15 and a["askedAt"] == now - 5, a
+    assert a["asks"] is True and a["mailAt"] == now - 2, a
+
+    # 2) Review Focus #4: свежий rollout побеждает залипший state: "active" хука, но mailAt/humanAt сохраняются
+    w.journal(N, name="cx-stale-hook", flags=[])
+    w.member(N, name="cx-stale-hook")
+    w.rollout(N, [started_ev(now - 60), tokens_ev(50000, 200000), complete_ev("Свежий итог rollout", at=now - 5)],
+              mtime=now - 3)
+    with open(os.path.join(state_dir, N + ".state.json"), "w", encoding="utf-8") as fh:
+        json.dump({
+            "source": "codex-choices", "state": "active", "summary": "",
+            "updated": now - 50, "turnAt": now - 50, "humanAt": now - 55,
+            "turnFrom": "human", "quiet": False, "loudAt": now - 100, "askedAt": now - 120,
+        }, fh)
+    with open(os.path.join(state_dir, N + ".mail.json"), "w", encoding="utf-8") as fh:
+        json.dump({"at": now - 1}, fh)
+
+    a2 = w.state()[N]["agent"]
+    assert a2["source"] == "codex", a2
+    assert a2["state"] == "review" and a2["summary"] == "Свежий итог rollout", a2
+    assert a2["updated"] == now - 3, a2
+    assert a2["humanAt"] == now - 55 and a2["loudAt"] == now - 100 and a2["askedAt"] == now - 120, a2
+    assert a2["mailAt"] == now - 1, a2
+    assert "asks" not in a2, a2
+
+    # 3) .mail.json накладывается даже без state.json; чужой state.json игнорируется
+    w.journal(Z, name="cx-mail-only", flags=[])
+    w.member(Z, name="cx-mail-only")
+    w.rollout(Z, [started_ev(now - 40), complete_ev("Без state.json", at=now - 40)], mtime=now - 40)
+    with open(os.path.join(state_dir, Z + ".state.json"), "w", encoding="utf-8") as fh:
+        json.dump({"source": "other", "state": "active", "updated": now, "humanAt": now}, fh)
+    with open(os.path.join(state_dir, Z + ".mail.json"), "w", encoding="utf-8") as fh:
+        json.dump({"at": now - 4}, fh)
+
+    a3 = w.state()[Z]["agent"]
+    assert a3["state"] == "review" and a3["mailAt"] == now - 4, a3
+    assert "humanAt" not in a3, a3
+
+    # 4) Залипший active хука старше 30 мин проходит через settle_stale -> idle
+    w.journal(E, name="cx-old-active", flags=[])
+    w.member(E, name="cx-old-active")
+    w.rollout(E, [started_ev(now - 4000)], mtime=now - 4000)
+    with open(os.path.join(state_dir, E + ".state.json"), "w", encoding="utf-8") as fh:
+        json.dump({"source": "codex-choices", "state": "active", "updated": now - 3700, "turnAt": now - 3700}, fh)
+    assert w.state()[E]["agent"]["state"] == "idle"
