@@ -30,6 +30,7 @@ const message = (over = {}) => ({
   topic_id: null, ...over,
 });
 const found = (c = {}, m = null) => ({ ok: true, chat: chat(c), message: m && message(m) });
+const OWN = { chat_id: 1234567890, kind: 'supergroup' }; // CHAT без метки -100, как отдаёт lookup
 const answers = (...items) => plan({ lookup: { stdout: { items } } });
 const item = (over = {}) => ({
   to: '@login', reply: null, topic: null, ...over,
@@ -131,13 +132,13 @@ test('топик: не задан - берётся у сообщения; зад
 
 test('топик подписки против reply: без to сообщение из другого топика - wrong-topic; весь форум - топик сообщения', async () => {
   connect({ sub: { topic: 7 } });
-  answers(found({}, { topic_id: 12 }));
+  answers(found(OWN, { topic_id: 12 }));
   assert.deepEqual(errors(await resolve([item({ to: null, reply: 12345 })])), ['wrong-topic']);
   // Топик карточки против топика подписки: send такую пару отверг бы, значит и отдавать её нельзя.
-  answers(found());
+  answers(found(OWN));
   assert.deepEqual(errors(await resolve([item({ to: null, topic: 12 })])), ['wrong-topic']);
   connect();
-  answers(found({}, { topic_id: 12 }));
+  answers(found(OWN, { topic_id: 12 }));
   const r = await resolve([item({ to: null, reply: 12345 })]);
   assert.deepEqual([r.json.items[0].chatId, r.json.items[0].topic], [CHAT, 12]);
 });
@@ -147,6 +148,13 @@ test('ответ без спрошенного сообщения или с др
   const r = await resolve([item({ reply: 12345 }), item({ reply: 12345 }), item(), item(), item()]);
   assert.equal(r.code, 0, r.stdout);
   assert.deepEqual(errors(r), ['failed', 'failed', 'failed', 'failed', 'failed']);
+});
+
+test('lookup по числу вернул другой чат - failed: имя и цитата чужие', async () => {
+  connect();
+  answers(found({ chat_id: 999 }), found({ chat_id: 999 }, {}), found({ chat_id: 999 }), found({ chat_id: 555 }));
+  const r = await resolve([item({ to: null }), item({ to: '555', reply: 12345 }), item(), item({ to: '-555' })]);
+  assert.deepEqual(errors(r), ['failed', 'failed', 'ok', 'ok']);
 });
 
 test('session locked: до 3 повторов с паузой 1 с, потом busy', async () => {
@@ -201,7 +209,8 @@ test('потолок команды 30 с, повторы в него входя
 test('usage: кривые id, stdin и флаги - команда не вызвана', async () => {
   const bad = [
     'не json', 'null', { v: 2, items: [item()] }, { v: 1 }, { v: 1, items: [] }, { v: 1, items: Array(21).fill(item()) },
-    { v: 1, items: [null] }, { v: 1, items: [item({ to: '' })] }, { v: 1, items: [item({ to: 555 })] },
+    { v: 1, items: [null] }, { v: 1, items: ['@login'] }, { v: 1, items: [true] }, { v: 1, items: [[]] },
+    { v: 1, items: [item({ to: '' })] }, { v: 1, items: [item({ to: 555 })] },
     { v: 1, items: [item({ reply: 0 })] }, { v: 1, items: [item({ reply: '12' })] }, { v: 1, items: [item({ topic: -1 })] },
   ];
   for (const input of bad) assert.deepEqual(outcome(await run('resolve', input)), [1, 'usage'], JSON.stringify(input).slice(0, 80));

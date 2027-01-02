@@ -17,7 +17,7 @@ import {
   dropSending, endSending, markSending, noteSent, sentIds, sentKey, stillSending, unmarkSending,
 } from '../bus/telegram-in.mjs';
 import {
-  assistant, connectedChat, count, itemFault, lookup, parse, readStdin, reason,
+  assistant, connectedChat, count, itemFault, lookup, parse, readStdin, reason, topicOf,
 } from '../telegram-assistant.mjs';
 
 // Вместе меньше 55 с: столько пикер ждёт ssh.
@@ -109,10 +109,13 @@ async function checkReply(env, body, timeoutMs) {
   const ask = { entity: String(body.chatId), message_id: body.reply };
   const r = await lookup(env, [ask], timeoutMs);
   const fault = r.error ? r : itemFault(r.items[0], ask);
-  return fault && {
-    error: ['reply-gone', 'denied', 'busy', 'flood', 'usage'].includes(fault.error) ? fault.error : 'lookup',
-    why: fault.why,
-  };
+  if (fault) {
+    const kept = ['reply-gone', 'denied', 'busy', 'flood', 'usage'].includes(fault.error);
+    return { error: kept ? fault.error : 'lookup', why: fault.why };
+  }
+  // Топик - тот, что видел человек: resolve отдаёт топик самого сообщения.
+  return topicOf(r.items[0].message) === body.topic
+    ? null : { error: 'reply-gone', why: 'the message to reply to is in another topic' };
 }
 
 async function send(env, sid, body, timeouts) {
@@ -193,6 +196,8 @@ async function check(env, sid, body, timeoutMs) {
   const minutes = String(Math.max(1, Math.ceil((Date.now() - since) / 60000) + 1));
   const text = plain(body.text);
   const same = (m) => plain(m?.text) === text && !(Date.parse(m?.date) < since) && !sent.has(sentKey(body.chatId, m.id));
+  // С reply тот же текст в ответ на другое сообщение - не эта попытка: занятый им id открыл бы повтор той карточки.
+  const answersIt = (m) => body.reply === null || m.reply_to === body.reply;
   const read = async (args) => {
     const r = await assistant(env, [...args, '--limit', String(PAGE), '--minutes', minutes], Math.max(1, deadline - Date.now()));
     const res = r.code === 0 && !r.stopped && !r.spawnError ? parse(r.stdout) : null;
@@ -211,7 +216,7 @@ async function check(env, sid, body, timeoutMs) {
   const mine = (await read([
     'messages', 'search', chat, '--from', 'me', `--query=${word}`,
     ...(body.topic ? ['--topic-id', String(body.topic)] : []),
-  ])).find(same);
+  ])).find((m) => same(m) && answersIt(m));
   if (!mine) {
     unknown(seen ? 'the text is in the chat, but not confirmed as yours' : `more than ${PAGE} messages since the attempt`);
   }

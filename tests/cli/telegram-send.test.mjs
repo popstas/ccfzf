@@ -525,6 +525,24 @@ test('v:2 reply: сообщения нет или lookup не ответил к�
   assert.equal(tgsent(), '');
 });
 
+test('v:2 reply: lookup вернул другой чат или другой топик - отправки не было', async () => {
+  const topic = (topic_id) => replied({ message: { id: 12, topic_id } });
+  for (const [lookup, over, error] of [
+    [replied({ chat: { chat_id: 999, kind: 'user' } }), {}, 'lookup'],
+    [topic(9), {}, 'reply-gone'],
+    [topic(9), { topic: 7 }, 'reply-gone'],
+    [topic(null), { topic: 7 }, 'reply-gone'],
+  ]) {
+    plan({ lookup });
+    const r = await send(body2({ reply: 12, ...over }));
+    assert.deepEqual(outcome(r), [1, error], JSON.stringify(lookup));
+    assert.equal(marked(), false);
+  }
+  assert.ok(!commands().includes('send'));
+  plan({ lookup: topic(7), send: { stdout: SENT } });
+  assert.equal((await send(body2({ reply: 12, topic: 7 }))).code, 0);
+});
+
 test('v:2 reply: занятая сессия освободилась - отправка идёт', async () => {
   plan({ lookup: [{ code: 1, stderr: "session locked: x" }, replied()], send: { stdout: SENT } });
   assert.equal((await send(body2({ reply: 12 }))).code, 0);
@@ -592,6 +610,19 @@ test('--check v:2: тот же текст двоим - каждый находи
     ok: true, found: true, messageId: 901, title: '555', replayed: false,
   });
   assert.equal(calls().length, before);
+});
+
+test('--check v:2 с reply: тот же текст в ответ на другое сообщение - не эта попытка и не found:false', async () => {
+  const other = msg(900, TEXT, 5, { reply_to: 11 });
+  plan({ recent: page([other]), search: page([other]) });
+  assert.deepEqual(outcome(await check2({ reply: 12 })), [3, 'unknown']);
+  assert.equal(tgsent(), '');
+  const own = msg(901, TEXT, 5, { reply_to: 12 });
+  plan({ recent: page([other, own]), search: page([other, own]) });
+  assert.equal((await check2({ reply: 12 })).json.messageId, 901);
+  // Без reply поле не сверяется: в топике форума там корень топика.
+  plan({ recent: page([msg(902, TEXT, 5, { reply_to: 7 })]), search: page([msg(902, TEXT, 5, { reply_to: 7 })]) });
+  assert.equal((await check2({ topic: 7 })).json.messageId, 902);
 });
 
 test('--check v:2: найденное пишется в .tgsent, метка снимается', async () => {

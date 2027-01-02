@@ -9,7 +9,7 @@ import { parseLegacyArgs } from '../args.mjs';
 import { exit } from '../legacy.mjs';
 import { cleanName } from '../bus/render.mjs';
 import {
-  connectedChat, count, itemFault, lookup, readStdin,
+  connectedChat, count, itemFault, lookup, readStdin, topicOf,
 } from '../telegram-assistant.mjs';
 
 export const RESOLVE_MS = 30000;
@@ -26,8 +26,10 @@ const positive = (v) => v === null || (count(v) && v > 0);
 function readItems() {
   const b = readStdin();
   if (b?.v !== 1 || !Array.isArray(b.items) || b.items.length < 1 || b.items.length > ITEMS_MAX) return null;
-  const items = b.items.map((it) => it && { to: it.to ?? null, reply: it.reply ?? null, topic: it.topic ?? null });
-  const ok = items.every((it) => it && (it.to === null || (typeof it.to === 'string' && it.to !== ''))
+  // Строка или список вместо пункта иначе стали бы карточкой без to - подключённым чатом.
+  if (!b.items.every((it) => it !== null && typeof it === 'object' && !Array.isArray(it))) return null;
+  const items = b.items.map((it) => ({ to: it.to ?? null, reply: it.reply ?? null, topic: it.topic ?? null }));
+  const ok = items.every((it) => (it.to === null || (typeof it.to === 'string' && it.to !== ''))
     && positive(it.reply) && positive(it.topic));
   return ok ? items : null;
 }
@@ -38,7 +40,7 @@ function resolved(item, ask, answer, sub) {
   const { chat } = answer;
   if (!Object.hasOwn(KIND, chat.kind)) return miss('failed', 'unreadable answer of telegram-assistant');
   const message = ask.message_id === null ? null : answer.message;
-  const at = count(message?.topic_id) && message.topic_id > 0 ? message.topic_id : null;
+  const at = topicOf(message);
   // Без to чат и топик - подписки: send сверяет их с ней, поэтому топик другой, чем у неё, не отдаётся.
   const pinned = item.to === null ? sub.topic : null;
   const want = item.topic ?? pinned;

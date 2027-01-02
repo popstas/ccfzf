@@ -4,7 +4,7 @@ import { readJson } from './sources.mjs';
 import { legacyPaths } from './legacy.mjs';
 import { runGroup } from './run-group.mjs';
 import { cleanName } from './bus/render.mjs';
-import { stateFile, subFile } from './bus/telegram-in.mjs';
+import { bareChat, stateFile, subFile } from './bus/telegram-in.mjs';
 import { readCapped } from './commands/msg-hook.mjs';
 
 const BUSY_TRIES = 4; // первый вызов и три повтора
@@ -68,14 +68,20 @@ export async function lookup(env, asks, timeoutMs) {
   }
 }
 
+// Топик сообщения из ответа lookup; null - вне топика.
+export const topicOf = (message) => (count(message?.topic_id) && message.topic_id > 0 ? message.topic_id : null);
+
+// Спрошено числом - в ответе тот же чат (метку -100 lookup не отдаёт).
+const sameChat = (entity, chatId) => !/^-?\d+$/.test(entity) || bareChat(entity) === bareChat(chatId);
+
 // Чем плох пункт ответа; null - годится. Годен только тот, где есть всё спрошенное: ответ без сообщения увёл бы
-// отправку без reply.
+// отправку без reply, а другой чат показал бы чужое имя.
 export function itemFault(answer, ask) {
   if (answer?.ok === false) {
     const error = { not_found: 'not-found', message_not_found: 'reply-gone', denied: 'denied' }[answer.error] ?? 'failed';
     return { error, why: cleanName(answer.why, 500) || error };
   }
   const ok = answer?.ok === true && Number.isSafeInteger(answer.chat?.chat_id) && answer.chat.chat_id !== 0
-    && (ask.message_id === null || answer.message?.id === ask.message_id);
+    && sameChat(ask.entity, answer.chat.chat_id) && (ask.message_id === null || answer.message?.id === ask.message_id);
   return ok ? null : { error: 'failed', why: 'unreadable answer of telegram-assistant' };
 }

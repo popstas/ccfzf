@@ -79,7 +79,7 @@ export function writeSub(env, id, sub) {
 // --- эхо отправленного самой сессией ---
 
 // telegram-assistant отдаёт чат голым id, пачка - помеченным (-100… у супергруппы и канала, -… у группы).
-const bareChat = (id) => { const n = Number(id); return n <= -1e12 ? -n - 1e12 : Math.abs(n); };
+export const bareChat = (id) => { const n = Number(id); return n <= -1e12 ? -n - 1e12 : Math.abs(n); };
 export const sentKey = (chat, id) => `${bareChat(chat)}:${id}`;
 
 // Что сессия отправила сама: <stateDir>/<sid>.tgsent пишут хук wt-progress.sh и `telegram send` (noteSent),

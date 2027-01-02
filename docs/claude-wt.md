@@ -3534,7 +3534,8 @@ no subscription is needed or compared. With `to: null` it is the connected chat 
 in `v: 1`, but the topic is compared only if the subscription has one: a whole
 forum takes the topic of the card or of the message replied to. With `reply` the
 command first checks by `messages lookup` (at most 12 s, on top of the 40 s of the
-send) that the message is still there, and passes `--reply-to`; otherwise nothing
+send) that the message is still there, in that chat and in that topic, and passes
+`--reply-to`; otherwise nothing
 is sent. The title in the answer of a `to` send is the chat name that
 `telegram-assistant` reported, or the number.
 
@@ -3575,8 +3576,10 @@ is answered from the record. Otherwise it reads the last 100 messages of the cha
 since `startedAt` minus 60 s, skips those listed in `<sid>.tgsent` (earlier
 sendings, not this one), and confirms that a message with exactly this text is
 your own by `messages search --from me` (`messages recent` does not say who sent
-what). A message with the same text that you typed into the chat yourself within
-those 60 s counts as this one:
+what). With `reply` the message must also answer that very one (`reply_to`), or
+the same text sent in reply to something else would be taken for this attempt. A
+message with the same text that you typed into the chat yourself within those
+60 s counts as this one:
 
 - `{ok: true, found: true, messageId, title, replayed: false}` — found; `title`
   is the chat's number if the session is connected elsewhere now;
