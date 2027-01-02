@@ -217,3 +217,66 @@ test('--hook: сбой ccfzf и мусор на входе - молча 0, сн�
     assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''], input);
   }
 });
+
+test('--hook agy: PreInvocation возвращает injectSteps, пустой дифф и SessionStart возвращают {}', () => {
+  e.mark();
+  const agyHook = (event = 'PreInvocation', more = {}, extraEnv = {}) => {
+    const r = spawnSync(process.execPath, [CLI, 'neighbors', '--hook'], {
+      env: { ...env, CLAUDE_WT_AGENT: 'agy', ...extraEnv },
+      input: JSON.stringify({ conversationId: e.me.sessionId, hookEventName: event, ...more }),
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '');
+    return JSON.parse(r.stdout);
+  };
+  // Полный список
+  const first = agyHook('PreInvocation');
+  assert.match(first.injectSteps[0].systemMessage.systemMessage, /^Соседи:\nother · /);
+  // Без изменений -> {}
+  assert.deepEqual(agyHook('PreInvocation'), {});
+  // Изменение -> дифф
+  sessions([row(ME, 'me'), row(OTHER, 'other'), row(KID, 'kid')]);
+  const diff = agyHook('PreInvocation');
+  assert.match(diff.injectSteps[0].systemMessage.systemMessage, /^Соседи, изменения:\n\+ kid · /);
+  // Субагент -> {}
+  assert.deepEqual(agyHook('PreInvocation', {}, { ANTIGRAVITY_ROOT_CONVERSATION_ID: OTHER }), {});
+  // SessionStart удаляет снимок и возвращает {}
+  assert.deepEqual(agyHook('SessionStart'), {});
+  assert.ok(!e.exists(SNAP()));
+  // После SessionStart снова полный список
+  const again = agyHook('PreInvocation');
+  assert.match(again.injectSteps[0].systemMessage.systemMessage, /^Соседи:\nother · /);
+  // Ошибка ccfzf -> всё равно {}
+  e.write('broken', '');
+  assert.deepEqual(agyHook('PreInvocation'), {});
+});
+
+test('codex afterRegister сбрасывает снимок и штамп neighbors на SessionStart', async () => {
+  const { codex } = await import('../../cli/lib/bus/adapters/codex.mjs');
+  const { mkdirSync } = await import('node:fs');
+  const busDir = join(e.home, '.ccfzf', 'bus');
+  const ndir = join(e.home, '.ccfzf', 'neighbors');
+  mkdirSync(ndir, { recursive: true });
+  const snap = join(ndir, `${ME}.json`);
+  const stamp = join(ndir, `${ME}.checked`);
+  writeFileSync(snap, '{"at":1,"rows":[]}\n');
+  writeFileSync(stamp, '9999999999\n');
+  const proc = { pid: process.pid, started: 100, boot: 'b1' };
+  const bus = {
+    dir: busDir,
+    env: { ...env, CLAUDE_WT_AGENT: 'codex', CCFZF_BUS_DIR: busDir },
+    now: Date.now,
+    procOf: () => proc,
+    adapters: { codex },
+  };
+  const res = await codex.hook(bus, {
+    event: { hook_event_name: 'SessionStart', session_id: ME, transcript_path: '/tmp/t.jsonl', cwd: '/tmp', source: 'compact' },
+    proc,
+    at: Date.now(),
+  }, { spawn: () => {} });
+  assert.equal(res.code, 0);
+  assert.ok(!e.exists(`.ccfzf/neighbors/${ME}.json`));
+  assert.ok(!e.exists(`.ccfzf/neighbors/${ME}.checked`));
+});
