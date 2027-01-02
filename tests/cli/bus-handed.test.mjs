@@ -495,7 +495,9 @@ test('текста письма нет ни в handed/, ни в предупре
   const r = await mail(S1, `тело ${marker}`);
   assert.equal(during.includes(r.id), true);
   assert.equal(during.includes(marker), false);
-  const all = () => filesUnder(bus.dir).filter((f) => readFileSync(f, 'utf8').includes(marker));
+  const all = () => filesUnder(bus.dir)
+    .filter((f) => !f.startsWith(`${join(bus.dir, 'history')}/`))
+    .filter((f) => readFileSync(f, 'utf8').includes(marker));
   assert.deepEqual(all(), []); // ack уже прошёл: письма нет нигде
   await clear();
   assert.equal(letters(bus, S1).length, 1);

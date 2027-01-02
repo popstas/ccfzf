@@ -16,6 +16,7 @@ import {
 import { expectReply, moveExpect, replied } from './expect.mjs';
 import { markStarted, markHanded } from './handed.mjs';
 import { markExternalMail } from './mail-marks.mjs';
+import { recordHistory } from './history.mjs';
 import { recordBusDecision } from './bus-decisions.mjs';
 import {
   cleanName, errorText, REASON_MAX,
@@ -416,6 +417,9 @@ async function storeLocked(bus, args, check) {
       journalReject(bus, letter, entry.result);
     } else {
       journal(bus, { ev: 'send', ...aboutLetter(letter), to: entry.member.id });
+      if (storedTs != null) {
+        recordHistory(bus, letter, entry.member.id, visibleName(bus, entry.member), storedTs);
+      }
       if (bus.env && storedTs != null) {
         markExternalMail(entry.member.id, [{ ...letter, ts: storedTs }], bus.env, false);
       }
